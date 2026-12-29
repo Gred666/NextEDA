@@ -365,15 +365,17 @@ describe("Streaming SSE + AbortSignal across wire protocols and agent loops", ()
     expect(next.blocks[0]).toEqual({ type: "text", text: "resumed" });
   });
 
-  it("aborts a long-running local command via AbortSignal", async () => {
+  // Starts an outside program. A cold start on a loaded Windows CI runner has taken more than 5 s.
+  it("aborts a long-running local command via AbortSignal", { timeout: 30_000 }, async () => {
     const dir = makeTempDir();
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 80);
     const res = await execProjectCommand(new PolicyEngine(), {
       guard: "none",
       projectRoot: dir,
-      command: `node -e "setTimeout(() => {}, 10000)"`,
-      timeoutMs: 10_000,
+      // Longer than the test may take: if the abort kills nothing, the test fails.
+      command: `node -e "setTimeout(() => {}, 60000)"`,
+      timeoutMs: 60_000,
       signal: ac.signal,
     });
     expect(res.aborted).toBe(true);
@@ -892,6 +894,7 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
                     },
                   ],
                 },
+                finishReason: "STOP",
               },
             ],
             usageMetadata: {

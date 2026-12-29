@@ -415,7 +415,7 @@ fn collect_run_files(
 /// Open `path` for reading and confirm, on the open handle, that it really is the regular file at
 /// `expected` (a path free of links under the canonical runs root). Checking the path first and
 /// reading it afterwards would follow a link a plugin swaps in between the two.
-fn open_contained(path: &Path, expected: &Path) -> Result<File> {
+pub(crate) fn open_contained(path: &Path, expected: &Path) -> Result<File> {
     #[cfg(test)]
     tests::before_open();
     let mut options = fs::OpenOptions::new();

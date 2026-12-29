@@ -12,13 +12,11 @@ getrandom.workspace = true
 git2.workspace = true
 hmac = "0.13"
 jiff = { version = "1", default-features = false, features = ["std"] }
-keyring-core = "1.1"
 nexteda-plugin-sdk = { path = "../plugin-sdk" }
 # TLS by rustls (aws-lc-rs), server certificates verified against the system's roots.
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 reqwest-ssrf-guard = "0.3"
 rmcp.workspace = true
-rpassword = "7"
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -31,11 +29,11 @@ unicode-normalization.workspace = true
 zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-native-keyring-store = { version = "1.1", default-features = false }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
     "Win32_System_Console",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
@@ -51,11 +49,11 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-[target.'cfg(target_os = "macos")'.dependencies]
-apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
-
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-zbus-secret-service-keyring-store = { version = "2.0", features = ["crypto-rust"] }
-
 [dev-dependencies]
 ipnet = "2"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Security_Credentials",
+    "Win32_System_Registry",
+] }

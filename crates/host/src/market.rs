@@ -531,6 +531,15 @@ fn parse(location: &str, value: &Value) -> Result<Index> {
 /// Check `raw` against what was accepted from `location` before, and keep it.
 fn accept(installer: &Installer, location: &str, raw: &[u8]) -> Result<Index> {
     let shown = shown(location);
+    if raw.starts_with(b"\xEF\xBB\xBF") {
+        let mut p = problem(
+            &shown,
+            "文件开头带了 UTF-8 BOM",
+            "改存为无 BOM 的 UTF-8（Windows PowerShell 5.1 的 Set-Content -Encoding UTF8 会写入 BOM）",
+        );
+        p.line = Some(1);
+        return Err(p);
+    }
     let value: Value = serde_json::from_slice(raw).map_err(|e| {
         let mut p = problem(&shown, format!("读不懂：{e}"), "照 docs/插件市场.md 改");
         p.line = Some(e.line());

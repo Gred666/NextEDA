@@ -83,10 +83,47 @@ export interface ModelsReport {
   reviewer?: ModelInfo & { provider: string };
 }
 
-export interface TranscriptEntry {
-  role: "user" | "assistant";
+/** 上一轮没做完时，恢复的对话下面那一句 */
+export interface UnfinishedTurn {
+  /** `off`：有意停下的；`fail`：出错或被打断 */
+  mark: "off" | "fail";
   text: string;
 }
+
+/** 主程能派的一个角色（子 Agent） */
+export interface RoleInfo {
+  name: string;
+  /** 什么时候用它，一行 */
+  description: string;
+  /** 自带、技能包带的、用户自己的、项目带的 */
+  source: "builtin" | "pack" | "user" | "project";
+  readOnly: boolean;
+  /** 实际用的模型，`provider/model` */
+  runsOn: string;
+  /** 角色文件的完整路径；自带的没有 */
+  file?: string;
+}
+
+/** 一个角色文件有问题，别的角色照常用。`message` 写了哪里错、怎么改，直接给用户看 */
+export interface RoleProblem {
+  /** 文件的完整路径；整个文件夹读不了时是文件夹 */
+  file: string;
+  source: RoleInfo["source"];
+  name: string;
+  message: string;
+  /** 假：这个角色没有用上。真：能用，但文件里有的写法不起作用 */
+  loaded: boolean;
+}
+
+export interface RolesReport {
+  roles: RoleInfo[];
+  problems: RoleProblem[];
+  /** 项目里有角色文件，但项目没有信任，所以没读 */
+  projectRolesOff: boolean;
+}
+
+/** 对话里说过的一句话；`fold` 是更早的部分从给模型的历史里整理走的地方（和运行时的同名类型一致） */
+export type TranscriptEntry = { role: "user" | "assistant"; text: string } | { role: "fold" };
 
 /** 渲染进程 → Worker。渲染进程不可信，Worker 逐项核对（main/guard.ts 的 parseClientMessage） */
 export type ClientMessage =
@@ -350,7 +387,13 @@ export type WorkerControl = { type: "export-bundle"; outputPath: string };
 /** Worker → 渲染进程 */
 export type ServerMessage =
   /** 端口接通时发一次：Worker 手里已有的对话（有项目目录时来自 .nexteda/sessions），重启后靠它恢复界面 */
-  | { type: "hello"; transcript: TranscriptEntry[]; usage?: SessionUsage; context?: ContextUsage }
+  | {
+      type: "hello";
+      transcript: readonly TranscriptEntry[];
+      usage?: SessionUsage;
+      context?: ContextUsage;
+      unfinished?: UnfinishedTurn;
+    }
   | ({ type: "decision/request" } & DecisionRequest)
   /** 决策已经没有意义（这一轮停了、Worker 重启）：卡片标成失效 */
   | { type: "decision/closed"; id: string }
@@ -371,6 +414,8 @@ export type ServerMessage =
   /** 授权插件没有成功（用户拒绝不算） */
   | { type: "plugin/authorize-failed"; message: string }
   | ({ type: "models" } & ModelsReport)
+  /** 能派哪些角色、哪些角色文件有问题；窗口接上时发，改了文件要重新打开项目才变 */
+  | ({ type: "roles" } & RolesReport)
   /** 导出交付包进行到哪了 */
   | { type: "export"; status: ExportStatus }
   | { type: "turn/event"; turnId: string; event: TurnEvent }

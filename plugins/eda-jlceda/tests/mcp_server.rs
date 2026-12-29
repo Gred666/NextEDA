@@ -2225,22 +2225,26 @@ fn parts_are_searched_without_opening_a_project() -> Result<()> {
     let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
     let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
     client.init()?;
-    let queries = json!({ "queries": ["SHT40-AD1B-R2", " C6186 "], "limit": 3 });
+    let queries = json!({
+        "queries": ["SHT40-AD1B-R2", " c6186 ", { "query": "C6186", "package": "SOT-89" }],
+        "limit": 3
+    });
     mock.clear_log()?;
     let found = tool_ok(&mut client, "jlceda_search_parts", queries.clone())?;
-    let results = &found["results"];
-    assert_eq!(results[0]["query"], "SHT40-AD1B-R2", "{found}");
-    assert_eq!(results[0]["parts"][0]["lcsc"], "C2909890");
-    assert_eq!(results[0]["parts"][0]["exactMpn"], true, "case is ignored");
-    assert_eq!(results[1]["query"], "C6186", "queries are trimmed");
-    let [community, exact] = [&results[1]["parts"][0], &results[1]["parts"][1]];
     assert_eq!(
-        (&community["communityNumber"], &community["exactLcsc"]),
-        (&json!(true), &json!(false))
-    );
-    assert_eq!(
-        (&exact["communityNumber"], &exact["exactLcsc"]),
-        (&json!(false), &json!(true))
+        found["results"],
+        json!([
+            { "query": "SHT40-AD1B-R2", "match": "exact", "dropped": { "communityNumbers": 1 }, "parts": [
+                { "lcsc": "C2909890", "mpn": "sht40-ad1b-r2", "manufacturer": "Sensirion",
+                  "package": "DFN-4-EP(1.5x1.5)", "jlcpcbClass": "Extended Part", "description": "I2C" }
+            ] },
+            { "query": "c6186", "match": "lcsc", "parts": [
+                { "lcsc": "C6186", "mpn": "AMS1117-3.3", "manufacturer": "AMS",
+                  "package": "SOT-223", "jlcpcbClass": "Basic Part" }
+            ] },
+            { "query": "C6186", "package": "SOT-89", "match": "none", "parts": [],
+              "dropped": { "otherPackages": 1, "otherPackageNames": ["SOT-223"] } }
+        ])
     );
     // One session, no project: no target script ran.
     assert_eq!(mock.count("invoke|search")?, 1);
@@ -2252,13 +2256,13 @@ fn parts_are_searched_without_opening_a_project() -> Result<()> {
     tool_ok(&mut client, "jlceda_search_parts", queries.clone())?;
     assert_eq!(mock.count("invoke|search")?, 2);
 
-    // An answer for other queries, or in another order, is not passed on.
-    mock.set_mode("search_swapped")?;
-    let swapped = client.request(
+    // An answer that lacks one of the queries is not passed on.
+    mock.set_mode("search_other")?;
+    let other = client.request(
         "tools/call",
         json!({ "name": "jlceda_search_parts", "arguments": queries }),
     )?;
-    assert_eq!(swapped["result"]["isError"], true, "{swapped}");
+    assert_eq!(other["result"]["isError"], true, "{other}");
 
     mock.set_mode("")?;
     let many: Vec<String> = (0..21).map(|i| format!("R{i}")).collect();
@@ -2268,6 +2272,8 @@ fn parts_are_searched_without_opening_a_project() -> Result<()> {
         json!({ "queries": ["   "] }),
         json!({ "queries": ["x".repeat(129)] }),
         json!({ "queries": [1] }),
+        json!({ "queries": [{ "package": "SMA" }] }),
+        json!({ "queries": [{ "query": "SS34", "package": "-" }] }),
         json!({ "queries": ["SHT40"], "limit": 0 }),
         json!({ "queries": ["SHT40"], "limit": 11 }),
         json!({ "queries": ["SHT40"], "limit": "3" }),
@@ -2406,32 +2412,64 @@ fn a_drifted_search_signature_turns_off_only_part_search() -> Result<()> {
 fn live_mcp_searches_the_part_library() -> Result<()> {
     let mut client = McpClient::spawn()?;
     client.init()?;
-    let queries = [
-        "SHT40-AD1B-R2",
-        "C6186",
-        "ESP32-C3-WROOM-02-N4",
-        "TPD4E05U06",
+    let queries = json!([
+        "SHT40-AD1B-R2", "C6186", "C15127", "ESP32-C3-WROOM-02-N4", "AMS1117-3.3",
+        { "query": "SS34", "package": "SMA" }, "BQ24073", "NOSUCHPART123XYZ", "C99999999"
+    ]);
+    let started = std::time::Instant::now();
+    let found = tool_ok(
+        &mut client,
+        "jlceda_search_parts",
+        json!({ "queries": queries }),
+    )?;
+    eprintln!("search: {:.1} s", started.elapsed().as_secs_f64());
+    eprintln!("{}", serde_json::to_string_pretty(&found["results"])?);
+    let first = |i: usize| {
+        let result = &found["results"][i];
+        (
+            result["match"].as_str().unwrap_or_default(),
+            result["parts"][0]["lcsc"].as_str().unwrap_or_default(),
+        )
+    };
+    assert_eq!(first(0), ("exact", "C2909890"));
+    assert_eq!(first(1), ("lcsc", "C6186"));
+    assert_eq!(first(2), ("lcsc", "C15127"));
+    assert_eq!(first(3), ("exact", "C2934560"));
+    assert_eq!(first(4), ("exact", "C6186"));
+    assert_eq!(first(5), ("exact", "C8678"));
+    assert_eq!(first(6).0, "similar");
+    assert_eq!(first(7), ("none", ""));
+    assert_eq!(first(8), ("none", ""));
+
+    // The ten common needs of #369, each asked by its complete part number: the part chosen
+    // beforehand is listed, whichever maker of that part number comes first.
+    let needs = [
+        ("AMS1117-3.3", "C6186"),
+        ("SS34", "C8678"),
+        ("AO3400A", "C20917"),
+        ("AO3401A", "C15127"),
+        ("ESP32-C3-WROOM-02-N4", "C2934560"),
+        ("SHT40-AD1B-R2", "C2909890"),
+        ("TYPE-C-31-M-12", "C165948"),
+        ("TPD4E05U06DQAR", "C125795"),
+        ("0402WGF1002TCE", "C25744"),
+        ("CL05B104KO5NNNC", "C1525"),
     ];
     let started = std::time::Instant::now();
     let found = tool_ok(
         &mut client,
         "jlceda_search_parts",
-        json!({ "queries": queries, "limit": 5 }),
+        json!({ "queries": needs.map(|(mpn, _)| mpn) }),
     )?;
-    eprintln!(
-        "search {} queries: {:.1} s",
-        queries.len(),
-        started.elapsed().as_secs_f64()
-    );
-    eprintln!("{}", serde_json::to_string_pretty(&found["results"])?);
-    let has = |i: usize, key: &str, lcsc: &str| {
-        found["results"][i]["parts"]
-            .as_array()
-            .is_some_and(|parts| parts.iter().any(|p| p["lcsc"] == lcsc && p[key] == true))
-    };
-    assert!(has(0, "exactMpn", "C2909890"), "{found}");
-    assert!(has(1, "exactLcsc", "C6186"), "{found}");
-    assert!(has(2, "exactMpn", "C2934560"), "{found}");
+    eprintln!("ten needs: {:.1} s", started.elapsed().as_secs_f64());
+    for (i, (mpn, lcsc)) in needs.into_iter().enumerate() {
+        let result = &found["results"][i];
+        assert_eq!(result["match"], "exact", "{mpn}: {result}");
+        let listed = result["parts"].as_array().context("parts")?;
+        let rank = listed.iter().position(|part| part["lcsc"] == lcsc);
+        eprintln!("{mpn}: {lcsc} is number {:?}", rank.map(|r| r + 1));
+        assert!(rank.is_some(), "{mpn}: {result}");
+    }
     client.shutdown()?;
     Ok(())
 }
@@ -2453,7 +2491,7 @@ fn small_drawing() -> (Value, Value, Value) {
             {"pinNumber": "2", "pinName": "2", "x": second, "y": 100, "side": "right"}
         ]})
     };
-    let before = json!({"details": {}, "snapshot": {
+    let before = json!({"details": {}, "symbols": {}, "snapshot": {
         "parts": {}, "wires": {}, "nets": {}, "placements": {}, "vias": {}, "pcbNets": {}
     }});
     let mut after = before.clone();
@@ -2517,10 +2555,14 @@ fn a_schematic_is_planned_without_writing_and_drawn_once_with_readback() -> Resu
 }
 
 #[test]
-fn a_drawing_that_cannot_be_right_is_refused_and_an_unproven_one_is_unknown() -> Result<()> {
+fn a_drawing_that_cannot_be_right_is_refused_or_taken_back() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
     let manifest = mock_workcopy(dir.path(), "run-1")?;
+    let work = Path::new(&manifest)
+        .parent()
+        .context("workcopy")?
+        .to_owned();
     let (mut request, before, after) = small_drawing();
     request["workcopyManifest"] = json!(manifest);
     let library = case1_library()?;
@@ -2549,25 +2591,158 @@ fn a_drawing_that_cannot_be_right_is_refused_and_an_unproven_one_is_unknown() ->
     assert!(text.contains("nothing was written; 2 problem(s)"), "{text}");
     assert!(text.contains("\"R2.3\"") && text.contains("R8"), "{text}");
 
-    // The write succeeded, but the reopened page lacks a connection.
+    // The write succeeded, but the reopened page lacks a connection; or the reply was lost,
+    // whether or not the page changed. Never sent again, and the copy ends up as it was.
+    let original = tree_bytes(&work)?;
     let mut lost = after.clone();
     lost["snapshot"]["nets"] = json!({"+3V3": ["R1.2"]});
-    let (unknown, writes) = draw(&request, &lost, "")?;
+    for (after, mode, says) in [
+        (&lost, "", "net +3V3: missing [R2.2]"),
+        (
+            &after,
+            "lose_draw_reply",
+            "the saved page matches the request",
+        ),
+        (&after, "fail_draw", "net +3V3: missing [R1.2 R2.2]"),
+        (&after, "damage_draw", "the saved page matches the request"),
+    ] {
+        let (failed, writes) = draw(&request, after, mode)?;
+        assert_eq!((&failed["status"], writes), (&json!("failed"), 1), "{mode}");
+        assert_eq!(failed["doNotReplay"], false, "{failed}");
+        let text = detail(&failed);
+        assert!(
+            text.contains("nothing was changed") && text.contains(says),
+            "{mode}: {text}"
+        );
+        assert_eq!(tree_bytes(&work)?, original, "{mode}");
+    }
+
+    // The files are back, but the page does not read as before.
+    let (unknown, writes) = draw(&request, &lost, "remember_edit")?;
     assert_eq!((&unknown["status"], writes), (&json!("unknown_outcome"), 1));
     assert_eq!(unknown["doNotReplay"], true, "{unknown}");
-    assert!(detail(&unknown).contains("net +3V3: missing [R2.2]"));
+    assert!(detail(&unknown).contains("reads differently"), "{unknown}");
+    assert!(
+        detail(&unknown).contains("net +3V3: missing [R2.2]"),
+        "{unknown}"
+    );
     assert!(unknown["observation"]["digest"].is_string(), "{unknown}");
+    // The editing session cannot be closed, so its files are left alone.
+    let (unknown, _) = draw(&request, &after, "stuck_after_edit")?;
+    assert_eq!(unknown["status"], "unknown_outcome", "{unknown}");
+    assert_ne!(tree_bytes(&work)?, original);
+    mock.set_mode("")?;
+    client.shutdown()?;
+    Ok(())
+}
 
-    // The reply was lost: never sent again, whether or not the page changed.
-    for (mode, says) in [
-        ("lose_draw_reply", "the saved page matches the request"),
-        ("fail_draw", "net +3V3: missing [R1.2 R2.2]"),
-        ("damage_draw", "the saved page matches the request"),
-    ] {
-        let (unknown, writes) = draw(&request, &after, mode)?;
-        assert_eq!((&unknown["status"], writes), (&json!("unknown_outcome"), 1));
-        assert!(detail(&unknown).contains(says), "{mode}: {unknown}");
-    }
+#[test]
+fn a_mid_write_draw_failure_rolls_back_the_workcopy() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
+    let manifest = mock_workcopy(dir.path(), "run-1")?;
+    let work = Path::new(&manifest)
+        .parent()
+        .context("workcopy")?
+        .to_owned();
+    std::fs::write(work.join("sheet.esch2"), "original")?;
+    let original = tree_bytes(&work)?;
+    let (mut request, before, after) = small_drawing();
+    request["workcopyManifest"] = json!(manifest);
+    mock.set_page(&case1_library()?, &before, &after)?;
+    mock.set_mode("partial_draw")?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_apply_schematic", "arguments": request }),
+    )?;
+    assert_eq!(resp["result"]["isError"], true, "{resp}");
+    let failed = &resp["result"]["structuredContent"];
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["doNotReplay"], false, "{failed}");
+    let text = failed["detail"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("nothing was changed") && text.contains("EXECUTION_ERROR"),
+        "{text}"
+    );
+    assert_eq!(mock.count("invoke|draw")?, 1);
+    assert_eq!(tree_bytes(&work)?, original);
+    assert_eq!(mock.open_sessions()?, Vec::<String>::new());
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn an_editor_crash_during_draw_rolls_back_the_workcopy() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
+    let manifest = mock_workcopy(dir.path(), "run-1")?;
+    let work = Path::new(&manifest)
+        .parent()
+        .context("workcopy")?
+        .to_owned();
+    std::fs::write(work.join("sheet.esch2"), "original")?;
+    let original = tree_bytes(&work)?;
+    let (mut request, before, after) = small_drawing();
+    request["workcopyManifest"] = json!(manifest);
+    mock.set_page(&case1_library()?, &before, &after)?;
+    mock.set_mode("crash_draw")?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_apply_schematic", "arguments": request }),
+    )?;
+    assert_eq!(resp["result"]["isError"], true, "{resp}");
+    let failed = &resp["result"]["structuredContent"];
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["doNotReplay"], false, "{failed}");
+    let text = failed["detail"].as_str().unwrap_or_default();
+    assert!(text.contains("nothing was changed"), "{text}");
+    assert_eq!(mock.count("invoke|draw")?, 1);
+    assert_eq!(tree_bytes(&work)?, original);
+    assert_eq!(mock.open_sessions()?, Vec::<String>::new());
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn a_reopen_mismatch_after_draw_rolls_back_the_workcopy() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
+    let manifest = mock_workcopy(dir.path(), "run-1")?;
+    let work = Path::new(&manifest)
+        .parent()
+        .context("workcopy")?
+        .to_owned();
+    let original = tree_bytes(&work)?;
+    let (mut request, before, after) = small_drawing();
+    request["workcopyManifest"] = json!(manifest);
+    let mut shifted = after.clone();
+    shifted["snapshot"]["parts"]["R1"]["x"] = json!(105);
+    mock.set_page(&case1_library()?, &before, &shifted)?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_apply_schematic", "arguments": request }),
+    )?;
+    assert_eq!(resp["result"]["isError"], true, "{resp}");
+    let failed = &resp["result"]["structuredContent"];
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["doNotReplay"], false, "{failed}");
+    let text = failed["detail"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("nothing was changed") && text.contains("part R1: asked"),
+        "{text}"
+    );
+    assert_eq!(mock.count("invoke|draw")?, 1);
+    assert_eq!(tree_bytes(&work)?, original);
+    assert_eq!(mock.open_sessions()?, Vec::<String>::new());
     client.shutdown()?;
     Ok(())
 }
@@ -3034,7 +3209,7 @@ fn object_fingerprints_read_only_the_hosts_copy_in_the_run_directory() -> Result
     std::fs::write(
         root.join("page/before.json"),
         json!({"snapshot": {"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}},
-               "details": {}})
+               "details": {}, "symbols": {}})
         .to_string(),
     )?;
     // The host copies the board's own folder to `<runDir>/copy/<same relative path>`.

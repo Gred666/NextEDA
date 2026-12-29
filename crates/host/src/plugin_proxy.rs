@@ -2,7 +2,7 @@
 //! whose `tools/list` metadata matches the human-approved pin as `<plugin_slug>__<tool>`, and
 //! forward calls to them, each with a fresh run directory for `output: run-dir` plugins.
 
-use crate::credentials::{ApiKey, CREDENTIAL_META_KEY, Credential, Credentials, credential_for};
+use crate::credentials::{ApiKey, CREDENTIAL_META_KEY, Credential, credential_for};
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{LaunchContext, launch_spec};
 use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, Redactor, plugin_env};
@@ -14,9 +14,10 @@ use crate::runs::{
     ResolvedRunLink, RunDir, RunIndex, allocate_run_dir, attach_run_artifacts, new_run_id,
     run_index_uri,
 };
+use crate::sandbox::{Inputs, input_dir};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
-use nexteda_plugin_sdk::{OutputScope, PluginKind};
+use nexteda_plugin_sdk::{FilesystemScope, OutputScope, PluginKind};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ContentBlock, JsonObject, MetaObject, RequestMetaObject,
     Tool, ToolAnnotations,
@@ -99,8 +100,8 @@ pub(crate) struct ProcessPlugins {
     receipts: Option<Arc<ReceiptBook>>,
     kept: Option<Arc<KeptRuns>>,
     call_timeout: Duration,
-    /// `None`: the user's data directory and system store, opened for each call that needs them.
-    credentials: Option<Arc<Credentials>>,
+    /// Test seam; `None` asks `nexteda-cred` for each call that needs a credential.
+    credential: Option<Credential>,
     /// Test seam for what credentialed plugins write to stderr.
     stderr: Option<Redactor>,
 }
@@ -248,6 +249,8 @@ impl ProcessPlugins {
             &env,
             HANDSHAKE_TIMEOUT,
             redactor.clone(),
+            #[cfg(windows)]
+            spec.container,
         )
         .await?;
         let tools = tokio::time::timeout(HANDSHAKE_TIMEOUT, process.peer().list_all_tools())
@@ -559,20 +562,14 @@ impl ProcessPlugins {
         .await
     }
 
-    /// The system stores block (and the Linux one runs its own executor), so not on this thread.
+    /// The credential helper is a child process we wait for, so not on this thread.
     async fn load_credential(&self, id: &'static str) -> Result<Credential> {
-        let injected = self.credentials.clone();
-        tokio::task::spawn_blocking(move || match injected {
-            Some(credentials) => credentials.load(id),
-            None => match Credentials::open_default() {
-                Ok(credentials) => credentials.load(id),
-                Err(err) => Credential::None {
-                    reason: format!("{err:#}"),
-                },
-            },
-        })
-        .await
-        .context("read the plugin's credential")
+        if let Some(given) = &self.credential {
+            return Ok(given.clone());
+        }
+        tokio::task::spawn_blocking(move || crate::credentials::load(id))
+            .await
+            .context("read the plugin's credential")
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -666,6 +663,32 @@ impl ProcessPlugins {
                 Some(opened.await?)
             }
         };
+        let contained = match &self.launch {
+            Some(launch) => launch.contains(&plugin.dir)?.map(|_| launch.clone()),
+            None => None,
+        };
+        // After the receipt has hashed the originals: a file saved in between then shows as changed
+        // during the call, rather than the copy's older text passing for what was checked.
+        // The copies are removed when this call is over, however it ends.
+        let inputs = match (contained, params.arguments.take()) {
+            (Some(launch), Some(mut handed))
+                if plugin.manifest.permissions.filesystem == FilesystemScope::ProjectReadonly =>
+            {
+                let (runs, slug) = (runs_root.to_path_buf(), plugin_tool_slug(id)?);
+                let staged = blocking(move || {
+                    let dir = input_dir(&runs, &slug)?;
+                    let inputs = Inputs::stage(&mut handed, &launch.project_root, &runs, &dir)?;
+                    Ok((handed, inputs))
+                });
+                let (handed, inputs) = staged.await?;
+                params.arguments = Some(handed);
+                Some(inputs)
+            }
+            (_, handed) => {
+                params.arguments = handed;
+                None
+            }
+        };
         let answer = self
             .exchange(
                 id,
@@ -695,6 +718,9 @@ impl ProcessPlugins {
                     return Err(error);
                 }
             };
+            if let Some(inputs) = &inputs {
+                restore_paths(&mut result, inputs);
+            }
             let index = run.as_ref().map(RunDir::index).transpose();
             let index = match index {
                 // A plugin that writes no files still has a run, which evidence can cite.
@@ -982,10 +1008,21 @@ fn refuse_echoed_key(id: &str, key: &ApiKey, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// The plugin saw copies; whoever reads the answer knows the originals.
+fn restore_paths(result: &mut CallToolResult, inputs: &Inputs) {
+    if let Some(structured) = &mut result.structured_content {
+        inputs.restore(structured);
+    }
+    for block in &mut result.content {
+        if let ContentBlock::Text(text) = block {
+            text.text = inputs.restore_text(&text.text);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::credentials::tests::MemoryStore;
     use crate::credentials::{ApiKey, JLCPCB_OPENAPI};
     use crate::plugins::compute_plugin_content_sha256;
     use crate::plugins::{commit_tool_pin, load_plugins};
@@ -1012,6 +1049,11 @@ mod tests {
     }
 
     async fn probe() -> Rig {
+        probe_as("none").await
+    }
+
+    /// The probe as an installed plugin with this `filesystem` permission.
+    async fn probe_as(filesystem: &str) -> Rig {
         let exe = std::env::current_exe().unwrap();
         let built = exe
             .parent()
@@ -1028,14 +1070,16 @@ mod tests {
         for name in ["bin", "plugins/supply", "project", "data"] {
             fs::create_dir_all(at(name)).unwrap();
         }
-        fs::copy(
-            &built,
-            at("bin").join(format!(
-                "nexteda-supply-jlcpcb{}",
-                std::env::consts::EXE_SUFFIX
-            )),
-        )
-        .unwrap();
+        let plugin = at("bin").join(format!(
+            "nexteda-supply-jlcpcb{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        // A copy is still open for writing in whatever another test starts at that moment, and
+        // Linux does not run such a file ("Text file busy").
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&built, plugin).unwrap();
+        #[cfg(windows)]
+        fs::copy(&built, plugin).unwrap();
         fs::write(at("plugins/supply/README.md"), "probe").unwrap();
         let files = vec!["README.md".to_owned()];
         let manifest = json!({
@@ -1044,7 +1088,7 @@ mod tests {
             "files": files,
             "contentSha256": compute_plugin_content_sha256(&at("plugins/supply"), &files).unwrap(),
             "permissions": {
-                "filesystem": "none", "output": "run-dir",
+                "filesystem": filesystem, "output": "run-dir",
                 "network": "allowlist:open.jlcpcb.com", "credentials": [JLCPCB_OPENAPI],
                 "externalBinary": [],
             },
@@ -1056,29 +1100,34 @@ mod tests {
         )
         .unwrap();
 
-        let store = MemoryStore::default();
-        let credentials = Credentials::new(&at("data"), Box::new(store)).unwrap();
-        credentials.set_key(JLCPCB_OPENAPI, &key()).unwrap();
         let stderr = Arc::new(Mutex::new(String::new()));
         let sink = stderr.clone();
         let seeded = ProcessPlugins {
-            credentials: Some(Arc::new(credentials)),
+            credential: Some(Credential::Live(key())),
             stderr: Some(Redactor {
                 secrets: Arc::default(),
                 sink: Arc::new(move |text| sink.lock().unwrap().push_str(text)),
             }),
             ..Default::default()
         };
+        // As the host names it, or the receipt takes its files for outside the project.
+        let project = at("project").canonicalize().unwrap();
         let plugins = seeded
             .start(
                 &load_plugins(&at("plugins")).unwrap(),
                 LaunchContext {
                     host_dir: at("bin"),
                     node: None,
-                    project_root: at("project"),
-                    runs_root: at("project/runs"),
+                    runs_root: project.join("runs"),
+                    project_root: project,
                     node_major: None,
                     allow_node_network: false,
+                    contain: (filesystem != "none").then(|| crate::plugin_launch::Contain {
+                        installed: at("plugins"),
+                        // Unused: the probe is a native program, and only scripts are enclosed.
+                        records: at("containers"),
+                        host_exe: at("bin/nexteda-host"),
+                    }),
                 },
                 Duration::from_secs(20),
             )
@@ -1181,6 +1230,54 @@ mod tests {
             );
         }
         probe.assert_no_file_holds_the_key();
+    }
+
+    /// The receipt hashes what a call names before the plugin's copy of it is made, so a file
+    /// saved in between shows as changed during the call, never as what was checked.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_saved_after_the_copy_is_not_reported_as_the_one_checked() {
+        let rig = probe_as("project-readonly").await;
+        let project = rig.dir.path().join("project");
+        let board = project.join("board.txt");
+        fs::write(&board, "seen").unwrap();
+        crate::sandbox::saved_after_staging(board.clone(), "saved later");
+        let arguments = rmcp::object!({ "mode": "plain", "file": board.to_string_lossy() });
+        let result = rig
+            .plugins
+            .call(
+                &rig.plugins
+                    .target("nexteda_supply_jlcpcb__probe")
+                    .expect("hosted tool"),
+                CallArguments {
+                    asked: Some(arguments.clone()),
+                    handed: Some(arguments),
+                    ..CallArguments::default()
+                },
+                None,
+                &project.join("mcp-pins.json"),
+                &project.join("runs"),
+                std::future::pending(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(result.is_error, Some(true), "{result:?}");
+        let receipts = project.join("receipts/nexteda_supply_jlcpcb");
+        let receipt = fs::read_dir(receipts).unwrap().next().unwrap().unwrap();
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&fs::read(receipt.path()).unwrap()).unwrap();
+        let input = &receipt["inputs"][0];
+        assert_eq!(input["path"], "board.txt", "{receipt}");
+        assert_eq!(
+            input["sha256"],
+            nexteda_plugin_sdk::hex_sha256(b"seen"),
+            "{receipt}"
+        );
+        assert_eq!(
+            input["sha256After"],
+            nexteda_plugin_sdk::hex_sha256(b"saved later"),
+            "{receipt}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -58,6 +58,18 @@ fn not_added(market: &str) -> Refused {
     })
 }
 
+/// Normalize a local market folder/file path to the same canonical string across `market_add`,
+/// `market_remove`, and `plugin_install` (e.g. Windows backslashes and `.` segments), while
+/// leaving repository URLs untouched.
+fn normalize_market_location(given: &str) -> String {
+    if given.contains("://") || given.starts_with("git@") {
+        return given.to_owned();
+    }
+    let abs = std::path::absolute(given).unwrap_or_else(|_| PathBuf::from(given));
+    let clean: PathBuf = abs.components().collect();
+    display_path(&clean)
+}
+
 fn refused(problem: &PluginProblem) -> Value {
     json!({ "status": "refused", "problem": problem })
 }
@@ -67,7 +79,12 @@ fn refused(problem: &PluginProblem) -> Value {
 fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
     let mut wont = vec!["联网", "改你的文件", "运行别的程序"];
     if m.permissions.filesystem == FilesystemScope::ProjectReadonly {
-        ("这个项目里的文件，和插件自己的文件夹", wont)
+        // On Windows it gets copies of what a call names (`sandbox`), elsewhere the whole project.
+        let project = match cfg!(windows) {
+            true => "这个项目里调用时点名的文件（给它一份副本），和插件自己的文件夹",
+            false => "这个项目里的文件，和插件自己的文件夹",
+        };
+        (project, wont)
     } else {
         wont.insert(0, "看你的项目");
         ("插件自己的文件夹", wont)
@@ -223,7 +240,10 @@ impl PluginManager {
         };
         match want {
             Want::Source(source) => installer.stage(source),
-            Want::Listed { market, id } => from_market(market, id, false),
+            Want::Listed { market, id } => {
+                let normalized = normalize_market_location(market);
+                from_market(&normalized, id, false)
+            }
             Want::Update { id, accept_new } => {
                 // A plugin chosen from a market follows what that market lists now.
                 if let Some(market) = self.installed(id)?.and_then(|r| r.market) {
@@ -316,12 +336,7 @@ impl PluginManager {
             ));
         };
         // A folder is kept by its full path; an address as written.
-        let location = match given.contains("://") || given.starts_with("git@") {
-            true => given.to_owned(),
-            false => {
-                std::path::absolute(given).map_or_else(|_| given.to_owned(), |p| display_path(&p))
-            }
-        };
+        let location = normalize_market_location(given);
         let adding = tool == MARKET_ADD;
         if adding {
             if !confirm::client_accepts_form(&ctx) {

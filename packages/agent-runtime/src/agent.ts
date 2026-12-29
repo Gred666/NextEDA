@@ -12,6 +12,7 @@ import {
   phaseHandoff,
   resolveWaterMarks,
 } from "./compaction.js";
+import { continueCutReply } from "./continue-reply.js";
 import { type CommandGuard, execProjectCommand } from "./exec.js";
 import { decodedImageBytes, MAX_TOOL_IMAGE_BYTES } from "./images.js";
 import type { HostImage, HostMcpGateway, HostToolResult } from "./mcp-client.js";
@@ -45,22 +46,50 @@ import { loadPinnedContract, type PinnedContractOptions } from "./pinned-contrac
 import { PolicyEngine, type SideEffectCategory } from "./policy.js";
 import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } from "./profiles.js";
 import { createRedactor, hiddenValueRefusal, type Redactor, secretValues } from "./redact.js";
+import {
+  type ListedEvidence,
+  parseSubmission,
+  REVIEW_META_KEY,
+  type ReviewSubmission,
+  reviewGap,
+  reviewRecordArgs,
+  SUBMIT_REVIEW_TOOL_NAME,
+  SUBMIT_REVIEW_TOOL_SPEC,
+} from "./review.js";
 import { LinkedRunFiles, OPEN_IMAGE_SPEC, OPEN_IMAGE_TOOL_NAME, openImage } from "./run-images.js";
 import { READ_RUN_FILE_SPEC, READ_RUN_FILE_TOOL_NAME, readRunFile } from "./run-text.js";
 import {
+  addSaid,
   addTokenUsage,
   answerOpenCalls,
   cacheHitRate,
   type JsonlSessionStore,
+  type TranscriptEntry,
   type UsageAttribution,
 } from "./session.js";
 import { repairToolNames, whyNotRun } from "./tool-calls.js";
+import {
+  type ProgressiveToolsOptions,
+  SEARCH_TOOLS_SPEC,
+  SEARCH_TOOLS_TOOL_NAME,
+  type ToolDisclosurePlan,
+  ToolDisclosureSession,
+} from "./tool-disclosure.js";
 import {
   READ_TOOL_OUTPUT_SPEC,
   READ_TOOL_OUTPUT_TOOL_NAME,
   ToolOutputGate,
   type ToolOutputOptions,
 } from "./tool-output.js";
+import {
+  type InScript,
+  NOT_CALLABLE_FROM_SCRIPT,
+  runToolScript,
+  TOOL_SCRIPT_SPEC,
+  TOOL_SCRIPT_TOOL_NAME,
+  type ToolScriptLimits,
+} from "./tool-script.js";
+import { type LedgerEntry, type TurnEndReason, TurnLedger, turnEndingOf } from "./turn-ledger.js";
 
 /** Which call a tool event is about, and who made it. */
 export interface ToolEventCall {
@@ -152,8 +181,15 @@ export type AgentEvent =
       type: "review_recommended";
       role: string;
       tool: string;
-      reason: "no_review" | "changed_since_review" | "fingerprints_unavailable";
+      reason:
+        | "no_review"
+        | "changed_since_review"
+        | "fingerprints_unavailable"
+        | "review_found_issues"
+        | "not_covered";
       changedFiles: string[];
+      /** The recorded reviews the reason is about, by subject. */
+      records?: string[];
     }
   /**
    * `delegate_subagent` asked for another vendor (`cross_vendor`) or a two-family panel, and the configured
@@ -167,7 +203,10 @@ export type AgentEvent =
       families: string[];
     }
   | { type: "subagent_finished"; name: string; depth: number }
-  | { type: "assistant_reply"; role: string; text: string };
+  | { type: "tools_activated"; role: string; tools: string[]; totalActive: number; totalDeferred: number }
+  | { type: "assistant_reply"; role: string; text: string }
+  /** The turn's record under `.nexteda/turns/` can't be written; the turn goes on. Said once per agent. */
+  | { type: "turn_ledger_failed"; role: string; message: string };
 
 export interface ContextStatus {
   /** The last request and its reply, plus an estimate of what came after. */
@@ -279,6 +318,8 @@ export interface LeadAgentOptions {
   maxConcurrentSubagents?: number;
   /** Break out of identical consecutive failing tool loops after this many repeats (default 3). */
   doomLoopThreshold?: number;
+  /** Lower limits for `run_tool_script` (`TOOL_SCRIPT_LIMITS`); subagents get the same. */
+  toolScript?: Partial<ToolScriptLimits>;
   /** Optional append-only `.nexteda/sessions/<id>.jsonl` store (never written in untrustedReadonlyMode). */
   sessionStore?: JsonlSessionStore;
   /** Names the folder for spilled tool outputs; defaults to the session store's id, then a random one. */
@@ -299,6 +340,12 @@ export interface LeadAgentOptions {
    * mark, then the older part is folded once into a handoff note. `false` never folds.
    */
   compaction?: CompactionOptions | false;
+  /**
+   * Progressive tool disclosure (#595): when allowed tools exceed the activation threshold, defer
+   * plugin and secondary host tools behind a compact directory and `search_tools`, monotonically
+   * keeping activated tools for the rest of the session. `false` always sends every tool inline.
+   */
+  progressiveTools?: ProgressiveToolsOptions | false;
   /** Enable streaming deltas via transport `onDelta` (default false to stay compatible with non-SSE mocks). */
   streaming?: boolean;
   onEvent?: (event: AgentEvent) => void;
@@ -329,6 +376,7 @@ export class LeadEngineerAgent {
   private lastReview?: { files: Record<string, string> };
   private readonly doomLoopThreshold: number;
   private readonly sessionStore?: JsonlSessionStore;
+  private readonly toolScript?: Partial<ToolScriptLimits>;
   private readonly toolOutput?: ToolOutputGate;
   /** Run files the host linked in this conversation: the only ones `open_image` opens (#313). */
   private readonly linkedFiles = new LinkedRunFiles();
@@ -337,9 +385,12 @@ export class LeadEngineerAgent {
   private pinnedText = "";
   private pinnedFingerprint = "";
   private readonly compaction?: CompactionOptions;
+  private readonly progressiveTools?: ProgressiveToolsOptions | false;
+  private readonly disclosure = new ToolDisclosureSession();
   private readonly streaming: boolean;
-  private readonly onEvent?: (event: AgentEvent) => void;
+  private readonly onEvent: (event: AgentEvent) => void;
   private readonly history: NeutralMessage[] = [];
+  private readonly transcript: TranscriptEntry[] = [];
   private totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
   /** The prompt and tools of the last turn, for counting the context where the vendor's count is gone. */
   private fixed: { system: string; tools: ToolSpec[] } = { system: "", tools: [] };
@@ -348,6 +399,11 @@ export class LeadEngineerAgent {
   private turnRunning = false;
   /** Results `loadSession` made up for calls the app closed on, until they are written to the session. */
   private unsavedRepair: ToolResultBlock[] = [];
+  private readonly ledger?: TurnLedger;
+  private ledgerFailed = false;
+  /** The running turn as the ledger knows it; `cut` is set when it stops short with a reply. */
+  private turn?: { id: string; cut?: "step_limit" | "repeated_failures" };
+  private readonly blockedCalls = new Set<string>();
 
   constructor(options: LeadAgentOptions) {
     this.projectRoot = options.projectRoot;
@@ -371,6 +427,7 @@ export class LeadEngineerAgent {
       Number.isFinite(rawThreshold) ? Math.floor(rawThreshold) : DEFAULT_DOOM_LOOP_THRESHOLD,
     );
     this.sessionStore = options.sessionStore;
+    this.toolScript = options.toolScript;
     this.sessionId = options.sessionId ?? options.sessionStore?.sessionId ?? randomUUID();
     if (options.pinnedContract !== false && !options.policy.isUntrustedReadonly()) {
       this.pinnedOptions = options.pinnedContract ?? {};
@@ -388,8 +445,15 @@ export class LeadEngineerAgent {
       options.compaction === false
         ? undefined
         : { ...(maxTokens ? { maxOutputTokens: maxTokens } : {}), ...options.compaction };
-    this.streaming = options.streaming ?? false;
-    this.onEvent = options.onEvent;
+    this.progressiveTools = options.progressiveTools;
+    this.streaming = (options.streaming ?? false) && options.onEvent !== undefined;
+    if (options.sessionStore) {
+      this.ledger = new TurnLedger(options.projectRoot, options.sessionStore.sessionId);
+    }
+    this.onEvent = (event) => {
+      this.recordToolEvent(event);
+      options.onEvent?.(event);
+    };
   }
 
   getHistory(): readonly NeutralMessage[] {
@@ -473,8 +537,17 @@ export class LeadEngineerAgent {
     this.history.length = 0;
     this.history.push(...loaded.history.map((message) => redactor.message(message)));
     this.unsavedRepair = answerOpenCalls(this.history, interruptedResult);
+    this.transcript.length = 0;
+    for (const e of loaded.transcript) {
+      this.transcript.push(e.role === "fold" ? e : { role: e.role, text: redactor.text(e.text) });
+    }
     this.totalUsage = loaded.totalUsage;
     return loaded.recordCount;
+  }
+
+  /** The conversation so far as people read it, folds included (kept with or without a session store). */
+  getTranscript(): readonly TranscriptEntry[] {
+    return this.transcript;
   }
 
   /**
@@ -500,6 +573,7 @@ export class LeadEngineerAgent {
     );
     this.history.length = 0;
     this.history.push(...handoff.history);
+    this.transcript.push({ role: "fold" });
     const afterTokens = estimateContextTokens("", [], this.history);
     this.persistCompaction(beforeTokens, afterTokens);
     this.unsavedRepair = [];
@@ -522,11 +596,54 @@ export class LeadEngineerAgent {
     options: RunTurnOptions = {},
   ): Promise<AssistantMessage> {
     this.turnRunning = true;
+    this.turn = { id: randomUUID() };
     try {
-      return await this.runTurnSteps(userText, images, options);
+      // Before the first request, so what the user said is on disk however the turn ends.
+      const role = this.profile.name;
+      const { provider, model } = this.router?.resolveRoleTarget(role, 0, this.profile.model) ?? this.target;
+      this.record({ kind: "turn_start", text: userText, images: images.length, role, provider, model });
+      const reply = await this.runTurnSteps(userText, images, options);
+      this.record({ kind: "turn_end", reason: this.turn.cut ?? "completed" });
+      return reply;
+    } catch (err) {
+      this.record({ kind: "turn_end", ...turnEndingOf(err, options.signal) });
+      throw err;
     } finally {
+      this.turn = undefined;
       this.turnRunning = false;
     }
+  }
+
+  private record(entry: LedgerEntry): void {
+    if (!this.ledger || !this.turn || this.policy.isUntrustedReadonly()) return;
+    try {
+      const record = { turnId: this.turn.id, ts: new Date().toISOString(), ...entry };
+      this.ledger.append(record, this.redactor().text);
+    } catch (err) {
+      if (this.ledgerFailed) return;
+      this.ledgerFailed = true;
+      const message = this.redactor().text(err instanceof Error ? err.message : String(err));
+      this.onEvent({ type: "turn_ledger_failed", role: this.profile.name, message });
+    }
+  }
+
+  private recordToolEvent(event: AgentEvent): void {
+    // Out-of-band reviews (e.g. runCrossVendorReview) have no parentCallId and do not belong to `this.turn`.
+    if ("subagentRunId" in event && event.subagentRunId && !event.parentCallId) return;
+    if (event.type === "tool_blocked") this.blockedCalls.add(event.callId);
+    if (event.type !== "tool_ended") return;
+    const { callId, name, durationMs, isError, text, parentCallId, subagentRunId } = event;
+    const status = this.blockedCalls.delete(callId) ? "blocked" : isError ? "error" : "ok";
+    this.record({
+      kind: "tool",
+      callId,
+      name,
+      ms: durationMs,
+      status,
+      ...(status === "ok" ? {} : { error: text }),
+      ...(parentCallId ? { parentCallId } : {}),
+      ...(subagentRunId ? { subagentRunId } : {}),
+    });
   }
 
   private async runTurnSteps(
@@ -548,8 +665,23 @@ export class LeadEngineerAgent {
       }
       throw err;
     }
-    const tools = await this.collectTools();
-    const allowedToolMap = new Map(tools.map((tool) => [tool.name, tool]));
+    const allAllowedTools = await this.collectTools();
+    const disclosure = this.disclosure.plan(
+      allAllowedTools,
+      withDisclosureWindow(this.progressiveTools, this.router, this.profile.name, this.profile.model),
+    );
+    // A reopened conversation has nothing loaded yet: load what it already called.
+    for (const message of this.history) {
+      for (const block of message.blocks) {
+        if (block.type === "tool_call") disclosure.activateIfDeferred(block.name);
+      }
+    }
+    const allAllowedMap = new Map(
+      (disclosure.active ? [...allAllowedTools, SEARCH_TOOLS_SPEC] : allAllowedTools).map((tool) => [
+        tool.name,
+        tool,
+      ]),
+    );
     const loadedSkills = await loadProfileSkills(this.profile, this.skillsMarkdown, this.resolveSkill);
     this.refreshPinnedContract();
     const system = buildSystemPrompt(
@@ -558,10 +690,12 @@ export class LeadEngineerAgent {
       this.profiles,
       this.pinnedText,
       this.modelFamiliesNote(),
+      disclosure.directoryPrompt,
     );
-    this.fixed = { system, tools };
+    this.fixed = { system, tools: disclosure.activeTools() };
 
     const rollbackLen = this.history.length;
+    const rollbackSaid = this.transcript.length;
     const userBlocks: UserBlock[] = [...images, { type: "text", text: this.redactor().text(userText) }];
     // If a prior turn aborted after pushing tool_result blocks, or a phase handoff left only its note,
     // attach new user input to that trailing user turn so providers requiring strict user/assistant
@@ -576,6 +710,8 @@ export class LeadEngineerAgent {
     } else {
       this.history.push({ role: "user", blocks: userBlocks });
     }
+    // Now, not when it is written: a window that reloads before the first reply still shows it.
+    addSaid(this.transcript, "user", userBlocks);
 
     const deltaHandler =
       options.onDelta || (this.streaming && this.onEvent)
@@ -594,10 +730,14 @@ export class LeadEngineerAgent {
       if (signal?.aborted) {
         if (step === 0) {
           this.rollbackUserInput(appendedToTrailingToolResult, trailing, trailingPrevLen, rollbackLen);
+          this.transcript.length = rollbackSaid;
         }
         this.onEvent?.({ type: "turn_aborted", role: this.profile.name, step });
         throw makeAbortError(signal.reason);
       }
+
+      const tools = disclosure.activeTools();
+      this.fixed = { system, tools };
 
       // Compute compaction on a candidate view first so step-0 failure rolls back cleanly without corrupting history or JSONL.
       const pendingCompaction = this.compaction
@@ -639,33 +779,36 @@ export class LeadEngineerAgent {
         this.onEvent?.({ type: "optional_fields_dropped", role: this.profile.name, ...info });
       const effortAdjusted = (info: EffortAdjusted) =>
         this.onEvent?.({ type: "effort_adjusted", role: this.profile.name, ...info });
-      let assistant: AssistantMessage;
-      try {
-        assistant = this.router
-          ? await this.router.completeForRole(this.profile.name, {
+      const send = (history: NeutralMessage[], onDelta?: (delta: StreamDelta) => void) =>
+        this.router
+          ? this.router.completeForRole(this.profile.name, {
               system,
               tools,
-              history: requestHistory,
+              history,
               effort: this.target.effort,
               explicitModel: this.profile.model,
               baseTarget: this.requestTarget(),
               ...(signal ? { signal } : {}),
-              ...(deltaHandler ? { onDelta: deltaHandler } : {}),
+              ...(onDelta ? { onDelta } : {}),
               onImagesWithheld: imagesWithheld,
               onOptionalFieldsDropped: fieldsDropped,
               onEffortAdjusted: effortAdjusted,
             })
-          : await this.transport.complete({
+          : this.transport.complete({
               target: this.requestTarget(),
               system,
               tools,
-              history: requestHistory,
+              history,
               ...(signal ? { signal } : {}),
-              ...(deltaHandler ? { onDelta: deltaHandler } : {}),
+              ...(onDelta ? { onDelta } : {}),
               onImagesWithheld: imagesWithheld,
               onOptionalFieldsDropped: fieldsDropped,
               onEffortAdjusted: effortAdjusted,
             });
+      let assistant: AssistantMessage;
+      const sentAt = performance.now();
+      try {
+        assistant = await send(requestHistory, deltaHandler);
       } catch (err) {
         // Too long for the model: lower its window and try this step once more, folded to fit (#238)
         const lowered =
@@ -691,6 +834,7 @@ export class LeadEngineerAgent {
         }
         if (step === 0) {
           this.rollbackUserInput(appendedToTrailingToolResult, trailing, trailingPrevLen, rollbackLen);
+          this.transcript.length = rollbackSaid;
         }
         if (signal?.aborted || isAbortError(err)) {
           this.onEvent?.({ type: "turn_aborted", role: this.profile.name, step });
@@ -698,9 +842,35 @@ export class LeadEngineerAgent {
         throw err;
       }
 
+      // Before anything of this step is saved, so the session never holds a question with half its reply.
+      const baseStep = step;
+      const pieces: Array<{ piece: AssistantMessage; ms: number }> = [
+        { piece: assistant, ms: Math.round(performance.now() - sentAt) },
+      ];
+      let nextSentAt = sentAt;
+      const continued = await continueCutReply(assistant, {
+        history: requestHistory,
+        send: (history, onDelta) => {
+          this.onEvent?.({
+            type: "turn_started",
+            role: this.profile.name,
+            provider: plannedTarget.provider,
+            model: plannedTarget.model,
+          });
+          nextSentAt = performance.now();
+          return send(history, onDelta);
+        },
+        ...(deltaHandler ? { onDelta: deltaHandler } : {}),
+        onPiece: (piece) => pieces.push({ piece, ms: Math.round(performance.now() - nextSentAt) }),
+        room: this.maxStepsPerTurn - 1 - step,
+        ...(signal ? { signal } : {}),
+      });
+      assistant = continued.reply;
+      step += continued.requests;
       if (pendingCompaction?.compacted) {
         this.history.length = 0;
         this.history.push(...pendingCompaction.history);
+        this.transcript.push({ role: "fold" });
         this.onEvent?.({
           type: "context_compacted",
           role: this.profile.name,
@@ -718,46 +888,50 @@ export class LeadEngineerAgent {
         this.persistMessage({ role: "user", blocks: [...userBlocks] });
       }
       // Before it is kept: events, results and replayed history all say the tool's real name.
-      repairToolNames(assistant, allowedToolMap, this.knownTools);
+      repairToolNames(assistant, allAllowedMap, this.knownTools);
       this.history.push(assistant);
+      addSaid(this.transcript, "assistant", assistant.blocks);
       this.persistMessage(assistant);
 
-      {
+      const toolCalls = assistant.blocks.filter((b): b is ToolCallBlock => b.type === "tool_call");
+      // After the reply is in the history, so the context the event reports includes it.
+      for (let i = 0; i < pieces.length; i++) {
+        const entry = pieces[i];
+        if (!entry) continue;
+        const { piece, ms } = entry;
         const to = {
-          provider: assistant.origin || plannedTarget.provider,
+          provider: piece.origin || plannedTarget.provider,
           model:
-            !assistant.origin || assistant.origin === plannedTarget.provider
+            !piece.origin || piece.origin === plannedTarget.provider
               ? plannedTarget.model
-              : (this.router?.resolveFallbackModel(assistant.origin) ?? plannedTarget.model),
+              : (this.router?.resolveFallbackModel(piece.origin) ?? plannedTarget.model),
         };
         const from = this.answeredBy;
         this.answeredBy = to;
         if (from && (from.provider !== to.provider || from.model !== to.model)) {
           this.onEvent?.({ type: "model_switched", role: this.profile.name, from, to });
         }
-      }
-
-      if (assistant.usage) {
-        const actualProvider = assistant.origin || plannedTarget.provider;
-        const actualModel =
-          actualProvider === plannedTarget.provider
-            ? plannedTarget.model
-            : (this.router?.resolveFallbackModel(actualProvider) ?? plannedTarget.model);
-        this.totalUsage = addTokenUsage(this.totalUsage, assistant.usage);
-        this.onEvent?.({
-          type: "usage",
-          role: this.profile.name,
-          scope: "lead",
-          ...this.usageSoFar(),
-          context: this.getContext(),
-          provider: actualProvider,
-          model: actualModel,
-          usage: assistant.usage,
+        const pieceCalls = piece.blocks.some((b) => b.type === "tool_call");
+        const { inputTokens, outputTokens, cacheReadTokens } = piece.usage ?? {};
+        this.record({
+          kind: "step",
+          step: baseStep + i + 1,
+          ...to,
+          ms,
+          finish: piece.cutOff ? "output_limit" : pieceCalls ? "tool_calls" : "end",
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
         });
-        this.persistUsage(actualProvider, actualModel, assistant.usage);
+        this.recordUsage(piece, plannedTarget);
+      }
+      if (continued.error !== undefined) {
+        if (signal?.aborted || isAbortError(continued.error)) {
+          this.onEvent?.({ type: "turn_aborted", role: this.profile.name, step });
+        }
+        throw continued.error;
       }
 
-      const toolCalls = assistant.blocks.filter((b): b is ToolCallBlock => b.type === "tool_call");
       const text = extractText(assistant);
       if (toolCalls.length === 0) {
         this.onEvent?.({ type: "assistant_reply", role: this.profile.name, text });
@@ -774,7 +948,7 @@ export class LeadEngineerAgent {
           return errorToolResult(call, "Cancelled by user (AbortSignal).");
         }
         try {
-          return await this.executeToolCall(call, allowedToolMap, signal);
+          return await this.executeToolCall(call, allAllowedMap, disclosure, signal);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           return errorToolResult(call, `Tool execution error: ${message}`);
@@ -782,7 +956,7 @@ export class LeadEngineerAgent {
       };
       const rawResults = await runToolStep(toolCalls, {
         limit: this.maxConcurrentSubagents,
-        parallel: (call) => this.runsBesideOthers(call, allowedToolMap),
+        parallel: (call) => this.runsBesideOthers(call, allAllowedMap),
         run: async (call) => {
           const result = await runCall(call);
           // Not the last one: the step's message is written right after it.
@@ -793,7 +967,7 @@ export class LeadEngineerAgent {
       // Errors, delegation reports and linked files too: nothing gets into the history around this.
       const toolResults = this.redactor().message({ role: "user", blocks: rawResults }).blocks;
 
-      if (step === this.maxStepsPerTurn - 2) {
+      if (step >= this.maxStepsPerTurn - 2) {
         addStepLimitNote(
           toolResults,
           "Stop here: tell the user, in their language, what is done, what is left, and that they can say continue.",
@@ -835,6 +1009,7 @@ export class LeadEngineerAgent {
             repeats: consecutiveFailRepeats,
             reason,
           });
+          if (this.turn) this.turn.cut = "repeated_failures";
           const text = repeatedFailureReply(consecutiveFailRepeats);
           const breakerReply: AssistantMessage = {
             role: "assistant",
@@ -842,6 +1017,7 @@ export class LeadEngineerAgent {
             blocks: [{ type: "text", text }],
           };
           this.history.push(breakerReply);
+          addSaid(this.transcript, "assistant", breakerReply.blocks);
           this.persistMessage(breakerReply);
           this.onEvent?.({ type: "assistant_reply", role: this.profile.name, text });
           return breakerReply;
@@ -855,6 +1031,7 @@ export class LeadEngineerAgent {
     // The model kept calling tools to the end. Everything it did is in the history, so the turn closes with
     // a reply and the next message carries on from here, instead of failing with the work thrown away.
     this.onEvent?.({ type: "step_limit_reached", role: this.profile.name, steps: this.maxStepsPerTurn });
+    if (this.turn) this.turn.cut = "step_limit";
     const text = stepLimitReply(this.maxStepsPerTurn);
     const pauseReply: AssistantMessage = {
       role: "assistant",
@@ -862,9 +1039,31 @@ export class LeadEngineerAgent {
       blocks: [{ type: "text", text }],
     };
     this.history.push(pauseReply);
+    addSaid(this.transcript, "assistant", pauseReply.blocks);
     this.persistMessage(pauseReply);
     this.onEvent?.({ type: "assistant_reply", role: this.profile.name, text });
     return pauseReply;
+  }
+
+  private recordUsage(reply: AssistantMessage, planned: { provider: string; model: string }): void {
+    if (!reply.usage) return;
+    const actualProvider = reply.origin || planned.provider;
+    const actualModel =
+      actualProvider === planned.provider
+        ? planned.model
+        : (this.router?.resolveFallbackModel(actualProvider) ?? planned.model);
+    this.totalUsage = addTokenUsage(this.totalUsage, reply.usage);
+    this.onEvent?.({
+      type: "usage",
+      role: this.profile.name,
+      scope: "lead",
+      ...this.usageSoFar(),
+      context: this.getContext(),
+      provider: actualProvider,
+      model: actualModel,
+      usage: reply.usage,
+    });
+    this.persistUsage(actualProvider, actualModel, reply.usage);
   }
 
   private rollbackUserInput(
@@ -989,8 +1188,9 @@ export class LeadEngineerAgent {
     if (this.host?.readResourceContents) {
       base.push(OPEN_IMAGE_SPEC, READ_RUN_FILE_SPEC);
     }
+    base.push(TOOL_SCRIPT_SPEC);
     this.knownTools = knownToolNames(hostTools);
-    return filterToolsForProfile(base, this.profile);
+    return withUsableScript(filterToolsForProfile(base, this.profile));
   }
 
   /**
@@ -1011,10 +1211,17 @@ export class LeadEngineerAgent {
   private executeToolCall(
     call: ToolCallBlock,
     allowedToolMap: ReadonlyMap<string, ToolSpec>,
+    disclosure: ToolDisclosurePlan,
     signal?: AbortSignal,
+    script?: InScript,
   ): Promise<ToolResultBlock> {
-    return announceCall(this.profile.name, call, this.redactor(), this.onEvent, (of, onEvent) =>
-      this.routeToolCall(call, of, onEvent, allowedToolMap, signal),
+    return announceCall(
+      this.profile.name,
+      call,
+      this.redactor(),
+      this.onEvent,
+      (of, onEvent) => this.routeToolCall(call, of, onEvent, allowedToolMap, disclosure, signal, script),
+      script,
     );
   }
 
@@ -1023,7 +1230,9 @@ export class LeadEngineerAgent {
     of: ToolEventCall,
     onEvent: (event: AgentEvent) => void,
     allowedToolMap: ReadonlyMap<string, ToolSpec>,
+    disclosure: ToolDisclosurePlan,
     signal?: AbortSignal,
+    script?: InScript,
   ): Promise<ToolResultBlock> {
     const spec = allowedToolMap.get(call.name);
     const reason = whyNotRun(call, allowedToolMap, this.knownTools, `agent "${this.profile.name}"`);
@@ -1038,11 +1247,44 @@ export class LeadEngineerAgent {
       return errorToolResult(call, hidden);
     }
 
+    if (call.name === SEARCH_TOOLS_TOOL_NAME) {
+      const found = disclosure.search(call.arguments);
+      if (found.newlyActivated.length > 0) {
+        onEvent({
+          type: "tools_activated",
+          role: this.profile.name,
+          tools: found.newlyActivated,
+          totalActive: disclosure.activeTools().length,
+          totalDeferred: disclosure.totalDeferred,
+        });
+      }
+      return {
+        type: "tool_result",
+        call_id: call.id,
+        name: call.name,
+        is_error: false,
+        blocks: [{ type: "text", text: found.text }],
+      };
+    }
+
+    if (disclosure.active && !script) {
+      const autoActivated = disclosure.activateIfDeferred(call.name);
+      if (autoActivated.length > 0) {
+        onEvent({
+          type: "tools_activated",
+          role: this.profile.name,
+          tools: autoActivated,
+          totalActive: disclosure.activeTools().length,
+          totalDeferred: disclosure.totalDeferred,
+        });
+      }
+    }
+
     if (call.name === DELEGATE_SUBAGENT_TOOL_NAME) {
       return this.handleDelegation(call, of.callId, signal);
     }
 
-    const reminder = REVIEW_GATED_TOOLS.has(call.name) ? await this.reviewReminder(call.name) : undefined;
+    const reminder = REVIEW_GATED_TOOLS.has(call.name) ? await this.reviewReminder(call) : undefined;
     const result = await dispatchToolCall({
       of,
       call,
@@ -1051,7 +1293,8 @@ export class LeadEngineerAgent {
       commandGuard: this.commandGuard,
       policy: this.policy,
       host: this.host,
-      toolOutput: this.toolOutput,
+      // A script gets the whole result: nothing of it enters the conversation.
+      toolOutput: script ? undefined : this.toolOutput,
       canReadBackOutput: allowedToolMap.has(READ_TOOL_OUTPUT_TOOL_NAME),
       linkedFiles: this.linkedFiles,
       canOpenImages: allowedToolMap.has(OPEN_IMAGE_TOOL_NAME),
@@ -1060,8 +1303,25 @@ export class LeadEngineerAgent {
       delegateHint: allowedToolMap.has(DELEGATE_SUBAGENT_TOOL_NAME),
       signal,
       onEvent,
+      withdrawn: script?.withdrawn,
+      script: () =>
+        runToolScript({
+          call,
+          parentCallId: of.callId,
+          tools: [...allowedToolMap.values()],
+          invoke: (inner, inScript, innerSignal) =>
+            this.executeToolCall(inner, allowedToolMap, disclosure, innerSignal, inScript),
+          readsOnly: (name) => runsWithoutAsking(allowedToolMap.get(name), this.policy, this.host),
+          redact: this.redactor().text,
+          waitedMs: () => this.policy.humanWaitMs(),
+          signal,
+          limits: this.toolScript,
+        }),
     });
-    return reminder ? { ...result, blocks: [{ type: "text", text: reminder }, ...result.blocks] } : result;
+    if (!reminder) return result;
+    if (!script) return { ...result, blocks: [{ type: "text", text: reminder }, ...result.blocks] };
+    script.note(reminder);
+    return result;
   }
 
   /**
@@ -1159,7 +1419,11 @@ export class LeadEngineerAgent {
     const agentName = String(args.agent ?? "");
     const brief = String(args.brief ?? "");
     const profile = this.profiles.get(agentName);
-    if (!profile) return { error: `Unknown subagent profile "${agentName}".` };
+    if (!profile) {
+      return {
+        error: this.profiles.whyUnavailable(agentName) ?? `Unknown subagent profile "${agentName}".`,
+      };
+    }
     if (profile.mode !== "subagent") {
       return { error: `Profile "${agentName}" is mode="${profile.mode}", not a subagent.` };
     }
@@ -1196,14 +1460,16 @@ export class LeadEngineerAgent {
         : brief;
     // A panel member that fails must neither hide the other's findings nor keep running unseen after the
     // tool result is back, so every run is awaited and a failure is reported in its own section.
+    const submissions: Array<ReviewSubmission | undefined> = [];
     const settled = await Promise.allSettled(
-      plan.models.map((model) =>
+      plan.models.map((model, i) =>
         this.runDelegate(
           model === undefined ? profile : { ...profile, model },
           fullBrief,
           rawArtifacts,
           signal,
           parentCallId,
+          profile.review && profile.readOnly ? (submitted) => (submissions[i] = submitted) : undefined,
         ),
       ),
     );
@@ -1232,9 +1498,16 @@ export class LeadEngineerAgent {
     if (!settled.some((r) => r.status === "fulfilled" && !r.value.unfinished)) {
       return { error: parts.join("\n\n") };
     }
-    if (profile.readOnly) {
-      const files = await this.projectFingerprints();
-      this.lastReview = files ? { files } : undefined;
+    if (profile.review && profile.readOnly) {
+      // A run that did not finish is not a review, even if it handed in a verdict on the way.
+      const reviews = submissions.flatMap((review, i) => {
+        const run = settled[i];
+        return review && run?.status === "fulfilled" && !run.value.unfinished
+          ? [{ review, model: plan.models[i] ?? this.profileModel(profile) }]
+          : [];
+      });
+      const note = await this.recordReviews(profile.name, reviews, paths.paths);
+      if (note) parts.push(note);
     }
     return {
       text: parts.join("\n\n"),
@@ -1294,8 +1567,108 @@ export class LeadEngineerAgent {
     }
   }
 
-  /** A reminder for an irreversible step that no read-only subagent reviewed as the files are now. */
-  private async reviewReminder(tool: string): Promise<string | undefined> {
+  /**
+   * Put each reviewer's verdict into the host's evidence, marked independent, and remember this session's
+   * clean one for a host that cannot list evidence. Returns what the lead should know when it is not there.
+   */
+  private async recordReviews(
+    role: string,
+    reviews: Array<{ review: ReviewSubmission; model: string }>,
+    briefFiles: string[],
+  ): Promise<string | undefined> {
+    if (reviews.length === 0) {
+      return "[review] No verdict was submitted (submit_review), so this does not count as a review.";
+    }
+    // A panel's finding must be the later record, so that the other reviewer's "no issues" cannot answer it.
+    const ordered = [...reviews].sort(
+      (a, b) => Number(a.review.outcome === "issues_found") - Number(b.review.outcome === "issues_found"),
+    );
+    if (ordered.every((r) => r.review.outcome === "no_issues")) {
+      const files = await this.projectFingerprints();
+      this.lastReview = files ? { files } : undefined;
+    } else {
+      this.lastReview = undefined;
+    }
+    if (!this.host) return undefined;
+    const failures: string[] = [];
+    for (const { review, model } of ordered) {
+      const meta = { [REVIEW_META_KEY]: { role, model, independent: true, outcome: review.outcome } };
+      try {
+        const result = await this.host.callTool(
+          "workspace_record_evidence",
+          reviewRecordArgs(review, briefFiles),
+          {
+            meta,
+          },
+        );
+        if (result.isError) failures.push(result.text);
+      } catch (err) {
+        failures.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+    return failures.length > 0
+      ? `[review] The verdict was not recorded in the project's evidence: ${failures.join("; ")}`
+      : undefined;
+  }
+
+  /** The recorded evidence, or undefined when the host cannot list it. */
+  private async listedEvidence(args: Record<string, unknown>): Promise<ListedEvidence[] | undefined> {
+    const evidence = (await this.structured("workspace_list_evidence", args))?.evidence;
+    return Array.isArray(evidence) ? (evidence as ListedEvidence[]) : undefined;
+  }
+
+  private async structured(
+    tool: string,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | undefined> {
+    if (!this.host) return undefined;
+    try {
+      const result = await this.host.callTool(tool, args);
+      if (result.isError) return undefined;
+      return result.structuredContent ?? tryParseJsonRecord(result.text);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** A reminder for an irreversible step that the recorded independent reviews do not cover (#437). */
+  private async reviewReminder(call: ToolCallBlock): Promise<string | undefined> {
+    const tool = call.name;
+    // For a promote, ask what will still hold once the work copy is in the project.
+    const runId = tool === "workspace_promote_workcopy" ? call.arguments.runId : undefined;
+    const evidence = await this.listedEvidence(typeof runId === "string" ? { runId } : {});
+    if (!evidence) return this.sessionReviewReminder(tool);
+    let changed: string[] = [];
+    if (tool === "workspace_promote_workcopy") {
+      const diff = await this.structured("workspace_diff_workcopy", { runId });
+      const changes = diff?.workcopyChanges as
+        | { added?: string[]; modified?: string[]; removed?: string[] }
+        | undefined;
+      changed = [...(changes?.added ?? []), ...(changes?.modified ?? []), ...(changes?.removed ?? [])];
+    }
+    const gap = reviewGap(evidence, changed);
+    if (!gap) return undefined;
+    const records =
+      "records" in gap
+        ? gap.records.map((r) =>
+            gap.reason === "changed_since_review"
+              ? `"${r.subject}" (${(r.staleReasons ?? []).join("; ")})`
+              : `"${r.subject}"`,
+          )
+        : undefined;
+    const why =
+      gap.reason === "no_review"
+        ? "no independent review of the project is on record"
+        : gap.reason === "not_covered"
+          ? `no recorded review covers ${gap.files.slice(0, 10).join(", ")}`
+          : gap.reason === "review_found_issues"
+            ? `an independent review found issues that no later review cleared: ${records?.join("; ")}`
+            : `these recorded reviews are out of date: ${records?.join("; ")}`;
+    return this.remind(tool, gap.reason, why, gap.reason === "not_covered" ? gap.files : [], records);
+  }
+
+  /** The same from what this session saw, for a host that cannot list evidence. */
+  private async sessionReviewReminder(tool: string): Promise<string | undefined> {
     const now = await this.projectFingerprints();
     let reason: "no_review" | "changed_since_review" | "fingerprints_unavailable";
     let changedFiles: string[] = [];
@@ -1309,13 +1682,30 @@ export class LeadEngineerAgent {
       if (changedFiles.length === 0) return undefined;
       reason = "changed_since_review";
     }
-    this.onEvent?.({ type: "review_recommended", role: this.profile.name, tool, reason, changedFiles });
     const why =
       reason === "no_review"
         ? "no read-only subagent has reviewed the project in this session"
         : reason === "fingerprints_unavailable"
           ? "the host could not list the project files to compare with the last review"
           : `these files changed since the last review: ${changedFiles.slice(0, 10).join(", ")}${changedFiles.length > 10 ? ` and ${changedFiles.length - 10} more` : ""}`;
+    return this.remind(tool, reason, why, changedFiles);
+  }
+
+  private remind(
+    tool: string,
+    reason: Extract<AgentEvent, { type: "review_recommended" }>["reason"],
+    why: string,
+    changedFiles: string[],
+    records?: string[],
+  ): string {
+    this.onEvent?.({
+      type: "review_recommended",
+      role: this.profile.name,
+      tool,
+      reason,
+      changedFiles,
+      ...(records ? { records } : {}),
+    });
     return `[review_recommended] ${tool} is hard to undo and ${why}. Consider delegating an independent review (delegate_subagent, a read-only reviewer, diversity cross_vendor) of the current files and telling the user what it found. This is a reminder, not a block.`;
   }
 
@@ -1372,7 +1762,7 @@ export class LeadEngineerAgent {
     // The profile's own model comes first when it already is another family: it was chosen for this role.
     const own = this.router.resolveRoleTarget(profile.name, 0, profile.model);
     const ownFamily = vendorFamily(own.provider, own.model);
-    const ownUsable = available.some((t) => t.provider === own.provider && t.model === own.model);
+    const ownUsable = this.router.canReach(own.provider);
     const ordered =
       ownFamily && ownFamily !== leadFamily && ownUsable
         ? [{ family: ownFamily, target: own }, ...others.filter((f) => f.family !== ownFamily)]
@@ -1434,6 +1824,7 @@ export class LeadEngineerAgent {
     rawArtifacts: Array<{ path: string; content: string }>,
     signal: AbortSignal | undefined,
     parentCallId: string | undefined,
+    onReview?: (submitted: ReviewSubmission) => void,
   ): Promise<SubAgentReply> {
     // Every run gets its own id, so the session's usage records say which delegation spent what.
     const subagentRunId = randomUUID();
@@ -1466,6 +1857,9 @@ export class LeadEngineerAgent {
       : // Its own session key, as on the routed path: a gateway keeps it on one provider, OpenAI caches its prefix.
         { ...this.target, promptCacheKey: this.cacheKeyFor(profile.name) };
 
+    const run = { role: profile.name, runId: subagentRunId };
+    if (parentCallId) this.record({ kind: "run_start", ...run });
+    let cut: TurnEndReason | undefined;
     const reply = await runSubAgent({
       profile,
       brief,
@@ -1482,12 +1876,18 @@ export class LeadEngineerAgent {
       toolOutput: this.toolOutput,
       linkedFiles: this.linkedFiles,
       compaction: this.compaction ?? false,
+      progressiveTools: this.progressiveTools,
+      toolScript: this.toolScript,
+      waitedMs: () => this.policy.humanWaitMs(),
       depth: 1,
       maxDepth: this.maxSubagentDepth,
       doomLoopThreshold: this.doomLoopThreshold,
       signal,
+      ...(onReview ? { onReview } : {}),
       // Subagent tokens are billed to this session too, so they count toward its total and its JSONL record.
       onEvent: (event) => {
+        if (event.type === "step_limit_reached") cut = "step_limit";
+        if (event.type === "doom_loop_tripped") cut = "repeated_failures";
         if (event.type === "usage") {
           this.totalUsage = addTokenUsage(this.totalUsage, event.usage);
           this.persistUsage(event.provider, event.model, event.usage, { role: event.role, subagentRunId });
@@ -1496,10 +1896,23 @@ export class LeadEngineerAgent {
         }
         // A tool event: say which run it is from, and which of the lead's calls that run works for.
         this.onEvent?.(
-          "callId" in event ? { ...event, subagentRunId, ...(parentCallId ? { parentCallId } : {}) } : event,
+          // A call made by the subagent's own script already says which call it is part of.
+          "callId" in event ? { ...(parentCallId ? { parentCallId } : {}), ...event, subagentRunId } : event,
         );
       },
+    }).catch((err: unknown) => {
+      if (parentCallId) this.record({ kind: "run_end", ...run, ...turnEndingOf(err, signal) });
+      throw err;
     });
+    const cause = reply.unfinished?.cause;
+    if (parentCallId) {
+      this.record({
+        kind: "run_end",
+        ...run,
+        reason: cut ?? (cause ? "failed" : "completed"),
+        ...(cause ? { message: cause } : {}),
+      });
+    }
     return reply;
   }
 }
@@ -1521,7 +1934,12 @@ export interface SubAgentRunOptions {
   linkedFiles?: LinkedRunFiles;
   /** Folds a long subagent run like the lead's (default on; `false` never folds). */
   compaction?: CompactionOptions | false;
+  /** Progressive tool disclosure for large subagent tool surfaces (default threshold-triggered). */
+  progressiveTools?: ProgressiveToolsOptions | false;
   artifacts?: Array<{ path: string; content: string }>;
+  toolScript?: Partial<ToolScriptLimits>;
+  /** Total time people have spent answering cards, which a script's time limit leaves out. */
+  waitedMs?: () => number;
   /** The lead's, which knows the router's keys; without one, those of the environment and the target. */
   redactor?: Redactor;
   depth?: number;
@@ -1529,6 +1947,8 @@ export interface SubAgentRunOptions {
   doomLoopThreshold?: number;
   signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
+  /** Gives a `review` profile the `submit_review` tool and receives what it hands in. */
+  onReview?: (submitted: ReviewSubmission) => void;
 }
 
 /** Why a subagent's run ended without findings, and what it did before that. */
@@ -1598,10 +2018,33 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
     }
     return true;
   });
-  const allowedToolMap = new Map(allowedTools.map((t) => [t.name, t]));
+  // The reviewer's own way to hand in its verdict: it changes nothing in the project.
+  if (options.profile.review && options.onReview) allowedTools.push(SUBMIT_REVIEW_TOOL_SPEC);
+  // Added after the read-only filter: the script itself changes nothing, and each of its calls is checked.
+  allowedTools.push(...filterToolsForProfile([TOOL_SCRIPT_SPEC], options.profile));
+  const offeredAll = withUsableScript(allowedTools);
+  const subDisclosure = new ToolDisclosureSession().plan(
+    offeredAll,
+    withDisclosureWindow(
+      options.progressiveTools,
+      options.router,
+      options.profile.name,
+      options.profile.model,
+    ),
+  );
+  const allowedToolMap = new Map(
+    (subDisclosure.active ? [...offeredAll, SEARCH_TOOLS_SPEC] : offeredAll).map((t) => [t.name, t]),
+  );
 
   const loadedSkills = await loadProfileSkills(options.profile, "", options.resolveSkill);
-  const systemPrompt = buildSystemPrompt(options.profile, loadedSkills);
+  const systemPrompt = buildSystemPrompt(
+    options.profile,
+    loadedSkills,
+    undefined,
+    "",
+    "",
+    subDisclosure.directoryPrompt,
+  );
 
   const artifactDump =
     options.artifacts && options.artifacts.length > 0
@@ -1636,6 +2079,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       throw makeAbortError(options.signal.reason);
     }
 
+    const offered = subDisclosure.activeTools();
     const folded =
       options.compaction === false
         ? null
@@ -1648,8 +2092,8 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
               options.profile.name,
               options.profile.model,
             ),
-            allowedTools,
-            originalsKeeper(options.toolOutput, allowedTools, () => redactor),
+            offered,
+            originalsKeeper(options.toolOutput, offered, () => redactor),
           );
     if (folded?.compacted) {
       history.length = 0;
@@ -1676,13 +2120,12 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       options.onEvent?.({ type: "optional_fields_dropped", role: options.profile.name, ...info });
     const effortAdjusted = (info: EffortAdjusted) =>
       options.onEvent?.({ type: "effort_adjusted", role: options.profile.name, ...info });
-    let reply: AssistantMessage;
-    try {
-      reply = options.router
-        ? await options.router.completeForRole(options.profile.name, {
+    const send = (messages: NeutralMessage[]) =>
+      options.router
+        ? options.router.completeForRole(options.profile.name, {
             system: systemPrompt,
-            tools: allowedTools,
-            history: [...history],
+            tools: offered,
+            history: messages,
             effort: options.target.effort,
             explicitModel: options.profile.model,
             baseTarget: options.target,
@@ -1691,16 +2134,19 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
             onOptionalFieldsDropped: fieldsDropped,
             onEffortAdjusted: effortAdjusted,
           })
-        : await options.transport.complete({
+        : options.transport.complete({
             target: options.target,
             system: systemPrompt,
-            tools: allowedTools,
-            history: [...history],
+            tools: offered,
+            history: messages,
             ...(options.signal ? { signal: options.signal } : {}),
             onImagesWithheld: imagesWithheld,
             onOptionalFieldsDropped: fieldsDropped,
             onEffortAdjusted: effortAdjusted,
           });
+    let reply: AssistantMessage;
+    try {
+      reply = await send([...history]);
     } catch (err) {
       // Too long for the model: lower its window and try this step once more, folded to fit (#238)
       const routed = options.router?.resolveRoleTarget(
@@ -1715,7 +2161,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
               err,
               options.router,
               routed,
-              estimateContextTokens(systemPrompt, allowedTools, history),
+              estimateContextTokens(systemPrompt, offered, history),
             );
       if (routed && lowered !== undefined) {
         overflowRetried = true;
@@ -1734,12 +2180,9 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       }
       throw err;
     }
-    repairToolNames(reply, allowedToolMap, knownToolNames(hostTools));
-    history.push(reply);
-    lastOrigin = reply.origin;
-
-    if (reply.usage) {
-      const actualProvider = reply.origin || options.target.provider;
+    const record = (piece: AssistantMessage) => {
+      if (!piece.usage) return;
+      const actualProvider = piece.origin || options.target.provider;
       const actualModel =
         actualProvider === options.target.provider
           ? options.target.model
@@ -1750,28 +2193,53 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
         scope: "subagent",
         provider: actualProvider,
         model: actualModel,
-        usage: reply.usage,
+        usage: piece.usage,
       });
+    };
+    record(reply);
+    const continued = await continueCutReply(reply, {
+      history: [...history],
+      send,
+      onPiece: record,
+      room: maxTurns - 1 - step,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    step += continued.requests;
+    if (continued.error !== undefined) {
+      if (options.signal?.aborted || isAbortError(continued.error)) {
+        options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
+      }
+      throw continued.error;
     }
+    reply = continued.reply;
+    repairToolNames(reply, allowedToolMap, knownToolNames(hostTools));
+    history.push(reply);
+    lastOrigin = reply.origin;
 
     const toolCalls = reply.blocks.filter((b): b is ToolCallBlock => b.type === "tool_call");
     const text = extractText(reply);
     if (toolCalls.length === 0) {
       options.onEvent?.({ type: "assistant_reply", role: options.profile.name, text });
       options.onEvent?.({ type: "subagent_finished", name: options.profile.name, depth });
-      return text.trim()
-        ? reply
-        : { ...reply, unfinished: { cause: "it gave no answer", toolCalls: calledTools, partial: said } };
+      // A report that stops half way is not a review, however much of it there is.
+      const cause = reply.cutOff
+        ? "its reply was still cut off by the output limit"
+        : text.trim()
+          ? undefined
+          : "it gave no answer";
+      if (!cause) return reply;
+      const partial = text.trim() ? [...said, text] : said;
+      return { ...reply, unfinished: { cause, toolCalls: calledTools, partial } };
     }
     if (text.trim()) said.push(text);
     calledTools.push(...toolCalls.map((c) => c.name));
 
-    const rawResults: ToolResultBlock[] = [];
-    for (const call of toolCalls) {
-      if (options.signal?.aborted) {
-        options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
-        throw makeAbortError(options.signal.reason);
-      }
+    const execute = (
+      call: ToolCallBlock,
+      signal?: AbortSignal,
+      script?: InScript,
+    ): Promise<ToolResultBlock> => {
+      if (script) calledTools.push(call.name);
       const run = async (
         of: ToolEventCall,
         onEvent: (event: AgentEvent) => void,
@@ -1785,6 +2253,51 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
           onEvent({ type: "tool_blocked", ...of, reason });
           return errorToolResult(call, reason);
         }
+        if (call.name === SEARCH_TOOLS_TOOL_NAME) {
+          const found = subDisclosure.search(call.arguments);
+          if (found.newlyActivated.length > 0) {
+            onEvent({
+              type: "tools_activated",
+              role: options.profile.name,
+              tools: found.newlyActivated,
+              totalActive: subDisclosure.activeTools().length,
+              totalDeferred: subDisclosure.totalDeferred,
+            });
+          }
+          return {
+            type: "tool_result",
+            call_id: call.id,
+            name: call.name,
+            is_error: false,
+            blocks: [{ type: "text", text: found.text }],
+          };
+        }
+        if (subDisclosure.active && !script) {
+          const autoActivated = subDisclosure.activateIfDeferred(call.name);
+          if (autoActivated.length > 0) {
+            onEvent({
+              type: "tools_activated",
+              role: options.profile.name,
+              tools: autoActivated,
+              totalActive: subDisclosure.activeTools().length,
+              totalDeferred: subDisclosure.totalDeferred,
+            });
+          }
+        }
+        if (call.name === SUBMIT_REVIEW_TOOL_NAME) {
+          const submitted = parseSubmission(call.arguments);
+          if ("error" in submitted) {
+            return errorToolResult(call, submitted.error);
+          }
+          options.onReview?.(submitted);
+          return {
+            type: "tool_result",
+            call_id: call.id,
+            name: call.name,
+            is_error: false,
+            blocks: [{ type: "text", text: "Noted: it is recorded when you finish. Now give your summary." }],
+          };
+        }
         return dispatchToolCall({
           of,
           call,
@@ -1793,25 +2306,47 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
           commandGuard: options.commandGuard,
           policy: effectivePolicy,
           host: options.host,
-          toolOutput: options.toolOutput,
+          toolOutput: script ? undefined : options.toolOutput,
           canReadBackOutput: allowedToolMap.has(READ_TOOL_OUTPUT_TOOL_NAME),
           linkedFiles,
           canOpenImages: allowedToolMap.has(OPEN_IMAGE_TOOL_NAME),
           canReadRunFiles: allowedToolMap.has(READ_RUN_FILE_TOOL_NAME),
           redactor,
-          signal: options.signal,
+          signal,
           onEvent,
+          withdrawn: script?.withdrawn,
+          script: () =>
+            runToolScript({
+              call,
+              parentCallId: of.callId,
+              tools: offeredAll,
+              invoke: (inner, inScript, innerSignal) => execute(inner, innerSignal, inScript),
+              readsOnly: (name) => runsWithoutAsking(allowedToolMap.get(name), effectivePolicy, options.host),
+              redact: redactor.text,
+              waitedMs: options.waitedMs ?? (() => effectivePolicy.humanWaitMs()),
+              signal,
+              limits: options.toolScript,
+            }),
         });
       };
+      return announceCall(options.profile.name, call, redactor, options.onEvent, run, script);
+    };
+
+    const rawResults: ToolResultBlock[] = [];
+    for (const call of toolCalls) {
+      if (options.signal?.aborted) {
+        options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
+        throw makeAbortError(options.signal.reason);
+      }
       try {
-        rawResults.push(await announceCall(options.profile.name, call, redactor, options.onEvent, run));
+        rawResults.push(await execute(call, options.signal));
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         rawResults.push(errorToolResult(call, `Tool execution error: ${message}`));
       }
     }
     const toolResults = redactor.message({ role: "user", blocks: rawResults }).blocks;
-    if (step === maxTurns - 2) {
+    if (step >= maxTurns - 2) {
       addStepLimitNote(toolResults, "Answer now with what you have, and say what you did not get to.");
     }
     history.push({ role: "user", blocks: toolResults });
@@ -1977,10 +2512,18 @@ async function announceCall(
   redactor: Redactor,
   onEvent: ((event: AgentEvent) => void) | undefined,
   run: (of: ToolEventCall, onEvent: (event: AgentEvent) => void) => Promise<ToolResultBlock>,
+  script?: InScript,
 ): Promise<ToolResultBlock> {
-  const of: ToolEventCall = { role, callId: randomUUID(), name: call.name };
-  const emit = (event: AgentEvent) =>
+  const of: ToolEventCall = {
+    role,
+    callId: randomUUID(),
+    name: call.name,
+    ...(script ? { parentCallId: script.parentCallId } : {}),
+  };
+  const emit = (event: AgentEvent) => {
+    if (event.type === "tool_blocked") script?.blocked();
     onEvent?.(event.type === "tool_blocked" ? { ...event, reason: redactor.text(event.reason) } : event);
+  };
   const args = redactor.args(call.arguments);
   emit({ type: "tool_called", ...of, args });
   const started = performance.now();
@@ -2020,8 +2563,38 @@ async function dispatchToolCall(options: {
   redactor: Redactor;
   signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
+  /** Set for a call made from a script, when the script has ended by itself. */
+  withdrawn?: AbortSignal;
+  /** Runs `call` when it is `run_tool_script`. */
+  script: () => Promise<{ text: string; isError: boolean }>;
 }): Promise<ToolResultBlock> {
   const { of, call, toolSpec, projectRoot, policy, host, toolOutput, signal, onEvent } = options;
+
+  // Oversized results leave the conversation here, so history, JSONL and the cached prefix stay small.
+  // Keys are hidden first, so the file on disk is clean as well.
+  const gateText = (raw: string): string => {
+    const text = options.redactor.text(raw);
+    if (!toolOutput) return text;
+    const gated = toolOutput.apply(call, text, options.canReadBackOutput === true);
+    if (gated.spilled) {
+      onEvent?.({ type: "tool_output_spilled", ...of, ...gated.spilled });
+      if (options.delegateHint && gated.spilled.bytes > LARGE_PAYLOAD_HINT_BYTES) {
+        return `${gated.text}\nTo dig through all of it without filling your context, delegate a read-only subagent with the question and this id.`;
+      }
+    }
+    return gated.text;
+  };
+
+  if (call.name === TOOL_SCRIPT_TOOL_NAME) {
+    const ran = await options.script();
+    return {
+      type: "tool_result",
+      call_id: call.id,
+      name: call.name,
+      is_error: ran.isError,
+      blocks: [{ type: "text", text: gateText(ran.text) }],
+    };
+  }
 
   if (call.name === READ_TOOL_OUTPUT_TOOL_NAME) {
     if (!toolOutput) {
@@ -2064,21 +2637,6 @@ async function dispatchToolCall(options: {
     };
   }
 
-  // Oversized results leave the conversation here, so history, JSONL and the cached prefix stay small.
-  // Keys are hidden first, so the file on disk is clean as well.
-  const gateText = (raw: string): string => {
-    const text = options.redactor.text(raw);
-    if (!toolOutput) return text;
-    const gated = toolOutput.apply(call, text, options.canReadBackOutput === true);
-    if (gated.spilled) {
-      onEvent?.({ type: "tool_output_spilled", ...of, ...gated.spilled });
-      if (options.delegateHint && gated.spilled.bytes > LARGE_PAYLOAD_HINT_BYTES) {
-        return `${gated.text}\nTo dig through all of it without filling your context, delegate a read-only subagent with the question and this id.`;
-      }
-    }
-    return gated.text;
-  };
-
   if (call.name === LOCAL_EXEC_TOOL_NAME) {
     if (!projectRoot) {
       return errorToolResult(call, "No projectRoot configured for local command execution.");
@@ -2103,6 +2661,7 @@ async function dispatchToolCall(options: {
       cwd,
       timeoutMs,
       signal,
+      withdrawn: options.withdrawn,
     });
     if (!result.executed) {
       const reason = result.blockedReason ?? "Command blocked";
@@ -2133,13 +2692,21 @@ async function dispatchToolCall(options: {
     return errorToolResult(call, `No MCP host attached for tool ${call.name}`);
   }
 
+  if (signal?.aborted || options.withdrawn?.aborted) {
+    const reason = "Cancelled before it ran.";
+    onEvent?.({ type: "tool_blocked", ...of, reason });
+    return errorToolResult(call, reason);
+  }
+
+  const hostConfirms = host.hostConfirmsCall?.(call.name) === true;
   const auth = await policy.authorizeToolCall(
     call.name,
     // The decision card must show what is being approved, not only which tool.
     `Invoke host MCP tool "${call.name}" with arguments ${JSON.stringify(call.arguments)}`,
     undefined,
     toolSpec?.annotations,
-    host.hostConfirmsCall?.(call.name) === true,
+    hostConfirms,
+    options.withdrawn,
   );
   if (!auth.approved) {
     const reason = auth.reason ?? "Tool call blocked";
@@ -2152,8 +2719,22 @@ async function dispatchToolCall(options: {
     return errorToolResult(call, reason);
   }
 
+  // The card may have been answered after the call was abandoned: then nothing is to run.
+  if (signal?.aborted || options.withdrawn?.aborted) {
+    const reason = "Cancelled before it ran.";
+    onEvent?.({ type: "tool_blocked", ...of, reason });
+    return errorToolResult(call, reason);
+  }
+
   // The signal reaches the host as notifications/cancelled, so an abandoned call is not written.
-  const res = await host.callTool(call.name, call.arguments, { signal });
+  // When the host itself asks for confirmation, withdraw its elicitation card too if the script ended.
+  const callSignal =
+    hostConfirms && options.withdrawn
+      ? signal
+        ? AbortSignal.any([signal, options.withdrawn])
+        : options.withdrawn
+      : signal;
+  const res = await host.callTool(call.name, call.arguments, { signal: callSignal });
   // The links stay out of the gate: they are short, and the model needs them to open a picture.
   const linked =
     options.linkedFiles?.add(
@@ -2258,7 +2839,28 @@ function knownToolNames(hostTools: readonly ToolSpec[]): Set<string> {
     READ_TOOL_OUTPUT_TOOL_NAME,
     OPEN_IMAGE_TOOL_NAME,
     READ_RUN_FILE_TOOL_NAME,
+    TOOL_SCRIPT_TOOL_NAME,
+    SEARCH_TOOLS_TOOL_NAME,
   ]);
+}
+
+/**
+ * For a script's calls: a tool that only reads and asks nobody may run beside others like it. One that
+ * would show a card runs alone, so cards come one at a time.
+ */
+function runsWithoutAsking(spec: ToolSpec | undefined, policy: PolicyEngine, host?: HostMcpGateway): boolean {
+  return (
+    spec?.annotations?.readOnlyHint === true &&
+    !host?.hostConfirmsCall?.(spec.name) &&
+    policy.evaluateToolCall(spec.name, spec.annotations).allowed
+  );
+}
+
+/** A script is offered only when there is something it can call. */
+function withUsableScript(tools: ToolSpec[]): ToolSpec[] {
+  return tools.some((t) => !NOT_CALLABLE_FROM_SCRIPT.has(t.name))
+    ? tools
+    : tools.filter((t) => t.name !== TOOL_SCRIPT_TOOL_NAME);
 }
 
 function filterToolsForProfile(tools: ToolSpec[], profile: AgentProfile): ToolSpec[] {
@@ -2277,6 +2879,7 @@ function buildSystemPrompt(
   profiles?: AgentProfileRegistry,
   pinnedContract = "",
   modelFamilies = "",
+  deferredToolsDirectory = "",
 ): string {
   const sections = [profile.systemPrompt.trim()];
   if (skillsMarkdown.trim().length > 0) {
@@ -2285,6 +2888,9 @@ function buildSystemPrompt(
   const catalog = profiles?.formatDelegationCatalog() ?? "";
   if (catalog.length > 0) {
     sections.push(modelFamilies.length > 0 ? `${catalog}\n${modelFamilies}` : catalog);
+  }
+  if (deferredToolsDirectory.length > 0) {
+    sections.push(deferredToolsDirectory);
   }
   if (pinnedContract.length > 0) {
     sections.push(pinnedContract);
@@ -2307,7 +2913,9 @@ function interruptedResult(call: ToolCallBlock): ToolResultBlock {
   const command =
     call.name === LOCAL_EXEC_TOOL_NAME
       ? " The command may still have been running and may have been cut off part way."
-      : "";
+      : call.name === TOOL_SCRIPT_TOOL_NAME
+        ? " Some of the script's calls may have run."
+        : "";
   return errorToolResult(
     call,
     `The application closed before this call returned. What it did is not known: check before doing it again.${command}`,
@@ -2363,6 +2971,18 @@ function lowerWindowAfterOverflow(
   return after !== undefined && (before === undefined || after < before) ? after : undefined;
 }
 
+function withDisclosureWindow(
+  options: ProgressiveToolsOptions | false | undefined,
+  router: ModelRouter | undefined,
+  role: string,
+  explicitModel: string | undefined,
+): ProgressiveToolsOptions | false | undefined {
+  if (options === false) return false;
+  if (options?.contextWindowTokens !== undefined || !router) return options;
+  const window = router.contextWindowFor(role, explicitModel);
+  return window === undefined ? options : { ...options, contextWindowTokens: window };
+}
+
 function withContextWindow(
   options: CompactionOptions,
   router: ModelRouter | undefined,
@@ -2372,9 +2992,11 @@ function withContextWindow(
   if (options.contextWindowTokens !== undefined || !router) return options;
   const window = router.contextWindowFor(role, explicitModel);
   const limit = router.contextLimitFor(role, explicitModel);
+  const reserve = router.replyReserveFor(role, explicitModel);
   return {
     ...options,
     ...(window === undefined ? {} : { contextWindowTokens: window }),
+    ...(reserve === undefined || options.maxOutputTokens !== undefined ? {} : { maxOutputTokens: reserve }),
     ...(limit === undefined || options.contextLimitTokens !== undefined ? {} : { contextLimitTokens: limit }),
   };
 }

@@ -1,3 +1,4 @@
+import { messagesOutputLimit } from "./catalog.js";
 import type { ModelTransport } from "./client.js";
 import { REASONING_EFFORTS } from "./effort.js";
 import type { ProviderRegistry } from "./registry.js";
@@ -134,11 +135,16 @@ export class ModelRouter implements ModelTransport {
       const key = `${r.provider}/${r.model}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const preset = this.registry.get(r.provider);
-      if (!preset || this.registry.resolveApiKeys(preset, undefined, this.env).length === 0) continue;
+      if (!this.canReach(r.provider)) continue;
       out.push({ provider: r.provider, model: r.model, ...(r.effort ? { effort: r.effort } : {}) });
     }
     return out;
+  }
+
+  /** Whether requests to this provider can be sent: it is registered and has a key, or takes none. */
+  canReach(provider: string): boolean {
+    const preset = this.registry.get(provider);
+    return preset !== undefined && this.registry.resolveApiKeys(preset, undefined, this.env).length > 0;
   }
 
   /** The families among `availableTargets()`, each with its first model, in the same order. */
@@ -253,6 +259,18 @@ export class ModelRouter implements ModelTransport {
       if (window !== undefined && (smallest === undefined || window < smallest)) smallest = window;
     }
     return smallest;
+  }
+
+  /**
+   * The most one reply may take among the role's model and fallbacks, where the request states it (the
+   * Messages API), so that much is kept free of history.
+   */
+  replyReserveFor(role: AgentRole, explicitModel?: string): number | undefined {
+    const primary = this.resolveRoleTarget(role, 0, explicitModel);
+    const limits = [primary, ...(this.routing.fallbacks ?? [])]
+      .filter((t) => this.registry.get(t.provider)?.wireApi === "anthropic-messages")
+      .map((t) => messagesOutputLimit(this.registry, t.provider, t.model));
+    return limits.length > 0 ? Math.max(...limits) : undefined;
   }
 
   /** The smallest limit the user set among the same models as `contextWindowFor`, if any. */

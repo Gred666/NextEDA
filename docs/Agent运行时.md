@@ -34,7 +34,7 @@
 - **OpenAI Codex CLI（`config.toml` + `agents/*.toml`）**：极简内置默认角色可全量覆写，强制 `max_depth = 1` 防子 Agent 套娃递归，按角色设置 `sandbox_mode = "read-only"`。
 - **Anthropic 多 Agent 实践**：默认单主循环 + 按需 Skills；明确避免写死固定部门人设树，仅在「上下文隔离压缩」和「独立盲审 / 并行核查」时派发自包含 brief 的一次性子 Agent。
 
-据此，`packages/agent-runtime` 采用**零硬编码角色枚举**设计：内置仅留 2 个可覆写保底（`lead`、`reviewer`），支持从 `Layer 1 pack` → `用户全局目录` → `项目目录` 三层加载任意 Markdown 角色定义并由 `runSubAgent` 强制空白上下文、只读收敛与 `maxDepth = 1`。
+据此，`packages/agent-runtime` 采用**零硬编码角色枚举**设计：内置仅留 2 个（`lead`、`reviewer`，文件不能顶替，#546），支持从 `Layer 1 pack` → `用户全局目录` → `项目目录` 三层加载任意 Markdown 角色定义并由 `runSubAgent` 强制空白上下文、只读收敛与 `maxDepth = 1`。
 
 ### 4. 核心可靠性、成本与会话持久化调研（2026-12-14 深度重审 E7 / E8）
 
@@ -50,14 +50,14 @@
 | 候选 | 版本 / 许可证 | 实测 | 结论 |
 | --- | --- | --- | --- |
 | 手写逐行解析（初版） | — | `readOnly: true # must never write` 解析成 `readOnly=false`，子 Agent 因此拿到本机 shell 与可写宿主工具；`description: >` 多行块解析成字面量 `">"`，块内的 `Use when:` 被当成新键 | 不采用 |
-| [`yaml`](https://github.com/eemeli/yaml) | `2.9.1`，ISC，零运行时依赖，2026-09 仍在发版 | 上述两例分别得到 `true` 与折叠后的整句；Claude Code / OpenCode 的角色文件本身就是标准 YAML | **采用**；Frontmatter 不是 YAML 映射或语法错误时，抛出带角色名的错误，不静默丢字段 |
+| [`yaml`](https://github.com/eemeli/yaml) | `2.9.1`，ISC，零运行时依赖，2026-09 仍在发版 | 上述两例分别得到 `true` 与折叠后的整句；Claude Code / OpenCode 的角色文件本身就是标准 YAML | **采用**；Frontmatter 不是 YAML 映射或语法错误时说明第几行、怎么改，不静默丢字段；一个文件写坏只停它自己（#546） |
 
 ## 模块结构
 
 - `src/models/types.ts` 与 `src/models/codec.ts`：中立多轮对话格式、`TokenUsage`、`StreamDelta`、`ToolAnnotations` 与 **4 条线路协议**（Anthropic Messages 含可选 `promptCache` 断点、OpenAI Responses、OpenAI Chat Completions 含 `reasoning_content` 回放与 `extraBody`、Gemini `generateContent`），4 家解码器完整提取 `usage` / `usageMetadata` 并归一口径（`inputTokens` 为全部提示 token，含缓存读写；`outputTokens` 为全部生成 token，含推理；Anthropic 的 `input_tokens` 只算最后一个缓存断点之后的部分，Gemini 的 `thoughtsTokenCount`、`toolUsePromptTokenCount` 与提示、候选分开报，解码时相加），并守住 T1 全部不变量。
 - `src/models/registry.ts`：`ProviderRegistry` 与 17 组内置预设，支持任意自定义 Provider、`$ENV_VAR` 展开、多 Key 轮询、本地网关免密占位及 `GET {baseUrl}/models` 自动拉取。
 - `src/models/router.ts`：`ModelRouter`，开放 `default` + `overrides` + `parseModelSpec("provider/model#effort")` 路由，执行「同厂商多 Key 轮询 → 有序回退链」两级容错（遇到 `AbortError` 立即停止不烧链；流式已有增量推给调用方后不再换 Key 或回退，避免同一回复出现两遍），严格隔离跨厂商凭据/端点/头，多模态长度按块估算。
-- `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器，按 `project > user > pack > builtin` 发现任意自定义角色。
+- `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器，按 `project > user > pack` 发现任意自定义角色，内置的不能顶替；有问题的文件记进 `problems()`。
 - `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连 4 条官方 SDK，完整支持原生 SSE 流式（`onDelta`）与 `AbortSignal` 取消。
 - `src/pinned-contract.ts`：把项目根的 `project.md`、`decisions.md`、`verification.md` 锚定进系统提示（见「上下文与缓存引擎」）。
 - `src/compaction.ts`：按水位的上下文折叠 `compactHistory` 与阶段交接 `phaseHandoff`（见「上下文与缓存引擎」）。
@@ -265,6 +265,22 @@ pnpm -C packages/agent-runtime test
 - 验证：`tests/review-hooks.test.ts` 新增 9 项（空回复、空白回复、步数用完、熔断、保留上一次复核、`panel` 一路没结论、两路没结论、一路没结论一路抛错、看板接口返回错误），改之前全部失败。变异对照 12 处都被抓到。
 - 没验证：没用真实模型跑过。只写了半句就停（比如撞到输出上限）但有文字的回复，仍按做完算。
 
+**独立复核记进宿主证据**（#437，方案写于 2026-12-25）
+
+上一节的「按本会话记」有三个问题：换会话就忘、任何只读委派都算、任一文件改了全作废。改成把复核结论记成一条宿主证据，按对象过期。
+
+- **谁说了算**：证据多一个可选字段 `review`：`{role, model, independent, outcome, client}`。它**不在** `workspace_record_evidence` 的参数里，只能放在这次 `tools/call` 的 `_meta["io.nexteda/review"]` 上。模型只填得了 `arguments`（写 `review` 会被 `deny_unknown_fields` 拒收），运行时转发模型的调用时不带 `_meta`；只有运行时在复核子 Agent（干净上下文）结束时自己发的那次调用带。`client` 由宿主从 MCP `initialize` 的客户端名填，调用方给不了。
+- **挡不住什么**：别的 MCP 客户端自己决定 `_meta` 里填什么，所以 `independent` 只在经 NextEDA 运行时时可信，看记录要连 `client` 一起看。也保证不了复核质量：主程写 brief，可以写得偏；同一家模型换个上下文仍有系统性偏爱。本机能跑脚本直接起一个宿主冒充运行时的情形不在这里防。
+- **等级**：复核意见是模型的判断，来源只能是 `inference` 或 `unverified`（宿主拒绝别的来源带 `review`），所以 `verdict` 永远不是 `pass`：查出问题记 `fail`，没查出问题记 `unverified`，区别在 `review.outcome`（`no_issues`、`issues_found`、`incomplete`）。
+- **哪些子 Agent 算复核**：档案 frontmatter `review: true`，内置 `reviewer` 有。它们多一个运行时自带的 `submit_review` 工具（subject、outcome、summary，可选 files、dependsOn），没调它就不记，也不算复核过。`dependsOn` 照 #357、#401：只抄工具给的；`files` 是委派时的 `artifactPaths` 加它自己列的。两样都没有就按整个工程过期。
+- **高危节点**：改查 `workspace_list_evidence` 里 `review.independent` 为真的记录。没过期且 `outcome` 为 `no_issues` 的才算数；过期的、查出问题的都写进提醒（哪一条、为什么），除非之后有一条没过期、没问题、盖得住它的记录（必须全包含原记录绑定的文件和对象；查出问题的记录还必须已因改动过期，没改动前不能被新的「没问题」盖掉；标题相同不算；没写明看了什么的「没问题」盖不掉任何东西；只写了对象的记录盖不住绑了文件的）。宿主列不出证据时退回本会话记录。
+- **提升工作副本**：问的是「提升之后这些结论还成不成立」，所以带 `runId` 列证据（`workspace_list_evidence` 新增的可选参数）：副本的文件顶替工程里的同名文件再判过期。复核过工程、之后副本改了复核读过的内容，会提醒；复核的就是这份副本，不提醒，提升后记录照样有效。副本新增、改、删的文件还要在某条有效记录绑定的文件里（或那条是整个工程的）。
+- **复核工作副本**：`submit_review` 有可选的 `runId`；`files` 或委派的 `artifactPaths` 里写了 `.nexteda/workcopy/<id>/…` 的，运行时自己换成工程路径加 `runId`，宿主绑定副本里的内容，不靠模型记得说。
+- **限制**：制造导出和打包导出从参数看不出对应哪个设计文件，只要求有有效记录。记在副本上、后来副本被丢弃的复核，在工程上看是过期的，会被点名，直到有一条新的复核盖住它。
+- 旧证据记录没有这个字段，照读；旧工程没有任何复核记录时和以前一样提醒。
+- 验证：`tests/review-records.test.ts`、`testcases/lib/review.test.mjs`。变异对照（2026-12-26）：判定时不看过期、任何只读档案都算复核、记录时不带 `_meta`、改过的文件一律算覆盖，各自都有用例失败。
+- 上一节的规则照旧：没做完的运行（空回复、步数用完、熔断）即使中途交过 `submit_review` 也不记；`panel` 里只记做完的那几路。
+
 **长上下文路由保持不变**（[#312](https://github.com/Gred666/NextEDA/issues/312)，2026-12-22）
 
 - 问题：`routing.longContext` 每轮按当前历史字数决定走不走长上下文模型。历史刚过阈值时切过去，折叠把它拉回阈值以下，下一轮又切回原模型，两个模型的提示缓存都打不中。
@@ -350,6 +366,14 @@ pnpm -C packages/agent-runtime test
 经真宿主（debug 构建，Node 26 拉起插件）：一个临时进程插件把一张真实的 2160×1350 截图写进运行目录，钉住后由主程调用，结果里列出 `nexteda://run/test_render/<运行编号>/render/page1.png`；`open_image` 拿到缩成 1568×980 的图，`region` 0,0,400×300 原样给出；把运行编号换成伪造的，运行时拒绝，直接问宿主也被拒。
 
 真实的 `jlceda_render_visuals`（2026-12-24 补验，Windows 11，嘉立创 4.1.128 隐藏运行，用例 1 的临时副本，debug 宿主，模型是脚本）：主程调渲染工具，结果里列出 `pcb-pdf.pdf`、`schematic-png.png`、`schematic-svg.svg` 三个运行链接。`open_image` 打开原理图 PNG（2048×1145，311 KB），拿到缩成 1568×877 的图；`region` 600,300,500×400 原样给出，位号、引脚名和网络名都看得清。
+
+**说过的话另记一份**（alma 借鉴第 10 项，2026-12-26）
+
+- 历史是给模型的，整理后开头是交接单；界面要的是说过什么。`getTranscript()` 返回另记的一份：用户和助手的文字按顺序排，整理过的地方插一条 `fold`。工具调用、思考、图片不进。没有会话文件（只读项目）时也记，刷新窗口不丢。
+- 载入时 `JsonlSessionStore.load()` 在读记录的同一遍里建好它，不多读文件。
+- 一个坑：新的一句话刚好触发整理时，它不单独写一条消息记录，只在那条 `compaction` 记录的快照末尾（可能和交接单在同一条消息里；上一轮停在工具中间的话，还和工具结果在一起）。读法：交接单开头的 `fold N` 比前面见过的大，才是一次新整理，取快照最后一条用户消息里除交接单以外的文字。修复会话写的快照编号不变，什么都不加。比交接单更早的记录（`beforeChars`）同样取最后一条，那时的整理不显示那一行。
+- 实测 `load()`（中位数，改前 → 改后）：142 条 2.6–2.9 → 3.7–3.9 ms；2000 条 18.6 MB 79–89 → 71–80 ms；2000 句纯对话 4.1–4.6 → 4.9–5.7 ms。
+- 发给模型的请求和写进会话文件的内容没变：同一段固定对话（20 多轮、多次整理、中途停止、阶段交接）改前改后逐字节相同（本机脚本，时间戳和原文编号抹掉后比）；仓库里的 `tests/transcript.test.ts` 另守住请求和记录的顺序。
 
 **折叠掉的原文能找回**（alma 借鉴第 9 项，2026-12-26）
 
@@ -457,7 +481,7 @@ PR 1（思考档位），`models/effort.ts`：
 
 | 情况 | 整理触发点 |
 | --- | --- |
-| 模型窗口 ≥ 128K | 用户选的上下文（没选是 256K），且不超过 窗口 − 一次回复（默认 8192）− 12000 |
+| 模型窗口 ≥ 128K | 用户选的上下文（没选是 256K），且不超过 窗口 − 一次回复（默认 8192；Messages 接口按它实际要的 `max_tokens`）− 12000 |
 | 模型窗口 < 128K | 窗口的 60%（最多 80K），用户选得更小就用选的 |
 | 窗口不知道、用户选了 | 选的值当窗口（运行时登记表里） |
 | 两样都不知道 | 80K |
@@ -525,6 +549,41 @@ PR 1（思考档位），`models/effort.ts`：
 
 验证：`tests/broken-tool-calls.test.ts`，五条线路的流式和非流式都经本机假服务端（除 Ollama 外走官方 SDK），主程和子 Agent 各走一遍；`pnpm test` 两个包全过。没有用真实模型验证，打包后的桌面端没有跑过。
 
+## 回复撞到输出上限就续写（2026-12-26）
+
+**原来**：撞到输出上限的半句话被当成完整回复。Messages 接口每次固定要 `max_tokens: 8192`，思考也算在里面。Chat 流没给结束原因、Gemini 的 `MALFORMED_FUNCTION_CALL` 都被当成正常结束（后者得到空回复）。
+
+### 调研（2026-12-26 读的官方文档）
+
+| 问题 | 结论 | 来源 |
+|---|---|---|
+| 怎么让 Claude 接着写 | 4.6 起不接受助手预填（400），只能发一条用户消息请它继续 | [停止原因](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons)、[预填](https://platform.claude.com/docs/en/api/errors#prefill-not-supported) |
+| 思考算不算输出 | Claude、OpenAI、Gemini 都算，可能一个字没写就到上限 | [effort](https://platform.claude.com/docs/en/build-with-claude/effort)、[OpenAI reasoning](https://developers.openai.com/api/docs/guides/reasoning)、[Gemini thinking](https://aistudio.google.com/docs/thinking) |
+| 被截断的思考块 | 没有签名的块发回去会 400；历史里不带思考块可以 | [thinking blocks](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks) |
+| Claude 能写多少 | 当前型号 128K（Haiku 4.5、Opus 4.5 是 64K）；深思考建议从 64K 起、用流式 | [models](https://platform.claude.com/docs/en/models/overview)、effort 页 |
+| 不流式的限制 | SDK 1.20.0 按 128K 每小时估算，超过 10 分钟（约 21333 token）直接拒发 | [long requests](https://platform.claude.com/docs/en/api/errors#long-requests)、SDK 源码 |
+| 别家默认值 | DeepSeek 不填时 8K（非思考）/ 64K（思考）/ 128K（max）；Kimi K3 默认 131072；Gemini 随型号；OpenAI、Ollama 没写 | [DeepSeek](https://api-docs.deepseek.com/api/create-chat-completion)、[Kimi](https://platform.kimi.ai/docs/api/chat)、[Gemini](https://aistudio.google.com/api-reference/generate-content)、[OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)、[Ollama](https://docs.ollama.com/api/chat) |
+
+Claude 另有 [Resumable Messages](https://platform.claude.com/docs/en/build-with-claude/resumption)（测试版，只有 Anthropic 有），没有用。
+
+### 做法
+
+- **输出上限**：Chat、Responses、Gemini、Ollama 不填，用厂商给各型号的默认；调用方设了 `maxTokens` 就照发（Responses 以前漏发）。Messages 接口必须填：取 模型自己的上限（先看 `/v1/models` 列表，再看 `models-dev-snapshot.ts`，中转站上的 Claude 按型号名认）、64000、窗口的四分之一 三者最小；什么都查不到的模型仍是 8192。不流式时压到 21333；调用方给得更大就改用流式发。折叠时给回复留的空间跟着这个数走（`ModelRouter.replyReserveFor`）。
+- **续写**（`src/continue-reply.ts`，主程和子 Agent 共用）：回复带 `cutOff` 且没有工具调用时，把它作为助手消息发回去，再加一条用户消息要求从断点接着写，最多 2 次，每次占这一轮的一步、单独记用量。
+- **拼成一条**：历史和会话文件里只有一条助手消息，续写用的那两条消息不保存。整条拼好才落盘，中途进程结束时文件和第一次请求中途结束一样。续写段的思考丢掉（它签在没保存的历史上）；续写段里的工具调用并进这一条，OpenAI 的 item id 去掉。
+- **接缝**：续写开头若重复了上一段结尾（至少 8 个字母或汉字）就去掉；流式时开头先攒着，确认不是重复再显示。
+- **没签名的思考**：写完一段又想、想到一半被截断的，末尾那个思考块没有签名，留着的话以后每个请求 Claude 都会拒绝，所以去掉；只有空白的文字当没写。
+- **思考占满**：一个字没写时只重试一次，带上「想短一点」；还是空，就用中文说明原因和办法。
+- **还不完**：保留已有文字，末尾加一句「回复太长……说『继续』」。子 Agent 这样的报告记 `unfinished`，不算复核过。
+- **停止或续写请求失败**：已显示的文字保留，加「回复中断了」，再照常抛出。
+- **没说完不当完成**：Chat 流既没有 `finish_reason` 也没有 `[DONE]`、DeepSeek 的 `insufficient_system_resource` / `aborted`、Gemini 流没有 `finishReason` 或是 `MALFORMED_FUNCTION_CALL` 等、Anthropic 流缺 `message_delta`，一律报错。
+
+### 实现记录
+
+`tests/continue-reply.test.ts`：五条线路经本机假服务端（除 Ollama 外走官方 SDK）跑续一次、续两次、续不完、思考占满、续写中停止、续写后调工具、流直接结束、续写请求失败、子 Agent。共 72 项；其中先写的 69 项对改之前的源码跑，66 项失败。真窗口（`e2e/host.spec.ts`，真宿主、假 Anthropic 网关）：写到一半撞上限，界面上是接好的一条，关掉重开还是一条。26 处逐一改坏，都有测试失败。为「Gemini 流要有 `finishReason`」，`reliability-streaming-sessions.test.ts` 的假 Gemini 流补上了它。
+
+**没验证**：没有密钥，五家都没有用真实模型跑过，所以不知道：模型接着写时实际会不会重复、改写或加开场白；中转站接不接受 64000 的 `max_tokens`；各网关缺结束原因时发不发 `[DONE]`。打包后的桌面端没有跑过。思考块已经显示过的，续写段的思考在界面上照样显示，重开会话后没有。
+
 ## 密钥不进模型和会话文件（2026-12-25）
 
 **原来**：项目里 `.env`、`config.json` 的密钥被读到、被命令打印出来、或用户直接打字输入时，原样发给模型，原样写进 `.nexteda/sessions/*.jsonl`。桌面端只抹发给窗口的文字。#499 只管应用自己的密钥进不了命令。
@@ -553,6 +612,50 @@ PR 1（思考档位），`models/effort.ts`：
 - 宿主工具自己按偏移分段读文件时，密钥恰好切在两段之间就认不出。
 - 名字含 KEY 等的环境变量如果值是路径，这个路径也会被藏。
 - 没用真实模型试过它遇到占位符怎么做；没跑打包后的桌面端。
+
+## 用户自己加角色、给角色指定模型（[#546](https://github.com/Gred666/NextEDA/issues/546)，2026-12-26）
+
+用户 2026-12-26 看过四项能力（自己加角色、给角色指定模型、规定先后和复核、拖拽编排）后：「那4个都加上吧」。这一节是前两项，给用户看的写法在[怎么写一个角色](怎么写一个角色.md)。流程和拖拽另写方案。
+
+**原来**（在真的桌面应用里用假网关实测）：Worker 建主程时没有传角色登记表，请求里没有 `delegate_subagent`，内置复核派不出去，设置里的「复核模型」从来没有收到过请求。登记表本身还有三处不能直接接上：一个文件写坏，整批都抛错；项目里的文件能顶替内置的 `reviewer`；`model: opus` 这类读不懂的写法会悄悄用主程的模型跑。
+
+**现在**：
+
+- `apps/desktop/src/worker/roles.ts` 的 `loadRoles` 读内置的、用户目录 `agents/`、项目 `.nexteda/agents/`，交给 `LeadEngineerAgent`。项目的只在已信任、宿主连上时读；没信任只报「有，但没读」。宿主打开项目时补好文件权限之后才读。
+- 用户目录和宿主的 `default_data_dir()` 同一个位置。Windows 上用 `os.userInfo()` 问系统，不用 `os.homedir()`：后者看 `USERPROFILE`，助手的命令能用 `setx` 改它。
+- 一个文件写坏只停它自己。`AgentProfileRegistry.problems()` 每条有文件路径、哪里错（YAML 给行号）、怎么改。没起作用的写法（不认识的字段、不存在的工具、`skills`）也记，角色照常能用。
+- 内置的 `lead`、`reviewer` 谁都不能顶替，大小写和空格不同也算同名；名字只收中文和英文字母，免得用长得一样的字母冒充。同名时项目的盖过用户的，被盖的那个记一条。
+- 模型读不懂、厂商不认识、没有密钥：这个角色停用，主程点名派它时得到原因，不发请求，也不换模型。主程的系统提示里列出停用的角色和原因，界面还没有列表时用户也能问到。
+- 顺带修：角色自己写了别家的模型，又要求 `cross_vendor` 时，原来只认路由里登记过的模型，会换成别的或报「只有一家」。现在只要那家有密钥就用角色写的（`ModelRouter.canReach`）。
+
+**权限**：角色文件只能收窄，不能放宽。
+
+| 想做的 | 谁拦 | 测试 |
+|---|---|---|
+| 写 `readOnly: false` 就随便改、随便跑 | 和主程同一个 `PolicyEngine`、命令护栏、宿主球权 | `role-files.test.ts` 逐条 |
+| 没信任的项目里改文件、跑命令 | 策略只读，命令工具不给 | 同上 |
+| 只读角色在 `tools` 里点名写工具 | 只读过滤在名单之后，照样去掉 | 同上 |
+| 助手用命令写出或改掉角色文件，下次再派 | `.nexteda` 只读、数据目录读写都不行（`guard.rs`） | `guard-exec.test.ts`、`crates/host/tests/guard.rs` |
+| 助手经宿主工具写 `.nexteda` | 宿主的工作副本、转正、交付包都不收 `.nexteda` 下的路径 | 已有的宿主测试 |
+
+补了一个洞：用户在项目打开期间把角色文件**移**进 `agents/`，文件带着原来的权限，而每条命令只补顶层和直接子项，助手能改到它（实测能写进去）。现在每条命令把两个 `agents/` 整个查一遍。
+
+**给界面的字段**（`ServerMessage` 的 `roles`，窗口接上时发一次；界面还没做，收到不处理）：
+
+| 字段 | 内容 |
+|---|---|
+| `roles[]` | `name`、`description`、`source`（`builtin` / `user` / `project`）、`readOnly`、`runsOn`（实际用的 `provider/model`）、`file`（自带的没有） |
+| `problems[]` | `file`、`source`、`name`、`message`（直接给用户看）、`loaded`（假：没用上；真：能用，有的写法不起作用） |
+| `projectRolesOff` | 项目里有角色文件，但没信任，所以没读 |
+
+**局限**：
+
+- 改了文件要重新打开项目。
+- 只有声明 `review: true` 且 `readOnly: true` 的角色，跑完并调用 `submit_review` 后才记作一次独立复核（#437）；未声明的只读角色只交回文本结论，不写入复核记录。复核提醒仍只是提醒，转正和导出由人确认。
+- 主程派角色时可以用 `model` 参数换模型，工具调用里看得到。
+- macOS、Linux 没有命令护栏，助手的命令能改角色文件。Windows 上应用关掉后留下的后台进程能换掉整个 `.nexteda`（[命令护栏](命令护栏.md)「挡不住什么」）。
+- 技能包还不能带角色（登记表支持，桌面端没接）。
+- 全部用假模型测，**真实模型会不会在该派的时候派、角色写得好不好用，未验证**。
 
 ## 命令按时返回与保留输出尾部（[#531](https://github.com/Gred666/NextEDA/issues/531)，2026-12-25）
 
@@ -621,3 +724,30 @@ PR 1（思考档位），`models/effort.ts`：
 - 发给模型的历史仍按调用顺序排。
 
 验证：`tests/tool-events.test.ts` 6 项（并行反序完成、厂商编号重复、子助手与主程交错、中途停止、拦下和坏参数、密钥）。变异对照 8 项（用厂商编号、成功不发结束、抛错不发结束、参数不藏、原因不藏、结果不藏、不带归属、结束事件推迟发）逐一改坏都有测试失败。**没有用真实模型。**
+
+## 每一轮记一本账（2026-12-26）
+
+原来第一次请求就失败（401）或用户在回复前停止时，`rollbackUserInput` 把那句话从历史里撤掉，磁盘上什么都没有；断线后有消息、没有原因；工具耗时哪里都没记。
+
+记在 `.nexteda/turns/<会话>.jsonl`（`turn-ledger.ts`），只追加，不放进会话文件：会话文件是对话本身，旧版本要读得了；账本写不进不能让一轮失败。给了 `sessionStore` 才记；只读项目不写。
+
+| `kind` | 什么时候写 | 字段（都另带 `turnId`、`ts`） |
+|---|---|---|
+| `turn_start` | 一轮开始，第一次请求之前 | `text`（藏过密钥的原话）、`images`、`role`、`provider`、`model`（这个角色的目标模型） |
+| `step` | 主程每个模型步回来 | `step`、回答的 `provider`/`model`、`ms`、`finish`、`inputTokens`/`outputTokens`/`cacheReadTokens` |
+| `tool` | 每个工具调用结束（含子助手的） | `callId`、`name`、`ms`、`status`（`ok`/`error`/`blocked`）、`error`（前 200 字符）、`parentCallId`（替哪段脚本或哪次委派调的）、`subagentRunId` |
+| `run_start`、`run_end` | 子助手的一次运行 | `role`、`runId`；结束带 `reason` |
+| `turn_end` | 一轮结束 | `reason`：`completed`、`stopped_by_user`、`failed`（带 `status`、`message` 前 500 字符）、`step_limit`、`repeated_failures` |
+
+- 工具的 `ms` 含等人在卡上回答的时间。
+- `finish` 是运行时推出来的（`output_limit`、`tool_calls`、`end`），不是厂商的原词。
+- 有开始没结束的一轮是应用中途关了；`readTurns` 读出最后几轮，这种记成 `application_closed`。
+- 那句话在第一步模型回复之后才进会话文件，所以有没有 `step` 就是它在不在对话里。
+- 所有非结构字符串先藏密钥再截断（`kind`、`turnId`、`reason`、`status` 等结构字段不脱敏，避免环境变量命中关键字破坏账本结构）；读写均校验 `sessionId` 格式并拒绝符号链接或非目标文件类型；上次写到一半的行不动，新记录另起一行，读的时候跳过半行、非对象或未知结局行。
+- 写失败只发一次 `turn_ledger_failed` 事件（原有事件里没有合用的），这一轮照常。
+- 宿主的扫描和指纹不看 `.nexteda/`，账本不会算成工程文件或改动。
+- 发给模型的字节、会话文件的内容都没变。
+
+**量过**（本机 Windows 11，假模型，200 轮）：每轮 1 个工具时 215 KB（约 1.1 KB/轮），账本写入共约 2.6 ms/轮，读最后一轮 1.5 ms；每轮 20 个工具时 1.8 MB（约 9 KB/轮），写入约 22 ms/轮（约 0.5 ms/条），读 12 ms。文件只增不清，清理不在这次范围。
+
+**测试**：`tests/turn-ledger.test.ts`（18 项，假 Anthropic 端点走官方 SDK；杀进程用 `fixtures/killed-ledger-turn.mjs`）。**没验证**：真实模型；慢盘、网络盘上的写入耗时；桌面端现在派不出子助手（#546），子助手记录只有运行时测试。

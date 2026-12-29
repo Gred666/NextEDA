@@ -68,6 +68,14 @@ Ollama 的 OpenAI 兼容端点设不了上下文长度，服务端按显存只�
 
 `orcarouter/auto` 不是模型，是每次请求各选上游的虚拟路由。主程一轮一轮发下去，上游一换，前面写的提示缓存全作废（#238 实测中途开 `auto` 命中 0%，输入费约 6 倍）。做法：主程跑在它上面时第一轮发一次 `route_warning`，建议主程用固定模型、`auto` 只给一次性的子 Agent；不拦请求。同理，OpenRouter 不给 `session_id` 时按开头几条消息认会话，折叠一换开头就换上游，所以每次请求都带同一个 `session_id`。
 
+## 可选参数没传，功能就悄悄没了（2026-12-26）
+
+`LeadEngineerAgent` 的 `profiles` 不传时不报错，只是没有 `delegate_subagent`。桌面端漏传了，运行时的测试全过，设置里的「复核模型」却从来没用上。做法：能力要在真的 Worker 里测一遍，看网关收到的请求用了哪个模型、带了哪些工具（`apps/desktop/e2e/roles.spec.ts`）。
+
+## 测护栏时，先让前面的闸口放行（2026-12-26）
+
+`guard-exec.test.ts` 用不带审批处理的 `PolicyEngine` 跑 `echo x>>文件`：重定向先被策略拦下，命令没跑，文件当然没变，护栏失效测试也过。做法：审批一律答应，再断言 `executed` 为真、退出码不是 0。
+
 ## 子 Agent 返回了一条消息，不等于它做完了（2026-12-25）
 
 空回复、步数用完、连续失败熔断，`runSubAgent` 都正常返回一条助手消息，不抛错。原来只要没抛错就记为「已复核」，导出前的提醒因此消失。做法：按返回值的 `unfinished` 字段判断；凡是「子 Agent 跑过了」会放行什么的地方，都要先看它。
@@ -87,3 +95,23 @@ Ollama 的 OpenAI 兼容端点设不了上下文长度，服务端按显存只�
 ## 工具调用和结果别按名字配对（2026-12-26）
 
 并行调用和子助手让结果不按开始顺序回来，同名工具很常见；厂商的调用编号也可能重复。凡是要把结果对回某次调用的地方，用事件里的 `callId`，结束看 `tool_ended`，别去历史里找。
+
+## 用户的话不是一发出就进会话文件（2026-12-26）
+
+第一步模型回复回来才写 `.nexteda/sessions/`，之前失败或停止会把它从历史里撤掉。想知道用户说过什么、一轮怎么结束的，读 `.nexteda/turns/`（`readTurns`），别从会话文件推。
+
+## 流正常结束，不等于回复说完了（2026-12-26）
+
+OpenAI SDK 遇到 `[DONE]` 或连接提前断开都只是让迭代结束，分不出来；Gemini SDK 同样。做法：没有结束原因又没看到 `[DONE]` 就报错（`client.ts` 的 `watchForDone`）。另外，Anthropic SDK 会拒发预计超过 10 分钟的非流式请求（`max_tokens` 超过 21333），调大默认值时不流式的路径（子 Agent）会直接报错。
+
+## 给 QuickJS 的宿主函数别顺手返回值（2026-12-26）
+
+`vm.newFunction` 的回调返回什么，quickjs-emscripten 就当成这次调用的结果。`(line) => port.postMessage(...)` 返回 `true`，脚本里一调 `console.log` 就抛 `Cannot use 'in' operator to search for 'error' in true`。回调写成带花括号、没有返回值。
+
+## 桌面端把运行时打成 CommonJS（2026-12-26）
+
+运行时自己是 ESM，单测里顶层 `await` 没事，electron-vite 打主进程时直接失败。要单独起线程的文件还得在 `electron.vite.config.ts` 加一个入口，并确认产物里的文件名和源码里写的一致。
+
+## 会话文件里不是每句话都有自己的消息记录（2026-12-26）
+
+触发整理的那句用户话只写在那条 `compaction` 记录的快照里（`runTurnSteps`：「never double-persist it」）。要从会话文件里读「说过什么」，只看 `message` 记录会漏掉它；读法见 `session.ts` 的 `load()`。改写入方式时，旧文件仍是这个样子，读法不能删。

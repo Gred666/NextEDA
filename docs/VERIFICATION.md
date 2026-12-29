@@ -40,7 +40,10 @@ cargo test --locked -p nexteda-host --test market
 cargo test --locked -p nexteda-host --test mcp_stdio withdrawn
 # 上架检查：`market-check` 不收自检没过的，闭源的照收（要 Node 22.13+）：
 cargo test --locked -p nexteda-host --test plugin_test a_market
-# 命令护栏（仅 Windows，真进程、真权限；`--ignored` 那条要联网，CI 单独跑）：
+# 共用签名库（RFC 8032、DSSE 测试向量，弱公钥）和凭据程序；`--ignored` 那条会在真的系统凭据库里存一把假密钥再删掉：
+cargo test --locked -p nexteda-crypto-ed25519 -p nexteda-cred
+cargo test --locked -p nexteda-host --test credentials_cli
+# 命令护栏（仅 Windows，真进程、真权限；`--ignored` 的两条要联网、要写系统凭据库，CI 单独跑）：
 cargo test --locked -p nexteda-host --test guard
 cargo test --locked -p nexteda-host --lib guard::
 # 刚发布的版本：默认不替换已装的，点了才装：
@@ -51,6 +54,11 @@ cargo test --locked -p nexteda-host --test plugin_test
 cargo test --locked -p nexteda-host --test pin_digest_golden
 # 装上的插件越权（联网部分要 PATH 上是 Node 25+，设 NEXTEDA_REQUIRE_NETWORK_BLOCK=1 强制）：
 cargo test --locked -p nexteda-host --test mcp_stdio cannot_get_out -- --nocapture
+# 装来的插件读工程只拿到副本：换路径、不交记录、中途换成链接、数量上限、残留清理：
+cargo test --locked -p nexteda-host --lib sandbox::
+# 系统容器（只有 Windows）：不靠 Node 也挡得住什么，先在容器外跑一遍作对照；取消、超时、崩溃、宿主被杀后不留东西：
+cargo test --locked -p nexteda-host --test sandbox
+cargo test --locked -p nexteda-host --test mcp_stdio leaves_nothing_behind
 # 开关、卸载、更新在开着的工程里和重启后生效，含调用进行中停用：
 cargo test --locked -p nexteda-host --test mcp_stdio an_open_project
 cargo run --locked -q -p nexteda-host -- plugin-check <文件夹|zip|https 地址>
@@ -214,6 +222,7 @@ pnpm -C packages/agent-runtime test
 
 - `test` 含 `tests/t1-adapter.test.ts`，会直接运行 `python -I testcases/t1-model-adapter/check.py verify` 核对 Anthropic / OpenAI / Gemini 三家编码与解码。
 - 工具输出落盘闸门（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/tool-output.test.ts`。文件符号链接相关用例在没有创建权限的 Windows 账号上直接跳过，Ubuntu CI 才真正执行。
+- 用户写的角色（#546）：`pnpm -C packages/agent-runtime exec vitest run tests/role-files.test.ts tests/guard-exec.test.ts`（后一个要先 `cargo build -p nexteda-host`）、`pnpm -C apps/desktop exec vitest run src/worker/roles.test.ts`、`pnpm -C apps/desktop e2e e2e/roles.spec.ts`（真 Worker、真宿主、假网关）。
 - 锚定设计契约（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/pinned-contract.test.ts`。
 - 水位折叠与交接单（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/compaction.test.ts`。
 - 技能包目录（#254）：`pnpm -C packages/agent-runtime exec vitest run tests/pack-catalog.test.ts`；桌面端 e2e 里「技能包目录」一例（真实宿主 + 假网关）验证目录进前缀、前缀逐请求不变、会话记录里有真实 `pack_read`。
@@ -278,6 +287,7 @@ cargo run --locked --quiet -p nexteda-host -- plugins plugins
 - 覆盖：ZIP Central Directory 路径穿越/绝对路径/符号链接/重复成员/ZIP 炸弹（含伪造未压缩头）拦截；RS-274X/X2 宏、区域、空铜层与板框闭合度解析；Excellon 公制/英制/LZ/TZ/G85 槽孔；UTF-16LE/UTF-8/GB18030 BOM & CPL 与 PADS 网表；用例 1 零差异基线、用例 5 故障 #3 合法 180° 同步旋转正例（零误报）、7 类注入故障全部拦截、缺失可选字段/未知极性基准降级为 `incomplete` + `unverified`；离线零外链 `report.html` 与证据声明；以及与宿主一致的 `--permission` 跨进程沙箱（Node 26 矩阵实测断言联网被 `ERR_ACCESS_DENIED` 拦截）。
 - 铜皮还原（#234）：各种焊盘、宏、圆弧、负片画出来的面积，跨层短路、断路、间距，非金属化孔和槽孔，不支持的写法和过大的板子如实跳过，`mfg_pad_copper` 的面积。真板结果和用时见 [制造文件独立对账插件](制造文件独立对账插件.md) 第 8 节。
 - 画板子（#446，`draw.test.mjs`）：用小的 SVG 求值器逐点取颜色，和铜皮还原的栅格比；外观图的开窗、过孔、开槽、反面镜像；器件来源和版本对不上时拒绝。和编辑器逐层比对要真机，结果见同一文档第 10 节。
+- 嘉立创工艺限值本地 DFM 预检（#515，`dfm.test.mjs` + `server.test.mjs`）：`lib/jlcpcb-dfm-limits.json` 与 `plugins/pack-stackup-jlcpcb/jlcpcb-dfm-limits.json` 逐字节同步守卫；`DFM-001`–`DFM-010` 正例、反例与精确边界（`measured == limit` 通过）全覆盖（含 4 层 BGA 扇出 3 mil、焊盘到走线/异网 SMD 焊盘间距、>6.3 mm 铣孔放行、1 层板仅 NPTH、城堡孔豁免、裸铜焊盘阻焊桥、推断限值 `inferred` 强降级 `review`/`unverified`）；真实用例 1 板 0 误报错误（7 轮中位 79.38 ms）、故意做坏的 3 项违规样板坐标与层名全中、限值包升版本/改限值与超 `reviewBy` 过期检测、10/10 变异对照全部击杀，以及 `--permission` 下 `mfg_dfm_check` 与越界 `limitsPath` 拒载；工具面快照由 `cargo test --locked -p nexteda-host --test tool_surface` 校验，结果见 [制造文件独立对账插件](制造文件独立对账插件.md) 第 11 节。
 
 ### 上电清单插件（`ci-core`，#378）
 

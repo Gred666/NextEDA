@@ -1,5 +1,5 @@
 // 本机假的 Anthropic 网关：说真的 SSE 协议，官方 SDK 照常往返。按最后一句用户话的内容决定怎么回：
-//   含「欠费」或密钥为 bad-key：回错误；含「慢」：每 40 ms 吐一个字，吐不完，用来测中途取消；其余：回「收到：」加原话，分三段吐。
+//   含「欠费」或密钥为 bad-key：回错误；含「写很长」：写到一半撞输出上限，请它接着写时写完；含「慢」：每 40 ms 吐一个字，吐不完，用来测中途取消；其余：回「收到：」加原话，分三段吐。
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -132,6 +132,8 @@ export async function startGateway(script?: Script): Promise<Gateway> {
         scripted && "tool" in scripted ? [said, scripted.tool, JSON.stringify(scripted.input)] : asked;
       const toolResult = scripted ? undefined : toolResultText(body);
       const slow = lastUserText(body).includes("慢");
+      const goesOn = lastUserText(body).includes("cut off by the output limit");
+      const cut = !goesOn && lastUserText(body).includes("写很长");
       let closed = false;
       res.on("close", () => {
         if (!res.writableEnded) {
@@ -139,6 +141,33 @@ export async function startGateway(script?: Script): Promise<Gateway> {
           if (slow) aborted++;
         }
       });
+      // 子 Agent 的请求不是流式的：回一整条消息
+      if (body.stream !== true) {
+        const callsTool = toolCall && toolResult === undefined;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "msg_1",
+            type: "message",
+            role: "assistant",
+            model: "gateway-test",
+            content: callsTool
+              ? [
+                  {
+                    type: "tool_use",
+                    id: `toolu_n${requests.length}`,
+                    name: toolCall[1],
+                    input: JSON.parse(toolCall[2] ?? "{}"),
+                  },
+                ]
+              : [{ type: "text", text: scripted?.say ?? `收到：${toolResult ?? lastUserText(body)}。` }],
+            stop_reason: callsTool ? "tool_use" : "end_turn",
+            stop_sequence: null,
+            usage: { input_tokens: 10, output_tokens: 5 },
+          }),
+        );
+        return;
+      }
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write(
         sse("message_start", {
@@ -200,13 +229,15 @@ export async function startGateway(script?: Script): Promise<Gateway> {
       }
       const pieces = scripted?.say
         ? [scripted.say]
-        : lastUserText(body).includes("Markdown")
-          ? MARKDOWN_REPLY
-          : slow
-            ? Array.from({ length: 600 }, () => "字")
-            : toolResult !== undefined
-              ? ["工具结果：", toolResult.slice(0, 300)]
-              : ["收到：", lastUserText(body), "。"];
+        : cut || goesOn
+          ? [cut ? "上拉电阻 R1 需要" : "改成 4.7 kΩ。"]
+          : lastUserText(body).includes("Markdown")
+            ? MARKDOWN_REPLY
+            : slow
+              ? Array.from({ length: 600 }, () => "字")
+              : toolResult !== undefined
+                ? ["工具结果：", toolResult.slice(0, 300)]
+                : ["收到：", lastUserText(body), "。"];
       for (const text of pieces) {
         if (closed) return;
         res.write(
@@ -222,7 +253,7 @@ export async function startGateway(script?: Script): Promise<Gateway> {
       res.write(
         sse("message_delta", {
           type: "message_delta",
-          delta: { stop_reason: "end_turn", stop_sequence: null },
+          delta: { stop_reason: cut ? "max_tokens" : "end_turn", stop_sequence: null },
           usage: { output_tokens: 5 },
         }),
       );

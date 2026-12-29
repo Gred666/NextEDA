@@ -195,10 +195,12 @@ export {
   type AgentProfileSource,
   BUILTIN_AGENT_PROFILES,
   type ProfileDiscoveryOptions,
+  type ProfileProblem,
   parseAgentProfileMarkdown,
   type SubagentDiversity,
 } from "./profiles.js";
 export { createRedactor, hiddenValueRefusal, type Redactor, secretValues } from "./redact.js";
+export { SUBMIT_REVIEW_TOOL_NAME } from "./review.js";
 export {
   DEFAULT_IMAGE_MAX_SIDE,
   isRunFileUri,
@@ -215,7 +217,20 @@ export {
   JsonlSessionStore,
   type LoadedSession,
   type SessionRecord,
+  type TranscriptEntry,
 } from "./session.js";
+export {
+  CORE_HOST_TOOLS,
+  estimateToolsTokens,
+  type ProgressiveToolsOptions,
+  SEARCH_TOOLS_SPEC,
+  SEARCH_TOOLS_TOOL_NAME,
+  type ToolDisclosurePlan,
+  ToolDisclosureSession,
+  type ToolSearchOutcome,
+  tokenizeForSearch,
+  toolGroupOf,
+} from "./tool-disclosure.js";
 export {
   DEFAULT_TOOL_OUTPUT_THRESHOLD_BYTES,
   type GatedToolOutput,
@@ -225,3 +240,14 @@ export {
   type ToolOutputGateOptions,
   type ToolOutputOptions,
 } from "./tool-output.js";
+export {
+  TOOL_SCRIPT_LIMITS,
+  TOOL_SCRIPT_TOOL_NAME,
+  type ToolScriptLimits,
+} from "./tool-script.js";
+export {
+  type LedgerRecord,
+  readTurns,
+  type TurnEndReason,
+  type TurnSummary,
+} from "./turn-ledger.js";
