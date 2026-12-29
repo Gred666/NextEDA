@@ -29,6 +29,20 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
+/// Production offline Ed25519 root public key(s) pinned for the official NextEDA plugin registry
+/// (`Gred666/nexteda-registry`, #587). Private seeds are held offline by the maintainer and never
+/// enter the repository or CI.
+pub const OFFICIAL_ROOT_PUBKEYS: &[&str] =
+    &["150ed43f0f4b908cf63922df1706c259e9020e77202a748f8fa0448cf1a0934d"];
+
+/// Primary static HTTPS index URL for the official NextEDA plugin registry (GitHub Pages).
+pub const OFFICIAL_MARKET_PRIMARY_URL: &str =
+    "https://gred666.github.io/nexteda-registry/marketplace.json";
+
+/// Fallback CDN mirror index URLs for the official NextEDA plugin registry (jsDelivr).
+pub const OFFICIAL_MARKET_MIRROR_URLS: &[&str] =
+    &["https://cdn.jsdelivr.net/gh/Gred666/nexteda-registry@gh-pages/marketplace.json"];
+
 /// Freshly generated Ed25519 keypair. `seed_hex` is never printed by `Debug`.
 #[derive(Clone)]
 pub struct GeneratedKeypair {
