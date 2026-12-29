@@ -244,3 +244,45 @@ fn each_fault_fails_its_own_check() {
         }
     }
 }
+
+#[test]
+fn plugin_test_reports_missing_fields_bom_and_stdout_fix() {
+    // Missing required field in valid JSON should NOT claim invalid JSON syntax, and should give fix hint.
+    let missing = variant("nexteda-plugin.json", "\"schemaVersion\": 1,\n", "");
+    let Some((passed, report)) = run(missing.path()) else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return;
+    };
+    assert!(!passed, "{report}");
+    assert!(
+        !report.contains("清单不是合法的 JSON"),
+        "valid JSON missing field should not be called invalid JSON:\n{report}"
+    );
+    assert!(report.contains("清单读不懂"), "{report}");
+    assert!(
+        report.contains("在清单里补上 \"schemaVersion\""),
+        "{report}"
+    );
+
+    // UTF-8 BOM should give an explicit BOM error instead of "expected value at line 1 column 1".
+    let bom_dir = variant(
+        "nexteda-plugin.json",
+        "{\n  \"schemaVersion\"",
+        "\u{feff}{\n  \"schemaVersion\"",
+    );
+    let (passed, report) = run(bom_dir.path()).unwrap();
+    assert!(!passed, "{report}");
+    assert!(report.contains("UTF-8 BOM"), "{report}");
+    assert!(report.contains("无 BOM"), "{report}");
+
+    // Stray stdout output should advise using console.error.
+    let noisy = variant(
+        "server.mjs",
+        "const send = ",
+        "console.log('banner');\nconst send = ",
+    );
+    let (passed, report) = run(noisy.path()).unwrap();
+    assert!(!passed, "{report}");
+    assert!(report.contains("失败  stdout 只有协议消息"), "{report}");
+    assert!(report.contains("console.error"), "{report}");
+}

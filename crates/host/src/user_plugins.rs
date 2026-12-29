@@ -217,7 +217,7 @@ fn line_of(raw: &str, key: &str) -> Option<usize> {
     raw.lines().position(|l| l.contains(&quoted)).map(|i| i + 1)
 }
 
-fn parse_problem(file: &str, err: &serde_json::Error) -> PluginProblem {
+pub(crate) fn parse_problem(file: &str, err: &serde_json::Error) -> PluginProblem {
     let text = err.to_string();
     let quoted = text.split('`').nth(1).unwrap_or_default();
     let fix = if err.is_syntax() || err.is_eof() {
@@ -383,7 +383,11 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
             } else if !m.files.iter().any(|f| f == entry) {
                 Some(("entry", "entry 没有列在 files 里", "把它加进 files"))
             } else if p.external_binary != ["node"] {
-                Some(("externalBinary", "只能声明 node", "改成 [\"node\"]"))
+                Some((
+                    "externalBinary",
+                    "permissions.externalBinary 只能声明 node",
+                    "在 permissions 里写 \"externalBinary\": [\"node\"]",
+                ))
             } else if RESERVED_HOST_TOOL_PREFIXES
                 .iter()
                 .any(|r| format!("{slug}__").starts_with(r))
@@ -426,6 +430,13 @@ pub fn inspect_plugin(dir: &Path) -> Result<Inspected, Box<PluginProblem>> {
                 "目录根下要有 UTF-8 的 nexteda-plugin.json，不超过 256 KB，不能是链接",
             )
         })?;
+    if raw.starts_with('\u{feff}') {
+        return Err(at(
+            Some(1),
+            "清单文件开头带了 UTF-8 BOM".to_owned(),
+            "改存为无 BOM 的 UTF-8（Windows PowerShell 5.1 的 Set-Content -Encoding UTF8 会写入 BOM）",
+        ));
+    }
     let mut manifest: PluginManifest =
         serde_json::from_str(&raw).map_err(|e| Box::new(parse_problem(&file, &e)))?;
     let named = |mut problem: Box<PluginProblem>| {
