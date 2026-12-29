@@ -512,6 +512,43 @@ fn validate_mtl_bytes(data: &[u8]) -> Result<usize> {
     Ok(count)
 }
 
+/// The OBJ names its material file as the editor called it, but we always write `board.mtl` (or
+/// no material file): make its `mtllib` line say so, leaving every other byte as it was.
+fn point_at_board_mtl(obj: &[u8], has_mtl: bool) -> Vec<u8> {
+    const BOM: &[u8] = b"\xEF\xBB\xBF";
+    const OURS: &[u8] = b"mtllib board.mtl";
+    let (bom, body) = match obj.strip_prefix(BOM) {
+        Some(body) => (BOM, body),
+        None => (&obj[..0], obj),
+    };
+    let mut out = Vec::with_capacity(obj.len() + OURS.len() + 2);
+    let mut named = false;
+    for line in body.split_inclusive(|b| *b == b'\n') {
+        let text = line.strip_suffix(b"\n").unwrap_or(line);
+        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        let is_mtllib = text
+            .trim_ascii_start()
+            .strip_prefix(b"mtllib")
+            .is_some_and(|rest| rest.first().is_none_or(u8::is_ascii_whitespace));
+        if !is_mtllib {
+            out.extend_from_slice(line);
+        } else if has_mtl && !named {
+            out.extend_from_slice(OURS);
+            out.extend_from_slice(&line[text.len()..]);
+            named = true;
+        }
+    }
+    if has_mtl && !named {
+        let end: &[u8] = if body.windows(2).any(|w| w == b"\r\n") {
+            b"\r\n"
+        } else {
+            b"\n"
+        };
+        out = [OURS, end, &out].concat();
+    }
+    [bom, &out].concat()
+}
+
 fn verify_and_extract_3d_obj(data: &[u8]) -> Result<Verified3dObj> {
     ensure!(
         !data.is_empty() && data.len() <= MAX_RENDER_BYTES,
@@ -562,6 +599,7 @@ fn verify_and_extract_3d_obj(data: &[u8]) -> Result<Verified3dObj> {
         .map(validate_mtl_bytes)
         .transpose()?
         .unwrap_or(0);
+    let obj = point_at_board_mtl(&obj, mtl.is_some());
     Ok(Verified3dObj {
         obj,
         mtl,
@@ -1195,9 +1233,10 @@ mod tests {
         let out =
             verify_and_extract_3d_obj(&zip_of(&[("sub/board.obj", obj), ("sub/board.mtl", mtl)])?)?;
         assert_eq!((out.face_count, out.material_count), (2, 2));
+        let with_name = [&b"mtllib board.mtl\n"[..], obj].concat();
         assert_eq!(
             (&out.obj[..], out.mtl.as_deref()),
-            (&obj[..], Some(&mtl[..]))
+            (&with_name[..], Some(&mtl[..]))
         );
         let raw = verify_and_extract_3d_obj(obj)?;
         assert_eq!(
@@ -1218,5 +1257,30 @@ mod tests {
         );
         assert!(verify_and_extract_3d_obj(&zip_of(&[("../escape.obj", obj)])?).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn the_obj_names_the_material_file_we_write() {
+        let named = |obj: &str, has_mtl| {
+            String::from_utf8(point_at_board_mtl(obj.as_bytes(), has_mtl)).unwrap()
+        };
+        // Another name, with and without a path or CRLF; only that line changes.
+        assert_eq!(
+            named("# 嘉立创\nmtllib PCB_1.mtl\nv 0 0 0\nf 1 1 1", true),
+            "# 嘉立创\nmtllib board.mtl\nv 0 0 0\nf 1 1 1"
+        );
+        assert_eq!(
+            named("\u{feff}mtllib ./3d/My Board.mtl\r\nv 0 0 0\r\n", true),
+            "\u{feff}mtllib board.mtl\r\nv 0 0 0\r\n"
+        );
+        // No line at all, and a second one that would name a file we do not write.
+        assert_eq!(named("v 0 0 0\n", true), "mtllib board.mtl\nv 0 0 0\n");
+        assert_eq!(
+            named("mtllib a.mtl\nmtllib b.mtl\nusemtl gold\n", true),
+            "mtllib board.mtl\nusemtl gold\n"
+        );
+        // No material file: nothing may point at one.
+        assert_eq!(named("mtllib a.mtl\nv 0 0 0\n", false), "v 0 0 0\n");
+        assert_eq!(named("mtllibx\nv 0 0 0\n", false), "mtllibx\nv 0 0 0\n");
     }
 }
