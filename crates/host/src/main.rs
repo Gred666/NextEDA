@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail};
 use std::env;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -59,24 +59,9 @@ fn user_data_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// Locate `nexteda-pkg[.exe]` strictly beside `nexteda-host` (never searched on `PATH`).
-fn pkg_exe() -> Result<PathBuf> {
-    let host = env::current_exe().context("locate the host executable")?;
-    let dir = host
-        .parent()
-        .context("host executable has no parent directory")?;
-    let exe = dir.join(format!("nexteda-pkg{}", env::consts::EXE_SUFFIX));
-    ensure!(
-        exe.is_file(),
-        "package helper {} not found next to the host",
-        exe.display()
-    );
-    Ok(exe)
-}
-
 /// Forward package/market/conformance subcommands directly to `nexteda-pkg`.
 fn forward_pkg(args: &[String]) -> Result<i32> {
-    let exe = pkg_exe()?;
+    let exe = nexteda_host::pkg_helper::pkg_exe()?;
     let mut cmd = Command::new(&exe);
     cmd.args(args)
         .stdin(Stdio::inherit())
@@ -90,6 +75,7 @@ fn forward_pkg(args: &[String]) -> Result<i32> {
     }
     #[cfg(not(unix))]
     {
+        use anyhow::Context;
         let status = cmd
             .status()
             .with_context(|| format!("start package helper {}", exe.display()))?;
@@ -103,7 +89,7 @@ fn spawn_market_refresh(data_dir: &std::path::Path) {
     if !data_dir.join("plugins").join("markets.json").is_file() {
         return;
     }
-    let Ok(exe) = pkg_exe() else {
+    let Ok(exe) = nexteda_host::pkg_helper::pkg_exe() else {
         return;
     };
     let mut cmd = Command::new(exe);

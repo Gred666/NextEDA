@@ -11,9 +11,6 @@ encoding_rs.workspace = true
 getrandom.workspace = true
 hmac = "0.13"
 nexteda-plugin-sdk = { path = "../plugin-sdk" }
-# TLS by rustls (aws-lc-rs), server certificates verified against the system's roots.
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
-reqwest-ssrf-guard = "0.3"
 rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -45,9 +42,6 @@ windows-sys = { version = "0.61", features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[dev-dependencies]
-ipnet = "2"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = [
