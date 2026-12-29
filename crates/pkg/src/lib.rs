@@ -4,6 +4,7 @@
 //! catalog, Agent Plugins importer, conformance harness, and the Plugin Manager MCP server) outside
 //! the slim `nexteda-host` runtime kernel.
 
+pub mod bundle_zip;
 pub mod market;
 pub mod plugin_import;
 pub mod plugin_install;

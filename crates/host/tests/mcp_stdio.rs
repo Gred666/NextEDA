@@ -520,7 +520,20 @@ fn mcp_stdio_managed_scoped_workcopy_promote_subscribe_bundle_and_pins() -> Resu
         client.notifications
     );
 
-    // Export portable delivery ZIP bundle.
+    // Export portable delivery ZIP bundle (ensure sibling nexteda-pkg helper exists).
+    {
+        static BUILT_PKG: std::sync::Once = std::sync::Once::new();
+        BUILT_PKG.call_once(|| {
+            let mut cargo = Command::new(env!("CARGO"));
+            cargo
+                .args(["build", "--locked", "--workspace", "--bin", "nexteda-pkg"])
+                .current_dir(env!("CARGO_MANIFEST_DIR"));
+            if !cfg!(debug_assertions) {
+                cargo.arg("--release");
+            }
+            assert!(cargo.status().expect("build nexteda-pkg").success());
+        });
+    }
     let bundle_path = out_dir.path().join("board-delivery.zip");
     let bundle = client.call_tool(
         "workspace_export_bundle",
