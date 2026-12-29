@@ -21,6 +21,7 @@ pub(crate) const EDIT_JS: &str = concat!(
     include_str!("../templates/v1/edit.js")
 );
 pub(crate) const EXPORT_JS: &str = include_str!("../templates/v1/export.js");
+pub(crate) const EXPORT_3D_JS: &str = include_str!("../templates/v1/export_3d.js");
 pub(crate) const GEOMETRY_JS: &str = include_str!("../templates/v1/geometry.js");
 pub(crate) const RATLINES_JS: &str = include_str!("../templates/v1/ratlines.js");
 pub(crate) const LAYOUT_JS: &str = include_str!("../templates/v1/layout.js");
@@ -54,6 +55,8 @@ pub enum Capability {
     /// `layout.js` and `layout_edit.js` with the two board reads they build on: lay out a PCB.
     PcbLayout,
     ExportMfg,
+    /// `export_3d.js`: BETA `PCB_ManufactureData.get3DFile` OBJ+MTL export.
+    Export3d,
     RenderVisuals,
     /// `review.js`: every schematic page as files for the schematic review.
     SchematicReview,
@@ -74,7 +77,7 @@ pub enum CapabilityState {
 }
 
 impl Capability {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::CoreSession,
         Self::ProjectCreate,
         Self::BoardGeometry,
@@ -84,6 +87,7 @@ impl Capability {
         Self::Ratlines,
         Self::PcbLayout,
         Self::ExportMfg,
+        Self::Export3d,
         Self::RenderVisuals,
         Self::SchematicReview,
         Self::PartSearch,
@@ -101,6 +105,7 @@ impl Capability {
             Self::Ratlines => "ratlines",
             Self::PcbLayout => "pcb_layout",
             Self::ExportMfg => "export_mfg",
+            Self::Export3d => "export_3d",
             Self::RenderVisuals => "render_visuals",
             Self::SchematicReview => "schematic_review",
             Self::PartSearch => "part_search",
@@ -120,6 +125,7 @@ impl Capability {
             Self::Ratlines => &[RATLINES_JS],
             Self::PcbLayout => &[GEOMETRY_JS, RATLINES_JS, LAYOUT_JS, LAYOUT_EDIT_JS],
             Self::ExportMfg => &[EXPORT_JS],
+            Self::Export3d => &[EXPORT_3D_JS],
             Self::RenderVisuals => &[RENDER_JS],
             Self::SchematicReview => &[REVIEW_JS],
             Self::PartSearch => &[SEARCH_JS],
@@ -142,7 +148,7 @@ impl Capability {
             Self::BoardGeometry | Self::Ratlines => AdapterOperation::Read,
             Self::CheckDesign => AdapterOperation::Check,
             Self::SchematicWrite | Self::SchematicDraw | Self::PcbLayout => AdapterOperation::Apply,
-            Self::ExportMfg | Self::SchematicReview => AdapterOperation::Export,
+            Self::ExportMfg | Self::Export3d | Self::SchematicReview => AdapterOperation::Export,
             Self::RenderVisuals => AdapterOperation::Render,
             Self::PartSearch | Self::PartRead => AdapterOperation::Read,
         }
