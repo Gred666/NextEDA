@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use std::env;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -75,6 +75,7 @@ fn forward_pkg(args: &[String]) -> Result<i32> {
     }
     #[cfg(not(unix))]
     {
+        use anyhow::Context;
         let status = cmd
             .status()
             .with_context(|| format!("start package helper {}", exe.display()))?;
