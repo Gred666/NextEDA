@@ -80,7 +80,7 @@ alma 的 Hummingbird 在呼出对话时带上当前窗口和选中的文字。�
 | 32 后台任务和唤醒 | 启动、查询、取消一起给；做完自动叫醒助手；重启后能接上 | 自动布线见 [#234](https://github.com/Gred666/NextEDA/issues/234) | 待做 |
 | 33 真实录制样本 | 36 个测试文件用的都是手写假回复。跑真实模型时录下原始流，当作编解码的回归样本 | 要密钥，[#258](https://github.com/Gred666/NextEDA/issues/258) | 等密钥 |
 | 34 对照评测 | 外部 Agent 当对照组，独立代理记用量 | 要密钥，[#356](https://github.com/Gred666/NextEDA/issues/356) | 等密钥 |
-| 35 复盘配回归测试 | `docs/PITFALLS/` 每条写上守它的测试，没有的补 | — | 待做 |
+| 35 复盘配回归测试 | `docs/PITFALLS/` 每条写上守它的测试，没有的补 | — | agent、host 已做；desktop、eda、instruments、testcases 待做 |
 
 ## 八、不做的
 
