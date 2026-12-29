@@ -1070,14 +1070,16 @@ mod tests {
         for name in ["bin", "plugins/supply", "project", "data"] {
             fs::create_dir_all(at(name)).unwrap();
         }
-        fs::copy(
-            &built,
-            at("bin").join(format!(
-                "nexteda-supply-jlcpcb{}",
-                std::env::consts::EXE_SUFFIX
-            )),
-        )
-        .unwrap();
+        let plugin = at("bin").join(format!(
+            "nexteda-supply-jlcpcb{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        // A copy is still open for writing in whatever another test starts at that moment, and
+        // Linux does not run such a file ("Text file busy").
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&built, plugin).unwrap();
+        #[cfg(windows)]
+        fs::copy(&built, plugin).unwrap();
         fs::write(at("plugins/supply/README.md"), "probe").unwrap();
         let files = vec!["README.md".to_owned()];
         let manifest = json!({
