@@ -63,6 +63,8 @@ const FORBIDDEN_TRANSITIVE_NORMAL_DEPS: &[&str] = &[
     "rustls",
     "rustls-platform-verifier",
     "h2",
+    // The delivery ZIP is packed by `nexteda-pkg pack-zip`; tests may still unpack one.
+    "zip",
     "rten",
     "ort",
     "candle-core",

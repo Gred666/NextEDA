@@ -174,6 +174,8 @@ cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_lays_out --
 NEXTEDA_EDA_PROJECT=<工程文件夹> cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_exports -- --ignored --nocapture
 # 渲染一份工程的副本（#446）：官方四层参考板要带回 8.65 MB，超过 invoke 一次能给的 8 MiB，分段取；只读它的临时副本
 NEXTEDA_EDA_PROJECT=<工程文件夹> cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_renders -- --ignored --nocapture
+# 导出 3D OBJ+MTL（#448，BETA `PCB_ManufactureData.get3DFile`；离线单测见 `verify_and_extract_3d_obj` / `export_3d_writes_verified_obj` / `export_3d_template.cjs`）：
+NEXTEDA_EDA_SEED=<空白工程文件夹> cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_exports_3d_testcase_1 -- --ignored --exact --nocapture
 # 超长回答分段取、超长文字来回不坏，不开工程：
 cargo test --locked -p nexteda-eda-jlceda --lib session -- --include-ignored --nocapture
 # 只读：当前 CLI 的静态 API 与基线逐项比对（只对基线版本 4.1.123.e61f456f 断言零差异）

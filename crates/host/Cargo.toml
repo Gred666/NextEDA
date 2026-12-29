@@ -20,7 +20,6 @@ sha2_011 = { package = "sha2", version = "0.11" }
 tempfile.workspace = true
 tokio.workspace = true
 unicode-normalization.workspace = true
-zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -42,6 +41,9 @@ windows-sys = { version = "0.61", features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+zip.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = [
