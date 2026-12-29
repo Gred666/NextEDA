@@ -5,8 +5,8 @@
 //! a market listed can still be seen when it cannot be reached. See `docs/插件市场.md`.
 
 use crate::plugin_install::{Installer, Staged};
-use crate::user_plugins::{PluginProblem, Withdrawal, bad_path, inspect_plugin, read_state};
-use crate::workspace::{display_path, write_json_atomic};
+use nexteda_host::user_plugins::{PluginProblem, Withdrawal, bad_path, inspect_plugin, read_state};
+use nexteda_host::workspace::{display_path, write_json_atomic};
 use nexteda_plugin_sdk::PluginPermissions;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -585,7 +585,7 @@ fn plain(text: &str, max: usize) -> bool {
     text.chars().count() <= max
         && !text
             .chars()
-            .any(|c| c.is_control() || crate::confirm::is_invisible_format_char(c))
+            .any(|c| c.is_control() || nexteda_host::confirm::is_invisible_format_char(c))
 }
 
 fn is_digest(text: &str) -> bool {

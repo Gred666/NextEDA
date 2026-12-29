@@ -23,7 +23,7 @@ fn run(dir: &Path) -> Option<(bool, String)> {
     if (parts[0], parts[1]) < (22, 13) {
         return None;
     }
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-pkg"))
         .args(["plugin", "test"])
         .arg(dir)
         .args(["--timeout-secs", "5"])
@@ -93,7 +93,7 @@ fn a_market_lists_closed_plugins_but_none_that_fail_their_self_check() {
         fs::write(dir.join("nexteda-plugin.json"), manifest.to_string()).unwrap();
         let server = fs::read_to_string(example().join("server.mjs")).unwrap();
         fs::write(dir.join("server.mjs"), format!("{noise}{server}")).unwrap();
-        let checked = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+        let checked = Command::new(env!("CARGO_BIN_EXE_nexteda-pkg"))
             .arg("plugin-check")
             .arg(&dir)
             .env("NEXTEDA_DATA_DIR", market.path().join("data"))
@@ -109,7 +109,7 @@ fn a_market_lists_closed_plugins_but_none_that_fail_their_self_check() {
     let index = serde_json::json!({ "schemaVersion": 2, "sequence": 1, "plugins": entries });
     fs::write(market.path().join("marketplace.json"), index.to_string()).unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+    let out = Command::new(env!("CARGO_BIN_EXE_nexteda-pkg"))
         .arg("market-check")
         .arg(market.path())
         .env_remove("NEXTEDA_NODE")

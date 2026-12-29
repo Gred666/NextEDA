@@ -98,7 +98,7 @@ pub(crate) fn ensure_apart(project_root: &Path, data_dir: &Path) -> Result<()> {
 }
 
 /// What to do about a rename that failed, where the reason is not plain from the error.
-pub(crate) fn rename_failed(err: std::io::Error) -> anyhow::Error {
+pub fn rename_failed(err: std::io::Error) -> anyhow::Error {
     if cfg!(windows) && err.kind() == ErrorKind::CrossesDevices {
         return anyhow!(err).context(
             "打包应用（例如桌面版 Claude）启动的程序不能给 AppData 里的文件改名；把 NEXTEDA_DATA_DIR 设成 AppData 以外的文件夹",

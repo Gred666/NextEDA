@@ -5,14 +5,16 @@
 //! (anything else would be outside the digest), nothing from the source is ever run, and a
 //! staging directory is removed however the install ends.
 
-use crate::data_dir::rename_failed;
-use crate::plugins::LoadedPlugin;
-use crate::user_plugins::{
+use nexteda_host::data_dir::rename_failed;
+use nexteda_host::plugins::LoadedPlugin;
+use nexteda_host::user_plugins::{
     Inspected, Installed, MANIFEST_FILE, MAX_ENTRIES, MAX_FILE_BYTES, MAX_MANIFEST_BYTES,
     MAX_TOTAL_BYTES, PluginProblem, Source, StateFile, bad_path, conflict, inspect_plugin,
     load_user_plugins, read_state,
 };
-use crate::workspace::{display_path, hash_file_streaming, is_link_or_reparse, write_json_atomic};
+use nexteda_host::workspace::{
+    display_path, hash_file_streaming, is_link_or_reparse, write_json_atomic,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};

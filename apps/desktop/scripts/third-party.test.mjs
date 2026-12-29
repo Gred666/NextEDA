@@ -316,7 +316,10 @@ test("this repository: the crates of every executable the installer stages have 
     .filter((m) => m.kind === "process" && /^[A-Za-z0-9_-]+$/.test(m.entry))
     .map((m) => m.entry);
   assert.ok(pluginBins.length >= 3, `bare-name plugin executables: ${pluginBins}`);
-  const crates = cratesFromMetadata(metadata, ["nexteda-host", ...pluginBins]);
+  const crates = cratesFromMetadata(metadata, ["nexteda-host", "nexteda-cred", "nexteda-pkg", ...pluginBins]);
+  const hostOnly = cratesFromMetadata(metadata, ["nexteda-host"]);
+  for (const excluded of ["git2", "libgit2-sys", "keyring-core", "rpassword"])
+    assert.ok(!hostOnly.some((c) => c.name === excluded), `${excluded} must not be linked into nexteda-host`);
   assert.ok(crates.length > 50, `${crates.length} crates`);
   for (const name of ["rmcp", "tokio", "serde_json"])
     assert.ok(

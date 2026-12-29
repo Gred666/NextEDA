@@ -434,12 +434,13 @@ export async function stageResources(opts) {
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 
-  // 1. Stage nexteda-host and nexteda-cred (must be non-empty regular files) and verify --version.
+  // 1. Stage nexteda-host, nexteda-cred, and nexteda-pkg (must be non-empty regular files) and verify --version.
   const hostName = `nexteda-host${exeSuffix}`;
   const hostDest = path.join(outDir, hostName);
   for (const [name, what] of [
     [hostName, "host"],
     [`nexteda-cred${exeSuffix}`, "credential helper"],
+    [`nexteda-pkg${exeSuffix}`, "package helper"],
   ]) {
     const src = path.join(targetDir, name);
     if (!lstatOrNull(src)) {
@@ -671,6 +672,7 @@ export async function stageResources(opts) {
           bins: [
             "nexteda-host",
             "nexteda-cred",
+            "nexteda-pkg",
             ...[...bareExecutables].map((b) => b.slice(0, b.length - exeSuffix.length)),
           ],
         }));
