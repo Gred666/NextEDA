@@ -805,7 +805,9 @@ rl.on("line", (line) => {
     };
 
     // 1. Run `export_slices` on board.json v1 and record two slice-bound `pass` claims.
-    let board_abs = proj.join("board.json").to_string_lossy().into_owned();
+    // Canonicalize so Windows 8.3 short temp paths (e.g. RUNNER~1 on CI) match Node's
+    // `--allow-fs-read=<canonical project root>` string grant.
+    let board_abs = nexteda_host::display_path(&fs::canonicalize(proj.join("board.json"))?);
     let run1 = extract_run(&client.call_raw(
         "nexteda_slice_test__export_slices",
         json!({ "path": board_abs, "sourceSlot": "board.json" }),
