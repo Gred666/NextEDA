@@ -415,6 +415,16 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
 
 /// Read the plugin in `dir` and check it against the rules for user plugins. Nothing is run.
 pub fn inspect_plugin(dir: &Path) -> Result<Inspected, Box<PluginProblem>> {
+    inspect(dir, true)
+}
+
+/// The same for one of NextEDA's own plugins, which may be called that: for signing it, not for
+/// installing it.
+pub fn inspect_own_plugin(dir: &Path) -> Result<Inspected, Box<PluginProblem>> {
+    inspect(dir, false)
+}
+
+fn inspect(dir: &Path, by_a_user: bool) -> Result<Inspected, Box<PluginProblem>> {
     let path = dir.join(MANIFEST_FILE);
     let file = display_path(&path);
     let at = |line: Option<usize>, message: String, fix: &str| {
@@ -452,7 +462,7 @@ pub fn inspect_plugin(dir: &Path) -> Result<Inspected, Box<PluginProblem>> {
         problem.plugin = Some(manifest.id.clone());
         problem
     };
-    if let Some((key, message, fix)) = broken_rule(&manifest) {
+    if by_a_user && let Some((key, message, fix)) = broken_rule(&manifest) {
         return Err(named(at(line_of(&raw, key), message.to_owned(), fix)));
     }
     manifest.validate().map_err(|e| {

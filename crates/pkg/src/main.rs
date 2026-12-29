@@ -56,8 +56,10 @@ fn main() -> Result<()> {
             let secs = secs.ok_or_else(|| anyhow::anyhow!("--timeout-secs 要一个正整数"))?;
             test_plugin(&PathBuf::from(dir), secs)
         }
+        ["plugin", rest @ ..] if let Some(done) = nexteda_pkg::endorsement::cli::run(rest) => done,
         _ => bail!(
-            "usage: nexteda-pkg --version | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> | market-refresh | fetch-check <url> | fetch-https --url <url> --max-bytes <n> --timeout-secs <n> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>]"
+            "usage: nexteda-pkg --version | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> | market-refresh | fetch-check <url> | fetch-https --url <url> --max-bytes <n> --timeout-secs <n> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | {}",
+            nexteda_pkg::endorsement::cli::USAGE
         ),
     }
 }

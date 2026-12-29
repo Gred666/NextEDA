@@ -5,6 +5,7 @@
 //! the slim `nexteda-host` runtime kernel.
 
 pub mod bundle_zip;
+pub mod endorsement;
 pub mod market;
 pub mod net_fetch;
 pub mod plugin_import;

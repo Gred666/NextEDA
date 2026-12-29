@@ -1641,11 +1641,13 @@ name = "nexteda-pkg"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "encoding_rs",
  "getrandom 0.4.4",
  "git2",
  "ipnet",
  "jiff",
+ "nexteda-crypto-ed25519",
  "nexteda-host",
  "nexteda-plugin-sdk",
  "reqwest",
