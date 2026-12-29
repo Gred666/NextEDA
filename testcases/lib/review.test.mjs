@@ -6,7 +6,6 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { computePluginContentSha256 } from '../../apps/desktop/scripts/stage-resources.mjs';
 import { liveBlocker } from './agent-run.mjs';
 import { resolveHostBinary } from './host.mjs';
 
@@ -77,22 +76,6 @@ async function setup(t) {
   return { session, project, runtime, plugins: path.join(tmp, 'plugins') };
 }
 
-/** The host's test plugin that fingerprints the parts of a `*.board` file. */
-function installObjects(plugins) {
-  const id = 'test.objects';
-  const dir = path.join(plugins, id);
-  fs.mkdirSync(dir);
-  fs.copyFileSync(path.join(repoRoot, 'crates/host/tests/fixtures/objects-plugin/objects.mjs'), path.join(dir, 'objects.mjs'));
-  fs.writeFileSync(path.join(dir, 'nexteda-plugin.json'), JSON.stringify({
-    schemaVersion: 1, id, name: id, version: '0.0.0', kind: 'process', license: 'Apache-2.0', entry: 'objects.mjs',
-    contentSha256: computePluginContentSha256(dir, ['objects.mjs']), files: ['objects.mjs'],
-    permissions: { filesystem: 'project-readonly', network: 'none', output: 'run-dir', externalBinary: ['node'] },
-    signature: { publisher: 'test', status: 'unsigned' },
-    objectFingerprints: { tool: 'board_object_fingerprints', files: ['**/*.board'] },
-  }));
-  return ['plugins_verify_tool_pins', { pluginId: id }];
-}
-
 const delegate = (agent = 'reviewer') => ['delegate_subagent', { agent, brief: 'Find counterexamples.' }];
 const exportBundle = ['workspace_export_bundle', { outputPath: 'out.zip' }];
 const clean = { subject: '主控选型', outcome: 'no_issues', summary: '核对过 R-1', files: ['board.txt'], dependsOn: ['req:R-1'] };
@@ -123,22 +106,20 @@ test('a recorded review holds across sessions until what it rests on changes', {
   assert.match(reminder.records[0], /主控选型.*\[R-1\] changed/);
 });
 
-test('a review that rests on a part goes stale only when that part changes', { skip: blocked ?? false }, async t => {
-  const { session, project, plugins } = await setup(t);
-  const pin = installObjects(plugins);
-  const board = parts => fs.writeFileSync(path.join(project, 'main.board'), JSON.stringify(parts));
-  board({ R5: '10k', R6: '5.1k' });
-  const verdict = { ...clean, files: ['main.board'], dependsOn: ['part:R5'] };
-  const reviewed = await session([pin, delegate()], { verdict });
-  assert.match(reviewed.evidence[0]?.boundObjects?.['part:R5'] ?? '', /^[0-9a-f]{64}$/, JSON.stringify(reviewed.history));
+test('a review that rests on a requirement stays valid when an unrelated requirement is added (#588)', { skip: blocked ?? false }, async t => {
+  const { session, project } = await setup(t);
+  const reviewed = await session([delegate()], { verdict: clean });
+  assert.match(reviewed.evidence[0]?.boundObjects?.['req:R-1'] ?? '', /^[0-9a-f]{64}$/, JSON.stringify(reviewed.history));
 
-  board({ R5: '10k', R6: '4.7k' });
+  // Adding a new requirement [R-3] must NOT mass-invalidate unrelated [R-1] reviews (roster_key removed in #588).
+  fs.writeFileSync(path.join(project, 'project.md'), `${DOC}- [R-3] 增加状态指示 LED。\n`);
   assert.deepEqual((await session([exportBundle])).reminders, []);
 
-  board({ R5: '12k', R6: '4.7k' });
+  // Editing [R-1] itself invalidates the review resting on req:R-1.
+  fs.writeFileSync(path.join(project, 'project.md'), `${DOC.replace('ESP32-C3', 'ESP32-S3')}- [R-3] 增加状态指示 LED。\n`);
   const [reminder] = (await session([exportBundle])).reminders;
   assert.equal(reminder?.reason, 'changed_since_review');
-  assert.match(reminder.records[0], /主控选型.*part:R5/);
+  assert.match(reminder.records[0], /主控选型.*\[R-1\] changed/);
 });
 
 test('found issues are cleared only after a change and a new review covering the same scope', { skip: blocked ?? false }, async t => {
