@@ -4145,8 +4145,8 @@ fn call_list(client: &mut McpClient) -> Result<Value> {
     Ok(listed["structuredContent"]["evidence"].clone())
 }
 
-/// Process plugins stay idle at startup (zero child processes) while exposing their v2-pinned
-/// tools immediately, wake only the invoked plugin on demand, return to `idle` after
+/// Process plugins that ran here before stay idle at startup (zero child processes) with their
+/// pinned tools listed, wake only the invoked plugin on demand, return to `idle` after
 /// `--plugin-idle-secs`, and restart transparently on the next call (#595).
 #[test]
 fn mcp_stdio_lazy_spawns_on_first_use_and_reaps_idle_plugins() -> Result<()> {
@@ -4280,4 +4280,48 @@ fn mcp_stdio_lazy_spawns_on_first_use_and_reaps_idle_plugins() -> Result<()> {
         ]
     );
     eager.shutdown()
+}
+
+/// #559: `plugin_install { market, id }` normalizes local market paths the same way `market_add`
+/// does, so passing OS-native Windows backslashes or `.` segments matches the added market.
+#[test]
+fn plugin_manager_installs_from_unnormalized_market_path() -> Result<()> {
+    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (data, market) = (
+        scratch.path().join("data"),
+        scratch.path().join("公司 目录"),
+    );
+    fs::create_dir_all(&market)?;
+    list_in_market(&market, "1.0.0")?;
+    let at = json!({ "location": market });
+
+    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    let added = client.call_tool("market_add", at.clone())?;
+    assert_eq!(added["structuredContent"]["status"], "added", "{added}");
+    let listed = client.call_tool("market_list", json!({}))?;
+    let canonical = listed["structuredContent"]["markets"][0]["location"].clone();
+
+    let raw_native = market.to_string_lossy().into_owned();
+    let with_dot = market.join(".").to_string_lossy().into_owned();
+    for raw_market in [raw_native, with_dot] {
+        let _ = client.call_tool("plugin_uninstall", json!({ "id": "liwei.parts" }))?;
+        let done = client.call_tool(
+            "plugin_install",
+            json!({ "market": raw_market, "id": "liwei.parts" }),
+        )?;
+        assert_eq!(
+            done["structuredContent"]["status"], "installed",
+            "install with unnormalized market path failed: {done}"
+        );
+        let asked = &client.server_requests.last().context("prompt")?["params"];
+        assert_eq!(asked["_meta"]["io.nexteda/card"]["market"], canonical);
+    }
+    let removed = client.call_tool("market_remove", at)?;
+    assert_eq!(
+        removed["structuredContent"]["status"], "removed",
+        "{removed}"
+    );
+    client.shutdown()
 }
