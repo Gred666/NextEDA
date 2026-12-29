@@ -373,8 +373,9 @@ describe("Streaming SSE + AbortSignal across wire protocols and agent loops", ()
     const res = await execProjectCommand(new PolicyEngine(), {
       guard: "none",
       projectRoot: dir,
-      command: `node -e "setTimeout(() => {}, 10000)"`,
-      timeoutMs: 10_000,
+      // Longer than the test may take: if the abort kills nothing, the test fails.
+      command: `node -e "setTimeout(() => {}, 60000)"`,
+      timeoutMs: 60_000,
       signal: ac.signal,
     });
     expect(res.aborted).toBe(true);

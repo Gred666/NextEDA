@@ -132,11 +132,10 @@ describe("T1 multi-vendor model adapter invariants", () => {
     timeout: 30_000,
   }, async () => {
     const checker = startChecker();
-    const { cases, pngBase64 } = await checker.loaded;
-    expect(cases.length).toBeGreaterThanOrEqual(6);
-
     const outDir = mkdtempSync(path.join(os.tmpdir(), "nexteda-t1-verify-"));
     try {
+      const { cases, pngBase64 } = await checker.loaded;
+      expect(cases.length).toBeGreaterThanOrEqual(6);
       const providers: BuiltinProvider[] = ["anthropic", "openai", "gemini"];
       for (const tc of cases) {
         const casePngs = pngBase64[tc.id] ?? {};
