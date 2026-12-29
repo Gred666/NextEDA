@@ -25,7 +25,7 @@ export interface ReviewSubmission {
 export const SUBMIT_REVIEW_TOOL_SPEC: ToolSpec = {
   name: SUBMIT_REVIEW_TOOL_NAME,
   description:
-    "Hand in your review verdict; call it once, when you have finished checking. Without it nothing is recorded and the check does not count as a review. Name in `files` the project files you actually checked, and in `dependsOn` cite relevant requirements/decisions/datasheets (`req:R-N`, `decision:D-N`, `datasheet:<sha256>`). If what you checked is a work copy, give its `runId` and name files as the project names them.",
+    "Hand in your review verdict; call it once, when you have finished checking. Without it nothing is recorded and the check does not count as a review. Name in `files` the project files you actually checked, and in `dependsOn` cite relevant requirements/decisions/datasheets/slices (`req:R-N`, `decision:D-N`, `datasheet:<sha256>`, `slice:<sourceFile>:<selector>`). If what you checked is a work copy, give its `runId` and name files as the project names them.",
   input_schema: {
     type: "object",
     required: ["subject", "outcome", "summary"],

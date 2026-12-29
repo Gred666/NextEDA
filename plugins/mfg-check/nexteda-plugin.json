@@ -22,7 +22,7 @@
     "lib/zip.mjs",
     "mcp/server.mjs"
   ],
-  "contentSha256": "292090cf7e903914f2e1bc4e7ca0857ad9a388628abf5ea1503096541f0d3522",
+  "contentSha256": "c1fd24be3ebc72452ab36e4f13e5f2e28b8750bed1dccbcf1700040181608043",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",

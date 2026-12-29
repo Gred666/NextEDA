@@ -1148,37 +1148,70 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
   };
 }
 
-/** The most objects a suggested piece of evidence may name (the host's limit). */
-const MAX_DEPENDS_ON = 256;
-
 /**
- * Evidence to record from a cross-check (#357 step 4). Every conclusion here compares exported
- * files with the design, so each suggestion lists the exports it read in `files` (bind the ones
- * inside the project, and a new export then expires it) and names them by hash in `reference`.
- * On top of that, one `fail` per listed finding rests on each part it names and its placement (a
- * BOM line reads the part, a CPL line where it sits); the cross-check as a whole carries no
- * `dependsOn`, since a clean check also covers parts added later, which no list of today's objects
- * can name. The host takes no "pass" from this run that an entry here speaks against (#452): a
- * finding with no designators (a drill count) and the `unlisted` ones speak against everything, a
- * check in `skipped` only against the whole (`dependsOn: []`). `exports` is `[{ path, sha256 }]`.
+ * Evidence to record from a cross-check (#588). Every conclusion compares exported manufacturing
+ * artifacts against the board snapshot, so each suggestion lists the read exports in `files` and
+ * names them by hash in `reference` — zero circuit-object pseudo-IR (`part:`/`placement:`).
+ * The host takes no "pass" from this run that an entry here speaks against (#452); a check in
+ * `skipped` speaks only against the whole (`dependsOn: []`). `exports` is `[{ path, sha256 }]`.
  */
 export function suggestedEvidence(findings, exports = [], { unlisted = 0, skipped = [] } = {}) {
   const read = exports.map(e => `${e.path.split(/[\\/]/).pop()}:${String(e.sha256).slice(0, 12)}`).join(', ');
   const of = reference => (read ? `${reference} (${read})` : reference);
   const files = exports.map(e => e.path);
   const whole = { reference: of('mfg_cross_check'), files };
-  const entries = findings.map(f => {
-    const parts = [...new Set(f.designators ?? [])].sort();
-    const dependsOn = [...parts.map(p => `part:${p}`), ...parts.map(p => `placement:${p}`)];
-    const named = dependsOn.length > 0 && dependsOn.length <= MAX_DEPENDS_ON;
-    return { subject: f.title, verdict: 'fail', reference: of(`mfg_cross_check ${f.ruleId}`), files, ...(named ? { dependsOn } : {}) };
-  });
+  const entries = findings.map(f => ({
+    subject: f.title,
+    verdict: 'fail',
+    reference: of(`mfg_cross_check ${f.ruleId}`),
+    files,
+  }));
   if (unlisted > 0) entries.push({ subject: `另有 ${unlisted} 条 P0/P1 发现没列在这里，见 diff.json`, verdict: 'fail', ...whole });
   if (skipped.length > 0) {
     const ids = [...new Set(skipped.map(s => s.checkId))].join('、');
     entries.push({ subject: `没做的检查：${ids}`, verdict: 'unverified', ...whole, dependsOn: [] });
   }
   return [...entries, whole];
+}
+
+/**
+ * Structured zero-IR `ToolObservation` items ingested directly into the host Evidence DAG (#588).
+ */
+export function observationsFromCrossCheck(findings, exports = [], { unlisted = 0, skipped = [] } = {}) {
+  const artifactRefs = exports.map(e => e.path);
+  const observations = findings.map(f => ({
+    subject: f.title,
+    verdict: 'fail',
+    summary: `mfg_cross_check ${f.ruleId}`,
+    artifactRefs,
+    detail: { ruleId: f.ruleId, designators: [...new Set(f.designators ?? [])].sort() },
+  }));
+  if (unlisted > 0) {
+    observations.push({
+      subject: `另有 ${unlisted} 条 P0/P1 发现没列在这里，见 diff.json`,
+      verdict: 'fail',
+      summary: `mfg_cross_check reported ${unlisted} additional severe finding(s)`,
+      artifactRefs,
+    });
+  }
+  if (skipped.length > 0) {
+    const ids = [...new Set(skipped.map(s => s.checkId))].join('、');
+    observations.push({
+      subject: `没做的检查：${ids}`,
+      verdict: 'unverified',
+      summary: `mfg_cross_check skipped checks: ${ids}`,
+      artifactRefs,
+    });
+  }
+  if (observations.length === 0) {
+    observations.push({
+      subject: '制造文件交叉校验无 P0/P1 冲突',
+      verdict: 'pass',
+      summary: 'mfg_cross_check passed with 0 severe findings and 0 skipped checks',
+      artifactRefs,
+    });
+  }
+  return observations;
 }
 
 /** The export files a cross-check read, each with its SHA-256; a Gerber directory gives its files. */

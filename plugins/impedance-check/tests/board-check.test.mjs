@@ -102,14 +102,14 @@ test('Case 6 all 4 fault variants plus SI-000 plane-layer routing are 100% caugh
     const res = checkBoard({ stackupId: 'JLC04161H-3313', constraints, pcbGeometry });
     assert.equal(res.status, 'fail');
     assert.ok(res.findings.some(f => f.ruleId === 'SI-000'));
-    // #357: the routing finding rests on that net's traces and the stackup; the rest name nothing.
+    // #588: zero-IR findings carry no hardcoded `tracks:net:`/`stackup:board` pseudo-IR dependsOn.
     const evidence = suggestedEvidence(res.findings);
     const failing = res.findings.filter(f => f.ruleId === 'SI-000' || f.severity === 'P0' || f.severity === 'P1');
     assert.equal(evidence.length, failing.length + 1);
     for (const [i, f] of failing.entries()) {
       assert.equal(evidence[i].verdict, 'fail');
       assert.equal(evidence[i].subject, f.title);
-      assert.deepEqual(evidence[i].dependsOn, f.ruleId === 'SI-000' ? [`tracks:net:${f.net}`, 'stackup:board'] : undefined);
+      assert.equal(evidence[i].dependsOn, undefined);
     }
     assert.deepEqual(evidence.at(-1), { reference: 'imp_check_board' });
   }
@@ -580,7 +580,7 @@ test("SI-001 does not count the clearance rings of a trace's own layer transitio
   assert.ok(si001([ring(30, 10, 0.55), { minX: 18, minY: 0, maxX: 20, maxY: 30 }]).includes('USB_DP'));
 });
 
-test('only a plane-layer routing finding names its objects (#357)', () => {
+test('board-check suggestions emit zero-IR findings without pseudo-IR dependsOn (#588)', () => {
   const evidence = suggestedEvidence([
     { ruleId: 'SI-000', title: 'on a plane layer', net: 'USB_DP' },
     { ruleId: 'SI-001', severity: 'P0', title: 'split under the trace', net: 'USB_DP' },
@@ -588,14 +588,7 @@ test('only a plane-layer routing finding names its objects (#357)', () => {
     { ruleId: 'SI-000', title: 'no net', net: ' ' },
   ], [{ checkId: 'SI-003', reason: 'no Gerber' }]);
   assert.deepEqual(evidence, [
-    {
-      subject: 'on a plane layer',
-      verdict: 'fail',
-      reference: 'imp_check_board SI-000 USB_DP',
-      dependsOn: ['tracks:net:USB_DP', 'stackup:board'],
-    },
-    // Without dependsOn the host lets no "pass" of this run through; an empty list stops only a
-    // claim about the whole (#452).
+    { subject: 'on a plane layer', verdict: 'fail', reference: 'imp_check_board SI-000 USB_DP' },
     { subject: 'split under the trace', verdict: 'fail', reference: 'imp_check_board SI-001 USB_DP' },
     { subject: 'no net', verdict: 'fail', reference: 'imp_check_board SI-000' },
     { subject: '没做的检查：SI-003', verdict: 'unverified', reference: 'imp_check_board', dependsOn: [] },
