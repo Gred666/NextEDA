@@ -122,7 +122,7 @@ python -I testcases/t1-model-adapter/check.py all
 | `testcases/` | 用例运行器（`run.mjs`）、验收与回归硬件用例（用例 1–7）及多模型适配样例（T1） |
 | `apps/desktop/` | Electron 桌面工作台（主程对话 + 图和检查结果） |
 | `design/` | 视觉设计语言、设计令牌与 Logo |
-| `docs/` | v2 架构设计、插件规范、工程约定、验证命令、验收表与模块踩坑 |
+| `docs/` | v2 架构设计、插件规范、工程约定、验证命令、验收表、[插件开发指南](docs/怎么写一个插件.md)、[插件市场](docs/插件市场.md)与模块踩坑 |
 
 ## 多智能体协作
 
@@ -134,4 +134,4 @@ python -I testcases/t1-model-adapter/check.py all
 - **插件脚手架模板**：MIT-0
 - **知识包与参考板数据**：CC BY 4.0（使用其生成的硬件设计与制造文件不附带协议或署名义务）
 
-Apache-2.0 全文见根目录 [LICENSE](LICENSE)。知识包（`plugins/pack-jlceda-basics`、`plugins/pack-mcu-hardware-skills`、`plugins/pack-stackup-jlcpcb`、`packs-trial/pack-jlceda-behaviors`）在清单里声明 `CC-BY-4.0`；引入的嘉立创审图引擎和它的方法数据包保留上游的 `LICENSE` 与 `NOTICE`，在清单里声明 `Apache-2.0`（`plugins/review-schematic/`、`plugins/pack-schematic-review/`）；插件脚手架模板尚未提供（#236）。
+Apache-2.0 全文见根目录 [LICENSE](LICENSE)。知识包（`plugins/pack-jlceda-basics`、`plugins/pack-mcu-hardware-skills`、`plugins/pack-stackup-jlcpcb`、`packs-trial/pack-jlceda-behaviors`）在清单里声明 `CC-BY-4.0`；引入的嘉立创审图引擎和它的方法数据包保留上游的 `LICENSE` 与 `NOTICE`，在清单里声明 `Apache-2.0`（`plugins/review-schematic/`、`plugins/pack-schematic-review/`）；Node 插件脚手架样例见 [`examples/plugins/minimal-node/`](examples/plugins/minimal-node/)（MIT-0），开发与上架流程见 [docs/怎么写一个插件.md](docs/怎么写一个插件.md) 与 [docs/插件市场.md](docs/插件市场.md)。

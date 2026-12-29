@@ -69,6 +69,13 @@ import {
 } from "./session.js";
 import { repairToolNames, whyNotRun } from "./tool-calls.js";
 import {
+  type ProgressiveToolsOptions,
+  SEARCH_TOOLS_SPEC,
+  SEARCH_TOOLS_TOOL_NAME,
+  type ToolDisclosurePlan,
+  ToolDisclosureSession,
+} from "./tool-disclosure.js";
+import {
   READ_TOOL_OUTPUT_SPEC,
   READ_TOOL_OUTPUT_TOOL_NAME,
   ToolOutputGate,
@@ -196,6 +203,7 @@ export type AgentEvent =
       families: string[];
     }
   | { type: "subagent_finished"; name: string; depth: number }
+  | { type: "tools_activated"; role: string; tools: string[]; totalActive: number; totalDeferred: number }
   | { type: "assistant_reply"; role: string; text: string }
   /** The turn's record under `.nexteda/turns/` can't be written; the turn goes on. Said once per agent. */
   | { type: "turn_ledger_failed"; role: string; message: string };
@@ -332,6 +340,12 @@ export interface LeadAgentOptions {
    * mark, then the older part is folded once into a handoff note. `false` never folds.
    */
   compaction?: CompactionOptions | false;
+  /**
+   * Progressive tool disclosure (#595): when allowed tools exceed the activation threshold, defer
+   * plugin and secondary host tools behind a compact directory and `search_tools`, monotonically
+   * keeping activated tools for the rest of the session. `false` always sends every tool inline.
+   */
+  progressiveTools?: ProgressiveToolsOptions | false;
   /** Enable streaming deltas via transport `onDelta` (default false to stay compatible with non-SSE mocks). */
   streaming?: boolean;
   onEvent?: (event: AgentEvent) => void;
@@ -371,6 +385,8 @@ export class LeadEngineerAgent {
   private pinnedText = "";
   private pinnedFingerprint = "";
   private readonly compaction?: CompactionOptions;
+  private readonly progressiveTools?: ProgressiveToolsOptions | false;
+  private readonly disclosure = new ToolDisclosureSession();
   private readonly streaming: boolean;
   private readonly onEvent: (event: AgentEvent) => void;
   private readonly history: NeutralMessage[] = [];
@@ -429,6 +445,7 @@ export class LeadEngineerAgent {
       options.compaction === false
         ? undefined
         : { ...(maxTokens ? { maxOutputTokens: maxTokens } : {}), ...options.compaction };
+    this.progressiveTools = options.progressiveTools;
     this.streaming = (options.streaming ?? false) && options.onEvent !== undefined;
     if (options.sessionStore) {
       this.ledger = new TurnLedger(options.projectRoot, options.sessionStore.sessionId);
@@ -648,8 +665,23 @@ export class LeadEngineerAgent {
       }
       throw err;
     }
-    const tools = await this.collectTools();
-    const allowedToolMap = new Map(tools.map((tool) => [tool.name, tool]));
+    const allAllowedTools = await this.collectTools();
+    const disclosure = this.disclosure.plan(
+      allAllowedTools,
+      withDisclosureWindow(this.progressiveTools, this.router, this.profile.name, this.profile.model),
+    );
+    // A reopened conversation has nothing loaded yet: load what it already called.
+    for (const message of this.history) {
+      for (const block of message.blocks) {
+        if (block.type === "tool_call") disclosure.activateIfDeferred(block.name);
+      }
+    }
+    const allAllowedMap = new Map(
+      (disclosure.active ? [...allAllowedTools, SEARCH_TOOLS_SPEC] : allAllowedTools).map((tool) => [
+        tool.name,
+        tool,
+      ]),
+    );
     const loadedSkills = await loadProfileSkills(this.profile, this.skillsMarkdown, this.resolveSkill);
     this.refreshPinnedContract();
     const system = buildSystemPrompt(
@@ -658,8 +690,9 @@ export class LeadEngineerAgent {
       this.profiles,
       this.pinnedText,
       this.modelFamiliesNote(),
+      disclosure.directoryPrompt,
     );
-    this.fixed = { system, tools };
+    this.fixed = { system, tools: disclosure.activeTools() };
 
     const rollbackLen = this.history.length;
     const rollbackSaid = this.transcript.length;
@@ -702,6 +735,9 @@ export class LeadEngineerAgent {
         this.onEvent?.({ type: "turn_aborted", role: this.profile.name, step });
         throw makeAbortError(signal.reason);
       }
+
+      const tools = disclosure.activeTools();
+      this.fixed = { system, tools };
 
       // Compute compaction on a candidate view first so step-0 failure rolls back cleanly without corrupting history or JSONL.
       const pendingCompaction = this.compaction
@@ -852,7 +888,7 @@ export class LeadEngineerAgent {
         this.persistMessage({ role: "user", blocks: [...userBlocks] });
       }
       // Before it is kept: events, results and replayed history all say the tool's real name.
-      repairToolNames(assistant, allowedToolMap, this.knownTools);
+      repairToolNames(assistant, allAllowedMap, this.knownTools);
       this.history.push(assistant);
       addSaid(this.transcript, "assistant", assistant.blocks);
       this.persistMessage(assistant);
@@ -912,7 +948,7 @@ export class LeadEngineerAgent {
           return errorToolResult(call, "Cancelled by user (AbortSignal).");
         }
         try {
-          return await this.executeToolCall(call, allowedToolMap, signal);
+          return await this.executeToolCall(call, allAllowedMap, disclosure, signal);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           return errorToolResult(call, `Tool execution error: ${message}`);
@@ -920,7 +956,7 @@ export class LeadEngineerAgent {
       };
       const rawResults = await runToolStep(toolCalls, {
         limit: this.maxConcurrentSubagents,
-        parallel: (call) => this.runsBesideOthers(call, allowedToolMap),
+        parallel: (call) => this.runsBesideOthers(call, allAllowedMap),
         run: async (call) => {
           const result = await runCall(call);
           // Not the last one: the step's message is written right after it.
@@ -1175,6 +1211,7 @@ export class LeadEngineerAgent {
   private executeToolCall(
     call: ToolCallBlock,
     allowedToolMap: ReadonlyMap<string, ToolSpec>,
+    disclosure: ToolDisclosurePlan,
     signal?: AbortSignal,
     script?: InScript,
   ): Promise<ToolResultBlock> {
@@ -1183,7 +1220,7 @@ export class LeadEngineerAgent {
       call,
       this.redactor(),
       this.onEvent,
-      (of, onEvent) => this.routeToolCall(call, of, onEvent, allowedToolMap, signal, script),
+      (of, onEvent) => this.routeToolCall(call, of, onEvent, allowedToolMap, disclosure, signal, script),
       script,
     );
   }
@@ -1193,6 +1230,7 @@ export class LeadEngineerAgent {
     of: ToolEventCall,
     onEvent: (event: AgentEvent) => void,
     allowedToolMap: ReadonlyMap<string, ToolSpec>,
+    disclosure: ToolDisclosurePlan,
     signal?: AbortSignal,
     script?: InScript,
   ): Promise<ToolResultBlock> {
@@ -1207,6 +1245,39 @@ export class LeadEngineerAgent {
     if (hidden) {
       onEvent({ type: "tool_blocked", ...of, reason: hidden });
       return errorToolResult(call, hidden);
+    }
+
+    if (call.name === SEARCH_TOOLS_TOOL_NAME) {
+      const found = disclosure.search(call.arguments);
+      if (found.newlyActivated.length > 0) {
+        onEvent({
+          type: "tools_activated",
+          role: this.profile.name,
+          tools: found.newlyActivated,
+          totalActive: disclosure.activeTools().length,
+          totalDeferred: disclosure.totalDeferred,
+        });
+      }
+      return {
+        type: "tool_result",
+        call_id: call.id,
+        name: call.name,
+        is_error: false,
+        blocks: [{ type: "text", text: found.text }],
+      };
+    }
+
+    if (disclosure.active && !script) {
+      const autoActivated = disclosure.activateIfDeferred(call.name);
+      if (autoActivated.length > 0) {
+        onEvent({
+          type: "tools_activated",
+          role: this.profile.name,
+          tools: autoActivated,
+          totalActive: disclosure.activeTools().length,
+          totalDeferred: disclosure.totalDeferred,
+        });
+      }
     }
 
     if (call.name === DELEGATE_SUBAGENT_TOOL_NAME) {
@@ -1239,7 +1310,7 @@ export class LeadEngineerAgent {
           parentCallId: of.callId,
           tools: [...allowedToolMap.values()],
           invoke: (inner, inScript, innerSignal) =>
-            this.executeToolCall(inner, allowedToolMap, innerSignal, inScript),
+            this.executeToolCall(inner, allowedToolMap, disclosure, innerSignal, inScript),
           readsOnly: (name) => runsWithoutAsking(allowedToolMap.get(name), this.policy, this.host),
           redact: this.redactor().text,
           waitedMs: () => this.policy.humanWaitMs(),
@@ -1805,6 +1876,7 @@ export class LeadEngineerAgent {
       toolOutput: this.toolOutput,
       linkedFiles: this.linkedFiles,
       compaction: this.compaction ?? false,
+      progressiveTools: this.progressiveTools,
       toolScript: this.toolScript,
       waitedMs: () => this.policy.humanWaitMs(),
       depth: 1,
@@ -1862,6 +1934,8 @@ export interface SubAgentRunOptions {
   linkedFiles?: LinkedRunFiles;
   /** Folds a long subagent run like the lead's (default on; `false` never folds). */
   compaction?: CompactionOptions | false;
+  /** Progressive tool disclosure for large subagent tool surfaces (default threshold-triggered). */
+  progressiveTools?: ProgressiveToolsOptions | false;
   artifacts?: Array<{ path: string; content: string }>;
   toolScript?: Partial<ToolScriptLimits>;
   /** Total time people have spent answering cards, which a script's time limit leaves out. */
@@ -1948,11 +2022,29 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
   if (options.profile.review && options.onReview) allowedTools.push(SUBMIT_REVIEW_TOOL_SPEC);
   // Added after the read-only filter: the script itself changes nothing, and each of its calls is checked.
   allowedTools.push(...filterToolsForProfile([TOOL_SCRIPT_SPEC], options.profile));
-  const offered = withUsableScript(allowedTools);
-  const allowedToolMap = new Map(offered.map((t) => [t.name, t]));
+  const offeredAll = withUsableScript(allowedTools);
+  const subDisclosure = new ToolDisclosureSession().plan(
+    offeredAll,
+    withDisclosureWindow(
+      options.progressiveTools,
+      options.router,
+      options.profile.name,
+      options.profile.model,
+    ),
+  );
+  const allowedToolMap = new Map(
+    (subDisclosure.active ? [...offeredAll, SEARCH_TOOLS_SPEC] : offeredAll).map((t) => [t.name, t]),
+  );
 
   const loadedSkills = await loadProfileSkills(options.profile, "", options.resolveSkill);
-  const systemPrompt = buildSystemPrompt(options.profile, loadedSkills);
+  const systemPrompt = buildSystemPrompt(
+    options.profile,
+    loadedSkills,
+    undefined,
+    "",
+    "",
+    subDisclosure.directoryPrompt,
+  );
 
   const artifactDump =
     options.artifacts && options.artifacts.length > 0
@@ -1987,6 +2079,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       throw makeAbortError(options.signal.reason);
     }
 
+    const offered = subDisclosure.activeTools();
     const folded =
       options.compaction === false
         ? null
@@ -2160,6 +2253,37 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
           onEvent({ type: "tool_blocked", ...of, reason });
           return errorToolResult(call, reason);
         }
+        if (call.name === SEARCH_TOOLS_TOOL_NAME) {
+          const found = subDisclosure.search(call.arguments);
+          if (found.newlyActivated.length > 0) {
+            onEvent({
+              type: "tools_activated",
+              role: options.profile.name,
+              tools: found.newlyActivated,
+              totalActive: subDisclosure.activeTools().length,
+              totalDeferred: subDisclosure.totalDeferred,
+            });
+          }
+          return {
+            type: "tool_result",
+            call_id: call.id,
+            name: call.name,
+            is_error: false,
+            blocks: [{ type: "text", text: found.text }],
+          };
+        }
+        if (subDisclosure.active && !script) {
+          const autoActivated = subDisclosure.activateIfDeferred(call.name);
+          if (autoActivated.length > 0) {
+            onEvent({
+              type: "tools_activated",
+              role: options.profile.name,
+              tools: autoActivated,
+              totalActive: subDisclosure.activeTools().length,
+              totalDeferred: subDisclosure.totalDeferred,
+            });
+          }
+        }
         if (call.name === SUBMIT_REVIEW_TOOL_NAME) {
           const submitted = parseSubmission(call.arguments);
           if ("error" in submitted) {
@@ -2195,7 +2319,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
             runToolScript({
               call,
               parentCallId: of.callId,
-              tools: offered,
+              tools: offeredAll,
               invoke: (inner, inScript, innerSignal) => execute(inner, innerSignal, inScript),
               readsOnly: (name) => runsWithoutAsking(allowedToolMap.get(name), effectivePolicy, options.host),
               redact: redactor.text,
@@ -2716,6 +2840,7 @@ function knownToolNames(hostTools: readonly ToolSpec[]): Set<string> {
     OPEN_IMAGE_TOOL_NAME,
     READ_RUN_FILE_TOOL_NAME,
     TOOL_SCRIPT_TOOL_NAME,
+    SEARCH_TOOLS_TOOL_NAME,
   ]);
 }
 
@@ -2754,6 +2879,7 @@ function buildSystemPrompt(
   profiles?: AgentProfileRegistry,
   pinnedContract = "",
   modelFamilies = "",
+  deferredToolsDirectory = "",
 ): string {
   const sections = [profile.systemPrompt.trim()];
   if (skillsMarkdown.trim().length > 0) {
@@ -2762,6 +2888,9 @@ function buildSystemPrompt(
   const catalog = profiles?.formatDelegationCatalog() ?? "";
   if (catalog.length > 0) {
     sections.push(modelFamilies.length > 0 ? `${catalog}\n${modelFamilies}` : catalog);
+  }
+  if (deferredToolsDirectory.length > 0) {
+    sections.push(deferredToolsDirectory);
   }
   if (pinnedContract.length > 0) {
     sections.push(pinnedContract);
@@ -2840,6 +2969,18 @@ function lowerWindowAfterOverflow(
     overflow.limit ?? Math.floor(sentTokens * 0.75),
   );
   return after !== undefined && (before === undefined || after < before) ? after : undefined;
+}
+
+function withDisclosureWindow(
+  options: ProgressiveToolsOptions | false | undefined,
+  router: ModelRouter | undefined,
+  role: string,
+  explicitModel: string | undefined,
+): ProgressiveToolsOptions | false | undefined {
+  if (options === false) return false;
+  if (options?.contextWindowTokens !== undefined || !router) return options;
+  const window = router.contextWindowFor(role, explicitModel);
+  return window === undefined ? options : { ...options, contextWindowTokens: window };
 }
 
 function withContextWindow(
