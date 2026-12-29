@@ -29,7 +29,10 @@ const syncSideButtons = (side) => { for (const b of sideBtns) b.setAttribute("ar
 
 let viewer = null;
 try {
-  viewer = createViewer(canvas, { onError: (msg) => showState("error", "无法显示 3D 模型", msg) });
+  viewer = createViewer(canvas, {
+    onError: (msg) => showState("error", "无法显示 3D 模型", msg),
+    onRestore: () => (viewer.getState().hasModel ? showState(null) : showState("empty", "还没有 PCB 3D 文件", "先完成 PCB 并导出 3D 模型，这里会直接显示。")),
+  });
   showState("empty", "还没有 PCB 3D 文件", "先完成 PCB 并导出 3D 模型，这里会直接显示。");
 } catch (err) {
   showState("error", "WebGL2 不可用", String(err?.message || err));
@@ -61,7 +64,7 @@ window.addEventListener("message", ({ data: msg }) => {
   if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
   if (msg.id === 1 && msg.result) { setTheme(msg.result.hostContext?.theme); post({ jsonrpc: "2.0", method: "ui/notifications/initialized" }); }
   else if (msg.method === "ui/notifications/host-context-changed") setTheme(msg.params?.theme);
-  else if (msg.method === "ui/notifications/tool-result" || msg.method === "ui/notifications/tool-input" || msg.method === "nexteda/scene") applyScene(msg.params?.structuredContent ?? msg.params);
+  else if (msg.method === "ui/notifications/tool-result" || msg.method === "nexteda/scene") applyScene(msg.params?.structuredContent ?? msg.params);
   else if (msg.method === "nexteda/get-state") post({ jsonrpc: "2.0", id: msg.id, result: { ...viewer?.getState(), stateKind: stateEl.dataset.kind || "ready", stateText: stateEl.textContent } });
 });
 

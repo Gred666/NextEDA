@@ -44,9 +44,9 @@ test("1-byte tamper in board.html fails contentSha256 verification", () => {
 
 test("sanitizeMtl strips external texture URLs and validateObj rejects corrupt inputs", () => {
   assert.equal(sanitizeMtl(""), null);
-  const cleaned = sanitizeMtl("newmtl mask\nKd 0.1 0.5 0.2\nmap_Kd http://evil.example/a.png\nbump tex.jpg\n");
+  const cleaned = sanitizeMtl("newmtl mask\nKd 0.1 0.5 0.2\nmap_Kd http://evil.example/a.png\nbump tex.jpg\nnorm n.png\n");
   assert.match(cleaned, /newmtl mask/);
-  assert.doesNotMatch(cleaned, /map_Kd|bump|evil\.example|tex\.jpg/);
+  assert.doesNotMatch(cleaned, /map_Kd|bump|evil\.example|tex\.jpg|n\.png/);
   assert.match(sanitizeMtl("newmtl m\nmap_Kd data:image/png;base64,AA==\n"), /data:image\/png/);
   assert.throws(() => sanitizeMtl("Kd 1 1 1\n"), /newmtl/);
   assert.throws(() => sanitizeMtl("newmtl m\0bad"), /非法二进制/);

@@ -7,7 +7,7 @@ import { MTLLoader } from "three/examples/jsm/loaders/MTLLoader.js";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 import { sanitizeMtl, validateObj } from "./validate.mjs";
 
-export function createViewer(canvas, { onError } = {}) {
+export function createViewer(canvas, { onError, onRestore } = {}) {
   const renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: "default" });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   const scene = new Scene();
@@ -100,6 +100,8 @@ export function createViewer(canvas, { onError } = {}) {
   };
 
   canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); onError?.("WebGL 上下文丢失"); });
+  // three.js rebuilds its GPU state by itself; the page has to take the error card away.
+  canvas.addEventListener("webglcontextrestored", () => { onRestore?.(); dirty = true; schedule(); });
   syncTheme(); resize();
   return {
     loadModel, clearModel, resize, syncTheme,

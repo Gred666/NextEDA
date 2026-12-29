@@ -1,5 +1,5 @@
 // Pure offline OBJ/MTL validators shared by the 3D viewer bundle and Node unit tests.
-const TEXTURE_DIRECTIVE_RE = /^\s*(?:map_\w+|bump|disp|decal|refl)\s+(.+)$/i;
+const TEXTURE_DIRECTIVE_RE = /^\s*(?:map_\w+|norm|bump|disp|decal|refl)\s+(.+)$/i;
 
 /** Strips external texture URLs so MTLLoader never triggers network or CSP img-src loads. */
 export function sanitizeMtl(mtlText) {

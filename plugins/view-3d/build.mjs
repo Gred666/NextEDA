@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Builds self-contained offline plugins/view-3d/board.html and updates manifest contentSha256.
 // `--check` uses Node built-ins only (zero external dependencies).
+// Building needs three@0.188.0 and esbuild@0.28.2 (`--node-modules <dir>`): the same output, byte for byte.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
