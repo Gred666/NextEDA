@@ -1728,14 +1728,9 @@ mod tests {
         let plugins = reopened(&rig, "elsewhere", &rig.dir.path().join("none.json"));
         assert_eq!(state(&plugins), "idle");
         assert!(plugins.exposed_tools(&pins).is_empty());
-        let exe = rig.dir.path().join("bin").join(format!(
-            "nexteda-supply-jlcpcb{}",
-            std::env::consts::EXE_SUFFIX
-        ));
-        rig.plugins.shutdown_all().await;
-        let mut updated = fs::OpenOptions::new().append(true).open(&exe).unwrap();
-        std::io::Write::write_all(&mut updated, b"\0").unwrap();
-        drop(updated);
+        let manifest = rig.dir.path().join("plugins/supply/nexteda-plugin.json");
+        let text = fs::read_to_string(&manifest).unwrap();
+        fs::write(&manifest, text.replace("\"0.1.0\"", "\"0.1.1\"")).unwrap();
         for _ in 0..2 {
             let plugins = reopened(&rig, "data", &pins);
             let first = state(&plugins);

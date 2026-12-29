@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,7 +33,11 @@ interface T1Case {
   tracks: Record<BuiltinProvider, { steps: T1Step[] }>;
 }
 
-function loadExpandedT1Cases(): { cases: T1Case[]; pngBase64: Record<string, Record<string, string>> } {
+/**
+ * One Python process for both halves, because each start costs a cold interpreter: it prints the
+ * expanded cases, waits for the folder of adapter output on stdin, then runs `check.py verify` on it.
+ */
+function startChecker() {
   const py = [
     "import base64, json, sys",
     `sys.path.insert(0, ${JSON.stringify(T1_DIR)})`,
@@ -42,14 +46,41 @@ function loadExpandedT1Cases(): { cases: T1Case[]; pngBase64: Record<string, Rec
     "pngs = {}",
     "for c in cases:",
     "    pngs[c['id']] = {k: base64.b64encode(check.asset_png(v)).decode() for k, v in c.get('assets', {}).items()}",
-    "print(json.dumps({'cases': cases, 'pngBase64': pngs}, ensure_ascii=True))",
+    "print(json.dumps({'cases': cases, 'pngBase64': pngs}, ensure_ascii=True), flush=True)",
+    "sys.exit(check.main(['verify', sys.stdin.readline().rstrip()]))",
   ].join("\n");
 
-  const stdout = execFileSync(PYTHON_BIN, ["-I", "-c", py], {
-    encoding: "utf8",
-    maxBuffer: 16 * 1024 * 1024,
+  const child = spawn(PYTHON_BIN, ["-X", "utf8", "-I", "-c", py]);
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
   });
-  return JSON.parse(stdout) as { cases: T1Case[]; pngBase64: Record<string, Record<string, string>> };
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  const closed = new Promise<number | null>((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", resolve);
+  });
+  const loaded = new Promise<{ cases: T1Case[]; pngBase64: Record<string, Record<string, string>> }>(
+    (resolve, reject) => {
+      child.stdout.on("data", () => {
+        const end = stdout.indexOf("\n");
+        if (end >= 0) resolve(JSON.parse(stdout.slice(0, end)));
+      });
+      closed.then(() => reject(new Error(`check.py ended before printing the cases\n${stderr}`)), reject);
+    },
+  );
+  return {
+    loaded,
+    async verify(outDir: string) {
+      child.stdin.end(`${outDir}\n`);
+      const status = await closed;
+      return { status, report: stdout.slice(stdout.indexOf("\n") + 1), stderr };
+    },
+    stop: () => child.kill(),
+  };
 }
 
 function normalizeHistory(
@@ -96,12 +127,15 @@ function normalizeHistory(
 }
 
 describe("T1 multi-vendor model adapter invariants", () => {
-  it("passes check.py verify across all 6 cases and all 3 providers (encode + decode)", () => {
-    const { cases, pngBase64 } = loadExpandedT1Cases();
-    expect(cases.length).toBeGreaterThanOrEqual(6);
-
+  // Starts Python. A cold start on a loaded Windows CI runner has taken more than 5 s.
+  it("passes check.py verify across all 6 cases and all 3 providers (encode + decode)", {
+    timeout: 30_000,
+  }, async () => {
+    const checker = startChecker();
     const outDir = mkdtempSync(path.join(os.tmpdir(), "nexteda-t1-verify-"));
     try {
+      const { cases, pngBase64 } = await checker.loaded;
+      expect(cases.length).toBeGreaterThanOrEqual(6);
       const providers: BuiltinProvider[] = ["anthropic", "openai", "gemini"];
       for (const tc of cases) {
         const casePngs = pngBase64[tc.id] ?? {};
@@ -137,16 +171,11 @@ describe("T1 multi-vendor model adapter invariants", () => {
         }
       }
 
-      const proc = spawnSync(
-        PYTHON_BIN,
-        ["-X", "utf8", "-I", path.join(T1_DIR, "check.py"), "verify", outDir],
-        {
-          encoding: "utf8",
-        },
-      );
-      expect(proc.status, `${proc.stdout}\n${proc.stderr}`).toBe(0);
-      expect(proc.stdout).toContain("0 处违反");
+      const { status, report, stderr } = await checker.verify(outDir);
+      expect(status, `${report}\n${stderr}`).toBe(0);
+      expect(report).toContain("0 处违反");
     } finally {
+      checker.stop();
       rmSync(outDir, { recursive: true, force: true });
     }
   });
