@@ -23,7 +23,7 @@ pub mod experience_tools;
 pub mod file_read;
 pub mod fingerprint_cache;
 #[cfg(windows)]
-pub mod guard;
+pub use nexteda_sandbox::guard;
 pub mod instrument;
 pub(crate) mod kept_runs;
 pub mod market;
@@ -42,7 +42,7 @@ pub mod plugin_test;
 pub mod plugins;
 pub mod receipts;
 pub mod runs;
-pub mod sandbox;
+pub use nexteda_sandbox::sandbox;
 pub(crate) mod seal;
 pub mod user_plugins;
 pub mod views;

@@ -3,8 +3,9 @@
 //! `--permission` stays as the second layer. A plugin that may read the project gets copies of
 //! the files its arguments name, never access to the project itself. See `docs/进程插件宿主.md`.
 
-use crate::runs::{new_run_id, open_contained, plugin_runs_dir};
-use crate::workspace::{display_path, is_link_or_reparse};
+use crate::fs_util::{
+    display_path, is_link_or_reparse, new_run_id, open_contained, plugin_runs_dir,
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value};
 use std::fs;
@@ -19,12 +20,12 @@ const MAX_INPUT_BYTES: u64 = 200 * 1024 * 1024;
 
 /// `runs/.input/<pluginSlug>/`, where the copies handed to a plugin live: beside its run folders,
 /// not in them, since a plugin may change those. No run link can name it.
-pub(crate) fn input_dir(runs: &Path, slug: &str) -> Result<PathBuf> {
+pub fn input_dir(runs: &Path, slug: &str) -> Result<PathBuf> {
     plugin_runs_dir(&plugin_runs_dir(runs, ".input")?, slug)
 }
 
 /// Remove the copies of hosts that were ended during a call.
-pub(crate) fn sweep_inputs(dir: &Path) -> Result<()> {
+pub fn sweep_inputs(dir: &Path) -> Result<()> {
     abandoned(dir, |name| match fs::remove_dir_all(dir.join(name)) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
         _ => Ok(()),
@@ -32,7 +33,7 @@ pub(crate) fn sweep_inputs(dir: &Path) -> Result<()> {
 }
 
 /// The copies made for one call; removed when the call is over.
-pub(crate) struct Inputs {
+pub struct Inputs {
     dir: PathBuf,
     /// Where all copies are, which may be under a folder an argument names.
     copies: PathBuf,
@@ -59,7 +60,7 @@ impl Drop for Inputs {
 impl Inputs {
     /// Replace every argument that is an absolute path into the project (or its run folders) with
     /// the path of a copy under `dir`. Everything else is left alone, and stays out of reach.
-    pub(crate) fn stage(
+    pub fn stage(
         arguments: &mut Map<String, Value>,
         project: &Path,
         runs: &Path,
@@ -86,7 +87,7 @@ impl Inputs {
         inputs
             .renames
             .sort_by_key(|(copy, _)| std::cmp::Reverse(copy.len()));
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         saved_while_staged(&project);
         Ok(inputs)
     }
@@ -190,7 +191,7 @@ impl Inputs {
     }
 
     /// Put the caller's own paths back into what the plugin answered.
-    pub(crate) fn restore(&self, value: &mut Value) {
+    pub fn restore(&self, value: &mut Value) {
         match value {
             Value::String(text) => *text = self.restore_text(text),
             Value::Array(items) => items.iter_mut().for_each(|v| self.restore(v)),
@@ -199,7 +200,7 @@ impl Inputs {
         }
     }
 
-    pub(crate) fn restore_text(&self, text: &str) -> String {
+    pub fn restore_text(&self, text: &str) -> String {
         // A tool's text is often its result as JSON, where a `\` of the caller's needs doubling.
         let json = serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok();
         let mut text = text.to_owned();
@@ -326,7 +327,7 @@ fn abandoned(dir: &Path, clean: impl Fn(&str) -> std::io::Result<()>) -> Result<
 }
 
 #[cfg(windows)]
-pub(crate) use windows::sweep as sweep_containers;
+pub use windows::sweep as sweep_containers;
 #[cfg(windows)]
 pub use windows::{Container, exec, grant};
 
@@ -334,15 +335,15 @@ pub use windows::{Container, exec, grant};
 mod windows;
 
 /// Files a test saves over once the next copies of them are made.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 static SAVES: std::sync::Mutex<Vec<(PathBuf, &str)>> = std::sync::Mutex::new(Vec::new());
 
-#[cfg(all(test, windows))]
-pub(crate) fn saved_after_staging(file: PathBuf, text: &'static str) {
+#[cfg(all(any(test, feature = "test-hooks"), windows))]
+pub fn saved_after_staging(file: PathBuf, text: &'static str) {
     SAVES.lock().unwrap().push((file, text));
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 fn saved_while_staged(project: &Path) {
     SAVES.lock().unwrap().retain(|(file, text)| {
         let here = file.canonicalize().is_ok_and(|f| f.starts_with(project));

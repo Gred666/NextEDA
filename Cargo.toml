@@ -3,6 +3,7 @@ members = [
     "crates/crypto-ed25519",
     "crates/cred",
     "crates/plugin-sdk",
+    "crates/sandbox",
     "crates/host",
     "plugins/eda-jlceda",
     "plugins/datasheet-extract",

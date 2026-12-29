@@ -43,9 +43,9 @@ cargo test --locked -p nexteda-host --test plugin_test a_market
 # 共用签名库（RFC 8032、DSSE 测试向量，弱公钥）和凭据程序；`--ignored` 那条会在真的系统凭据库里存一把假密钥再删掉：
 cargo test --locked -p nexteda-crypto-ed25519 -p nexteda-cred
 cargo test --locked -p nexteda-host --test credentials_cli
-# 命令护栏（仅 Windows，真进程、真权限；`--ignored` 的两条要联网、要写系统凭据库，CI 单独跑）：
+# 命令护栏与系统沙箱（`crates/sandbox`，#595；仅 Windows 跑真进程真权限，`--ignored` 的两条要联网、要写系统凭据库，CI 单独跑）：
+cargo test --locked -p nexteda-sandbox
 cargo test --locked -p nexteda-host --test guard
-cargo test --locked -p nexteda-host --lib guard::
 # 刚发布的版本：默认不替换已装的，点了才装：
 cargo test --locked -p nexteda-host --test mcp_stdio first_day
 # 插件合规命令与样例插件（#236）；给任意插件目录单独跑：nexteda-host plugin test <目录>
@@ -54,8 +54,8 @@ cargo test --locked -p nexteda-host --test plugin_test
 cargo test --locked -p nexteda-host --test pin_digest_golden
 # 装上的插件越权（联网部分要 PATH 上是 Node 25+，设 NEXTEDA_REQUIRE_NETWORK_BLOCK=1 强制）：
 cargo test --locked -p nexteda-host --test mcp_stdio cannot_get_out -- --nocapture
-# 装来的插件读工程只拿到副本：换路径、不交记录、中途换成链接、数量上限、残留清理：
-cargo test --locked -p nexteda-host --lib sandbox::
+# 装来的插件读工程只拿到副本：换路径、不交记录、中途换成链接、数量上限、残留清理（已迁入 crates/sandbox）：
+cargo test --locked -p nexteda-sandbox sandbox::
 # 系统容器（只有 Windows）：不靠 Node 也挡得住什么，先在容器外跑一遍作对照；取消、超时、崩溃、宿主被杀后不留东西：
 cargo test --locked -p nexteda-host --test sandbox
 cargo test --locked -p nexteda-host --test mcp_stdio leaves_nothing_behind
