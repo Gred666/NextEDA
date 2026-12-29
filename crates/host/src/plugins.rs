@@ -395,44 +395,9 @@ pub fn commit_tool_pin(
     })
 }
 
-/// A verified snapshot of `mcp-pins.json`, loaded once when listing tools for idle plugins.
-pub(crate) struct PinCatalog {
-    file: PinFile,
-}
-
-impl PinCatalog {
-    pub(crate) fn load(pin_path: &Path) -> Result<Self> {
-        Ok(Self {
-            file: read_pin_file(pin_path)?,
-        })
-    }
-
-    /// Return the pinned tool descriptors for `plugin_id` from a v2 entry after checking that no
-    /// other pinned plugin collides on the same tool namespace slug and that the stored `sha256`
-    /// still matches the stored descriptors. Returns `Ok(None)` when unpinned or v1 digest-only.
-    pub(crate) fn tools_for(&self, plugin_id: &str) -> Result<Option<Vec<McpToolDescriptor>>> {
-        let slug = plugin_tool_slug(plugin_id)?;
-        for existing_id in self.file.pins.keys() {
-            if existing_id != plugin_id
-                && plugin_tool_slug(existing_id).ok().as_deref() == Some(&slug)
-            {
-                bail!(
-                    "MCP tool namespace collision (Tool Shadowing): plugin {plugin_id:?} produces the same slug {slug:?} as already-pinned plugin {existing_id:?}"
-                );
-            }
-        }
-        let Some(PinEntry::Full { sha256, tools }) = self.file.pins.get(plugin_id) else {
-            return Ok(None);
-        };
-        let (computed, _) = compute_tool_pin_sha256(plugin_id, tools)?;
-        ensure!(
-            computed == *sha256,
-            "mcp-pins.json entry for {plugin_id:?} has corrupted digest (stored={sha256}, computed={computed})"
-        );
-        let mut sorted = tools.clone();
-        sorted.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(Some(sorted))
-    }
+/// Whether the project has a pin for the plugin, matching or not.
+pub(crate) fn has_pin(pin_path: &Path, plugin_id: &str) -> bool {
+    read_pin_file(pin_path).is_ok_and(|file| file.pins.contains_key(plugin_id))
 }
 
 fn read_pin_file(pin_path: &Path) -> Result<PinFile> {

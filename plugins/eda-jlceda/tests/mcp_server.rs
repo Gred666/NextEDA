@@ -151,6 +151,9 @@ fn jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff() -> Result<()> {
     let mut client = McpClient::spawn()?;
     let init = client.init()?;
     assert_eq!(init["result"]["serverInfo"]["name"], "nexteda-eda-jlceda");
+    // The host would stop it for being idle, and the next call would compare the CLI again.
+    let keep = nexteda_plugin_sdk::KEEP_RUNNING_CAPABILITY;
+    assert!(init["result"]["capabilities"]["experimental"][keep].is_object());
 
     let listed = client.request("tools/list", json!({}))?;
     let tools = listed["result"]["tools"]

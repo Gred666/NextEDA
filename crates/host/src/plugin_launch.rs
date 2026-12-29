@@ -139,6 +139,39 @@ fn parse_node_major(version: &str) -> Option<u32> {
         .ok()
 }
 
+/// The executable next to the host that a bare-name entry stands for.
+fn own_executable(entry: &str, ctx: &LaunchContext) -> Option<PathBuf> {
+    let bare = !entry.is_empty()
+        && entry
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    bare.then(|| {
+        ctx.host_dir
+            .join(format!("{entry}{}", std::env::consts::EXE_SUFFIX))
+    })
+}
+
+/// What tells one build of a plugin from another. The content hash does not cover an executable
+/// next to the host, so its size and time are part of it.
+pub(crate) fn build_id(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<String> {
+    let manifest = &plugin.manifest;
+    let mut build = format!("{}@{}", manifest.version, manifest.content_sha256);
+    if let Some(program) = manifest
+        .entry
+        .as_deref()
+        .and_then(|entry| own_executable(entry, ctx))
+    {
+        let meta = std::fs::metadata(&program)
+            .with_context(|| format!("inspect {}", program.display()))?;
+        let changed = meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        build += &format!(" {} bytes, {} ns", meta.len(), changed.as_nanos());
+    }
+    Ok(build)
+}
+
 /// How to start a `process` plugin (see the module docs for the entry forms). A Node entry runs
 /// under `--permission`, reading only its own directory (plus the project for
 /// `project-readonly`) and reading and writing only `runs/<pluginSlug>/` for `output: run-dir`:
@@ -161,14 +194,7 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
             .canonicalize()
             .with_context(|| format!("resolve plugin directory {}", plugin.dir.display()))?,
     );
-    if !entry.is_empty()
-        && entry
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        let program = ctx
-            .host_dir
-            .join(format!("{entry}{}", std::env::consts::EXE_SUFFIX));
+    if let Some(program) = own_executable(entry, ctx) {
         ensure!(
             program.is_file(),
             "plugin {} executable {} not found next to the host",

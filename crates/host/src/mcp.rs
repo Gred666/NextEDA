@@ -1685,6 +1685,7 @@ pub fn serve_stdio(
             }
         });
     }
+    let data_dir = data_dir.to_path_buf();
     let inputs_root = server.runs_root.join(".input");
     rt.spawn_blocking(move || {
         if let Err(err) = crate::sandbox::sweep_all_inputs(&inputs_root) {
@@ -1697,6 +1698,8 @@ pub fn serve_stdio(
             &loaded.plugins,
             launch,
             server.kept.clone(),
+            &data_dir,
+            server.pin_path.clone(),
             plugin_options,
         )?;
         if let Some(oracle) = PluginFingerprinter::new(

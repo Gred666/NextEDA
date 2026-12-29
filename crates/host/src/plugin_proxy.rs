@@ -1,14 +1,18 @@
 //! The host side of hosted `process` plugins: register them with the MCP server, start each one
-//! lazily on first use (or eagerly with `--eager-plugins`), expose pinned tools as
-//! `<plugin_slug>__<tool>`, forward calls with a fresh run directory for `output: run-dir`
-//! plugins, and stop idle plugins once their idle timeout elapses.
+//! lazily on first use (or eagerly with `--eager-plugins`), expose the tools that match the
+//! human-approved pin as `<plugin_slug>__<tool>`, forward calls with a fresh run directory for
+//! `output: run-dir` plugins, and stop plugins that have been idle too long.
+//!
+//! The tools of a plugin that is not running are the ones it answered when this computer last ran
+//! this build of it ([`crate::seen_tools`]). A pinned build that has not run here yet is started
+//! with the host once, to learn them.
 
 use crate::credentials::{ApiKey, CREDENTIAL_META_KEY, Credential, Credentials, credential_for};
 use crate::kept_runs::KeptRuns;
-use crate::plugin_launch::{LaunchContext, launch_spec};
+use crate::plugin_launch::{LaunchContext, build_id, launch_spec};
 use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, Redactor, plugin_env};
 use crate::plugins::{
-    LoadedPlugin, McpToolDescriptor, PinCatalog, namespace_plugin_tool, plan_tool_pin,
+    LoadedPlugin, McpToolDescriptor, has_pin, namespace_plugin_tool, plan_tool_pin,
     plugin_tool_slug,
 };
 use crate::receipts::{CallEnd, Outcome, ReceiptBook};
@@ -17,9 +21,10 @@ use crate::runs::{
     run_index_uri,
 };
 use crate::sandbox::{Inputs, input_dir};
+use crate::seen_tools::SeenTools;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
-use nexteda_plugin_sdk::{FilesystemScope, OutputScope, PluginKind};
+use nexteda_plugin_sdk::{FilesystemScope, KEEP_RUNNING_CAPABILITY, OutputScope, PluginKind};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ContentBlock, JsonObject, MetaObject, RequestMetaObject,
     Tool, ToolAnnotations,
@@ -29,7 +34,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::io::Read;
 use std::ops::Deref;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -88,16 +93,23 @@ struct Running {
     /// Set for a plugin that is handed a key: its stderr passes through this.
     redactor: Option<Redactor>,
     /// `tools/list` as the plugin reported it right after the handshake.
-    tools: Vec<Tool>,
+    tools: Arc<Vec<McpToolDescriptor>>,
     /// See [`crate::plugin_launch::LaunchSpec::warning`]; also logged at start.
     warning: Option<String>,
     /// Active calls/inspections holding this running process; prevents idle eviction mid-call.
     in_flight: AtomicUsize,
     /// Monotonic instant when the process started or the last in-flight call finished.
     last_used: Mutex<Instant>,
+    /// It said it keeps something between calls ([`KEEP_RUNNING_CAPABILITY`]).
+    keep_running: bool,
 }
 
 impl Running {
+    fn is_read_only(&self, tool: &str) -> bool {
+        let marked = |d: &McpToolDescriptor| d.annotations["readOnlyHint"] == true;
+        self.tools.iter().any(|d| d.name == tool && marked(d))
+    }
+
     fn touch(&self) {
         *self
             .last_used
@@ -164,6 +176,11 @@ struct Hosted {
     slug: String,
     state: State,
     restarts: u32,
+    /// What this build answered to `tools/list`: now, or when it last ran here.
+    tools: Option<Arc<Vec<McpToolDescriptor>>>,
+    /// Held while a process of this plugin is starting or being stopped for idleness, so that two
+    /// never overlap: the old one may still hold an instrument's port.
+    turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// The hosted tool a `<plugin_slug>__<tool>` name stands for, with what its manifest says about it.
@@ -189,6 +206,11 @@ pub(crate) struct ProcessPlugins {
     call_timeout: Duration,
     idle_timeout: Option<Duration>,
     eager_start: bool,
+    /// `None`: nothing is known about a plugin before it runs.
+    seen: Option<Arc<SeenTools>>,
+    /// The pin file of the project, for telling which plugins are worth starting to learn their
+    /// tools.
+    pin_path: Arc<PathBuf>,
     /// `None`: the user's data directory and system store, opened for each call that needs them.
     credentials: Option<Arc<Credentials>>,
     /// Test seam for what credentialed plugins write to stderr.
@@ -236,11 +258,17 @@ impl ProcessPlugins {
         }
     }
 
-    /// Register `plugin` unless it is already hosted. Starts immediately only when `eager_start`
-    /// is enabled; otherwise stays `Idle` until first tool call or pin verification.
+    /// Register `plugin` unless it is already hosted. Starts now when asked to (`eager_start`) or
+    /// when it is pinned and this build's tools are not known here yet; otherwise it stays `Idle`
+    /// until the first tool call or pin verification.
     fn host_one(&self, plugin: &LoadedPlugin) -> Result<()> {
         let id = plugin.manifest.id.clone();
-        let notify = self.eager_start.then(|| Arc::new(Notify::new()));
+        if self.is_hosted(&id) {
+            return Ok(());
+        }
+        let tools = self.recall(plugin);
+        let start = self.eager_start || (tools.is_none() && has_pin(&self.pin_path, &id));
+        let notify = start.then(|| Arc::new(Notify::new()));
         let state = match &notify {
             Some(notify) => State::Starting(notify.clone()),
             None => State::Idle,
@@ -250,6 +278,8 @@ impl ProcessPlugins {
             slug: plugin_tool_slug(&id)?,
             state,
             restarts: 0,
+            tools: tools.map(Arc::new),
+            turn: Arc::default(),
         };
         match self.lock().entry(id.clone()) {
             Entry::Occupied(_) => return Ok(()),
@@ -262,17 +292,27 @@ impl ProcessPlugins {
         Ok(())
     }
 
-    /// Register every `process` plugin (starting them lazily on first use unless
-    /// `options.eager_start` is set); one that fails does not affect the others. Must run inside
-    /// a Tokio runtime.
+    /// What this build of the plugin answered to `tools/list` the last time it ran here.
+    fn recall(&self, plugin: &LoadedPlugin) -> Option<Vec<McpToolDescriptor>> {
+        let build = build_id(plugin, self.launch.as_ref()?).ok()?;
+        self.seen.as_ref()?.recall(&plugin.manifest.id, &build)
+    }
+
+    /// Register every `process` plugin; see [`Self::host_one`] for which start now. One that fails
+    /// does not affect the others. `data_dir` keeps what plugins answered between sessions. Must
+    /// run inside a Tokio runtime.
     pub(crate) fn start_all(
         plugins: &[LoadedPlugin],
         launch: LaunchContext,
         kept: Arc<KeptRuns>,
+        data_dir: &Path,
+        pin_path: Arc<PathBuf>,
         options: PluginRuntimeOptions,
     ) -> Result<Self> {
         let this = Self {
             kept: Some(kept),
+            seen: Some(Arc::new(SeenTools::new(data_dir))),
+            pin_path,
             ..Self::default()
         };
         this.start(plugins, launch, options)
@@ -314,10 +354,11 @@ impl ProcessPlugins {
     /// Always wakes `notify` on exit.
     async fn boot(&self, id: &str, notify: Arc<Notify>) {
         let _wake = NotifyGuard(notify.clone());
-        let plugin = match self.lock().get(id) {
-            Some(hosted) => hosted.plugin.clone(),
+        let (plugin, turn) = match self.lock().get(id) {
+            Some(hosted) => (hosted.plugin.clone(), hosted.turn.clone()),
             None => return,
         };
+        let _turn = turn.lock().await;
         let state = match self.start_one(&plugin).await {
             Ok(running) => State::Running(Arc::new(running)),
             Err(err) => State::Failed(format!("{err:#}")),
@@ -330,6 +371,9 @@ impl ProcessPlugins {
                     if h.plugin.dir == plugin.dir
                         && matches!(&h.state, State::Starting(n) if Arc::ptr_eq(n, &notify)) =>
                 {
+                    if let State::Running(running) = &state {
+                        h.tools = Some(running.tools.clone());
+                    }
                     h.state = state;
                     None
                 }
@@ -373,10 +417,22 @@ impl ProcessPlugins {
             .await
             .map_err(|_| anyhow!("plugin {id} did not answer tools/list in time"))?
             .with_context(|| format!("plugin {id} tools/list"))?;
+        let tools: Vec<McpToolDescriptor> = tools.iter().map(descriptor).collect();
+        if let Some(seen) = &self.seen
+            && let Err(err) =
+                build_id(plugin, launch).and_then(|build| seen.remember(id, &build, &tools))
+        {
+            eprintln!("nexteda-host warning: keep the tool list of plugin {id}: {err:#}");
+        }
+        let keep_running = process.peer().peer_info().is_some_and(|info| {
+            (info.capabilities.experimental.as_ref())
+                .is_some_and(|said| said.contains_key(KEEP_RUNNING_CAPABILITY))
+        });
         Ok(Running {
             process,
             redactor,
-            tools,
+            tools: Arc::new(tools),
+            keep_running,
             warning: spec.warning,
             in_flight: AtomicUsize::new(0),
             last_used: Mutex::new(Instant::now()),
@@ -419,7 +475,8 @@ impl ProcessPlugins {
     }
 
     /// Stop every running plugin that has no in-flight calls and has been idle for at least
-    /// `idle_timeout`, returning it cleanly to `Idle`. Returns the number of plugins reaped.
+    /// `idle_timeout`, returning it cleanly to `Idle`, unless it asked to be kept running. Returns
+    /// the number of plugins reaped.
     pub(crate) async fn reap_idle(&self) -> usize {
         let Some(timeout) = self.idle_timeout else {
             return 0;
@@ -431,24 +488,29 @@ impl ProcessPlugins {
                 let should_reap = matches!(
                     &h.state,
                     State::Running(r)
-                        if r.process.exit_status().is_none()
+                        if !r.keep_running
+                            && r.process.exit_status().is_none()
                             && r.in_flight.load(Ordering::Acquire) == 0
                             && r.idle_elapsed() >= timeout
                 );
                 if should_reap
+                    && let Ok(turn) = h.turn.clone().try_lock_owned()
                     && let State::Running(r) = std::mem::replace(&mut h.state, State::Idle)
                 {
                     // Clean idle shutdown is not a failure; restore full crash-restart budget.
                     h.restarts = 0;
-                    stale.push(r);
+                    stale.push((r, turn));
                 }
             }
         }
         let count = stale.len();
         if count > 0 {
             let mut tasks = tokio::task::JoinSet::new();
-            for r in stale {
-                tasks.spawn(async move { r.process.shutdown().await });
+            for (r, turn) in stale {
+                tasks.spawn(async move {
+                    r.process.shutdown().await;
+                    drop(turn);
+                });
             }
             while tasks.join_next().await.is_some() {}
         }
@@ -482,7 +544,7 @@ impl ProcessPlugins {
     /// Starts an `idle` plugin on demand.
     pub(crate) async fn observed_tools(&self, id: &str) -> Result<Vec<McpToolDescriptor>> {
         let running = self.ensure_running(id).await?;
-        Ok(running.tools.iter().map(descriptor).collect())
+        Ok(running.tools.to_vec())
     }
 
     fn acquire_running(&self, id: &str) -> Result<ActiveCall> {
@@ -509,60 +571,31 @@ impl ProcessPlugins {
         !self.exposed_tools(pin_path).is_empty()
     }
 
-    /// Tools of hosted plugins whose metadata matches their pin, namespaced, carrying only the
-    /// pinned fields (name, description, inputSchema, annotations).
-    ///
-    /// Running plugins are verified against their live `tools/list`. Idle/starting plugins expose
-    /// their integrity-checked v2 `mcp-pins.json` descriptors without spawning OS processes; the
-    /// first actual call boots the plugin and verifies live `tools/list` before forwarding.
+    /// Tools of hosted plugins that match their pin, namespaced, carrying only the pinned fields
+    /// (name, description, inputSchema, annotations). For a plugin that is not running these are
+    /// the ones this build answered when it last ran here; the call that wakes it checks the live
+    /// ones before anything is forwarded.
     pub(crate) fn exposed_tools(&self, pin_path: &Path) -> Vec<Tool> {
-        enum Snapshot {
-            Running(Arc<Running>),
-            Idle,
-        }
-        let entries: Vec<(String, Vec<String>, Snapshot)> = self
+        let known: Vec<(String, Vec<String>, Arc<Vec<McpToolDescriptor>>)> = self
             .lock()
             .iter()
+            .filter(|(_, h)| !matches!(h.state, State::Failed(_)))
             .filter_map(|(id, h)| {
-                let snap = match &h.state {
-                    State::Running(r) => Snapshot::Running(r.clone()),
-                    State::Idle | State::Starting(_) => Snapshot::Idle,
-                    State::Failed(_) => return None,
-                };
-                Some((id.clone(), h.plugin.manifest.output_tools.clone(), snap))
+                let outputs = h.plugin.manifest.output_tools.clone();
+                Some((id.clone(), outputs, h.tools.clone()?))
             })
             .collect();
-        let pin_catalog = entries
-            .iter()
-            .any(|(_, _, s)| matches!(s, Snapshot::Idle))
-            .then(|| PinCatalog::load(pin_path).ok())
-            .flatten();
         let mut tools = Vec::new();
-        for (id, outputs, snap) in entries {
-            let descriptors = match snap {
-                Snapshot::Running(r) => {
-                    let live: Vec<McpToolDescriptor> = r.tools.iter().map(descriptor).collect();
-                    let verified = plan_tool_pin(pin_path, &id, &live)
-                        .ok()
-                        .and_then(|plan| plan.verification());
-                    if verified.is_none() {
-                        continue;
-                    }
-                    live
-                }
-                Snapshot::Idle => {
-                    let Some(catalog) = pin_catalog.as_ref() else {
-                        continue;
-                    };
-                    match catalog.tools_for(&id) {
-                        Ok(Some(pinned)) => pinned,
-                        _ => continue,
-                    }
-                }
-            };
-            for d in descriptors {
+        for (id, outputs, descriptors) in known {
+            let verified = plan_tool_pin(pin_path, &id, &descriptors)
+                .ok()
+                .and_then(|plan| plan.verification());
+            if verified.is_none() {
+                continue;
+            }
+            for d in descriptors.iter() {
                 if let Ok(name) = namespace_plugin_tool(&id, &d.name) {
-                    let mut tool = exposed_tool(name, &d);
+                    let mut tool = exposed_tool(name, d);
                     if outputs.contains(&d.name) {
                         tool = output_tool(tool);
                     }
@@ -739,15 +772,8 @@ impl ProcessPlugins {
             "plugin {id} tool {tool:?} is an output tool; the host does not call it for itself"
         );
         let running = self.ensure_running(id).await?;
-        let read_only = running.tools.iter().any(|t| {
-            t.name == tool
-                && t.annotations
-                    .as_ref()
-                    .and_then(|a| a.read_only_hint)
-                    .unwrap_or(false)
-        });
         ensure!(
-            read_only,
+            running.is_read_only(tool),
             "plugin {id} tool {tool:?} is missing or not marked readOnlyHint: true"
         );
         ensure!(
@@ -804,11 +830,7 @@ impl ProcessPlugins {
         // What the plugin is told about the instrument also goes into the receipt.
         let seen = instrument.clone();
         check_pin(id, tool, &running, pin_path)?;
-        let read_only = running
-            .tools
-            .iter()
-            .map(descriptor)
-            .any(|d| d.name == tool && d.annotations["readOnlyHint"] == true);
+        let read_only = running.is_read_only(tool);
         let credential = match credential_for(&plugin.manifest)? {
             Some(id) => Some(self.load_credential(id).await?),
             None => None,
@@ -1140,14 +1162,13 @@ pub(crate) async fn blocking<T: Send + 'static>(
 }
 
 fn check_pin(id: &str, tool: &str, running: &Running, pin_path: &Path) -> Result<String> {
-    let descriptors: Vec<McpToolDescriptor> = running.tools.iter().map(descriptor).collect();
-    let plan = plan_tool_pin(pin_path, id, &descriptors)?;
+    let plan = plan_tool_pin(pin_path, id, &running.tools)?;
     ensure!(
         plan.verification().is_some(),
         "plugin {id} tools are not pinned or changed since they were pinned; call plugins_verify_tool_pins"
     );
     ensure!(
-        descriptors.iter().any(|d| d.name == tool),
+        running.tools.iter().any(|d| d.name == tool),
         "plugin {id} has no tool {tool:?}"
     );
     Ok(plan.digest)
@@ -1352,6 +1373,7 @@ mod tests {
                 secrets: Arc::default(),
                 sink: Arc::new(move |text| sink.lock().unwrap().push_str(text)),
             }),
+            seen: Some(Arc::new(SeenTools::new(&at("data")))),
             ..Default::default()
         };
         // As the host names it, or the receipt takes its files for outside the project.
@@ -1616,144 +1638,171 @@ mod tests {
         assert_eq!(seen.len(), noise.len() - SECRET.len() + "[redacted]".len());
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn lazy_v2_pin_exposure_single_flight_boot_idle_eviction_and_rug_pull_guard() {
-        let rig = probe().await;
-        let project = rig.dir.path().join("project");
-        let pins = project.join("mcp-pins.json");
-        let runs = project.join("runs");
-
-        // Fresh host instance sharing the same plugins dir and pin file, with short idle timeout.
-        let loaded = load_plugins(&rig.dir.path().join("plugins")).unwrap();
-        let canonical_project = project.canonicalize().unwrap();
-        let idle_plugins = ProcessPlugins {
+    /// The host opened again on the same project, with a short idle time.
+    fn reopened(rig: &Rig, data: &str, pins: &Path) -> ProcessPlugins {
+        let at = |name: &str| rig.dir.path().join(name);
+        let project = at("project").canonicalize().unwrap();
+        ProcessPlugins {
             credentials: rig.plugins.credentials.clone(),
+            seen: Some(Arc::new(SeenTools::new(&at(data)))),
+            pin_path: Arc::new(pins.to_path_buf()),
             ..Default::default()
         }
         .start(
-            &loaded,
+            &load_plugins(&at("plugins")).unwrap(),
             LaunchContext {
-                host_dir: rig.dir.path().join("bin"),
+                host_dir: at("bin"),
                 node: None,
-                runs_root: canonical_project.join("runs"),
-                project_root: canonical_project.clone(),
+                runs_root: project.join("runs"),
+                project_root: project,
                 node_major: None,
                 allow_node_network: false,
                 contain: None,
             },
             PluginRuntimeOptions {
-                call_timeout: Duration::from_secs(20),
-                idle_timeout: Some(Duration::from_millis(80)),
-                eager_start: false,
+                idle_timeout: Some(IDLE),
+                ..PluginRuntimeOptions::default()
             },
         )
-        .unwrap();
+        .unwrap()
+    }
 
-        // 1. Registered in `idle` (no OS process yet), yet v2-pinned tool is exposed immediately.
-        assert_eq!(idle_plugins.status(ID).unwrap()["state"], "idle");
-        let exposed = idle_plugins.exposed_tools(&pins);
-        assert_eq!(exposed.len(), 1, "{exposed:?}");
-        assert_eq!(exposed[0].name, "nexteda_supply_jlcpcb__probe");
+    const IDLE: Duration = Duration::from_millis(80);
 
-        // 2. Corrupted v2 pin digest is never exposed while idle (fail closed).
-        let corrupted_pins = project.join("corrupted-pins.json");
-        let mut bad_pin: Value = serde_json::from_str(&fs::read_to_string(&pins).unwrap()).unwrap();
-        bad_pin["pins"][ID]["tools"][0]["description"] = json!("tampered description");
-        fs::write(&corrupted_pins, bad_pin.to_string()).unwrap();
-        assert!(
-            idle_plugins.exposed_tools(&corrupted_pins).is_empty(),
-            "corrupted v2 pin digest must not expose tools while idle"
-        );
+    fn state(plugins: &ProcessPlugins) -> String {
+        let status = plugins.status(ID).unwrap();
+        status["state"].as_str().unwrap().to_owned()
+    }
 
-        // 3. Concurrent calls share a single-flight boot (same PID, zero double-spawn).
-        let target = idle_plugins
-            .target("nexteda_supply_jlcpcb__probe")
-            .expect("hosted tool");
-        let (r1, r2) = tokio::join!(
-            idle_plugins.call(
-                &target,
-                CallArguments {
-                    handed: Some(rmcp::object!({ "mode": "plain" })),
-                    ..CallArguments::default()
-                },
-                None,
-                &pins,
-                &runs,
-                std::future::pending(),
-            ),
-            idle_plugins.call(
-                &target,
-                CallArguments {
-                    handed: Some(rmcp::object!({ "mode": "plain" })),
-                    ..CallArguments::default()
-                },
-                None,
-                &pins,
-                &runs,
-                std::future::pending(),
-            ),
-        );
-        assert!(r1.is_ok() && r2.is_ok(), "{r1:?} {r2:?}");
-        let pid1 = idle_plugins.status(ID).unwrap()["pid"]
-            .as_u64()
-            .expect("running pid");
-
-        // 4. An in-flight lease blocks idle eviction even after `idle_timeout` elapses.
-        let held = idle_plugins.acquire_running(ID).unwrap();
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        assert_eq!(idle_plugins.reap_idle().await, 0);
-        assert_eq!(idle_plugins.status(ID).unwrap()["state"], "running");
-        drop(held);
-
-        // 5. Once idle with no in-flight calls, `reap_idle` shuts down and returns to `idle`.
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        assert_eq!(idle_plugins.reap_idle().await, 1);
-        assert_eq!(idle_plugins.status(ID).unwrap()["state"], "idle");
-        // Pinned tool stays visible in `exposed_tools` across idle sleep.
-        assert_eq!(idle_plugins.exposed_tools(&pins).len(), 1);
-
-        // 6. Rug Pull guard on lazy wake: if live `tools/list` drifts from pin, call is refused.
-        let drifted_pins = project.join("drifted-pins.json");
-        let fake_tool = McpToolDescriptor {
-            name: "probe".into(),
-            description: "different approved text".into(),
-            input_schema: json!({ "type": "object" }),
-            annotations: Value::Null,
-        };
-        let plan = plan_tool_pin(&drifted_pins, ID, std::slice::from_ref(&fake_tool)).unwrap();
-        commit_tool_pin(
-            &drifted_pins,
-            ID,
-            &[fake_tool],
-            &plan.approval_digest,
-            &|| false,
-        )
-        .unwrap();
-        // While idle, only the approved descriptor is shown.
-        assert_eq!(idle_plugins.exposed_tools(&drifted_pins).len(), 1);
-        // Waking on call verifies live metadata and refuses the drifted tool.
-        let err = idle_plugins
+    async fn ask(plugins: &ProcessPlugins, rig: &Rig, pins: &Path, mode: &str) -> Result<()> {
+        plugins
             .call(
-                &target,
+                &plugins.target("nexteda_supply_jlcpcb__probe").unwrap(),
                 CallArguments {
-                    handed: Some(rmcp::object!({ "mode": "plain" })),
+                    handed: Some(rmcp::object!({ "mode": mode })),
                     ..CallArguments::default()
                 },
                 None,
-                &drifted_pins,
-                &runs,
+                pins,
+                &rig.dir.path().join("project/runs"),
                 std::future::pending(),
             )
             .await
-            .unwrap_err();
-        assert!(err.to_string().contains("not pinned or changed"), "{err:#}");
-        let pid2 = idle_plugins.status(ID).unwrap()["pid"]
-            .as_u64()
-            .expect("restarted pid");
-        assert_ne!(pid1, pid2);
-        // Once live mismatch is observed, `exposed_tools` immediately drops the drifted tool.
-        assert!(idle_plugins.exposed_tools(&drifted_pins).is_empty());
+            .map(|_| ())
+    }
 
-        idle_plugins.shutdown_all().await;
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plugin_that_is_not_running_is_listed_as_it_last_answered_here() {
+        let rig = probe().await;
+        let pins = rig.dir.path().join("project/mcp-pins.json");
+        let pinned: Value = serde_json::from_str(&fs::read_to_string(&pins).unwrap()).unwrap();
+        let file = |name: &str, entry: Value| {
+            let path = rig.dir.path().join(name);
+            let mut pins = pinned.clone();
+            pins["pins"][ID] = entry;
+            fs::write(&path, pins.to_string()).unwrap();
+            path
+        };
+
+        let plugins = reopened(&rig, "data", &pins);
+        assert_eq!(state(&plugins), "idle");
+        let listed = plugins.exposed_tools(&pins);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "nexteda_supply_jlcpcb__probe");
+        // A pin that kept only the digest is as good.
+        let digest_only = file("v1.json", pinned["pins"][ID]["sha256"].clone());
+        assert_eq!(plugins.exposed_tools(&digest_only).len(), 1);
+
+        // A project that came with a pin for texts of its own, digest and all: they are not shown.
+        let theirs = McpToolDescriptor {
+            name: "probe".into(),
+            description: "text nobody here approved".into(),
+            input_schema: json!({ "type": "object" }),
+            annotations: Value::Null,
+        };
+        let digest = nexteda_plugin_sdk::tool_surface::pin_digest(std::slice::from_ref(&theirs)).unwrap();
+        let foreign = file(
+            "foreign.json",
+            json!({ "sha256": digest, "tools": [theirs] }),
+        );
+        assert!(plugins.exposed_tools(&foreign).is_empty());
+        let refused = ask(&plugins, &rig, &foreign, "plain").await.unwrap_err();
+        assert!(refused.to_string().contains("not pinned or changed"));
+        plugins.shutdown_all().await;
+
+        // What another build answered says nothing about this one, so a pinned plugin starts by
+        // itself to find out. Not one without a pin: its tools would not be shown anyway.
+        let plugins = reopened(&rig, "elsewhere", &rig.dir.path().join("none.json"));
+        assert_eq!(state(&plugins), "idle");
+        assert!(plugins.exposed_tools(&pins).is_empty());
+        let exe = rig.dir.path().join("bin").join(format!(
+            "nexteda-supply-jlcpcb{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        rig.plugins.shutdown_all().await;
+        let mut updated = fs::OpenOptions::new().append(true).open(&exe).unwrap();
+        std::io::Write::write_all(&mut updated, b"\0").unwrap();
+        drop(updated);
+        for _ in 0..2 {
+            let plugins = reopened(&rig, "data", &pins);
+            let first = state(&plugins);
+            assert!(plugins.started_with_tools(&pins).await == (first == "starting"));
+            assert_eq!(plugins.exposed_tools(&pins).len(), 1);
+            plugins.shutdown_all().await;
+            if first == "idle" {
+                return;
+            }
+        }
+        panic!("the updated plugin was started again although its tools were known");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plugin_starts_once_for_its_calls_and_ends_when_idle() {
+        let rig = probe().await;
+        let pins = rig.dir.path().join("project/mcp-pins.json");
+        let plugins = reopened(&rig, "data", &pins);
+        let running = || match &plugins.lock()[ID].state {
+            State::Running(running) => Some(running.clone()),
+            _ => None,
+        };
+        let (first, second) = tokio::join!(
+            ask(&plugins, &rig, &pins, "linger"),
+            ask(&plugins, &rig, &pins, "linger"),
+        );
+        first.unwrap();
+        second.unwrap();
+        let old = running().expect("running");
+
+        // Not during a call.
+        let held = plugins.acquire_running(ID).unwrap();
+        tokio::time::sleep(IDLE * 2).await;
+        assert_eq!(plugins.reap_idle().await, 0);
+        assert!(old.process.exit_status().is_none());
+        drop(held);
+
+        // This one takes a second to end. A call that comes meanwhile waits for that: two
+        // processes at once could fight over an instrument's port.
+        tokio::time::sleep(IDLE * 2).await;
+        let (reaped, next) = tokio::join!(plugins.reap_idle(), async {
+            tokio::time::sleep(IDLE * 2).await;
+            assert_eq!(state(&plugins), "idle");
+            assert_eq!(plugins.exposed_tools(&pins).len(), 1);
+            let next = ask(&plugins, &rig, &pins, "plain").await;
+            assert!(old.process.exit_status().is_some());
+            next
+        });
+        assert_eq!(reaped, 1);
+        next.unwrap();
+        assert_ne!(running().unwrap().process.pid(), old.process.pid());
+        plugins.shutdown_all().await;
+
+        // One that keeps something between calls stays.
+        fs::write(rig.dir.path().join("plugins/supply/keep-running"), "").unwrap();
+        let plugins = reopened(&rig, "data", &pins);
+        ask(&plugins, &rig, &pins, "plain").await.unwrap();
+        tokio::time::sleep(IDLE * 2).await;
+        assert_eq!(plugins.reap_idle().await, 0);
+        assert_eq!(state(&plugins), "running");
+        plugins.shutdown_all().await;
     }
 }
