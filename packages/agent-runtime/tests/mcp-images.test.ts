@@ -95,7 +95,8 @@ function renderOnce(seen: ModelTurnInput[]): ModelTransport {
 }
 
 describe("MCP image blocks", () => {
-  it("come back from a real stdio MCP server next to the text", async () => {
+  // Starts an outside program. A cold start on a loaded Windows CI runner has taken more than 5 s.
+  it("come back from a real stdio MCP server next to the text", { timeout: 30_000 }, async () => {
     const dir = makeTempDir();
     const sdk = (rel: string) =>
       JSON.stringify(pathToFileURL(path.join(PKG_ROOT, "node_modules/@modelcontextprotocol/sdk", rel)).href);

@@ -365,7 +365,8 @@ describe("Streaming SSE + AbortSignal across wire protocols and agent loops", ()
     expect(next.blocks[0]).toEqual({ type: "text", text: "resumed" });
   });
 
-  it("aborts a long-running local command via AbortSignal", async () => {
+  // Starts an outside program. A cold start on a loaded Windows CI runner has taken more than 5 s.
+  it("aborts a long-running local command via AbortSignal", { timeout: 30_000 }, async () => {
     const dir = makeTempDir();
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 80);
