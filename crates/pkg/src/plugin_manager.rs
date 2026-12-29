@@ -2,16 +2,16 @@
 //! the model, so the model has no tool that installs anything. Installing and updating ask the
 //! person through MCP elicitation, with the card's fields in `_meta` (`docs/用户插件.md`).
 
-use crate::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
 use crate::market::{self, Market};
-use crate::names::mentioned_vendors;
 use crate::plugin_install::{Installer, Staged};
-use crate::plugins::{LoadedPlugin, load_plugins};
-use crate::user_plugins::{
+use crate::vendors::mentioned_vendors;
+use anyhow::{Result, anyhow};
+use nexteda_host::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
+use nexteda_host::plugins::{LoadedPlugin, load_plugins};
+use nexteda_host::user_plugins::{
     Installed, PluginProblem, Source, inspect_plugin, load_user_plugins, read_state,
 };
-use crate::workspace::display_path;
-use anyhow::{Result, anyhow};
+use nexteda_host::workspace::display_path;
 use nexteda_plugin_sdk::{FilesystemScope, OutputScope, PluginKind, PluginManifest};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,

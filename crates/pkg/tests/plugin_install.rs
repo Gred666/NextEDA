@@ -1,8 +1,8 @@
 //! Installing from a folder, a zip and a git repository: what is refused, and that nothing is
-//! left half done. The installed result is run by the real host in `mcp_stdio.rs`.
+//! left half done. The installed result is run by the real host in `install_and_run.rs`.
 
-use nexteda_host::plugin_install::{Installer, Staged};
 use nexteda_host::user_plugins::{PluginProblem, Source, load_user_plugins, read_state};
+use nexteda_pkg::plugin_install::{Installer, Staged};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::fs::{self, File};
@@ -387,6 +387,33 @@ fn repository_addresses_and_contents_that_are_refused() {
         .unwrap_err();
     assert!(!problem.to_string().contains("hunter2"), "{problem}");
     assert!(problem.message.contains("密码"), "{problem}");
+    // Windows signs in to these with the user's login, whatever we tell it.
+    for host in [
+        "localhost",
+        "LocalHost.:8443",
+        "loopback",
+        "127.0.0.1:8443",
+        "[::1]",
+        "[0:0:0:0:0:0:0:1]:8443",
+        "[::ffff:127.0.0.1]",
+        "0.0.0.0",
+        "127.1",
+        "2130706433",
+        "0x7f.0.0.1",
+        "plugins.localhost",
+    ] {
+        for rest in ["/r.git", "?r", ""] {
+            let problem = strict
+                .stage(&format!("https://{host}{rest}#main"))
+                .unwrap_err();
+            assert!(problem.message.contains("本机"), "{host}{rest}: {problem}");
+        }
+    }
+    // Both reach localhost.
+    for host in ["%6cocalhost", "\u{ff4c}ocalhost"] {
+        let problem = strict.stage(&format!("https://{host}/r.git")).unwrap_err();
+        assert!(problem.message.contains("主机名"), "{host}: {problem}");
+    }
     nothing_installed(&data);
 }
 

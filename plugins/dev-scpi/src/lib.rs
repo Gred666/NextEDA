@@ -12,7 +12,7 @@ pub mod supply;
 use anyhow::{Context, Result};
 use link::Link;
 use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
-use nexteda_plugin_sdk::{RUN_DIR_META_KEY, hex_sha256};
+use nexteda_plugin_sdk::{KEEP_RUNNING_CAPABILITY, RUN_DIR_META_KEY, hex_sha256};
 use profile::{Profile, Spec};
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -498,9 +498,17 @@ struct Server {
 
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
-            Implementation::new("nexteda-dev-scpi", env!("CARGO_PKG_VERSION")),
-        )
+        // Which outputs we switched on lives in this process: a new one would leave them on when
+        // a later change goes wrong.
+        let keep = [(KEEP_RUNNING_CAPABILITY.to_owned(), object!({}))].into();
+        let capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_experimental_with(keep)
+            .build();
+        ServerConfig::new(capabilities).with_server_info(Implementation::new(
+            "nexteda-dev-scpi",
+            env!("CARGO_PKG_VERSION"),
+        ))
     }
 
     async fn list_tools(

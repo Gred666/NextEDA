@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { TextDecoder } from "node:util";
@@ -55,10 +56,9 @@ afterEach(async () => {
   for (const pid of leakedPids.splice(0)) {
     forceKillPid(pid);
   }
-  // Brief pause so OS releases file handles before removing temp dirs on Windows.
-  await new Promise((r) => setTimeout(r, 50));
+  // A killed process holds its folder a little longer on Windows: retry until it lets go.
   for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });
 
@@ -601,7 +601,8 @@ describe("decodeMixedLines: line-by-line UTF-8 + GBK decoding with neighbor cont
   });
 });
 
-describe("execProjectCommand: mixed UTF-8 and Windows OEM code page output", () => {
+// Starts an outside program. A cold start on a loaded Windows CI runner has taken more than 5 s.
+describe("execProjectCommand: mixed UTF-8 and Windows OEM code page output", { timeout: 30_000 }, () => {
   it.runIf(hiddenConsoleCodePage === 936)(
     "decodes cmd GBK lines and Python UTF-8 lines cleanly in the same command output",
     async () => {

@@ -403,7 +403,7 @@ pub fn escape_for_prompt(raw: &str) -> String {
     out
 }
 
-pub(crate) fn is_invisible_format_char(ch: char) -> bool {
+pub fn is_invisible_format_char(ch: char) -> bool {
     matches!(
         ch,
         '\u{061C}'

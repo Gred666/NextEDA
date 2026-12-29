@@ -84,12 +84,16 @@ function readExpectedInstalledPlugins(pluginsDir) {
 }
 
 function startHostMcp(command, argsPrefix, projectDir, pluginsDir, dataDir) {
-  const child = spawn(command, [...argsPrefix, "mcp", "--project", projectDir, "--plugins", pluginsDir], {
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-    // 不指定就是用户真实的数据目录：会写进去，用户自己装的、停用的插件也会影响结果
-    env: { ...process.env, NEXTEDA_DATA_DIR: dataDir },
-  });
+  const child = spawn(
+    command,
+    [...argsPrefix, "mcp", "--project", projectDir, "--plugins", pluginsDir, "--eager-plugins"],
+    {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      // 不指定就是用户真实的数据目录：会写进去，用户自己装的、停用的插件也会影响结果
+      env: { ...process.env, NEXTEDA_DATA_DIR: dataDir },
+    },
+  );
 
   const waiting = new Map();
   let stdoutBuf = "";
@@ -226,11 +230,15 @@ export async function verifyInstalled(opts) {
   const installDir = path.resolve(opts.installDir);
   const resourcesDir = path.join(installDir, "resources");
   const hostExe = path.join(resourcesDir, process.platform === "win32" ? "nexteda-host.exe" : "nexteda-host");
+  const credExe = path.join(resourcesDir, process.platform === "win32" ? "nexteda-cred.exe" : "nexteda-cred");
+  const pkgExe = path.join(resourcesDir, process.platform === "win32" ? "nexteda-pkg.exe" : "nexteda-pkg");
   const nodeExe = path.join(resourcesDir, process.platform === "win32" ? "node.exe" : "node");
   const pluginsDir = path.join(resourcesDir, "plugins");
   const noticesFile = path.join(resourcesDir, "THIRD-PARTY-NOTICES.txt");
 
   assertFileAsset(hostExe, "nexteda-host");
+  assertFileAsset(credExe, "nexteda-cred");
+  assertFileAsset(pkgExe, "nexteda-pkg");
   assertFileAsset(nodeExe, "bundled Node 26 runtime");
   assertDirAsset(pluginsDir, "staged plugins directory");
   assertFileAsset(noticesFile, "THIRD-PARTY-NOTICES.txt");
