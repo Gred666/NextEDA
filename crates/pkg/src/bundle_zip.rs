@@ -5,56 +5,16 @@
 //! guarantee of `workspace_export_bundle`.
 
 use anyhow::{Context, Result, ensure};
+use nexteda_host::workspace::{create_unique_temp_file, is_link_or_reparse};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::Path;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 const STREAM_BUF_BYTES: usize = 64 * 1024;
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
-    }
-    false
-}
-
-fn create_unique_temp_file(parent: &Path, base_name: &str) -> Result<(PathBuf, File)> {
-    let pid = std::process::id();
-    for _ in 0..32 {
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!(".{base_name}.tmp-{pid}-{seq}"));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => return Ok((candidate, file)),
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
-            Err(err) => {
-                return Err(err)
-                    .with_context(|| format!("create temp file {}", candidate.display()));
-            }
-        }
-    }
-    anyhow::bail!(
-        "could not create unique temp file under {}",
-        parent.display()
-    )
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

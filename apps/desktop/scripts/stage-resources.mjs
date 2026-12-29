@@ -3,7 +3,7 @@
 // Zero third-party dependencies (Node built-ins only).
 //
 // Stages into `<out>` (mapped to `resources/` via electron-builder extraResources):
-//   - `nexteda-host[.exe]` and `nexteda-cred[.exe]`, which it starts from the same directory
+//   - `nexteda-host[.exe]`, and `nexteda-cred[.exe]` and `nexteda-pkg[.exe]`, which it starts from the same directory
 //     (verified non-empty and via `--version`)
 //   - Official Node 26 LTS `node.exe` (verified via pinned SHA-256, OpenJS Authenticode signature,
 //     and `--permission` network-denial probe)

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail};
 use std::env;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -45,7 +45,7 @@ fn main() -> Result<()> {
         | ["plugin", "test", _]
         | ["plugin", "test", _, "--timeout-secs", _] => std::process::exit(forward_pkg(&args)?),
         _ => bail!(
-            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
+            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] [--plugin-idle-secs <n>] [--eager-plugins] | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
         ),
     }
 }
@@ -59,24 +59,9 @@ fn user_data_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// Locate `nexteda-pkg[.exe]` strictly beside `nexteda-host` (never searched on `PATH`).
-fn pkg_exe() -> Result<PathBuf> {
-    let host = env::current_exe().context("locate the host executable")?;
-    let dir = host
-        .parent()
-        .context("host executable has no parent directory")?;
-    let exe = dir.join(format!("nexteda-pkg{}", env::consts::EXE_SUFFIX));
-    ensure!(
-        exe.is_file(),
-        "package helper {} not found next to the host",
-        exe.display()
-    );
-    Ok(exe)
-}
-
 /// Forward package/market/conformance subcommands directly to `nexteda-pkg`.
 fn forward_pkg(args: &[String]) -> Result<i32> {
-    let exe = pkg_exe()?;
+    let exe = nexteda_host::pkg_helper::pkg_exe()?;
     let mut cmd = Command::new(&exe);
     cmd.args(args)
         .stdin(Stdio::inherit())
@@ -90,6 +75,7 @@ fn forward_pkg(args: &[String]) -> Result<i32> {
     }
     #[cfg(not(unix))]
     {
+        use anyhow::Context;
         let status = cmd
             .status()
             .with_context(|| format!("start package helper {}", exe.display()))?;
@@ -103,7 +89,7 @@ fn spawn_market_refresh(data_dir: &std::path::Path) {
     if !data_dir.join("plugins").join("markets.json").is_file() {
         return;
     }
-    let Ok(exe) = pkg_exe() else {
+    let Ok(exe) = nexteda_host::pkg_helper::pkg_exe() else {
         return;
     };
     let mut cmd = Command::new(exe);
@@ -194,7 +180,7 @@ fn run_mcp(args: &[&str]) -> Result<()> {
     let mut plugins: Option<PathBuf> = None;
     let mut readonly = false;
     let mut review_timeout = nexteda_host::DEFAULT_REVIEW_TIMEOUT;
-    let mut plugin_call_timeout = nexteda_host::DEFAULT_PLUGIN_CALL_TIMEOUT;
+    let mut plugin_options = nexteda_host::PluginRuntimeOptions::default();
     let mut idx = 0;
     while idx < args.len() {
         match args[idx] {
@@ -213,6 +199,14 @@ fn run_mcp(args: &[&str]) -> Result<()> {
                 plugins = Some(PathBuf::from(value));
             }
             "--readonly" => readonly = true,
+            "--eager-plugins" => plugin_options.eager_start = true,
+            "--plugin-idle-secs" => {
+                idx += 1;
+                let secs: u64 = args.get(idx).and_then(|v| v.parse().ok()).ok_or_else(|| {
+                    anyhow::anyhow!("--plugin-idle-secs requires a non-negative integer")
+                })?;
+                plugin_options.idle_timeout = (secs > 0).then(|| Duration::from_secs(secs));
+            }
             flag @ ("--review-timeout-secs" | "--plugin-call-timeout-secs") => {
                 idx += 1;
                 let secs: u64 = args
@@ -225,7 +219,7 @@ fn run_mcp(args: &[&str]) -> Result<()> {
                 if flag == "--review-timeout-secs" {
                     review_timeout = Duration::from_secs(secs);
                 } else {
-                    plugin_call_timeout = Duration::from_secs(secs);
+                    plugin_options.call_timeout = Duration::from_secs(secs);
                 }
             }
             flag => bail!("unknown mcp flag {flag:?}"),
@@ -243,6 +237,6 @@ fn run_mcp(args: &[&str]) -> Result<()> {
         &data_dir,
         readonly,
         review_timeout,
-        plugin_call_timeout,
+        plugin_options,
     )
 }

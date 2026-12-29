@@ -139,6 +139,39 @@ fn parse_node_major(version: &str) -> Option<u32> {
         .ok()
 }
 
+/// The executable next to the host that a bare-name entry stands for.
+fn own_executable(entry: &str, ctx: &LaunchContext) -> Option<PathBuf> {
+    let bare = !entry.is_empty()
+        && entry
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    bare.then(|| {
+        ctx.host_dir
+            .join(format!("{entry}{}", std::env::consts::EXE_SUFFIX))
+    })
+}
+
+/// What tells one build of a plugin from another. The content hash does not cover an executable
+/// next to the host, so its size and time are part of it.
+pub(crate) fn build_id(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<String> {
+    let manifest = &plugin.manifest;
+    let mut build = format!("{}@{}", manifest.version, manifest.content_sha256);
+    if let Some(program) = manifest
+        .entry
+        .as_deref()
+        .and_then(|entry| own_executable(entry, ctx))
+    {
+        let meta = std::fs::metadata(&program)
+            .with_context(|| format!("inspect {}", program.display()))?;
+        let changed = meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        build += &format!(" {} bytes, {} ns", meta.len(), changed.as_nanos());
+    }
+    Ok(build)
+}
+
 /// How to start a `process` plugin (see the module docs for the entry forms). A Node entry runs
 /// under `--permission`, reading only its own directory (plus the project for
 /// `project-readonly`) and reading and writing only `runs/<pluginSlug>/` for `output: run-dir`:
@@ -161,14 +194,7 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
             .canonicalize()
             .with_context(|| format!("resolve plugin directory {}", plugin.dir.display()))?,
     );
-    if !entry.is_empty()
-        && entry
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        let program = ctx
-            .host_dir
-            .join(format!("{entry}{}", std::env::consts::EXE_SUFFIX));
+    if let Some(program) = own_executable(entry, ctx) {
         ensure!(
             program.is_file(),
             "plugin {} executable {} not found next to the host",
@@ -524,6 +550,54 @@ mod tests {
         let tampered = plugin(&plug, "main.mjs", json!({}));
         fs::write(plug.join("main.mjs"), "evil()").unwrap();
         assert!(format!("{:#}", launch_spec(&tampered, &ctx).unwrap_err()).contains("mismatch"));
+    }
+
+    #[test]
+    fn what_a_plugin_answered_is_kept_for_that_build_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |rel: &str| dir.path().join(rel);
+        fs::create_dir_all(at("plugin")).unwrap();
+        fs::create_dir_all(at("host")).unwrap();
+        fs::write(at("plugin/README.md"), "one").unwrap();
+        let exe = at("host").join(format!("probe-bin{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&exe, "first build").unwrap();
+        let ctx = LaunchContext {
+            host_dir: at("host"),
+            node: None,
+            project_root: dir.path().to_path_buf(),
+            runs_root: at("runs"),
+            node_major: None,
+            allow_node_network: false,
+            contain: None,
+        };
+        let build = || {
+            let plugin = plugin(
+                &at("plugin"),
+                "probe-bin",
+                json!({ "files": ["README.md"] }),
+            );
+            build_id(&plugin, &ctx).unwrap()
+        };
+        let first = build();
+        let tools = vec![crate::plugins::McpToolDescriptor {
+            name: "probe".into(),
+            description: "reads".into(),
+            input_schema: json!({ "type": "object" }),
+            annotations: Value::Null,
+        }];
+        let seen = crate::seen_tools::SeenTools::new(&at("data"));
+        assert!(seen.recall("test.probe", &first).is_none());
+        seen.remember("test.probe", &first, &tools).unwrap();
+        assert_eq!(build(), first);
+        assert_eq!(seen.recall("test.probe", &first), Some(tools));
+
+        // The manifest and its content hash say nothing about the executable next to the host.
+        fs::write(&exe, "second build, same version").unwrap();
+        let second = build();
+        assert_ne!(second, first);
+        assert!(seen.recall("test.probe", &second).is_none());
+        fs::write(at("plugin/README.md"), "two").unwrap();
+        assert_ne!(build(), second);
     }
 
     #[test]

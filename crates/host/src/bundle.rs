@@ -4,6 +4,7 @@
 //! assembly run in `nexteda-host`; the final streaming DEFLATE ZIP packing is delegated to the
 //! sibling `nexteda-pkg pack-zip` binary so `nexteda-host` carries zero `zip`/`flate2` code (#595).
 
+use crate::pkg_helper::{clean_stderr, pkg_exe};
 use crate::workspace::{
     EvidenceList, PROJECT_DOCS, WorkspaceSession, display_path, is_link_or_reparse, is_zero,
     path_is_within, validate_no_symlink_components,
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,51 +279,6 @@ struct ZipPackResponse {
     total_bytes: u64,
 }
 
-/// Locate `nexteda-pkg[.exe]` strictly beside `nexteda-host` (never searched on `PATH`).
-fn pkg_exe() -> Result<PathBuf> {
-    let exe_name = format!("nexteda-pkg{}", std::env::consts::EXE_SUFFIX);
-    let current = std::env::current_exe().context("locate the host executable")?;
-    let dir = current
-        .parent()
-        .context("host executable has no parent directory")?;
-    let sibling = dir.join(&exe_name);
-    if sibling.is_file() {
-        return Ok(sibling);
-    }
-    #[cfg(test)]
-    if dir.file_name().and_then(|n| n.to_str()) == Some("deps")
-        && let Some(parent) = dir.parent()
-    {
-        let target_bin = parent.join(&exe_name);
-        if !target_bin.is_file() {
-            build_pkg_for_tests();
-        }
-        if target_bin.is_file() {
-            return Ok(target_bin);
-        }
-    }
-    bail!(
-        "package helper {} not found next to the host",
-        sibling.display()
-    )
-}
-
-#[cfg(test)]
-fn build_pkg_for_tests() {
-    use std::sync::Once;
-    static BUILT: Once = Once::new();
-    BUILT.call_once(|| {
-        let mut cargo = Command::new(env!("CARGO"));
-        cargo
-            .args(["build", "--locked", "--workspace", "--bin", "nexteda-pkg"])
-            .current_dir(env!("CARGO_MANIFEST_DIR"));
-        if !cfg!(debug_assertions) {
-            cargo.arg("--release");
-        }
-        let _ = cargo.status();
-    });
-}
-
 fn run_pkg_pack_zip(req: &ZipPackRequest) -> Result<u64> {
     let exe = pkg_exe()?;
     let payload = serde_json::to_vec(req)?;
@@ -352,12 +308,11 @@ fn run_pkg_pack_zip(req: &ZipPackRequest) -> Result<u64> {
         .wait_with_output()
         .context("wait for nexteda-pkg pack-zip")?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!(
-            "nexteda-pkg pack-zip failed ({}): {}",
-            output.status,
-            stderr.trim()
-        );
+        let why = clean_stderr(&output.stderr);
+        if why.is_empty() {
+            bail!("package helper ended with {}", output.status);
+        }
+        bail!("{why}");
     }
     let resp: ZipPackResponse =
         serde_json::from_slice(&output.stdout).context("parse nexteda-pkg pack-zip response")?;

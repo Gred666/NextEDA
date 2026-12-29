@@ -7,6 +7,8 @@
 CI 里分成两个并行任务：`core` 跑 Rust 测试和清单核对，`core lint` 跑格式、Clippy 和两组 Node 测试。合在一起时 Windows 会撞上 15 分钟上限（2026-12-25）。
 
 ```powershell
+# docs/PITFALLS 每一条写着守它的测试（文件和测试名都在），或写明为什么没有（`core lint` 任务）：
+node docs/PITFALLS/check.mjs
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
@@ -15,7 +17,7 @@ cargo test --locked
 cargo run --locked --quiet -p nexteda-host -- --version
 cargo run --locked --quiet -p nexteda-host -- plugins plugins
 # 跨进程标准 MCP stdio 服务（集成测试 mcp_stdio 会自动拉起真实二进制验证）：
-# nexteda-host mcp --project <dir> [--plugins plugins] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>]
+# nexteda-host mcp --project <dir> [--plugins plugins] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] [--plugin-idle-secs <n>] [--eager-plugins]
 # 转正、收回交接权、钉住工具的人工确认（#243）新旧两条协议路径都在 mcp_stdio 里跑：
 cargo test --locked -p nexteda-host --test mcp_stdio promote
 cargo test --locked -p nexteda-host --test mcp_stdio need_the_human
@@ -31,7 +33,7 @@ cargo test --locked -p nexteda-host --test experience_stdio -- --nocapture
 cargo test --locked -p nexteda-host --test user_plugins
 # 从文件夹、zip、git 仓库安装（拒绝项、取消、重复、同时装两个；装好的经真宿主调用要 node 22.13+）：
 cargo test --locked -p nexteda-pkg --test plugin_install
-cargo test --locked -p nexteda-host --test mcp_stdio installed_from
+cargo test --locked -p nexteda-pkg --test install_and_run
 # 确认卡：插件管理服务只在人同意后安装和更新（新旧两条 elicitation 协议）：
 cargo test --locked -p nexteda-host --test mcp_stdio plugin_manager
 # 插件市场：目录格式、钉住、旧目录和断网（#449；真管理进程里装、更新、回放见上一行）：
@@ -64,7 +66,10 @@ cargo test --locked -p nexteda-host --test mcp_stdio an_open_project
 cargo run --locked -q -p nexteda-host -- plugin-check <文件夹|zip|https 地址>
 # 插件运行目录与 nexteda://run/... 资源（#233 第 2 步）：
 cargo test --locked -p nexteda-host --lib runs
-cargo test --locked -p nexteda-host --lib datasheets      # 手册下载：本机假服务器，不访问外网
+cargo test --locked -p nexteda-host --lib datasheets      # 宿主本地手册缓存、并发锁、子进程流式与取消清理（零网络依赖）
+cargo test --locked -p nexteda-pkg --lib net_fetch        # SSRF/重定向/超时/大小上限（本机假服务器，不访问外网）
+cargo test --locked -p nexteda-pkg --test fetch_cli       # nexteda-pkg fetch-check / fetch-https 真实 CLI
+cargo test --locked -p nexteda-host --test architecture_guard # 宿主内核依赖白名单与源码架构红线（#595）
 cargo test --locked -p nexteda-host --test mcp_stdio datasheet
 cargo test --locked -p nexteda-host --test mcp_stdio run_files
 # 工作副本上的结论随转正生效（#357）

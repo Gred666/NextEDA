@@ -54,6 +54,8 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
+      - name: Every pitfall names a test that exists, or says why not
+        run: node docs/PITFALLS/check.mjs
       - name: Check formatting
         run: cargo fmt --check
       - name: Run Clippy

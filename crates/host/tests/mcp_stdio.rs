@@ -278,6 +278,49 @@ fn repo_plugins_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
 }
 
+/// A process plugin may take the whole 15 s start timeout to answer; the client's tool list must
+/// not wait for it.
+#[test]
+fn mcp_stdio_lists_tools_while_a_plugin_is_still_starting() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let (project, plugins) = (tempdir()?, tempdir()?);
+    let dir = write_probe_plugin(plugins.path(), "test.probe", &["probe.mjs"])?;
+    // Never answers `initialize`.
+    fs::write(dir.join("probe.mjs"), "process.stdin.resume();\n")?;
+    let manifest = dir.join("nexteda-plugin.json");
+    let mut edited: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+    edited["contentSha256"] = json!(nexteda_host::compute_plugin_content_sha256(
+        &dir,
+        &["probe.mjs".to_owned()]
+    )?);
+    fs::write(&manifest, edited.to_string())?;
+    let mut client = McpClient::spawn_with_env(
+        project.path(),
+        plugins.path(),
+        false,
+        None,
+        &["--eager-plugins"],
+        &node_env(&node, major),
+    )?;
+    client.initialize()?;
+
+    let asked = Instant::now();
+    tool_names(&mut client)?;
+    let waited = asked.elapsed();
+    let list = client.call_tool("plugins_list", json!({}))?;
+    let state = &list["structuredContent"]["plugins"][0]["process"]["state"];
+    assert_eq!(state, "starting", "{list}");
+    assert!(
+        waited < Duration::from_secs(5),
+        "tools/list waited {waited:?}"
+    );
+    client.shutdown()?;
+    Ok(())
+}
+
 #[test]
 fn mcp_stdio_readonly_mode_is_zero_intrusion_browsable_and_caches_evidence() -> Result<()> {
     let dir = tempdir()?;
@@ -520,20 +563,8 @@ fn mcp_stdio_managed_scoped_workcopy_promote_subscribe_bundle_and_pins() -> Resu
         client.notifications
     );
 
-    // Export portable delivery ZIP bundle (ensure sibling nexteda-pkg helper exists).
-    {
-        static BUILT_PKG: std::sync::Once = std::sync::Once::new();
-        BUILT_PKG.call_once(|| {
-            let mut cargo = Command::new(env!("CARGO"));
-            cargo
-                .args(["build", "--locked", "--workspace", "--bin", "nexteda-pkg"])
-                .current_dir(env!("CARGO_MANIFEST_DIR"));
-            if !cfg!(debug_assertions) {
-                cargo.arg("--release");
-            }
-            assert!(cargo.status().expect("build nexteda-pkg").success());
-        });
-    }
+    // Export portable delivery ZIP bundle.
+    McpClient::ensure_pkg_built();
     let bundle_path = out_dir.path().join("board-delivery.zip");
     let bundle = client.call_tool(
         "workspace_export_bundle",
@@ -1476,6 +1507,8 @@ fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
     );
     let refused = client.call_tool("test_probe__probe", json!({}))?;
     assert_eq!(refused["isError"], true, "{refused}");
+    let uncovered = client.call_tool("test_uncovered__probe", json!({}))?;
+    assert_eq!(uncovered["isError"], true, "{uncovered}");
     let list = client.call_tool("plugins_list", json!({}))?;
     let states: Vec<Value> = list["structuredContent"]["plugins"]
         .as_array()
@@ -1577,24 +1610,17 @@ fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
 
     client.shutdown()?;
 
-    // Next session: the pin is on disk, so once the plugin is up the host says to list again.
+    // Next session: the v2 pin is on disk, so the tools are listed immediately while the plugin
+    // stays idle (no process spawned until first use).
     let mut client =
         McpClient::spawn_with_env(project.path(), plugins.path(), false, None, &[], &envs)?;
     client.initialize()?;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !client
-        .notifications
-        .iter()
-        .any(|n| n["method"] == "notifications/tools/list_changed")
-    {
-        assert!(
-            Instant::now() < deadline,
-            "no tools/list_changed after startup"
-        );
-        client.request("ping", json!({}))?;
-        std::thread::sleep(Duration::from_millis(50));
-    }
     assert!(tool_names(&mut client)?.contains(&"test_probe__probe".to_owned()));
+    let listed = client.call_tool("plugins_list", json!({}))?;
+    assert_eq!(
+        listed["structuredContent"]["plugins"][0]["process"]["state"], "idle",
+        "{listed}"
+    );
 
     // Rug pull: once the pin no longer matches, the tools disappear and calls are refused.
     let pins = project.path().join(".nexteda/mcp-pins.json");
@@ -2148,6 +2174,10 @@ fn mcp_stdio_refuses_network_none_node_plugins_on_node_before_25() -> Result<()>
         let mut client =
             McpClient::spawn_with_env(project.path(), plugins.path(), false, None, &[], envs)?;
         client.initialize()?;
+        let _ = client.call_tool(
+            "plugins_verify_tool_pins",
+            json!({ "pluginId": "test.probe" }),
+        )?;
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let list = client.call_tool("plugins_list", json!({}))?;
@@ -2392,6 +2422,7 @@ fn mcp_stdio_plugin_fingerprints_expire_only_the_changed_part() -> Result<()> {
 /// never resolves, so an approved call gets as far as the network and no further.
 #[test]
 fn mcp_stdio_datasheet_download_asks_first_and_import_takes_a_project_file() -> Result<()> {
+    McpClient::ensure_pkg_built();
     let dir = tempdir()?;
     let data = tempdir()?;
     fs::write(dir.path().join("mine.pdf"), b"%PDF-1.7\n%%EOF\n")?;
@@ -3338,6 +3369,10 @@ fn mcp_stdio_a_contained_plugin_leaves_nothing_behind() -> Result<()> {
     wait_until("left by the killed host", &|| {
         names(&inputs).is_empty() && profiles(&left) == 0
     })?;
+    // Idle plugin creates no container until actually invoked.
+    assert_eq!(names(&records), [""; 0]);
+    let resumed = client.call_tool("test_probe__probe", json!({}))?;
+    assert_ne!(resumed["isError"], true, "{resumed}");
     let now = names(&records);
     assert_eq!((now.len(), profiles(&now)), (1, 1), "{now:?}");
     client.shutdown()?;
@@ -4084,6 +4119,161 @@ fn a_line_from_before_marks_does_not_pass_for_a_review() -> Result<()> {
 fn call_list(client: &mut McpClient) -> Result<Value> {
     let listed = client.call_tool("workspace_list_evidence", json!({}))?;
     Ok(listed["structuredContent"]["evidence"].clone())
+}
+
+/// Process plugins that ran here before stay idle at startup (zero child processes) with their
+/// pinned tools listed, wake only the invoked plugin on demand, return to `idle` after
+/// `--plugin-idle-secs`, and restart transparently on the next call (#595).
+#[test]
+fn mcp_stdio_lazy_spawns_on_first_use_and_reaps_idle_plugins() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let (project, plugins) = (tempdir()?, tempdir()?);
+    write_probe_plugin(plugins.path(), "test.alpha", &["probe.mjs"])?;
+    write_probe_plugin(plugins.path(), "test.beta", &["probe.mjs"])?;
+    let envs = node_env(&node, major);
+
+    // Session 1: pin both plugins so project/.nexteda/mcp-pins.json holds v2 descriptors.
+    {
+        let mut client =
+            McpClient::spawn_with_env(project.path(), plugins.path(), false, None, &[], &envs)?;
+        client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+        client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+        for id in ["test.alpha", "test.beta"] {
+            let pinned = client.call_tool("plugins_verify_tool_pins", json!({ "pluginId": id }))?;
+            assert_eq!(pinned["structuredContent"]["status"], "pinned", "{pinned}");
+        }
+        client.shutdown()?;
+    }
+
+    // Session 2: lazy mode with 1-second idle eviction.
+    let mut client = McpClient::spawn_with_env(
+        project.path(),
+        plugins.path(),
+        false,
+        None,
+        &["--plugin-idle-secs", "1"],
+        &envs,
+    )?;
+    client.initialize()?;
+
+    // Both plugins start idle (no child process), yet pinned tools are immediately listed.
+    let listed = client.call_tool("plugins_list", json!({}))?;
+    let states = |list: &Value| -> Vec<(String, String)> {
+        list["structuredContent"]["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    p["id"].as_str().unwrap().to_owned(),
+                    p["process"]["state"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        states(&listed),
+        vec![
+            ("test.alpha".to_owned(), "idle".to_owned()),
+            ("test.beta".to_owned(), "idle".to_owned()),
+        ]
+    );
+    let names = tool_names(&mut client)?;
+    assert!(names.contains(&"test_alpha__probe".to_owned()), "{names:?}");
+    assert!(names.contains(&"test_beta__probe".to_owned()), "{names:?}");
+
+    // Calling alpha wakes ONLY alpha; beta stays idle.
+    let first = client.call_tool("test_alpha__probe", json!({}))?;
+    assert_ne!(first["isError"], true, "{first}");
+    let pid1 = first["structuredContent"]["pid"]
+        .as_u64()
+        .context("alpha pid1")?;
+    let listed = client.call_tool("plugins_list", json!({}))?;
+    assert_eq!(
+        states(&listed),
+        vec![
+            ("test.alpha".to_owned(), "running".to_owned()),
+            ("test.beta".to_owned(), "idle".to_owned()),
+        ]
+    );
+
+    // A call longer than the idle time is not cut off, and the process is not replaced under it.
+    let long = client.call_tool("test_alpha__slow", json!({ "ms": 3000 }))?;
+    assert_eq!(long["structuredContent"]["pid"], pid1, "{long}");
+
+    // After idle timeout (>1 s + poll tick), alpha returns cleanly to idle while keeping its tools.
+    let wait_until_idle = |client: &mut McpClient| -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let listed = client.call_tool("plugins_list", json!({}))?;
+            if states(&listed).iter().all(|(_, state)| state == "idle") {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "alpha was never reaped: {listed}"
+            );
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    };
+    wait_until_idle(&mut client)?;
+    let names_after_sleep = tool_names(&mut client)?;
+    assert!(
+        names_after_sleep.contains(&"test_alpha__probe".to_owned()),
+        "{names_after_sleep:?}"
+    );
+
+    // Next call transparently boots a fresh process (new PID).
+    let second = client.call_tool("test_alpha__probe", json!({}))?;
+    assert_ne!(second["isError"], true, "{second}");
+    let pid2 = second["structuredContent"]["pid"]
+        .as_u64()
+        .context("alpha pid2")?;
+    assert_ne!(
+        pid1, pid2,
+        "idle plugin should have been stopped and restarted"
+    );
+
+    // Its files are checked again at every start, not only at the first: one changed while the
+    // plugin was stopped does not run.
+    wait_until_idle(&mut client)?;
+    let script = plugins.path().join("test.alpha/probe.mjs");
+    let original = fs::read(&script)?;
+    fs::write(&script, [original.as_slice(), b"// changed\n"].concat())?;
+    let refused = client.call_tool("test_alpha__probe", json!({}))?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(
+        refused.to_string().contains("contentSha256 mismatch"),
+        "{refused}"
+    );
+    fs::write(&script, original)?;
+    let restored = client.call_tool("test_alpha__probe", json!({}))?;
+    assert_ne!(restored["isError"], true, "{restored}");
+    client.shutdown()?;
+
+    // Session 3: --eager-plugins boots every process plugin at startup (used by install smoke test).
+    let mut eager = McpClient::spawn_with_env(
+        project.path(),
+        plugins.path(),
+        false,
+        None,
+        &["--eager-plugins"],
+        &envs,
+    )?;
+    eager.initialize()?;
+    wait_for_plugins_to_settle(&mut eager)?;
+    let listed = eager.call_tool("plugins_list", json!({}))?;
+    assert_eq!(
+        states(&listed),
+        vec![
+            ("test.alpha".to_owned(), "running".to_owned()),
+            ("test.beta".to_owned(), "running".to_owned()),
+        ]
+    );
+    eager.shutdown()
 }
 
 /// #559: `plugin_install { market, id }` normalizes local market paths the same way `market_add`
