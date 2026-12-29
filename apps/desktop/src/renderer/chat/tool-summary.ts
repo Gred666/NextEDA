@@ -47,6 +47,8 @@ const ACTIONS: Record<string, (a: Args) => string> = {
   datasheet_fetch: (a) => `下载手册${hostname(a.url) ? `：${shorten(hostname(a.url) as string)}` : ""}`,
   datasheet_import: () => "收进一份手册",
   delegate_subagent: () => "请一位子助手帮忙",
+  search_tools: (a) => `找要用的工具${text(a.query) ? `：${shorten(text(a.query) as string)}` : ""}`,
+  run_tool_script: (a) => `跑一段脚本${text(a.purpose) ? `：${shorten(text(a.purpose) as string)}` : ""}`,
 };
 
 /** 官方插件的工具（插件清单和插件源码里的名字） */
@@ -75,6 +77,7 @@ const PLUGIN_ACTIONS: Record<string, string> = {
   mfg_cross_check: "核对生产文件和板子",
   mfg_pad_copper: "量焊盘连着的铜",
   mfg_draw_board: "画出板子的样子",
+  mfg_dfm_check: "按板厂工艺限值预检生产文件",
   imp_solve: "算走线阻抗",
   imp_check_board: "检查板子的阻抗和回流路径",
   ngspice_probe: "检查仿真器",
@@ -90,6 +93,7 @@ const PLUGIN_ACTIONS: Record<string, string> = {
   meter_read: "读万用表的数",
   device_identify: "认一认台面上的仪器",
   device_read: "读仪器的数",
+  device_capture: "用示波器采一次波形",
   device_apply: "改电源的输出",
 };
 

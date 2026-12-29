@@ -21,6 +21,7 @@ const { writeReportsToRunDir } = await import('../lib/report.mjs');
 const { readLimits } = await import('../lib/decoupling.mjs');
 const { CopperUnsupported } = await import('../lib/copper.mjs');
 const { drawBoard, DrawUnsupported, MASK_COLORS, FINISH_COLORS } = await import('../lib/draw.mjs');
+const { dfmCheck, dfmSuggestedEvidence, formatDfmMarkdown } = await import('../lib/dfm.mjs');
 
 export const TOOLS = [
   {
@@ -145,6 +146,44 @@ export const TOOLS = [
         },
         maskColor: { type: 'string', enum: Object.keys(MASK_COLORS), description: 'Solder mask colour; default green.' },
         finish: { type: 'string', enum: Object.keys(FINISH_COLORS), description: 'Colour of bare copper: gold for ENIG, silver for HASL; default gold.' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'mfg_dfm_check',
+    title: 'Check Gerber and drill files against JLCPCB DFM limits',
+    description:
+      'Check exported Gerber and Excellon drill files offline against JLCPCB Rigid PCB manufacturing capabilities (DFM-001 through DFM-010: trace width, trace/pad spacing, drill/slot size, annular ring, hole-to-copper, hole-to-hole, copper-to-outline, silkscreen-to-pad, silkscreen width, solder mask bridge). ' +
+      'Uses the bundled limits synced with nexteda.pack-stackup-jlcpcb (or an optional limitsPath override) and emits packId, packVersion, and limitsSha256 so pack upgrades flag stale results. ' +
+      'Reports uncertain or inferred items as review (evidenceLevel="unverified") rather than factory errors; writes dfm.json and dfm-report.md into the host run directory. ' +
+      'Local pre-check only — does not replace JLCPCB CAM engineering review.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        gerberZip: { type: 'string', description: 'Absolute path to Gerber/Excellon ZIP archive.' },
+        gerberDir: { type: 'string', description: 'Absolute path to unpacked Gerber/Excellon directory.' },
+        layers: { type: 'integer', minimum: 1, description: 'Optional copper layer count override (inferred from Gerber copper layers when omitted).' },
+        copperOz: { type: 'number', exclusiveMinimum: 0, description: 'Optional outer copper weight in oz; default 1.' },
+        innerCopperOz: { type: 'number', exclusiveMinimum: 0, description: 'Optional inner copper weight in oz for 4+ layer boards; default 0.5.' },
+        boardThicknessMm: { type: 'number', exclusiveMinimum: 0, description: 'Optional finished board thickness in mm; default 1.6.' },
+        solderMaskColor: {
+          type: 'string',
+          enum: ['green', 'red', 'yellow', 'blue', 'purple', 'black', 'white'],
+          description: 'Optional solder mask colour; default green.',
+        },
+        surfaceFinish: {
+          type: 'string',
+          enum: ['hasl', 'leadfree_hasl', 'enig', 'osp'],
+          description: 'Optional surface finish; default hasl (enig or osp enables 0.10 mm microvia eligibility on <= 1.0 mm boards).',
+        },
+        edgeType: {
+          type: 'string',
+          enum: ['routed', 'vcut'],
+          description: 'Optional board edge singulation method; default routed (vcut enforces 0.40 mm clearance and >= 0.6 mm thickness).',
+        },
+        limitsPath: { type: 'string', description: 'Optional absolute path to a DFM limits JSON file overriding the bundled JLCPCB pack.' },
       },
       additionalProperties: false,
     },
@@ -392,6 +431,71 @@ function handleDrawBoard(args, meta) {
   };
 }
 
+function handleDfmCheck(args, meta) {
+  assertKnownArgs(TOOLS[4], args);
+  const gerberZip = requireReadablePath(args.gerberZip, 'gerberZip', 'file');
+  const gerberDir = requireReadablePath(args.gerberDir, 'gerberDir', 'dir');
+  if (!gerberZip && !gerberDir) throw new ToolError('either gerberZip or gerberDir is required');
+  if (gerberZip && gerberDir) throw new ToolError('specify only one of gerberZip or gerberDir');
+  const limitsPath = requireReadablePath(args.limitsPath, 'limitsPath', 'file');
+  if (args.layers !== undefined && (!Number.isInteger(args.layers) || args.layers < 1)) {
+    throw new ToolError('layers must be a positive integer');
+  }
+  for (const key of ['copperOz', 'innerCopperOz', 'boardThicknessMm']) {
+    if (args[key] !== undefined && (typeof args[key] !== 'number' || !Number.isFinite(args[key]) || args[key] <= 0)) {
+      throw new ToolError(`${key} must be a positive number`);
+    }
+  }
+  const runDir = runDirOf(meta);
+
+  const pack = inspectPack({ gerberZip, gerberDir });
+  let result;
+  try {
+    result = dfmCheck({
+      pack,
+      layers: args.layers ?? null,
+      copperOz: args.copperOz ?? 1,
+      innerCopperOz: args.innerCopperOz ?? 0.5,
+      boardThicknessMm: args.boardThicknessMm ?? 1.6,
+      solderMaskColor: args.solderMaskColor ?? 'green',
+      surfaceFinish: args.surfaceFinish ?? 'hasl',
+      edgeType: args.edgeType ?? 'routed',
+      limitsPath,
+    });
+  } catch (err) {
+    throw new ToolError(err.message);
+  }
+
+  fs.writeFileSync(path.join(runDir, 'dfm.json'), `${JSON.stringify(result, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(path.join(runDir, 'dfm-report.md'), formatDfmMarkdown(result), 'utf8');
+
+  const readInputs = exportsRead({ gerberZip, gerberDir, ...(limitsPath ? { limitsPath } : {}) });
+  const listed = result.findings.slice(0, 50);
+  return {
+    schemaVersion: result.schemaVersion,
+    status: result.status,
+    packId: result.packId,
+    packVersion: result.packVersion,
+    snapshotDate: result.snapshotDate,
+    reviewBy: result.reviewBy,
+    limitsSha256: result.limitsSha256,
+    limitsSource: result.limitsSource,
+    ...(result.limitsOverdue ? { limitsOverdue: result.limitsOverdue } : {}),
+    parameters: result.parameters,
+    deduplicatedViaCount: result.deduplicatedViaCount,
+    summary: result.summary,
+    findings: listed,
+    omittedFindings: Math.max(0, result.findings.length - listed.length),
+    skippedChecks: result.skippedChecks,
+    measurements: result.measurements,
+    evidence: dfmSuggestedEvidence(result, readInputs),
+    disclaimer: result.disclaimer,
+    elapsedMs: result.elapsedMs,
+    files: ['dfm.json', 'dfm-report.md'],
+    pathsRelativeToRunDir: true,
+  };
+}
+
 const send = msg => process.stdout.write(`${JSON.stringify(msg)}\n`);
 
 async function handle(msg) {
@@ -419,6 +523,7 @@ async function handle(msg) {
         else if (name === 'mfg_cross_check') out = handleCrossCheck(args ?? {}, meta);
         else if (name === 'mfg_pad_copper') out = handlePadCopper(args ?? {}, meta);
         else if (name === 'mfg_draw_board') out = handleDrawBoard(args ?? {}, meta);
+        else if (name === 'mfg_dfm_check') out = handleDfmCheck(args ?? {}, meta);
         else return fail(-32602, `unknown tool ${JSON.stringify(name)}`);
         return reply({ content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out });
       } catch (err) {

@@ -273,10 +273,12 @@ fn main() {
                 fs::write(&loading, "").unwrap();
                 return ok(r#"{"pending":true}"#);
             }
-            let sht = r#"{"query":"SHT40-AD1B-R2","parts":[{"lcsc":"C2909890","name":"SHT40-AD1B-R2","manufacturer":"Sensirion","mpn":"sht40-ad1b-r2","package":"DFN-4-EP(1.5x1.5)","symbol":"SHT40-AD1B-R2","footprint":"DFN-4_L1.5-W1.5-P0.8-TL-EP","jlcpcbClass":"Extended Part","description":"I2C","datasheet":null,"classification":[],"deviceUuid":"d1","libraryUuid":"l1"}]}"#;
-            let ams = r#"{"query":"C6186","parts":[{"lcsc":"C9900003397","mpn":"AMS1117-3.3-YJLTY"},{"lcsc":"C6186","mpn":"AMS1117-3.3","jlcpcbClass":"Basic Part"}]}"#;
-            let (first, second) = if mode.contains("search_swapped") { (ams, sht) } else { (sht, ams) };
-            ok(&format!(r#"{{"results":[{first},{second}]}}"#));
+            // Answers the number `C6186` and the text `SHT40-AD1B-R2`; with `search_other`, another text.
+            let text = if mode.contains("search_other") { "SHT41" } else { "SHT40-AD1B-R2" };
+            let ams = r#"{"query":"C6186","part":{"lcsc":"C6186","mpn":"AMS1117-3.3","manufacturer":"AMS","package":"SOT-223","jlcpcbClass":"Basic Part","description":null}}"#;
+            let sht = r#"{"lcsc":"C2909890","mpn":"sht40-ad1b-r2","manufacturer":"Sensirion","package":"DFN-4-EP(1.5x1.5)","jlcpcbClass":"Extended Part","description":"I2C"}"#;
+            let fake = r#"{"lcsc":"C9900000362","mpn":"SHT40-AD1B-R2","manufacturer":null,"package":null,"jlcpcbClass":null,"description":null}"#;
+            ok(&format!(r#"{{"byNumber":[{ams}],"byText":[{{"query":"{text}","complete":true,"parts":[{fake},{sht}]}}]}}"#));
         }
         ["invoke", ..] if action == "selfTestPart" => {
             ok(r#"{"parts":[{"lcsc":"C25804","mpn":"0603WAF1002T5E","pins":[{"pinNumber":"1"}]}]}"#);
@@ -288,15 +290,36 @@ fn main() {
             ok(&format!(r#"{{"parts":[{ams},{none}]}}"#));
         }
         // What `MockCli::set_page` stored: the page before and, once drawn, after the edit.
+        // As with a layout, what the page reads as follows from the project's files.
         ["invoke", ..] if ["resolve", "inspect", "draw"].contains(&action.as_str()) => {
             let page = Path::new(r"__PAGE__");
-            let drawn = page.join("drawn");
+            let id = flag("--session").unwrap_or_default();
+            let project = sessions().iter().find(|r| r[0] == id).map(|r| r[4].clone());
+            let sheet = || Path::new(project.as_deref().unwrap()).with_file_name("sheet.drawn");
+            let remembered = mode.contains("remember_edit") && page.join("edited").exists();
             let file = match action.as_str() {
                 "resolve" => "library.json",
-                "inspect" if drawn.exists() => "after.json",
+                "inspect" if sheet().exists() || remembered => "after.json",
                 "inspect" => "before.json",
                 _ => {
-                    fs::write(drawn, "").unwrap();
+                    let dir = Path::new(project.as_deref().unwrap()).parent().unwrap();
+                    fs::write(sheet(), "").unwrap();
+                    fs::write(page.join("edited"), "").unwrap();
+                    if mode.contains("partial_draw") {
+                        fs::write(dir.join("sheet.esch2"), "half-written").unwrap();
+                        fail("EXECUTION_ERROR");
+                    }
+                    if mode.contains("crash_draw") {
+                        fs::write(dir.join("sheet.esch2"), "crashed").unwrap();
+                        let mut rows = sessions();
+                        for row in &mut rows {
+                            if row[0] == id {
+                                row[3] = "closed".into();
+                            }
+                        }
+                        save(&rows);
+                        std::process::exit(2);
+                    }
                     if mode.contains("lose_draw_reply") {
                         fail("EXECUTION_TIMEOUT");
                     }

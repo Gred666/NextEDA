@@ -1,22 +1,17 @@
 // Read library parts by LCSC number: maker, part number, package and symbol pins. Opens no project.
 const {lcsc} = __NEXTEDA_ARGS__;
-function text(value) {
-  return typeof value === "string" && value.trim() ? value.trim() : null;
-}
-let found;
+let entries;
 try {
-  found = (await eda.lib_Device.getByLcscIds(lcsc,undefined,true)).flat();
+  entries = await partEntries(lcsc);
 } catch (e) {
   // The library list is still loading for about 2 s after a cold start (API remarks).
   if (e?.code === "DOCUMENT_NOT_READY") return {pending:true};
   throw e;
 }
 async function read(number) {
-  const exact = found.filter(d=>d?.otherProperty?.['Supplier Part']===number);
-  if (exact.length !== 1) {
-    return {lcsc:number,error:exact.length ? "matches "+exact.length+" library devices" : "is not in the part library"};
-  }
-  const d = exact[0], p = d.otherProperty;
+  const {device:d, error} = entryOf(entries, number);
+  if (error) return {lcsc:number,error};
+  const p = d.otherProperty;
   const part = {
     lcsc:number,
     name:text(d.name),

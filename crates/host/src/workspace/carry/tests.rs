@@ -110,6 +110,7 @@ fn check(subject: &str, run_id: Option<&str>, files: &[&str], keys: &[&str]) -> 
         also: Vec::new(),
         quotes: Vec::new(),
         found: Default::default(),
+        review: None,
         run: None,
     }
 }
@@ -410,4 +411,42 @@ fn a_copy_that_is_itself_a_link_is_refused() {
         format!("{err:#}").contains("not a regular directory"),
         "{err:#}"
     );
+}
+
+#[test]
+fn listing_on_a_copy_judges_what_a_promote_of_it_would_leave_valid() {
+    let mut f = Fixture::new();
+    f.ws.record_evidence(check("main", None, &["hw/main.board"], &["part:R5"]))
+        .unwrap();
+    f.ws.record_evidence(check("requirement", None, &[], &["req:R-1"]))
+        .unwrap();
+    let copy = f.copy(None, R5_CHANGED);
+    rewrite(&copy, "project.md", "- [R-1] USB 9V。\n");
+    f.ws.record_evidence(check("copy", Some("r1"), &["hw/main.board"], &["part:R5"]))
+        .unwrap();
+
+    let mut stale = |run_id| -> Vec<(String, bool)> {
+        f.ws.evidence_list_on(run_id, ObjectReads::Wait)
+            .unwrap()
+            .evidence
+            .into_iter()
+            .map(|v| (v.record.subject, v.stale))
+            .collect()
+    };
+    let named = |a, b, c| {
+        vec![
+            ("main".to_owned(), a),
+            ("requirement".to_owned(), b),
+            ("copy".to_owned(), c),
+        ]
+    };
+    assert_eq!(stale("r1"), named(true, true, false));
+    // The project itself has not changed yet.
+    let now: Vec<bool> =
+        f.ws.list_evidence()
+            .unwrap()
+            .iter()
+            .map(|v| v.stale)
+            .collect();
+    assert_eq!(now, [false, false, true]);
 }

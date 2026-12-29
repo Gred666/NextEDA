@@ -1,0 +1,238 @@
+{
+  "id": "rigol-dho800",
+  "kind": "oscilloscope",
+  "status": "simulated",
+  "idn": {
+    "manufacturer": "RIGOL TECHNOLOGIES"
+  },
+  "source": {
+    "document": "RIGOL DHO800/DHO900 Series Programming Guide, 2024",
+    "url": "https://download.rigol.com/en/Manual/Digital%20Oscilloscope/DHO900/DHO800900_ProgrammingGuide_EN.pdf",
+    "bytes": 5893026,
+    "sha256": "bfd8a9cc7c1498b534688a0927fbc55d2ca535883895d6e5228a8335b99d7d7d",
+    "pages": {
+      "*IDN?": "3.12.1 (p. 126)",
+      ":SYSTem:ERRor[:NEXT]?": "3.24.3 (p. 268)",
+      ":RUN": "3.1.2 (p. 12)",
+      ":STOP": "3.1.3 (p. 12)",
+      ":SINGle": "3.1.4 (p. 13)",
+      ":ACQuire:MDEPth": "3.3.2 (p. 20-21)",
+      ":CHANnel<n>:BWLimit": "3.6.1 (p. 71)",
+      ":CHANnel<n>:COUPling": "3.6.2 (p. 71-72)",
+      ":CHANnel<n>:DISPlay": "3.6.3 (p. 72-73)",
+      ":CHANnel<n>:OFFSet": "3.6.5 (p. 73-74)",
+      ":CHANnel<n>:SCALe": "3.6.7 (p. 75-76)",
+      ":CHANnel<n>:PROBe": "3.6.8 (p. 76)",
+      ":TIMebase[:MAIN]:OFFSet": "3.26.4 (p. 291-292)",
+      ":TIMebase[:MAIN]:SCALe": "3.26.5 (p. 292-293)",
+      ":TRIGger:MODE": "3.27.1 (p. 300)",
+      ":TRIGger:STATus?": "3.27.3 (p. 302)",
+      ":TRIGger:SWEep": "3.27.4 (p. 302)",
+      ":TRIGger:EDGE:SOURce": "3.27.8.1 (p. 305)",
+      ":TRIGger:EDGE:SLOPe": "3.27.8.2 (p. 306)",
+      ":TRIGger:EDGE:LEVel": "3.27.8.3 (p. 306)",
+      ":MEASure:ITEM?": "3.17.2 (p. 195-196)",
+      ":WAVeform:SOURce": "3.28.1 (p. 404-405)",
+      ":WAVeform:MODE": "3.28.2 (p. 405-406)",
+      ":WAVeform:FORMat": "3.28.3 (p. 406)",
+      ":WAVeform:POINts": "3.28.4 (p. 407)",
+      ":WAVeform:DATA?": "3.28.5 (p. 404, 407-408)",
+      ":WAVeform:XINCrement?": "3.28.6 (p. 408-409)",
+      ":WAVeform:XORigin?": "3.28.7 (p. 409)",
+      ":WAVeform:XREFerence?": "3.28.8 (p. 409-410)",
+      ":WAVeform:YINCrement?": "3.28.9 (p. 410)",
+      ":WAVeform:YORigin?": "3.28.10 (p. 411)",
+      ":WAVeform:YREFerence?": "3.28.11 (p. 411-412)",
+      ":WAVeform:STARt": "3.28.12 (p. 412)",
+      ":WAVeform:STOP": "3.28.13 (p. 413)",
+      ":WAVeform:PREamble?": "3.28.14 (p. 413-414)"
+    }
+  },
+  "models": {
+    "DHO802": {
+      "channels": {
+        "CH1": "CHANnel1",
+        "CH2": "CHANnel2"
+      },
+      "verticalScaleMinV": 0.0005,
+      "verticalScaleMaxV": 10.0,
+      "probeRatios": [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000],
+      "timebaseMinS": 5e-9,
+      "timebaseMaxS": 500.0,
+      "triggerLevelDivs": 4.5,
+      "horizontalDivs": 10.0,
+      "memoryDepths": [1000, 10000, 100000, 1000000, 5000000, 10000000, 25000000],
+      "bandwidthLimits": ["OFF", "20M"]
+    },
+    "DHO804": {
+      "channels": {
+        "CH1": "CHANnel1",
+        "CH2": "CHANnel2",
+        "CH3": "CHANnel3",
+        "CH4": "CHANnel4"
+      },
+      "verticalScaleMinV": 0.0005,
+      "verticalScaleMaxV": 10.0,
+      "probeRatios": [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000],
+      "timebaseMinS": 5e-9,
+      "timebaseMaxS": 500.0,
+      "triggerLevelDivs": 4.5,
+      "horizontalDivs": 10.0,
+      "memoryDepths": [1000, 10000, 100000, 1000000, 5000000, 10000000, 25000000],
+      "bandwidthLimits": ["OFF", "20M"]
+    },
+    "DHO812": {
+      "channels": {
+        "CH1": "CHANnel1",
+        "CH2": "CHANnel2"
+      },
+      "verticalScaleMinV": 0.0005,
+      "verticalScaleMaxV": 10.0,
+      "probeRatios": [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000],
+      "timebaseMinS": 5e-9,
+      "timebaseMaxS": 500.0,
+      "triggerLevelDivs": 4.5,
+      "horizontalDivs": 10.0,
+      "memoryDepths": [1000, 10000, 100000, 1000000, 5000000, 10000000, 25000000],
+      "bandwidthLimits": ["OFF", "20M"]
+    },
+    "DHO814": {
+      "channels": {
+        "CH1": "CHANnel1",
+        "CH2": "CHANnel2",
+        "CH3": "CHANnel3",
+        "CH4": "CHANnel4"
+      },
+      "verticalScaleMinV": 0.0005,
+      "verticalScaleMaxV": 10.0,
+      "probeRatios": [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000],
+      "timebaseMinS": 5e-9,
+      "timebaseMaxS": 500.0,
+      "triggerLevelDivs": 4.5,
+      "horizontalDivs": 10.0,
+      "memoryDepths": [1000, 10000, 100000, 1000000, 5000000, 10000000, 25000000],
+      "bandwidthLimits": ["OFF", "20M"]
+    },
+    "DHO914": {
+      "channels": {
+        "CH1": "CHANnel1",
+        "CH2": "CHANnel2",
+        "CH3": "CHANnel3",
+        "CH4": "CHANnel4"
+      },
+      "verticalScaleMinV": 0.0002,
+      "verticalScaleMaxV": 10.0,
+      "probeRatios": [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000],
+      "timebaseMinS": 5e-9,
+      "timebaseMaxS": 500.0,
+      "triggerLevelDivs": 4.5,
+      "horizontalDivs": 10.0,
+      "memoryDepths": [1000, 10000, 100000, 1000000, 5000000, 10000000, 25000000, 50000000],
+      "bandwidthLimits": ["OFF", "20M"]
+    },
+    "DHO914S": {
+      "channels": {
+        "CH1": "CHANnel1",
+        "CH2": "CHANnel2",
+        "CH3": "CHANnel3",
+        "CH4": "CHANnel4"
+      },
+      "verticalScaleMinV": 0.0002,
+      "verticalScaleMaxV": 10.0,
+      "probeRatios": [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000],
+      "timebaseMinS": 5e-9,
+      "timebaseMaxS": 500.0,
+      "triggerLevelDivs": 4.5,
+      "horizontalDivs": 10.0,
+      "memoryDepths": [1000, 10000, 100000, 1000000, 5000000, 10000000, 25000000, 50000000],
+      "bandwidthLimits": ["OFF", "20M"]
+    },
+    "DHO924": {
+      "channels": {
+        "CH1": "CHANnel1",
+        "CH2": "CHANnel2",
+        "CH3": "CHANnel3",
+        "CH4": "CHANnel4"
+      },
+      "verticalScaleMinV": 0.0002,
+      "verticalScaleMaxV": 10.0,
+      "probeRatios": [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000],
+      "timebaseMinS": 2e-9,
+      "timebaseMaxS": 500.0,
+      "triggerLevelDivs": 4.5,
+      "horizontalDivs": 10.0,
+      "memoryDepths": [1000, 10000, 100000, 1000000, 5000000, 10000000, 25000000, 50000000],
+      "bandwidthLimits": ["OFF", "20M"]
+    },
+    "DHO924S": {
+      "channels": {
+        "CH1": "CHANnel1",
+        "CH2": "CHANnel2",
+        "CH3": "CHANnel3",
+        "CH4": "CHANnel4"
+      },
+      "verticalScaleMinV": 0.0002,
+      "verticalScaleMaxV": 10.0,
+      "probeRatios": [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000],
+      "timebaseMinS": 2e-9,
+      "timebaseMaxS": 500.0,
+      "triggerLevelDivs": 4.5,
+      "horizontalDivs": 10.0,
+      "memoryDepths": [1000, 10000, 100000, 1000000, 5000000, 10000000, 25000000, 50000000],
+      "bandwidthLimits": ["OFF", "20M"]
+    }
+  },
+  "commands": {
+    "channelDisplay": ":{source}:DISPlay {state}",
+    "channelDisplayQuery": ":{source}:DISPlay?",
+    "channelCoupling": ":{source}:COUPling {coupling}",
+    "channelCouplingQuery": ":{source}:COUPling?",
+    "channelProbe": ":{source}:PROBe {probe}",
+    "channelProbeQuery": ":{source}:PROBe?",
+    "channelScale": ":{source}:SCALe {scale}",
+    "channelScaleQuery": ":{source}:SCALe?",
+    "channelOffset": ":{source}:OFFSet {offset}",
+    "channelBwLimit": ":{source}:BWLimit {bwlimit}",
+    "timebaseScale": ":TIMebase:MAIN:SCALe {scale}",
+    "timebaseOffset": ":TIMebase:MAIN:OFFSet {offset}",
+    "memoryDepth": ":ACQuire:MDEPth {depth}",
+    "triggerModeEdge": ":TRIGger:MODE EDGE",
+    "triggerEdgeSource": ":TRIGger:EDGE:SOURce {source}",
+    "triggerEdgeSlope": ":TRIGger:EDGE:SLOPe {slope}",
+    "triggerEdgeLevel": ":TRIGger:EDGE:LEVel {level}",
+    "single": ":SINGle",
+    "stop": ":STOP",
+    "triggerStatusQuery": ":TRIGger:STATus?",
+    "waveformSource": ":WAVeform:SOURce {source}",
+    "waveformMode": ":WAVeform:MODE {mode}",
+    "waveformFormat": ":WAVeform:FORMat {format}",
+    "waveformPreambleQuery": ":WAVeform:PREamble?",
+    "waveformStart": ":WAVeform:STARt {start}",
+    "waveformStop": ":WAVeform:STOP {stop}",
+    "waveformDataQuery": ":WAVeform:DATA?"
+  },
+  "waveform": {
+    "scaling": "rigol",
+    "defaultFormat": "WORD",
+    "maxBatchPointsByte": 250000,
+    "maxBatchPointsWord": 125000,
+    "normalMaxPoints": 1000,
+    "wordEndian": "little"
+  },
+  "measurements": {
+    "vpp_V": { "command": ":MEASure:ITEM? VPP,{source}", "unit": "V", "decimals": 4 },
+    "vrms_V": { "command": ":MEASure:ITEM? VRMS,{source}", "unit": "V", "decimals": 4 },
+    "vavg_V": { "command": ":MEASure:ITEM? VAVG,{source}", "unit": "V", "decimals": 4 },
+    "vmax_V": { "command": ":MEASure:ITEM? VMAX,{source}", "unit": "V", "decimals": 4 },
+    "vmin_V": { "command": ":MEASure:ITEM? VMIN,{source}", "unit": "V", "decimals": 4 },
+    "frequency_Hz": { "command": ":MEASure:ITEM? FREQuency,{source}", "unit": "Hz", "decimals": 3 },
+    "period_s": { "command": ":MEASure:ITEM? PERiod,{source}", "unit": "s", "decimals": 9 },
+    "rise_time_s": { "command": ":MEASure:ITEM? RTIMe,{source}", "unit": "s", "decimals": 9 },
+    "fall_time_s": { "command": ":MEASure:ITEM? FTIMe,{source}", "unit": "s", "decimals": 9 },
+    "overshoot_ratio": { "command": ":MEASure:ITEM? OVERshoot,{source}", "unit": "ratio", "decimals": 4 },
+    "preshoot_ratio": { "command": ":MEASure:ITEM? PREShoot,{source}", "unit": "ratio", "decimals": 4 },
+    "pos_width_s": { "command": ":MEASure:ITEM? PWIDth,{source}", "unit": "s", "decimals": 9 },
+    "neg_width_s": { "command": ":MEASure:ITEM? NWIDth,{source}", "unit": "s", "decimals": 9 },
+    "pos_duty_ratio": { "command": ":MEASure:ITEM? PDUTy,{source}", "unit": "ratio", "decimals": 4 }
+  }
+}

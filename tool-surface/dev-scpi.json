@@ -43,8 +43,114 @@
       }
     },
     {
+      "name": "device_capture",
+      "description": "Configure passive high-Z acquisition (timebase, vertical channel, edge trigger; AC/DC coupling only, never 50-ohm termination or signal output) on a SCPI oscilloscope, arm single-shot capture, and return: (1) peak-preserving min/max downsampled waveform, (2) raw CSV waveform file in the run directory with SHA-256, and (3) instrument auto-measurements plus full-trace summary statistics. Profiles are untried on real instruments (verificationStatus: simulated): say so when reporting a capture.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "bandwidth_limit": {
+            "enum": [
+              "OFF",
+              "20M"
+            ],
+            "type": "string"
+          },
+          "channel": {
+            "description": "Oscilloscope channel such as CH1",
+            "type": "string"
+          },
+          "coupling": {
+            "enum": [
+              "DC",
+              "AC"
+            ],
+            "type": "string"
+          },
+          "downsample_points": {
+            "maximum": 400,
+            "minimum": 16,
+            "type": "integer"
+          },
+          "format": {
+            "enum": [
+              "byte",
+              "word"
+            ],
+            "type": "string"
+          },
+          "instrument": {
+            "description": "Name in workbench.json",
+            "type": "string"
+          },
+          "measurements": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "memory_depth": {
+            "minimum": 1000,
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "raw",
+              "normal"
+            ],
+            "type": "string"
+          },
+          "probe_ratio": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "timebase_offset_s": {
+            "type": "number"
+          },
+          "timebase_s_per_div": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "trigger_level_V": {
+            "type": "number"
+          },
+          "trigger_slope": {
+            "enum": [
+              "rising",
+              "falling",
+              "either"
+            ],
+            "type": "string"
+          },
+          "trigger_timeout_ms": {
+            "maximum": 30000,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "vertical_offset_V": {
+            "type": "number"
+          },
+          "vertical_scale_V_per_div": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "instrument",
+          "channel",
+          "timebase_s_per_div",
+          "vertical_scale_V_per_div"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "device_identify",
-      "description": "Ask a bench instrument listed in workbench.json who it is (*IDN?), and list the quantities its profile offers and, on a supply, whether each channel is on and what it is set to. Changes nothing. Errors left in its queue by other software are reported in residualErrors.",
+      "description": "Ask a bench instrument listed in workbench.json who it is (*IDN?), and list the quantities its profile offers and, on a supply or oscilloscope, each channel's current state. Changes nothing. Errors left in its queue by other software are reported in residualErrors.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,

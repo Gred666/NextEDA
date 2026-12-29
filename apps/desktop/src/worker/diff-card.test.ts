@@ -6,6 +6,7 @@ import {
   DiffCards,
   DRAW_SCHEMATIC_TOOL,
   describePcbEdit,
+  describeSchematicNotes,
   describeSemanticDiff,
   MAX_IMAGE_BYTES,
   MAX_SVG_BYTES,
@@ -139,6 +140,123 @@ describe("describeSemanticDiff", () => {
       ],
     });
     expect(s?.lines).toEqual(['改了器件 U9：weird 无 → {"a":1}；x 空 → 2']);
+  });
+
+  it("explains removing parts and disconnecting pins in plain Chinese", () => {
+    const sections = describeSemanticDiff({
+      partsAdded: ["R2"],
+      partsRemoved: ["R9"],
+      schematicNetsAdded: ["CC2"],
+      schematicNetsRemoved: ["OLD_NET"],
+      schematicNetsModified: [{ net: "CC1", addedPins: [], removedPins: ["J1.B5"] }],
+    });
+    expect(sections).toEqual([
+      { title: "器件", lines: ["新增器件：R2", "删除器件：R9"] },
+      {
+        title: "原理图网络",
+        lines: ["新增网络：CC2", "删除网络：OLD_NET", "网络 CC1：断开 J1.B5"],
+      },
+    ]);
+  });
+});
+
+describe("describeSchematicNotes", () => {
+  it("translates removal side-effect warnings and openEnds into plain Chinese without duplicates", () => {
+    const notes = describeSchematicNotes({
+      warnings: [
+        "J1.A5 is left alone on net CC1",
+        "R2.1 is left unconnected",
+        "R3 is removed and placed anew: the PCB sees a different part",
+        "dangling wire left at (120, 100)",
+      ],
+      openEnds: {
+        singlePinNets: { CC1: ["J1.A5"], AUX: ["U1.4"] },
+        danglingWires: ["w7"],
+        unconnectedPins: ["R2.1 (1)", "U1.9 (IO3)"],
+      },
+    });
+    expect(notes).toEqual([
+      "注意：网络 CC1 只剩 J1.A5 一个引脚。",
+      "注意：R2.1 断开后没有接到任何网络。",
+      "注意：R3 是删掉重放的，更新到 PCB 时会被当成新器件。",
+      "注意：在 (120, 100) 处留下悬空线。",
+      "改完读回：单脚网络 AUX（U1.4），悬空线 1 根（w7），未接引脚 U1.9 (IO3)。",
+    ]);
+  });
+
+  it("emits nothing when warnings and openEnds are clean", () => {
+    expect(
+      describeSchematicNotes({
+        warnings: [],
+        openEnds: { singlePinNets: {}, danglingWires: [], unconnectedPins: [] },
+      }),
+    ).toEqual([]);
+  });
+
+  it("attaches schematic side-effect notes to the promote decision card", async () => {
+    const payload = {
+      status: "verified",
+      semanticDiff: {
+        partsRemoved: ["R2"],
+        schematicNetsModified: [{ net: "CC2", addedPins: [], removedPins: ["R2.1"] }],
+      },
+      warnings: ["J1.B5 is left alone on net CC2"],
+      openEnds: { singlePinNets: { CC2: ["J1.B5"] }, danglingWires: ["w9"], unconnectedPins: [] },
+      visuals: { before: null, after: null },
+    };
+    const editResult: HostToolResult = {
+      isError: false,
+      text: JSON.stringify(payload),
+      structuredContent: payload,
+    };
+    const { host } = fakeHost(
+      {},
+      { [DRAW_SCHEMATIC_TOOL]: editResult, [PROMOTE_TOOL]: { isError: false, text: "{}" } },
+    );
+    const cards = new DiffCards();
+    cards.attach(host);
+    const wrapped = cards.wrap(host);
+    await wrapped.callTool(DRAW_SCHEMATIC_TOOL, { workcopyManifest: MANIFEST });
+    let diff: Awaited<ReturnType<DiffCards["forConfirmation"]>>;
+    const original = host.callTool.bind(host);
+    host.callTool = async (name, a, o) => {
+      if (name === PROMOTE_TOOL) diff = await cards.forConfirmation({ tool: PROMOTE_TOOL, message: "r1" });
+      return original(name, a, o);
+    };
+    await wrapped.callTool(PROMOTE_TOOL, { runId: "r1" });
+    expect(diff?.sections).toEqual([
+      { title: "器件", lines: ["删除器件：R2"] },
+      { title: "原理图网络", lines: ["网络 CC2：断开 R2.1"] },
+    ]);
+    expect(diff?.notes).toContain("注意：网络 CC2 只剩 J1.B5 一个引脚。");
+    expect(diff?.notes).toContain("改完读回：悬空线 1 根（w9）。");
+  });
+
+  it("reads open ends back from the last schematic edit only", async () => {
+    const payload: Record<string, unknown> = {
+      status: "verified",
+      semanticDiff: { partsRemoved: ["R2"] },
+      openEnds: { singlePinNets: { CC2: ["J1.B5"] }, unconnectedPins: [] },
+      visuals: { before: null, after: null },
+    };
+    const editResult: HostToolResult = { isError: false, text: "", structuredContent: payload };
+    const { host } = fakeHost({}, { [DRAW_SCHEMATIC_TOOL]: editResult });
+    const cards = new DiffCards();
+    cards.attach(host);
+    const wrapped = cards.wrap(host);
+    await wrapped.callTool(DRAW_SCHEMATIC_TOOL, { workcopyManifest: MANIFEST });
+    // The second edit reconnects the pin: what the first one read back is no longer true.
+    payload.semanticDiff = { partsAdded: ["R3"] };
+    payload.openEnds = { singlePinNets: {}, unconnectedPins: [] };
+    await wrapped.callTool(DRAW_SCHEMATIC_TOOL, { workcopyManifest: MANIFEST });
+    let diff: Awaited<ReturnType<DiffCards["forConfirmation"]>>;
+    host.callTool = async () => {
+      diff = await cards.forConfirmation({ tool: PROMOTE_TOOL, message: "r1" });
+      return { isError: false, text: "{}" };
+    };
+    await wrapped.callTool(PROMOTE_TOOL, { runId: "r1" });
+    expect(diff?.applies).toBe(2);
+    expect(diff?.notes.join()).not.toContain("改完读回");
   });
 });
 

@@ -1,6 +1,12 @@
 // Worker 里一场对话的状态机：收渲染进程的消息、跑一轮、把 Agent 事件翻成端口消息。
 // 只引用运行时的类型（不进产物），所以单测用假 Agent 就能测取消、并发、出错的各种路径。
-import { type AgentEvent, repeatedFailureReply, secretValues, stepLimitReply } from "@nexteda/agent-runtime";
+import {
+  type AgentEvent,
+  repeatedFailureReply,
+  secretValues,
+  stepLimitReply,
+  type TurnSummary,
+} from "@nexteda/agent-runtime";
 import { parseClientMessage } from "../main/guard";
 import type {
   ContextUsage,
@@ -12,6 +18,7 @@ import type {
   TranscriptEntry,
   TurnEvent,
   TurnSignal,
+  UnfinishedTurn,
 } from "../shared/agent-protocol";
 import { effortNotice } from "./effort-text";
 
@@ -20,9 +27,11 @@ const LEAD_ROLE = "lead";
 
 export interface SessionAgent {
   runTurn(text: string, images: [], options: { signal: AbortSignal }): Promise<unknown>;
-  transcript(): TranscriptEntry[];
+  transcript(): readonly TranscriptEntry[];
   /** 会话累计用量和主程上下文：恢复的会话一接上就能画圆环。什么都没用过时没有 `usage` */
   stats?(): { usage?: SessionUsage; context?: ContextUsage };
+  /** 运行记录里的最后一轮；不保存对话时没有 */
+  lastTurn?(): TurnSummary | undefined;
 }
 
 /** 参数和结果文字发给界面前的上限，再长的在详情里也只显示开头 */
@@ -74,7 +83,47 @@ export class AgentSession {
   }
 
   hello(): ServerMessage {
-    return { type: "hello", transcript: this.agent.transcript(), ...this.agent.stats?.() };
+    // 正在跑的一轮在记录里还没有结尾，不能说成没做完
+    const unfinished = this.turn ? undefined : this.unfinished();
+    return {
+      type: "hello",
+      transcript: this.agent.transcript(),
+      ...this.agent.stats?.(),
+      ...(unfinished ? { unfinished } : {}),
+    };
+  }
+
+  private unfinished(): UnfinishedTurn | undefined {
+    let last: TurnSummary | undefined;
+    try {
+      last = this.agent.lastTurn?.();
+    } catch {
+      return { mark: "fail", text: "上一轮的运行记录读不出来。" };
+    }
+    if (!last || last.reason === "completed") return undefined;
+    const why = {
+      stopped_by_user: "上一轮被你停止了。",
+      step_limit: "上一轮做到步数上限就停了，还没做完。说「继续」可以接着做。",
+      repeated_failures: "上一轮同一个操作连续失败，停下了。",
+      // 换设置、助手出错重启时也没有结尾，不能只说应用关了
+      application_closed: "上一轮做到一半被打断了（应用关闭或助手重启），没有做完。",
+      failed: "上一轮出错了。",
+    }[last.reason];
+    let text = why;
+    if (last.reason === "failed") {
+      const error = Object.assign(new Error(last.message), { status: last.status });
+      text += this.redact(this.explain(error).message).replace(/^这一轮没有做完。/, "");
+    }
+    // 一步模型回复都没有的话，这句话没存进对话
+    if (!last.answered && last.said) {
+      const said = this.redact(last.said);
+      // 一次最多能发一百万字，不能整段铺在界面上
+      const lead =
+        said.length > MAX_TOOL_TEXT_CHARS ? "开头是（全文在项目的 .nexteda/turns 文件夹里）" : "原话是";
+      text += `\n你当时说的话没有进对话，${lead}：\n${clip(said)}`;
+    }
+    const onPurpose = last.reason === "stopped_by_user" || last.reason === "step_limit";
+    return { mark: onPurpose ? "off" : "fail", text };
   }
 
   /** 还没回答的决策卡：新接上的端口（页面重载）要重新看到 */
@@ -245,6 +294,8 @@ export function toTurnEvent(event: AgentEvent): TurnEvent | undefined {
     }
     case "effort_adjusted":
       return { kind: "notice", text: effortNotice(event.model, event.requested, event.sent) };
+    case "turn_ledger_failed":
+      return { kind: "notice", text: "这一轮的运行记录没能写进项目的 .nexteda 文件夹，对话不受影响。" };
     case "doom_loop_tripped":
       return {
         kind: "notice",
@@ -323,20 +374,4 @@ export function toTurnSignal(event: AgentEvent): TurnSignal | undefined {
 export function secretRedactor(env: Readonly<Record<string, string | undefined>>): (text: string) => string {
   const secrets = secretValues(env).sort((a, b) => b.length - a.length);
   return (text) => secrets.reduce((out, secret) => out.split(secret).join("[已隐藏]"), text);
-}
-
-/** 运行时历史里的可读对话：只取文字，跳过工具往返 */
-export function transcriptOf(
-  history: readonly { role: "user" | "assistant"; blocks: readonly { type: string; text?: string }[] }[],
-): TranscriptEntry[] {
-  const entries: TranscriptEntry[] = [];
-  for (const message of history) {
-    const text = message.blocks
-      .filter((b) => b.type === "text" && typeof b.text === "string")
-      .map((b) => b.text)
-      .join("\n")
-      .trim();
-    if (text) entries.push({ role: message.role, text });
-  }
-  return entries;
 }

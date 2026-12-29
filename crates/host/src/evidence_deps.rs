@@ -604,8 +604,8 @@ pub struct ObjectCheck {
     pub plugin_files: BTreeSet<String>,
 }
 
-pub fn check_objects(
-    root: &Path,
+pub(crate) fn check_objects<'r>(
+    root_of: &RootOf<'_, 'r>,
     depends_on: &[String],
     bound: &BTreeMap<String, String>,
     bound_files: &BTreeMap<String, String>,
@@ -615,7 +615,7 @@ pub fn check_objects(
     let mut check = ObjectCheck::default();
     check_circuit(
         &mut check,
-        root,
+        root_of,
         depends_on,
         bound,
         bound_files,
@@ -631,7 +631,7 @@ pub fn check_objects(
         };
         if let Some(doc) = numbered_doc(kind) {
             let paragraphs = docs.entry(kind).or_insert_with(|| {
-                read_doc(root, doc.file)
+                read_doc(root_of(doc.file), doc.file)
                     .map(|text| text.map(|t| numbered_paragraphs(&t, doc.prefix)))
                     .map_err(|err| format!("{err:#}"))
             });
@@ -704,9 +704,9 @@ pub fn check_objects(
     check
 }
 
-fn check_circuit(
+fn check_circuit<'r>(
     check: &mut ObjectCheck,
-    root: &Path,
+    root_of: &RootOf<'_, 'r>,
     depends_on: &[String],
     bound: &BTreeMap<String, String>,
     bound_files: &BTreeMap<String, String>,
@@ -759,7 +759,7 @@ fn check_circuit(
     if !changed {
         return;
     }
-    for (key, now) in circuit_fingerprints(&|_| root, &files, &recorded, oracle) {
+    for (key, now) in circuit_fingerprints(root_of, &files, &recorded, oracle) {
         match now {
             Err(err) => check.fallback.push(format!("{key}: {err}")),
             Ok(now) if Some(&now) != bound.get(&key) => {

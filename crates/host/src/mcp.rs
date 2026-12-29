@@ -16,7 +16,7 @@ use crate::object_fingerprints::PluginFingerprinter;
 /// before judging the rest by whole files (marked `objectsPending`).
 const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
 use crate::kept_runs::KeptRuns;
-use crate::plugin_launch::LaunchContext;
+use crate::plugin_launch::{Contain, LaunchContext};
 use crate::plugin_proxy::{CallArguments, PLUGIN_POLL, ProcessPlugins, blocking};
 use crate::plugin_set::PluginSet;
 use crate::plugins::{commit_tool_pin, plan_tool_pin};
@@ -26,9 +26,9 @@ use crate::views::{
     VIEW_CSP, VIEW_CSP_META_KEY, VIEW_MIME_TYPE, VIEW_URI_PREFIX, read_view, view_list,
 };
 use crate::workspace::{
-    DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, EvidenceRecord,
-    MAX_LIST_ENTRIES, MAX_READ_BYTES, PROJECT_DOCS, WorkspaceSession, attest, list_visible_files,
-    present_workspace_docs, read_visible_file, read_workspace_doc,
+    DEFAULT_LIST_MAX_ENTRIES, EvidenceInput, EvidenceRecord, MAX_LIST_ENTRIES, PROJECT_DOCS,
+    Review, WorkspaceSession, attest, list_visible_files, present_workspace_docs,
+    read_workspace_doc,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use nexteda_plugin_sdk::{EvidenceSource, PluginKind};
@@ -53,12 +53,33 @@ use std::time::Duration;
 const WORKSPACE_STATE_URI: &str = "nexteda://workspace/state";
 const PROMOTE_TOOL: &str = "workspace_promote_workcopy";
 const RECORD_TOOL: &str = "workspace_record_evidence";
+/// Request `_meta` key under which a client states that an independent review is behind the record.
+const REVIEW_META_KEY: &str = "io.nexteda/review";
 const RECLAIM_TOOL: &str = "workspace_reclaim_from_user";
 const PINS_TOOL: &str = "plugins_verify_tool_pins";
 const FETCH_TOOL: &str = "datasheet_fetch";
 /// Tool `_meta` key telling clients the host asks the human itself, so a client-side
 /// approval card for the same call would be a second prompt for one decision.
 pub const HUMAN_CONFIRMATION_META_KEY: &str = "io.nexteda/humanConfirmation";
+
+/// The review this request says it is the result of, with the client's name filled in by the host.
+fn review_of(context: &RequestContext<RoleServer>) -> Result<Option<Review>> {
+    let Some(claim) = context.meta.0.get(REVIEW_META_KEY) else {
+        return Ok(None);
+    };
+    let mut review: Review = serde_json::from_value(claim.clone())
+        .with_context(|| format!("invalid _meta {REVIEW_META_KEY:?}"))?;
+    review.client = context.client_info().map_or_else(
+        || "an unnamed client".to_owned(),
+        |c| {
+            format!("{} {}", c.name, c.version)
+                .chars()
+                .take(80)
+                .collect()
+        },
+    );
+    Ok(Some(review))
+}
 
 /// A trust-class tool call that the host confirms with the human.
 pub(crate) struct Confirmed {
@@ -205,13 +226,44 @@ impl HostMcpServer {
             ),
             tool_def(
                 "workspace_read_file",
-                "Read a visible UTF-8 project file with symlink/reparse rejection and byte cap (zero shell required).",
+                "Read or stream-search a visible project file (UTF-8, UTF-8 BOM, GB18030/GBK, UTF-16LE/BE) with byte-offset pagination, symlink/reparse rejection, and binary rejection (zero shell required).",
                 object!({
                     "type": "object",
                     "required": ["path"],
                     "properties": {
                         "path": { "type": "string" },
-                        "maxBytes": { "type": "integer", "minimum": 1, "maximum": 524288 }
+                        "offsetBytes": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Byte offset to start reading from in read mode (default 0). Pass nextOffsetBytes or a search match byteOffset."
+                        },
+                        "maxBytes": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 524288,
+                            "description": "Maximum raw bytes to read per chunk in read mode (default 65536, max 524288)."
+                        },
+                        "query": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Optional single-line keyword to stream-search across the whole file instead of reading a slice."
+                        },
+                        "caseSensitive": {
+                            "type": "boolean",
+                            "description": "Whether query matching is case-sensitive (default false)."
+                        },
+                        "contextLines": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 10,
+                            "description": "Lines of context before and after each search match (default 2, max 10)."
+                        },
+                        "maxMatches": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100,
+                            "description": "Maximum search matches returned (default 20, max 100); totalMatches still counts all hits."
+                        }
                     },
                     "additionalProperties": false
                 }),
@@ -384,8 +436,8 @@ impl HostMcpServer {
             ),
             tool_def(
                 "workspace_list_evidence",
-                "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), and `logProblems` names lines changed, removed or unreadable. `originals` says whether the files a plugin left for an entry are still there as they were; if not, nobody can check it again. Tell the user about them.",
-                object!({ "type": "object", "properties": {}, "additionalProperties": false }),
+                "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. With `runId`, staleness is what it would be after promoting that work copy: conclusions checked on the copy hold, ones about content it changes do not. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), and `logProblems` names lines changed, removed or unreadable. `originals` says whether the files a plugin left for an entry are still there as they were; if not, nobody can check it again. Tell the user about them.",
+                object!({ "type": "object", "properties": { "runId": { "type": "string" } }, "additionalProperties": false }),
                 true,
                 false,
             ),
@@ -500,16 +552,8 @@ impl HostMcpServer {
                 return Ok((serde_json::to_value(res)?, false));
             }
             "workspace_read_file" => {
-                let path = required_str(&args, "path")?;
-                let max_bytes = optional_usize_in_range(
-                    &args,
-                    "maxBytes",
-                    DEFAULT_READ_MAX_BYTES,
-                    1,
-                    MAX_READ_BYTES,
-                )?;
-                let res = read_visible_file(&self.project_root, path, max_bytes)?;
-                return Ok((serde_json::to_value(res)?, false));
+                let res = crate::file_read::handle_mcp_read_file(&self.project_root, &args)?;
+                return Ok((res, false));
             }
             "datasheet_import" => {
                 let path = required_str(&args, "path")?;
@@ -575,7 +619,7 @@ impl HostMcpServer {
             name,
             "workspace_list_evidence" | "workspace_recheck_plan" | "workspace_export_bundle"
         ) {
-            self.wait_for_objects(&[])?;
+            self.wait_for_objects(&[], optional_str(&args, "runId")?)?;
         }
 
         // Workspace-stateful operations acquire the mutex inside `spawn_blocking`.
@@ -622,7 +666,10 @@ impl HostMcpServer {
                 // An in-project bundle changes the visible file set.
                 Ok((serde_json::to_value(report)?, true))
             }
-            "workspace_list_evidence" => Ok((json!(ws.evidence_list()?), false)),
+            "workspace_list_evidence" => {
+                let run_id = optional_str(&args, "runId")?;
+                Ok((json!(ws.evidence_list_on(run_id)?), false))
+            }
             "workspace_recheck_plan" => Ok((serde_json::to_value(ws.recheck_plan()?)?, false)),
             "workspace_audit_log" => Ok((json!(ws.audit_list()?), false)),
             other => anyhow::bail!("unknown tool {other:?}"),
@@ -631,7 +678,7 @@ impl HostMcpServer {
 
     /// Record conclusions nobody has to confirm.
     fn record_blocking(&self, input: EvidenceInput) -> Result<(Value, bool)> {
-        self.wait_for_objects(&attest::split(input.clone())?)?;
+        self.wait_for_objects(&attest::split(input.clone())?, None)?;
         let mut ws = self
             .workspace
             .lock()
@@ -695,7 +742,7 @@ impl HostMcpServer {
 
     /// Queue the board reads these records and the existing evidence need, and wait for them
     /// without holding the workspace.
-    fn wait_for_objects(&self, records: &[EvidenceInput]) -> Result<()> {
+    fn wait_for_objects(&self, records: &[EvidenceInput], run_id: Option<&str>) -> Result<()> {
         let mut cache = None;
         {
             let mut ws = self
@@ -707,7 +754,7 @@ impl HostMcpServer {
                 .map(Some)
                 .chain(records.is_empty().then_some(None))
             {
-                cache = ws.queue_object_reads(record)?;
+                cache = ws.queue_object_reads(record, run_id)?;
             }
         }
         if let Some(cache) = cache {
@@ -725,12 +772,11 @@ impl HostMcpServer {
     ) -> Result<CallToolResponse, McpError> {
         let queued = input.clone();
         let this = self.clone();
-        let waited =
-            tokio::task::spawn_blocking(move || this.wait_for_objects(&attest::split(queued)?))
-                .await
-                .map_err(|e| {
-                    McpError::internal_error(format!("host worker panicked: {e}"), None)
-                })?;
+        let waited = tokio::task::spawn_blocking(move || {
+            this.wait_for_objects(&attest::split(queued)?, None)
+        })
+        .await
+        .map_err(|e| McpError::internal_error(format!("host worker panicked: {e}"), None))?;
         if let Err(err) = waited {
             return Ok(tool_error(format!("{err:#}")));
         }
@@ -1355,6 +1401,10 @@ impl ServerHandler for HostMcpServer {
                         return Ok(tool_error(format!("invalid {RECORD_TOOL} args: {err}")));
                     }
                 };
+                match review_of(&context) {
+                    Ok(review) => input.review = review,
+                    Err(err) => return Ok(tool_error(format!("{err:#}"))),
+                }
                 let found = this.look_up_datasheets(&input, &context).await;
                 this.log_deleted_runs().await;
                 match found {
@@ -1613,12 +1663,25 @@ pub fn serve_stdio(
 ) -> Result<()> {
     let mut server =
         HostMcpServer::open(project_dir, plugins_dir, data_dir, readonly, review_timeout)?;
-    let launch = LaunchContext::from_host_env(&server.project_root, &server.runs_root)?;
+    let mut launch = LaunchContext::from_host_env(&server.project_root, &server.runs_root)?;
+    launch.contain = Some(Contain {
+        installed: data_dir.join("plugins").join("store"),
+        records: data_dir.join("plugins").join("containers"),
+        host_exe: std::env::current_exe().context("locate the host executable")?,
+    });
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .context("create Tokio runtime for MCP stdio")?;
+    #[cfg(windows)]
+    if let Some(records) = launch.contain.as_ref().map(|c| c.records.clone()) {
+        rt.spawn_blocking(move || {
+            if let Err(err) = crate::sandbox::sweep_containers(&records) {
+                eprintln!("nexteda-host warning: remove old plugin containers: {err:#}");
+            }
+        });
+    }
     rt.block_on(async move {
         let loaded = server.plugins.get();
         server.processes = ProcessPlugins::start_all(

@@ -113,6 +113,86 @@
       }
     },
     {
+      "name": "mfg_dfm_check",
+      "title": "Check Gerber and drill files against JLCPCB DFM limits",
+      "description": "Check exported Gerber and Excellon drill files offline against JLCPCB Rigid PCB manufacturing capabilities (DFM-001 through DFM-010: trace width, trace/pad spacing, drill/slot size, annular ring, hole-to-copper, hole-to-hole, copper-to-outline, silkscreen-to-pad, silkscreen width, solder mask bridge). Uses the bundled limits synced with nexteda.pack-stackup-jlcpcb (or an optional limitsPath override) and emits packId, packVersion, and limitsSha256 so pack upgrades flag stale results. Reports uncertain or inferred items as review (evidenceLevel=\"unverified\") rather than factory errors; writes dfm.json and dfm-report.md into the host run directory. Local pre-check only — does not replace JLCPCB CAM engineering review.",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "boardThicknessMm": {
+            "description": "Optional finished board thickness in mm; default 1.6.",
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "copperOz": {
+            "description": "Optional outer copper weight in oz; default 1.",
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "edgeType": {
+            "description": "Optional board edge singulation method; default routed (vcut enforces 0.40 mm clearance and >= 0.6 mm thickness).",
+            "enum": [
+              "routed",
+              "vcut"
+            ],
+            "type": "string"
+          },
+          "gerberDir": {
+            "description": "Absolute path to unpacked Gerber/Excellon directory.",
+            "type": "string"
+          },
+          "gerberZip": {
+            "description": "Absolute path to Gerber/Excellon ZIP archive.",
+            "type": "string"
+          },
+          "innerCopperOz": {
+            "description": "Optional inner copper weight in oz for 4+ layer boards; default 0.5.",
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "layers": {
+            "description": "Optional copper layer count override (inferred from Gerber copper layers when omitted).",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "limitsPath": {
+            "description": "Optional absolute path to a DFM limits JSON file overriding the bundled JLCPCB pack.",
+            "type": "string"
+          },
+          "solderMaskColor": {
+            "description": "Optional solder mask colour; default green.",
+            "enum": [
+              "green",
+              "red",
+              "yellow",
+              "blue",
+              "purple",
+              "black",
+              "white"
+            ],
+            "type": "string"
+          },
+          "surfaceFinish": {
+            "description": "Optional surface finish; default hasl (enig or osp enables 0.10 mm microvia eligibility on <= 1.0 mm boards).",
+            "enum": [
+              "hasl",
+              "leadfree_hasl",
+              "enig",
+              "osp"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
       "name": "mfg_draw_board",
       "title": "Draw the board from the Gerber files",
       "description": "Draw the board as SVG from the exported Gerber and drill files, the ones that get made. pcb.svg is the routed board in the layer colours of the editor, one group per layer; board-top.svg and board-bottom.svg show the finished bare board from each side, without parts. board.json lists the views, the layers, and every part with its side, position, box, pads and nets. The pictures are for the user; read board.json for facts. Run it after each export so the user sees the present board. Pass boardSnapshot (jlceda_read_board with geometry:true) for the part boxes and layer colours of the project; without it the parts come from the flying probe file in the ZIP. Neither the files nor the project say which solder mask colour was ordered: pass maskColor when the user has chosen one, otherwise the board is drawn green and maskColorFrom says \"default\".",

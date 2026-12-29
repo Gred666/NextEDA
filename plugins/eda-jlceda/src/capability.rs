@@ -8,12 +8,18 @@ use std::fmt;
 
 pub(crate) const TARGET_JS: &str = include_str!("../templates/v1/target.js");
 pub(crate) const COMMON_JS: &str = include_str!("../templates/v1/common.js");
-pub(crate) const RESOLVE_JS: &str = include_str!("../templates/v1/resolve.js");
+pub(crate) const RESOLVE_JS: &str = concat!(
+    include_str!("../templates/v1/library.js"),
+    include_str!("../templates/v1/resolve.js")
+);
 pub(crate) const INSPECT_JS: &str = include_str!("../templates/v1/inspect.js");
 pub(crate) const DRAW_JS: &str = include_str!("../templates/v1/draw.js");
 pub(crate) const CREATE_JS: &str = include_str!("../templates/v1/create.js");
 pub(crate) const CHECK_JS: &str = include_str!("../templates/v1/check.js");
-pub(crate) const EDIT_JS: &str = include_str!("../templates/v1/edit.js");
+pub(crate) const EDIT_JS: &str = concat!(
+    include_str!("../templates/v1/library.js"),
+    include_str!("../templates/v1/edit.js")
+);
 pub(crate) const EXPORT_JS: &str = include_str!("../templates/v1/export.js");
 pub(crate) const GEOMETRY_JS: &str = include_str!("../templates/v1/geometry.js");
 pub(crate) const RATLINES_JS: &str = include_str!("../templates/v1/ratlines.js");
@@ -21,8 +27,14 @@ pub(crate) const LAYOUT_JS: &str = include_str!("../templates/v1/layout.js");
 pub(crate) const LAYOUT_EDIT_JS: &str = include_str!("../templates/v1/layout_edit.js");
 pub(crate) const REVIEW_JS: &str = include_str!("../templates/v1/review.js");
 pub(crate) const RENDER_JS: &str = include_str!("../templates/v1/render.js");
-pub(crate) const SEARCH_JS: &str = include_str!("../templates/v1/search.js");
-pub(crate) const PARTS_JS: &str = include_str!("../templates/v1/parts.js");
+pub(crate) const SEARCH_JS: &str = concat!(
+    include_str!("../templates/v1/library.js"),
+    include_str!("../templates/v1/search.js")
+);
+pub(crate) const PARTS_JS: &str = concat!(
+    include_str!("../templates/v1/library.js"),
+    include_str!("../templates/v1/parts.js")
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,7 +57,7 @@ pub enum Capability {
     RenderVisuals,
     /// `review.js`: every schematic page as files for the schematic review.
     SchematicReview,
-    /// `search.js`: keyword search of the system part library; opens no project.
+    /// `search.js`: library parts by number, part number or keyword; opens no project.
     PartSearch,
     /// `parts.js`: library parts by LCSC number with their pins; opens no project.
     PartRead,

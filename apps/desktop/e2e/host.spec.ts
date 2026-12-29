@@ -300,6 +300,57 @@ test("在决策卡上拒绝：不写，助手拿到被拒绝的结果", async ()
   await app.close();
 });
 
+test("批量脚本：线程在打包产物里起得来；里面每一步单独列出，只读照样拦、要确认的照样弹卡", async () => {
+  const { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  const run = (purpose: string, code: string) => `工具 run_tool_script ${JSON.stringify({ purpose, code })}`;
+
+  await tool(
+    page,
+    run(
+      "读板子文件",
+      `const file = await tools.call('workspace_read_file', { path: 'hardware/board1/board.txt' });
+       try { await tools.call('workspace_create_workcopy', { runId: 's0', scope: 'hardware/board1' }) }
+       catch (e) { console.log('写被拦下') }
+       return JSON.stringify(file).includes('rev1')`,
+    ),
+  );
+  await expect(log(page)).toContainText("跑一段脚本：读板子文件");
+  await expect(log(page)).toContainText("读取文件：hardware/board1/board.txt");
+  await expect(log(page)).toContainText("已拦截：");
+  await expect(log(page)).toContainText("写被拦下");
+  await expect(log(page)).toContainText("true");
+  await shot(page, "script-readonly");
+
+  await trustProject(app, page);
+  await tool(
+    page,
+    run(
+      "做副本",
+      `await tools.call('workspace_create_workcopy', { runId: 's1', scope: 'hardware/board1' }); return 'ok'`,
+    ),
+  );
+  writeFileSync(join(project, ".nexteda", "workcopy", "s1", "hardware", "board1", "board.txt"), "rev7\n");
+  await say(
+    page,
+    run(
+      "写进工程",
+      `try { await tools.call('workspace_promote_workcopy', { runId: 's1', expectedEpoch: 1 }); return '写了' }
+       catch (e) { return '没写成' }`,
+    ),
+  );
+  // 同意跑脚本这件事不存在：里面要确认的那一步自己弹卡
+  const card = pane(page).getByRole("region", { name: /写进你的工程/ });
+  await expect(card).toBeVisible();
+  await expect(asks(page)).toHaveCount(1);
+  await shot(page, "script-card");
+  await card.getByRole("button", { name: "不同意" }).click();
+  await expect(log(page)).toContainText("没写成");
+  expect(readFileSync(join(project, "hardware", "board1", "board.txt"), "utf8")).toBe("rev1\n");
+  await shot(page, "script-refused");
+  await app.close();
+});
+
 test("项目菜单和检查页：宿主连上后显示真实状态、证据和插件；助手改动后立刻刷新（推送）", async () => {
   // 把核对间隔调得很长：这一段里的更新只能来自宿主的推送
   const { app, page } = await launch({ NEXTEDA_BOARD_POLL_MS: "600000" });
@@ -844,6 +895,169 @@ test("图纸画布：对准器件区、位号和器件互相指、滚轮拖动�
   await app.close();
 });
 
+/** 用例 1 的真实网表：位号 → 引脚号 → 网络（空串是没接） */
+function netlist(): Map<string, Map<string, string>> {
+  const file = join(REPO, "testcases", "01-mcu-sht40-board", "fixtures", "export", "board.enet");
+  const { components } = JSON.parse(readFileSync(file, "utf8")) as {
+    components: Record<
+      string,
+      { props: { Designator: string }; pinInfoMap: Record<string, { net: string }> }
+    >;
+  };
+  return new Map(
+    Object.values(components).map((c) => [
+      c.props.Designator,
+      new Map(Object.entries(c.pinInfoMap).map(([no, pin]) => [no, pin.net])),
+    ]),
+  );
+}
+
+/** 从带给助手的那一句里读回引脚和网络；地符号写作「地」，网表里叫 GND */
+function saidPins(line: string): { no?: string; net: string }[] {
+  const body = line.replace(/^（图上选中：/, "").replace(/）$/, "");
+  const net = (n: string) => (n === "地" ? "GND" : n === "悬空" ? "" : n);
+  return body
+    .split("；")
+    .flatMap((s) => s.split("，"))
+    .flatMap((part) => {
+      const numbered = /^(.+) 脚 (.+)$/.exec(part);
+      if (numbered)
+        return (numbered[1] as string).split("、").map((no) => ({ no, net: net(numbered[2] as string) }));
+      const plain = /^(两脚接|两脚都接|一脚接|有脚接) (.+)$/.exec(part);
+      if (!plain) return [];
+      const nets = (plain[2] as string).split("、").map((n) => ({ net: net(n) }));
+      return plain[1] === "两脚都接" ? [...nets, ...nets] : nets;
+    });
+}
+
+test("指着器件说话：引脚和网络与真实网表一处不差；发出去的话带着它，输入框上看得见、能去掉", async () => {
+  const truth = netlist();
+  const after = realSheet();
+  // 改前图：LED_A 的名字不显示，U3 那根线上的 I2C_SDA 被拖到了 LED_A 的线上
+  const before = after
+    .replace(/<text id="d25621dfef930e4c"[\s\S]*?<\/text>/, "")
+    .replace(/<text id="6fdbc53b13689723"[\s\S]*?<\/text>/, (text) =>
+      text
+        .replaceAll('x="130"', 'x="1050"')
+        .replace('y="-250"', 'y="-655"')
+        .replace("130, -250", "1050, -655"),
+    );
+  expect(before.match(/x="1050" y="-655"/g)).toHaveLength(1);
+  const { app, page, sheet } = await figurePending({ before, after }, `位号 ${[...truth.keys()].join(" ")}`);
+  await settled(sheet);
+  const field = page.getByRole("textbox", { name: "给 NextEDA 的话" });
+  const full = pane(page).getByTitle(/^（图上选中/);
+  const remove = pane(page).getByRole("button", { name: "这次不带上选中的器件" });
+  await expect(remove).toHaveCount(0);
+
+  // 逐个器件点对话里的位号，拿将要附上的那一句和网表对
+  const wrong: string[] = [];
+  let connected = 0;
+  let found = 0;
+  let open = 0;
+  const missed: string[] = [];
+  for (const [ref, pins] of truth) {
+    await log(page).getByRole("button", { name: ref, exact: true }).last().click();
+    await expect(full).toHaveAttribute("title", new RegExp(`^（图上选中：${ref}[，；）]`));
+    const said = saidPins((await full.getAttribute("title")) ?? "");
+    const left = [...pins.values()];
+    for (const pin of said) {
+      if (pin.no !== undefined) {
+        if (pins.get(pin.no) !== pin.net)
+          wrong.push(`${ref}.${pin.no} 说 ${pin.net}，网表 ${pins.get(pin.no)}`);
+        else if (pin.net) found++;
+        else open++;
+      } else {
+        // 图上不写引脚号：说的网络得是这个器件还没对上的某只脚的
+        const at = left.indexOf(pin.net);
+        if (at < 0) wrong.push(`${ref} 说接 ${pin.net}，网表是 ${[...pins.values()]}`);
+        else {
+          left.splice(at, 1);
+          found++;
+        }
+      }
+    }
+    for (const [no, net] of pins) {
+      if (!net) continue;
+      connected++;
+      const told = said.some((p) => (p.no === undefined ? p.net === net : p.no === no));
+      if (!told) missed.push(`${ref}.${no} ${net}`);
+    }
+  }
+  console.log(
+    `接了网络的引脚 ${connected}，说对 ${found}，说错 ${wrong.length}，没说 ${missed.length}；悬空 ${open}`,
+  );
+  expect(wrong).toEqual([]);
+  expect(missed).toEqual([]);
+  expect({ connected, found }).toEqual({ connected: 79, found: 79 });
+  await log(page).getByRole("button", { name: "U3", exact: true }).last().click();
+  await log(page).getByRole("button", { name: "U3", exact: true }).last().click(); // 取消
+  await expect(remove).toHaveCount(0);
+
+  // 点图上的电阻，输入框上出现这一行；发出去的话带着它，气泡里也看得见
+  await settled(sheet);
+  await shown(sheet, '[data-ref="R3"]').click({ force: true });
+  await expect(pane(page).getByRole("status", { name: "图上选中" })).toHaveText("选中 R3 10kΩ");
+  await expect(full).toHaveAttribute(
+    "title",
+    "（图上选中：R3，10kΩ；两脚接 EN、+3V3；看的是还没同意的改后图）",
+  );
+  await shot(page, "pointing");
+  await pane(page).getByRole("button", { name: "不同意" }).click();
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  // 没同意，工程就是改前图这样：不用再说看的是哪张
+  const line = "（图上选中：R3，10kΩ；两脚接 EN、+3V3）";
+  await expect(full).toHaveAttribute("title", line);
+  const sent = () => {
+    const last = gateway.requests.at(-1)?.body.messages.findLast((m) => m.role === "user");
+    const content = last?.content;
+    return typeof content === "string"
+      ? content
+      : (content as { text?: string }[]).map((b) => b.text ?? "").join("");
+  };
+  await say(page, "这个电阻换成 0603");
+  await expect.poll(sent).toBe(`这个电阻换成 0603\n${line}`);
+  await expect(log(page)).toContainText(`这个电阻换成 0603\n${line}`);
+  await log(page).getByText("这个电阻换成 0603", { exact: false }).first().scrollIntoViewIfNeeded();
+  await shot(page, "pointing-sent");
+  // 接着问同一个器件：照样附上，不然助手分不清是没变还是没选
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  await say(page, "它的功耗呢");
+  await expect.poll(sent).toBe(`它的功耗呢\n${line}`);
+
+  // 去掉：这一行没了，图上还亮着；再点一次别的器件，它回来
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  await remove.focus();
+  await page.keyboard.press("Enter");
+  await expect(remove).toHaveCount(0);
+  await expect(field).toBeFocused();
+  await expect(shown(sheet, "[data-veil]")).toHaveClass(/on/);
+  await say(page, "这个呢");
+  await expect.poll(sent).toBe("这个呢");
+  await log(page).getByRole("button", { name: "R4", exact: true }).last().click();
+  await expect(remove).toHaveCount(1);
+  await expect(full).toHaveAttribute("title", /^（图上选中：R4，10kΩ；两脚接 BOOT、\+3V3/);
+  // 网络名被拖到别人的线上：不能说 R9 接 I2C_SDA
+  await log(page).getByRole("button", { name: "R9", exact: true }).last().click();
+  await expect(full).toHaveAttribute("title", /^（图上选中：R9，[^；]+；一脚接 \+3V3）$/);
+  // 窄窗口里这一行不撑破输入框。先等镜头停稳：飞到一半改窗口大小，`will-change` 会一直挂着（和这一项无关）
+  await settled(sheet);
+  await page.setViewportSize({ width: 800, height: 700 });
+  await settled(sheet);
+  await shot(page, "pointing-narrow");
+  // 图写死像素、跟着画布改：写百分比的话，别处一动就把整张图重排一遍
+  const sized = () =>
+    shown(sheet, "svg").evaluate((svg) => {
+      const canvas = svg.closest("[data-side]")?.parentElement?.parentElement?.parentElement;
+      return (
+        svg.getAttribute("width") === `${canvas?.clientWidth}` &&
+        svg.getAttribute("height") === `${canvas?.clientHeight}`
+      );
+    });
+  await expect.poll(sized).toBe(true);
+  await app.close();
+});
+
 test("检查页和物料页：点结论图上标出器件；没跑的写没跑；料号来自读原理图，点物料行跳到图上", async () => {
   const after = realSheet();
   const { app, page, sheet } = await figurePending({ before: after, after });
@@ -903,6 +1117,8 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   await expect(sheet.getByRole("complementary")).toHaveCount(0);
   // `user` 级要人确认（#434）：宿主经决策卡问，同意了这一轮才有结果
   const before = await resultCount(page);
+  // 选着器件时发的话后面会附一句「图上选中」，假网关按整句认工具脚本：这次不带
+  await pane(page).getByRole("button", { name: "这次不带上选中的器件" }).click();
   await say(
     page,
     `工具 workspace_record_evidence {"subject":"U3 离天线够远","verdict":"pass","source":"user","reference":"现场看过","files":["hardware/board1/board.txt"]}`,
@@ -1329,6 +1545,22 @@ test("挨着的几步收成一行，点开看每一步；助手崩了右边的�
   await app.close();
 });
 
+test("回复写到一半撞上输出上限：自动接着写，界面上是完整的一条，重开还在", async () => {
+  let { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  await say(page, "写很长");
+  await expect(log(page)).toContainText("上拉电阻 R1 需要改成 4.7 kΩ。");
+  await expect(page.getByRole("button", { name: "停止" })).toBeHidden();
+  await expect(log(page)).not.toContainText("NextEDA]");
+  await shot(page, "reply-continued");
+  await app.close();
+  ({ app, page } = await launch());
+  await expect(log(page)).toContainText("上拉电阻 R1 需要改成 4.7 kΩ。");
+  await expect(log(page)).not.toContainText("NextEDA]");
+  await app.close();
+});
+
 test("只读项目里授权：项目里一个文件都不写；记在应用缓存里，信任后要再授权一次", async () => {
   const { pluginsDir, hostBin } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
@@ -1519,4 +1751,279 @@ test("信任后可以改回只读", async () => {
   await andWaitForRestart(app, page, () => projectAction(page, "改为只读"));
   await expect(projectButton(page)).toContainText("只读");
   await app.close();
+});
+
+test("重开应用：上一轮没做完就在恢复的对话下面说为什么、当时说了什么；做完了的不说", async () => {
+  let { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  const reopen = async () => {
+    await app.close();
+    ({ app, page } = await launch());
+    await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+  };
+
+  await say(page, "你好");
+  await expect(log(page)).toContainText("收到：你好。");
+  await say(page, "这次会欠费");
+  await expect(log(page)).toContainText("余额或额度不足");
+  await reopen();
+  await expect(log(page)).toContainText("收到：你好。");
+  await expect(log(page)).toContainText("上一轮出错了。");
+  await expect(log(page)).toContainText("原话是：\n这次会欠费");
+  await shot(page, "unfinished-failed");
+
+  await say(page, "慢慢数");
+  await expect(log(page)).toContainText("字字");
+  await page.getByRole("button", { name: "停止" }).click();
+  await expect(log(page)).toContainText("已停止");
+  await reopen();
+  await expect(log(page)).toContainText("上一轮被你停止了。");
+  await expect(log(page)).toContainText("原话是：\n慢慢数");
+  await shot(page, "unfinished-stopped");
+
+  await say(page, "好了");
+  await expect(log(page)).toContainText("收到：好了。");
+  // 字先出来，这一轮随后才结束；太早关掉就真成了没做完
+  await expect(page.getByRole("button", { name: "停止" })).toBeHidden();
+  await reopen();
+  await expect(log(page)).toContainText("收到：好了。");
+  await expect(log(page)).not.toContainText("上一轮");
+  await app.close();
+});
+
+test("整理过历史的对话：刷新窗口和重开应用看到的和进行中一样，交接单不出现", async () => {
+  // 上下文上限填得很小（4096 token），一句长话就整理一次
+  writeFileSync(
+    join(userData, "settings.json"),
+    JSON.stringify({
+      lead: { provider: "anthropic", model: "claude-sonnet-5-6", effort: "medium", contextWindow: 4096 },
+    }),
+  );
+  let { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  const line = () => log(page).getByText("更早的对话已整理成要点，原话都还在上面");
+  const idle = () => expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  const talk = async (...messages: string[]) => {
+    for (const message of messages) {
+      await say(page, message);
+      await expect(log(page)).toContainText(`收到：${message.slice(0, 20)}`);
+      await idle();
+    }
+  };
+  const long = `散热怎么做：${"铺铜要连续，过孔要够。".repeat(500)}`;
+  const reload = async () => {
+    await page.reload();
+    await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+  };
+  const shown = async () => (await log(page).textContent()) ?? "";
+  const check = async (when: string, seen: string) => {
+    await expect(line(), when).toHaveCount(1);
+    await expect.poll(shown, { message: when }).toBe(seen);
+    await expect(log(page), when).not.toContainText("NextEDA handoff");
+  };
+
+  // 只读项目不写会话文件：刷新窗口也不能丢
+  await talk("第一句", "第二句", long);
+  await expect(line()).toHaveCount(1);
+  const readonly = await shown();
+  await reload();
+  await check("只读项目刷新窗口", readonly);
+
+  await trustProject(app, page);
+  // 只读时说的话没存；刷新掉窗口里还留着的那一段
+  await reload();
+  await expect(line()).toHaveCount(0);
+  await talk("第一句", "第二句", long);
+  await expect(line()).toHaveCount(1);
+  const seen = await shown();
+  await shot(page, "folded-live");
+  await reload();
+  await check("刷新窗口", seen);
+  await app.close();
+  ({ app, page } = await launch());
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+  await check("重开应用", seen);
+  await shot(page, "folded-reopened");
+  await line().scrollIntoViewIfNeeded();
+  await shot(page, "folded-line");
+
+  // 一步回复都没有的那句话没进对话：刷新后只在下面那句运行记录里出现一次
+  await say(page, "这次会欠费");
+  await expect(log(page)).toContainText("余额或额度不足");
+  await reload();
+  await expect(log(page)).toContainText("原话是：\n这次会欠费");
+  expect((await shown()).split("这次会欠费")).toHaveLength(2);
+  await app.close();
+});
+
+/** 把系统的选文件夹对话框换成返回指定目录，并记下弹过几次 */
+const pickFolder = (app: ElectronApplication, dir: string) =>
+  app.evaluate(({ dialog }, picked) => {
+    const g = globalThis as unknown as { __picks?: number };
+    g.__picks ??= 0;
+    dialog.showOpenDialog = (async () => {
+      g.__picks = (g.__picks ?? 0) + 1;
+      return { canceled: false, filePaths: [picked] };
+    }) as unknown as typeof dialog.showOpenDialog;
+  }, dir);
+const picks = (app: ElectronApplication) =>
+  app.evaluate(() => (globalThis as unknown as { __picks?: number }).__picks ?? 0);
+const stopButton = (page: Page) => page.getByRole("button", { name: "停止" });
+
+test("有一轮在跑时换项目先问：先不换，这一轮照常做完；停下并换，旧项目的对话写着被你停止了；没在跑就不问", async () => {
+  const other = mkdtempSync(join(tmpdir(), "nexteda-hostother-"));
+  try {
+    const { app, page } = await launch();
+    await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+    await trustProject(app, page);
+    await say(page, "你好");
+    await expect(log(page)).toContainText("收到：你好。");
+    await expect(stopButton(page)).toHaveCount(0);
+    await pickFolder(app, other);
+
+    await say(page, "慢慢数");
+    await expect(log(page)).toContainText("字字");
+    const ask = page.getByRole("dialog", { name: "停下正在做的事，换项目吗？" });
+    const keep = ask.getByRole("button", { name: "先不换" });
+    await projectAction(page, "换一个项目文件夹");
+    await expect(ask).toContainText("刚说的这句话还没存进对话，要重新说。");
+    await expect(keep).toBeFocused();
+    await shot(page, "stop-switch");
+    await page.setViewportSize({ width: 1024, height: 640 });
+    await shot(page, "stop-switch-narrow");
+    await page.keyboard.press("Escape");
+    await expect(ask).toBeHidden();
+    // 焦点回到点开菜单的那个按钮
+    await expect(projectButton(page)).toBeFocused();
+    await projectAction(page, "换一个项目文件夹");
+    await keep.click();
+    await expect(ask).toBeHidden();
+    expect(await picks(app)).toBe(0); // 系统的选文件夹框没弹过
+    await expect(stopButton(page)).toHaveCount(1);
+    await expect(stopButton(page)).toHaveCount(0, { timeout: 40_000 });
+    await expect(log(page)).not.toContainText("已停止");
+    expect(gateway.aborted()).toBe(0);
+
+    await say(page, "再慢慢数");
+    await expect(stopButton(page)).toHaveCount(1);
+    await projectAction(page, "换一个项目文件夹");
+    await andWaitForRestart(app, page, () => ask.getByRole("button", { name: "停下并换项目" }).click());
+    await expect(projectButton(page)).toContainText("nexteda-hostother-");
+    expect(await picks(app)).toBe(1);
+    await expect.poll(() => gateway.aborted()).toBe(1);
+
+    // 没有一轮在跑：换回去、改只读、关掉，都不问
+    await pickFolder(app, project);
+    await andWaitForRestart(app, page, () => projectAction(page, "换一个项目文件夹"));
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(log(page)).toContainText("上一轮被你停止了。");
+    await expect(log(page)).toContainText("原话是：\n再慢慢数");
+    await andWaitForRestart(app, page, () => projectAction(page, "改为只读"));
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await andWaitForRestart(app, page, () => projectAction(page, "关闭这个项目（文件保留）"));
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await app.close();
+  } finally {
+    for (const app of apps) await app.close().catch(() => {});
+    await rm(other, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+test("有一轮在跑时保存设置先问：先不改，填的还在、这一轮接着跑；停下并保存才换进程", async () => {
+  const { app, page } = await launch();
+  await say(page, "慢慢数");
+  await expect(log(page)).toContainText("字字");
+  await page.getByRole("button", { name: "模型与密钥" }).click();
+  const settings = page.getByRole("dialog", { name: "模型与密钥" });
+  const model = settings.getByRole("textbox", { name: "主要模型名" });
+  await model.fill("claude-typed-by-user");
+  const save = settings.getByRole("button", { name: "保存" });
+  await save.click();
+  const ask = page.getByRole("dialog", { name: "停下正在做的事，保存设置吗？" });
+  await expect(ask).toContainText("这段对话没有保存，停下后就丢了。");
+  await expect(ask.getByRole("button", { name: "先不改" })).toBeFocused();
+  await shot(page, "stop-settings");
+  const pid = await workerPid(app);
+  await ask.getByRole("button", { name: "先不改" }).click();
+  await expect(ask).toBeHidden();
+  await expect(model).toHaveValue("claude-typed-by-user");
+  await expect(save).toBeFocused();
+  expect(await workerPid(app)).toBe(pid);
+  expect(gateway.aborted()).toBe(0);
+
+  await save.click();
+  await andWaitForRestart(app, page, () => ask.getByRole("button", { name: "停下并保存" }).click());
+  await expect(settings).toBeHidden();
+  await expect(ask).toBeHidden();
+  await expect(log(page)).toContainText("已停止");
+  await expect.poll(() => gateway.aborted()).toBe(1);
+  await app.close();
+});
+
+test("决定卡开着也算在做事：改为只读要先问，确认后卡片失效、没有写", async () => {
+  const { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+
+  // 信任也会换进程：有一轮在跑就再问一次，先不信任时信任框还在
+  await say(page, "慢慢数");
+  await expect(log(page)).toContainText("字字");
+  await projectAction(page, "信任此项目");
+  const trust = page.getByRole("dialog", { name: /^信任「/ });
+  await trust.getByRole("button", { name: "信任" }).click();
+  await page.getByRole("button", { name: "先不信任" }).click();
+  await expect(trust).toBeVisible();
+  await expect(trust.getByRole("button", { name: "信任" })).toBeFocused();
+  await trust.getByRole("button", { name: "取消" }).click();
+  await expect(projectButton(page)).toContainText("只读");
+  await expect(projectButton(page)).toBeFocused();
+  await stopButton(page).click();
+  await expect(stopButton(page)).toHaveCount(0);
+
+  await trustProject(app, page);
+  await tool(page, `工具 workspace_create_workcopy {"runId":"r3","scope":"hardware/board1"}`);
+  writeFileSync(join(project, ".nexteda", "workcopy", "r3", "hardware", "board1", "board.txt"), "rev7\n");
+  await say(page, `工具 workspace_promote_workcopy {"runId":"r3","expectedEpoch":1}`);
+  await expect(asks(page)).toHaveCount(1);
+  await projectAction(page, "改为只读");
+  const ask = page.getByRole("dialog", { name: "停下正在做的事，改为只读吗？" });
+  await expect(ask).toContainText("重新信任这个项目后，说「继续」可以接着做。");
+  await shot(page, "stop-readonly-card");
+  await andWaitForRestart(app, page, () => ask.getByRole("button", { name: "停下并改为只读" }).click());
+  await expect(projectButton(page)).toContainText("只读");
+  await expect(asks(page)).toHaveCount(0);
+  expect(readFileSync(join(project, "hardware", "board1", "board.txt"), "utf8")).toBe("rev1\n");
+  await app.close();
+});
+
+test("换到没聊过的项目：上一个项目的对话不留在屏幕上；换回去还在", async () => {
+  const other = mkdtempSync(join(tmpdir(), "nexteda-hostother-"));
+  try {
+    const { app, page } = await launch();
+    await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+    await trustProject(app, page);
+    await say(page, "这块板子用 3V3");
+    await expect(log(page)).toContainText("收到：这块板子用 3V3");
+    await expect(stopButton(page)).toHaveCount(0);
+
+    await pickFolder(app, other);
+    await andWaitForRestart(app, page, () => projectAction(page, "换一个项目文件夹"));
+    await expect(projectButton(page)).toContainText("nexteda-hostother-");
+    await expect(page.getByText("这块板子用 3V3")).toHaveCount(0);
+
+    // 只读项目不存对话：信任后换了进程，说清楚助手不记得了
+    await say(page, "只读时说的");
+    await expect(log(page)).toContainText("收到：只读时说的");
+    await expect(stopButton(page)).toHaveCount(0);
+    await trustProject(app, page);
+    await expect(log(page)).toContainText("上面的对话没有保存，它已经不记得");
+    await shot(page, "forgotten");
+
+    await pickFolder(app, project);
+    await andWaitForRestart(app, page, () => projectAction(page, "换一个项目文件夹"));
+    await expect(log(page)).toContainText("收到：这块板子用 3V3");
+    await app.close();
+  } finally {
+    for (const app of apps) await app.close().catch(() => {});
+    await rm(other, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
 });
