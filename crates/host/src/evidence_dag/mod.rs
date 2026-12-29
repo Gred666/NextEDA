@@ -13,6 +13,7 @@
 //! - Explicit OMG SACM / Eliminative Argumentation edges (`supports`, `defeats`, `supersedes`,
 //!   `waives`) and lightweight workcopy branch refs (`refs/workcopy/<id>`).
 
+pub mod bundle_export;
 pub mod dsse;
 pub mod index;
 pub mod keys;

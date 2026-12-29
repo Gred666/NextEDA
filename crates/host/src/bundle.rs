@@ -1,5 +1,7 @@
 //! Portable delivery ZIP bundle export for non-Git handoff to factories or users.
 
+use crate::evidence_dag::bundle_export::build_portable_dag_artifacts;
+use crate::evidence_dag::keys::DeviceSigner;
 use crate::workspace::{
     EvidenceList, PROJECT_DOCS, WorkspaceSession, create_unique_temp_file, display_path,
     is_link_or_reparse, is_zero, path_is_within, validate_no_symlink_components,
@@ -64,6 +66,12 @@ pub struct BundleReport {
     pub originals_not_included: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log_problems: Vec<String>,
+    /// Immutable DSSE v1 + in-toto v1 DAG objects included under `evidence/dag/objects/` (#588).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dag_objects: usize,
+    /// Content-addressed node ID of the signed SLSA VSA (`evidence/vsa.dsse.json`), when signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vsa_node_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -78,11 +86,30 @@ struct BundleManifest {
     evidence: EvidenceList,
 }
 
-/// Export a self-contained portable delivery ZIP archive (written atomically via unique temp + rename).
+/// Export a self-contained portable delivery ZIP archive (written atomically via unique temp +
+/// rename), including immutable DSSE Ed25519 DAG objects, public keys, SLSA VSA, and the
+/// zero-dependency `verify_evidence.py` offline verifier (#588).
 pub fn export_bundle(
     session: &mut WorkspaceSession,
     output_path: &Path,
     options: &BundleExportOptions,
+) -> Result<BundleReport> {
+    let data_dir = if cfg!(test) {
+        std::env::var_os("NEXTEDA_DATA_DIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+    } else {
+        crate::data_dir::default_data_dir().ok()
+    };
+    export_bundle_with_data_dir(session, output_path, options, data_dir.as_deref())
+}
+
+/// Same as [`export_bundle`], using an explicit `data_dir` for signing `evidence/vsa.dsse.json`.
+pub fn export_bundle_with_data_dir(
+    session: &mut WorkspaceSession,
+    output_path: &Path,
+    options: &BundleExportOptions,
+    data_dir: Option<&Path>,
 ) -> Result<BundleReport> {
     ensure!(
         !output_path.as_os_str().is_empty(),
@@ -140,6 +167,13 @@ pub fn export_bundle(
     }
 
     let project_root_display = display_path(session.root());
+    // Redact local machine directory paths (e.g. `C:/Users/<name>/...`) from portable delivery manifests.
+    let redacted_project_name = session
+        .root()
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "project".to_owned());
     let mode = session.mode_str().to_owned();
     let approval_epoch = session.approval_epoch();
     let all_fp = session.fingerprints_only()?;
@@ -194,15 +228,41 @@ pub fn export_bundle(
         }
     }
 
+    let delivered_files: BTreeMap<String, String> = (selected.iter())
+        .chain(originals.iter().map(|(name, (_, sha256))| (name, sha256)))
+        .map(|(name, sha256)| (name.clone(), sha256.clone()))
+        .collect();
+
+    let dag_dir = session
+        .runs_dir()
+        .parent()
+        .map(|p| p.join("dag"))
+        .unwrap_or_else(|| session.root().join(".nexteda/dag"));
+    let signer = data_dir.and_then(|dir| DeviceSigner::load_or_create(dir).ok());
+    let verification_passed = evidence.log_problems.is_empty()
+        && evidence
+            .evidence
+            .iter()
+            .all(|e| e.integrity.problem().is_none());
+    let portable_dag = build_portable_dag_artifacts(
+        &dag_dir,
+        &delivered_files,
+        signer.as_ref(),
+        &redacted_project_name,
+        verification_passed,
+    )?;
+
+    let mut manifest_files = delivered_files;
+    for (rel, bytes) in &portable_dag.entries {
+        manifest_files.insert(rel.clone(), nexteda_plugin_sdk::hex_sha256(bytes));
+    }
+
     let manifest = BundleManifest {
-        schema_version: 1,
-        project_root: project_root_display,
+        schema_version: 2,
+        project_root: redacted_project_name,
         mode,
         approval_epoch,
-        files: (selected.iter())
-            .chain(originals.iter().map(|(name, (_, sha256))| (name, sha256)))
-            .map(|(name, sha256)| (name.clone(), sha256.clone()))
-            .collect(),
+        files: manifest_files,
         evidence,
     };
     let mut manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
@@ -251,6 +311,12 @@ pub fn export_bundle(
             );
         }
 
+        for (rel, bytes) in &portable_dag.entries {
+            zip.start_file(rel, zip_opts)?;
+            zip.write_all(bytes)?;
+            total_bytes += bytes.len() as u64;
+        }
+
         zip.start_file("MANIFEST.json", zip_opts)?;
         zip.write_all(&manifest_bytes)?;
         total_bytes += manifest_bytes.len() as u64;
@@ -275,6 +341,8 @@ pub fn export_bundle(
                 .filter(|e| e.integrity.problem().is_some())
                 .count(),
             log_problems: manifest.evidence.log_problems,
+            dag_objects: portable_dag.exported_object_count,
+            vsa_node_id: portable_dag.vsa_node_id,
         }),
         Err(err) => {
             let _ = fs::remove_file(&tmp_path);
