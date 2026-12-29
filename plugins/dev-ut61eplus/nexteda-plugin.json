@@ -23,5 +23,8 @@
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"
-  }
+  },
+  "observationTools": [
+    "meter_read"
+  ]
 }

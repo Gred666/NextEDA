@@ -29,5 +29,9 @@
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"
-  }
+  },
+  "observationTools": [
+    "imp_solve",
+    "imp_check_board"
+  ]
 }

@@ -11,7 +11,6 @@ mod draw;
 mod drift;
 mod evidence;
 mod export;
-mod fingerprint;
 mod geometry;
 mod layout;
 pub mod mcp;

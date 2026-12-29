@@ -4,6 +4,7 @@ use crate::types::{AdapterError, AdapterOperation};
 use crate::{Adapter, Capability, Project};
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
+use nexteda_plugin_sdk::{SliceManifest, canonical_sha256, hex_sha256};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -447,12 +448,153 @@ fn verify_zip(bytes: &[u8], design: &Value) -> Result<()> {
     Ok(())
 }
 
-/// A verified manufacturing bundle.
+/// A verified manufacturing bundle with canonical content-addressed slices for zero-IR Early Cutoff (#588).
 #[derive(Debug)]
 pub struct Exported {
     pub dir: PathBuf,
     /// Components without pads that only the board has. The position file lists them, the BOM does not.
     pub printed: Vec<String>,
+    /// Deterministic canonical per-file / per-Gerber-layer SHA-256 slice manifest.
+    pub slice_manifest: SliceManifest,
+}
+
+/// Normalize text line endings (CRLF -> LF) and decode optional UTF-16LE/BE or UTF-8 BOM.
+fn decode_canonical_text(raw: &[u8]) -> String {
+    let text = if raw.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = raw[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else if raw.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = raw[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        let body = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
+        String::from_utf8_lossy(body).into_owned()
+    };
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Strip volatile timestamp/creation-date comment lines from Gerber RS-274X, Excellon drill,
+/// or PADS netlist exports so re-exporting an unchanged layer produces an identical SHA-256
+/// for zero-IR Early Cutoff (#588).
+fn canonical_gerber_or_drill_bytes(raw: &[u8]) -> Vec<u8> {
+    let text = decode_canonical_text(raw);
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let volatile_gerber = trimmed.starts_with("G04")
+            && (lower.contains("date")
+                || lower.contains("time")
+                || lower.contains("generated")
+                || lower.contains("created")
+                || lower.contains("easyeda")
+                || lower.contains("jlceda"));
+        let volatile_attr = trimmed.starts_with("%TF.CreationDate,")
+            || trimmed.starts_with("%TF.GenerationSoftware,");
+        let volatile_excellon = trimmed.starts_with(';')
+            && (lower.contains("date")
+                || lower.contains("time")
+                || lower.contains("generated")
+                || lower.contains("created"));
+        if volatile_gerber || volatile_attr || volatile_excellon {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.into_bytes()
+}
+
+fn canonical_pads_bytes(raw: &[u8]) -> Vec<u8> {
+    let text = decode_canonical_text(raw);
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if trimmed.starts_with("*REMARK*")
+            && (lower.contains("date") || lower.contains("time") || lower.contains("generated"))
+        {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.into_bytes()
+}
+
+/// Build a deterministic, domain-agnostic [`SliceManifest`] from an exported manufacturing
+/// directory (`design.asc`, `board.enet`, `bom.csv`, `positions.csv`, and every normalized
+/// Gerber/Excellon member inside `gerber.zip`).
+///
+/// Moving silkscreen changes ONLY `gerber/<silkscreen_layer>`, leaving `board.enet`, `bom.csv`,
+/// `positions.csv`, copper layers, and drill layers with identical SHA-256 digests so downstream
+/// checks trigger sound Early Cutoff without any global circuit IR.
+pub(crate) fn canonical_export_slices(
+    source_slot: &str,
+    source_sha256: &str,
+    export_dir: &Path,
+) -> Result<SliceManifest> {
+    let mut slices = BTreeMap::new();
+    for name in EXPORT_FILES {
+        let path = export_dir.join(name);
+        let raw = fs::read(&path).with_context(|| format!("read export artifact {name}"))?;
+        match name {
+            "board.enet" => {
+                let sha = match serde_json::from_slice::<Value>(&raw) {
+                    Ok(val) => canonical_sha256(&val)?,
+                    Err(_) => hex_sha256(decode_canonical_text(&raw).as_bytes()),
+                };
+                slices.insert(name.to_owned(), sha);
+            }
+            "bom.csv" | "positions.csv" => {
+                let canon = decode_canonical_text(&raw);
+                slices.insert(name.to_owned(), hex_sha256(canon.as_bytes()));
+            }
+            "design.asc" => {
+                let canon = canonical_pads_bytes(&raw);
+                slices.insert(name.to_owned(), hex_sha256(&canon));
+            }
+            "gerber.zip" => {
+                let mut archive = zip::ZipArchive::new(Cursor::new(&raw))
+                    .context("open gerber.zip for canonical slice hashing")?;
+                let mut member_names = Vec::with_capacity(archive.len());
+                for i in 0..archive.len() {
+                    let f = archive.by_index(i)?;
+                    if !f.is_dir() {
+                        member_names.push(f.name().to_owned());
+                    }
+                }
+                member_names.sort();
+                for member in member_names {
+                    let mut entry = archive.by_name(&member)?;
+                    let mut bytes = Vec::new();
+                    entry.read_to_end(&mut bytes)?;
+                    let normalized_name =
+                        member.replace('\\', "/").trim_start_matches('/').to_owned();
+                    if normalized_name.is_empty() {
+                        continue;
+                    }
+                    let canon = canonical_gerber_or_drill_bytes(&bytes);
+                    slices.insert(format!("gerber/{normalized_name}"), hex_sha256(&canon));
+                }
+            }
+            _ => {
+                slices.insert(name.to_owned(), hex_sha256(&raw));
+            }
+        }
+    }
+    SliceManifest::build(
+        source_slot.to_owned(),
+        source_sha256.to_owned(),
+        "nexteda.eda-jlceda/export-slices/v1",
+        slices,
+    )
 }
 
 impl Adapter {
@@ -490,11 +632,14 @@ impl Adapter {
                 _ => ensure!(actual.starts_with(b"!PADS-"), "invalid PADS header"),
             }
         }
+        let manifest_sha = hex_sha256(&fs::read(&p.manifest)?);
+        let slice_manifest = canonical_export_slices(p.board(), &manifest_sha, dir.path())?;
         p.check(self, true)?;
         self.record(json!({"event":"exportVerified","path":dir.path(),"manifest":p.manifest}))?;
         Ok(Exported {
             printed: printed(design)?.into_iter().map(str::to_owned).collect(),
             dir: dir.keep(),
+            slice_manifest,
         })
     }
 
@@ -981,6 +1126,96 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn canonical_export_slices_strip_timestamps_and_isolate_silkscreen_for_early_cutoff()
+    -> Result<()> {
+        let make_export = |dir: &Path, date: &str, silk: &str, copper: &str| -> Result<()> {
+            fs::write(
+                dir.join("design.asc"),
+                format!(
+                    "!PADS-POWERPCB-V9.0-MILS!\n*REMARK* Generated Date: {date}\n*PART*\nR1 0603\n"
+                ),
+            )?;
+            fs::write(
+                dir.join("board.enet"),
+                r#"{"version":"1","components":{"R1":{"props":{"Designator":"R1"}}}}"#,
+            )?;
+            fs::write(dir.join("bom.csv"), "Designator,Value\r\nR1,10k\r\n")?;
+            fs::write(
+                dir.join("positions.csv"),
+                "Designator,Mid X,Mid Y\nR1,10,20\n",
+            )?;
+            let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let opts = SimpleFileOptions::default();
+            z.start_file("Gerber_TopLayer.GTL", opts)?;
+            z.write_all(
+                format!(
+                    "G04 EasyEDA Pro Generated Date: {date}*\r\n%TF.CreationDate,{date}*%\r\n{copper}\r\nM02*\r\n"
+                )
+                .as_bytes(),
+            )?;
+            z.start_file("Gerber_TopSilkscreenLayer.GTO", opts)?;
+            z.write_all(format!("G04 Created Time: {date}*\n{silk}\nM02*\n").as_bytes())?;
+            z.start_file("Drill_PTH_Through.DRL", opts)?;
+            z.write_all(format!(";CreationDate: {date}\nM48\nT1C0.300\nM30\n").as_bytes())?;
+            let zip_bytes = z.finish()?.into_inner();
+            fs::write(dir.join("gerber.zip"), zip_bytes)?;
+            Ok(())
+        };
+
+        let d1 = tempfile::tempdir()?;
+        let d2 = tempfile::tempdir()?;
+        let d3 = tempfile::tempdir()?;
+        make_export(
+            d1.path(),
+            "2026-12-28T09:00:00Z",
+            "X100Y100D01*",
+            "X10Y10D01*",
+        )?;
+        // Same design exported at a later timestamp -> identical SliceManifest & root_sha256!
+        make_export(
+            d2.path(),
+            "2026-12-29T18:30:45Z",
+            "X100Y100D01*",
+            "X10Y10D01*",
+        )?;
+        // Silkscreen moved ONLY -> copper, drill, netlist, BOM, CPL stay byte-for-byte identical!
+        make_export(
+            d3.path(),
+            "2026-12-30T10:00:00Z",
+            "X250Y250D01*",
+            "X10Y10D01*",
+        )?;
+
+        let dummy_sha = "a".repeat(64);
+        let s1 = canonical_export_slices("main-board", &dummy_sha, d1.path())?;
+        let s2 = canonical_export_slices("main-board", &dummy_sha, d2.path())?;
+        let s3 = canonical_export_slices("main-board", &dummy_sha, d3.path())?;
+
+        assert_eq!(s1.root_sha256, s2.root_sha256);
+        assert_eq!(s1.slices, s2.slices);
+
+        assert_ne!(s1.root_sha256, s3.root_sha256);
+        assert_ne!(
+            s1.slices["gerber/Gerber_TopSilkscreenLayer.GTO"],
+            s3.slices["gerber/Gerber_TopSilkscreenLayer.GTO"]
+        );
+        for unchanged in [
+            "design.asc",
+            "board.enet",
+            "bom.csv",
+            "positions.csv",
+            "gerber/Gerber_TopLayer.GTL",
+            "gerber/Drill_PTH_Through.DRL",
+        ] {
+            assert_eq!(
+                s1.slices[unchanged], s3.slices[unchanged],
+                "{unchanged} must stay unchanged when only silkscreen moved"
+            );
+        }
         Ok(())
     }
 }

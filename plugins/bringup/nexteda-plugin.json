@@ -24,5 +24,8 @@
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"
-  }
+  },
+  "observationTools": [
+    "bringup_check_readings"
+  ]
 }

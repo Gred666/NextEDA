@@ -75,5 +75,9 @@
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"
-  }
+  },
+  "observationTools": [
+    "schreview_run",
+    "schreview_merge"
+  ]
 }

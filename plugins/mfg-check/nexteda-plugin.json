@@ -35,5 +35,11 @@
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"
-  }
+  },
+  "observationTools": [
+    "mfg_inspect_pack",
+    "mfg_cross_check",
+    "mfg_pad_copper",
+    "mfg_dfm_check"
+  ]
 }

@@ -1,11 +1,70 @@
-//! What a result suggests to record as evidence. The host takes no "pass" from a run that one of
-//! its own entries speaks against (`docs/插件规范.md` section 5): an entry without `dependsOn` does so
-//! for every object, one with it only for those.
+//! What a result reports as host-recorded observations and suggested evidence (`docs/插件规范.md`
+//! section 5). The host records `observations` directly into the Evidence DAG without requiring
+//! any global circuit IR or hardcoded `CIRCUIT_KINDS` strings (#588).
 
+use nexteda_plugin_sdk::{ObservationVerdict, ToolObservation};
 use serde_json::{Value, json};
 
-/// The most objects one entry may name (the host's limit).
-const MAX_DEPENDS_ON: usize = 256;
+pub(crate) fn observations_of_design_check(checks: &Value) -> Vec<ToolObservation> {
+    let count = |list: &Value| list.as_array().map_or(0, Vec::len);
+    let mut out = Vec::new();
+    let erc = count(&checks["erc"]);
+    if erc > 0 {
+        out.push(ToolObservation {
+            subject: format!("ERC 报了 {erc} 条"),
+            verdict: ObservationVerdict::Fail,
+            summary: format!("jlceda_check_design reported {erc} ERC finding(s)"),
+            artifact_refs: Vec::new(),
+            slice_refs: Vec::new(),
+            detail: Some(json!({ "ercCount": erc })),
+        });
+    }
+    if checks["drc"]["state"] != "passed" {
+        let violations = count(&checks["drc"]["violations"]);
+        out.push(ToolObservation {
+            subject: format!("DRC 没过，{violations} 处违规"),
+            verdict: ObservationVerdict::Fail,
+            summary: format!("jlceda_check_design reported {violations} DRC violation(s)"),
+            artifact_refs: Vec::new(),
+            slice_refs: Vec::new(),
+            detail: Some(json!({ "drcViolations": violations, "state": checks["drc"]["state"] })),
+        });
+    }
+    if out.is_empty() {
+        out.push(ToolObservation {
+            subject: "ERC 和 DRC 都没有报错".to_owned(),
+            verdict: ObservationVerdict::Pass,
+            summary: "jlceda_check_design passed with 0 ERC and 0 DRC violations".to_owned(),
+            artifact_refs: Vec::new(),
+            slice_refs: Vec::new(),
+            detail: None,
+        });
+    }
+    out
+}
+
+pub(crate) fn observations_of_ratlines(unrouted: &Value) -> Vec<ToolObservation> {
+    let connections = unrouted["connections"].as_u64().unwrap_or(0);
+    if connections > 0 {
+        vec![ToolObservation {
+            subject: format!("还有 {connections} 处连接没布线"),
+            verdict: ObservationVerdict::Fail,
+            summary: format!("jlceda_read_ratlines reported {connections} unrouted connection(s)"),
+            artifact_refs: Vec::new(),
+            slice_refs: Vec::new(),
+            detail: Some(unrouted.clone()),
+        }]
+    } else {
+        vec![ToolObservation {
+            subject: "PCB 飞线已全部连通".to_owned(),
+            verdict: ObservationVerdict::Pass,
+            summary: "jlceda_read_ratlines reported 0 unrouted connections".to_owned(),
+            artifact_refs: Vec::new(),
+            slice_refs: Vec::new(),
+            detail: None,
+        }]
+    }
+}
 
 pub(crate) fn of_design_check(checks: &Value) -> Vec<Value> {
     let count = |list: &Value| list.as_array().map_or(0, Vec::len);
@@ -41,19 +100,10 @@ pub(crate) fn of_layout(violations: usize, unrouted: &Value) -> Vec<Value> {
 
 pub(crate) fn of_open_connections(unrouted: &Value, reference: &str) -> Option<Value> {
     let connections = unrouted["connections"].as_u64().filter(|n| *n > 0)?;
-    let mut entry = failed(format!("还有 {connections} 处连接没布线"), reference);
-    let nets: Vec<&String> = unrouted["nets"]
-        .as_object()
-        .into_iter()
-        .flat_map(|nets| nets.keys())
-        .collect();
-    if nets.iter().all(|n| !n.is_empty()) && 2 * nets.len() <= MAX_DEPENDS_ON {
-        let keys = nets
-            .iter()
-            .flat_map(|n| [format!("net:{n}"), format!("tracks:net:{n}")]);
-        entry["dependsOn"] = keys.collect();
-    }
-    Some(entry)
+    Some(failed(
+        format!("还有 {connections} 处连接没布线"),
+        reference,
+    ))
 }
 
 fn failed(subject: String, reference: &str) -> Value {
@@ -94,28 +144,30 @@ mod tests {
     }
 
     #[test]
-    fn open_connections_speak_against_their_nets_only() {
+    fn open_connections_report_domain_agnostic_failures_and_observations() {
         let open = json!({"connections": 3, "nets": {"GND": 2, "VCC": 1}});
         let entry = of_open_connections(&open, "jlceda_read_ratlines").expect("open");
         assert_eq!(
             entry,
             json!({
-                "subject": "还有 3 处连接没布线", "verdict": "fail", "reference": "jlceda_read_ratlines",
-                "dependsOn": ["net:GND", "tracks:net:GND", "net:VCC", "tracks:net:VCC"],
+                "subject": "还有 3 处连接没布线",
+                "verdict": "fail",
+                "reference": "jlceda_read_ratlines",
             })
         );
+        assert!(entry.get("dependsOn").is_none());
         assert_eq!(
             of_open_connections(&json!({"connections": 0, "nets": {}}), "x"),
             None
         );
-        // A net without a name, or too many: any object may be concerned.
-        let nameless = json!({"connections": 1, "nets": {"": 1}});
-        let many: serde_json::Map<String, Value> =
-            (0..129).map(|n| (format!("N{n}"), json!(1))).collect();
-        for open in [nameless, json!({"connections": 129, "nets": many})] {
-            let entry = of_open_connections(&open, "x").expect("open");
-            assert!(entry.get("dependsOn").is_none(), "{entry}");
-        }
+        assert_eq!(
+            observations_of_ratlines(&open)[0].verdict,
+            ObservationVerdict::Fail
+        );
+        assert_eq!(
+            observations_of_ratlines(&json!({"connections": 0, "nets": {}}))[0].verdict,
+            ObservationVerdict::Pass
+        );
         assert_eq!(
             of_layout(0, &json!({"connections": 0, "nets": {}})),
             Vec::<Value>::new()

@@ -1,19 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { BUILTIN_AGENT_PROFILES } from "../src/profiles.js";
 
-// #357 step 4: a check plugin says what its conclusion rests on; the lead copies it rather than
-// guessing, binds the design file so the host can fingerprint the objects, and binds the exports a
-// check lists when the conclusion is about those exports.
-describe("the lead records the dependencies a tool gave", () => {
-  it("is told to copy dependsOn and reference and to invent none", () => {
+// #588: zero-IR Merkle DAG evidence workflow — the lead relies on host-recorded signed Activities
+// and Observations, binds 100% of checked project-relative files, links req/decision/datasheet/unit
+// dependencies without inventing circuit-object pseudo-IR keys, uses `supersedes` when fixing
+// earlier failures, and checks `workspace_requirements_matrix` / `workspace_recheck_plan`.
+describe("the lead follows the zero-IR DAG evidence workflow", () => {
+  it("guides file coverage, DAG argumentation edges, RTM, and forbids pseudo-IR keys", () => {
     const lead = BUILTIN_AGENT_PROFILES.find((p) => p.name === "lead");
     expect(lead?.systemPrompt).toContain("workspace_record_evidence");
-    expect(lead?.systemPrompt).toContain("copy each suggestion's `dependsOn` and `reference` exactly");
-    expect(lead?.systemPrompt).toContain("the design file it was exported from");
-    // A check of the exports themselves (the manufacturing cross-check) lists them; they are bound too.
-    expect(lead?.systemPrompt).toContain("every file a suggestion lists in its own `files`");
-    expect(lead?.systemPrompt).toContain("written relative to the project root");
-    expect(lead?.systemPrompt).toContain("Never write a `dependsOn` that no tool gave you");
+    expect(lead?.systemPrompt).toContain("100% file coverage");
+    expect(lead?.systemPrompt).toContain("Do not invent circuit-object pseudo-IR keys");
+    expect(lead?.systemPrompt).toContain("supersedes");
+    expect(lead?.systemPrompt).toContain("workspace_requirements_matrix");
+    expect(lead?.systemPrompt).toContain("workspace_recheck_plan");
   });
 
   it("is told to cite the run and to call its own scripts inference (#452)", () => {

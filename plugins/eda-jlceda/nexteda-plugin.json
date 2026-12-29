@@ -43,10 +43,8 @@
     "publisher": "official",
     "status": "unsigned-local"
   },
-  "objectFingerprints": {
-    "tool": "jlceda_object_fingerprints",
-    "files": [
-      "**/*.eprj3"
-    ]
-  }
+  "observationTools": [
+    "jlceda_check_design",
+    "jlceda_read_ratlines"
+  ]
 }
