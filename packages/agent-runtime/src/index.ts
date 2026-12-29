@@ -239,3 +239,21 @@ export {
   type TurnEndReason,
   type TurnSummary,
 } from "./turn-ledger.js";
+export {
+  describeWorkflowProblem,
+  fillInputs,
+  type ParsedWorkflow,
+  parseWorkflow,
+  REVIEW_CHECK,
+  stepsBefore,
+  WORKFLOW_DEFAULT_LIMITS,
+  type Workflow,
+  type WorkflowConfirmStep,
+  type WorkflowInput,
+  type WorkflowLimits,
+  type WorkflowProblem,
+  type WorkflowRedo,
+  type WorkflowRoleStep,
+  type WorkflowStep,
+} from "./workflow/format.js";
+export { writeWorkflow } from "./workflow/write.js";
