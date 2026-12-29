@@ -12,6 +12,7 @@ import {
   inspectPortablePlugin,
   PORTABLE_OFFICIAL_PLUGINS,
   packageOfficialPlugins,
+  parseCliArgs,
   sha256Hex,
 } from "./package-official-plugins.mjs";
 
@@ -64,12 +65,11 @@ test("all 9 portable official plugins pass strict equal-plugin inspection", () =
   }
 });
 
-test("deterministic packaging produces byte-identical zips, valid v3 index, and whitelisted seed-cache", () => {
+test("deterministic packaging produces byte-identical zips of listed files only, and a valid v3 index", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nexteda-pkg-test-"));
   try {
     const out1 = path.join(tmp, "run1");
     const out2 = path.join(tmp, "run2");
-    const seedDir = path.join(tmp, "seed-cache");
     const opts = {
       pluginsRoot: PLUGINS_ROOT,
       releaseBaseUrl: "https://github.com/Gred666/nexteda-registry/releases/download/official-v0.1.0",
@@ -79,7 +79,10 @@ test("deterministic packaging produces byte-identical zips, valid v3 index, and 
       expires: "2027-12-31T00:00:00Z",
     };
 
-    const r1 = packageOfficialPlugins({ ...opts, outDir: out1, seedCacheDir: seedDir });
+    // Left by an earlier version; it must not be uploaded with this one.
+    fs.mkdirSync(path.join(out1, "assets"), { recursive: true });
+    fs.writeFileSync(path.join(out1, "assets", "old-0.0.1.zip"), "old");
+    const r1 = packageOfficialPlugins({ ...opts, outDir: out1 });
     const r2 = packageOfficialPlugins({ ...opts, outDir: out2 });
 
     assert.equal(r1.packaged.length, PORTABLE_OFFICIAL_PLUGINS.length);
@@ -95,18 +98,19 @@ test("deterministic packaging produces byte-identical zips, valid v3 index, and 
         manifest.files.length + 1,
         `${a.zipName} must contain ONLY manifest + whitelisted files[]`,
       );
-      // Verify extracted files compute back to exact digest
-      const seedPlugin = path.join(seedDir, a.dirName);
-      const seedInfo = inspectPortablePlugin(seedPlugin);
-      assert.equal(seedInfo.digest, a.digest, `${a.id} seed-cache digest must match source`);
-      // Unlisted test files in source must NOT leak into seed-cache or zip
-      assert.equal(
-        fs.existsSync(path.join(seedPlugin, "tests", "bringup.test.mjs")),
-        false,
-        "unlisted tests must not be copied into seed-cache",
-      );
+      // What was packed has the digest the index names.
+      const unpacked = path.join(tmp, "unpacked", a.dirName);
+      for (const [rel, bytes] of zipEntries) {
+        fs.mkdirSync(path.dirname(path.join(unpacked, rel)), { recursive: true });
+        fs.writeFileSync(path.join(unpacked, rel), bytes);
+      }
+      assert.equal(inspectPortablePlugin(unpacked).digest, a.digest, `${a.id} digest`);
     }
 
+    assert.deepEqual(
+      fs.readdirSync(path.join(out1, "assets")).sort(),
+      [...r1.packaged.map((p) => p.zipName), "SHA256SUMS.txt"].sort(),
+    );
     const index = JSON.parse(fs.readFileSync(r1.unsignedPath, "utf8"));
     assert.equal(index.schemaVersion, 3);
     assert.equal(index.sequence, 1);
@@ -145,6 +149,11 @@ test("inspectPortablePlugin refuses tampered contentSha256 and symlinks", () => 
       }),
     );
     assert.throws(() => inspectPortablePlugin(tmp), /contentSha256 mismatch/);
+    if (process.platform !== "win32") {
+      fs.renameSync(path.join(tmp, "a.txt"), path.join(tmp, "elsewhere.txt"));
+      fs.symlinkSync(path.join(tmp, "elsewhere.txt"), path.join(tmp, "a.txt"));
+      assert.throws(() => inspectPortablePlugin(tmp), /symbolic link/);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -164,4 +173,10 @@ test("buildDeterministicZip handles empty and large compressible payloads identi
   const entries = readZipEntries(z1);
   assert.equal(entries.get("a.txt").length, 0);
   assert.deepEqual(entries.get("b.txt"), payload);
+});
+
+test("a signed index needs its sequence and expiry said out loud", () => {
+  const signed = ["--out", "x", "--index-key", "k"];
+  assert.throws(() => parseCliArgs(signed), /requires --sequence and --expires/);
+  parseCliArgs([...signed, "--sequence", "2", "--expires", "2027-03-31T00:00:00Z"]);
 });

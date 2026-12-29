@@ -10,8 +10,7 @@
  *     `description` present and `<= 80`), and exact `contentSha256` integrity.
  *   - Computes the exact host package `digest = sha256(manifestHash + "\n" + contentSha256 + "\n")`.
  *   - Writes `assets/<id>-<version>.zip`, `assets/SHA256SUMS.txt`, and `marketplace.unsigned.json`
- *     (`schemaVersion: 3`) ready for `nexteda-host plugin sign-endorsement` and `sign-index`.
- *   - Optionally populates a read-only `--seed-cache <dir>` for offline installers.
+ *     (`schemaVersion: 3`) ready for `nexteda-pkg plugin sign-endorsement` and `sign-index` (#579).
  */
 
 import { execFileSync } from "node:child_process";
@@ -122,7 +121,7 @@ function readRegularFileNoSymlink(rootDir, rel) {
 
 /**
  * Compute exact NextEDA host `contentSha256` and package `digest` for a plugin directory.
- * Mirrors `crates/host/src/endorsement.rs::plugin_package_identity` and `user_plugins.rs`.
+ * Mirrors `inspect_plugin` in `crates/host/src/user_plugins.rs`.
  */
 export function inspectPortablePlugin(pluginDir) {
   const manifestBytes = readRegularFileNoSymlink(pluginDir, "nexteda-plugin.json");
@@ -278,16 +277,6 @@ export function buildDeterministicZip(entries) {
   return Buffer.concat([...localParts, centralDir, eocd]);
 }
 
-function writeSeedPluginDir(seedRoot, dirName, archiveEntries) {
-  const destRoot = path.join(seedRoot, dirName);
-  fs.rmSync(destRoot, { recursive: true, force: true });
-  for (const [rel, bytes] of archiveEntries) {
-    const outPath = path.join(destRoot, ...rel.split("/"));
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    fs.writeFileSync(outPath, bytes);
-  }
-}
-
 /**
  * Package all portable official plugins into `.zip` release assets + `marketplace.unsigned.json`.
  */
@@ -300,17 +289,15 @@ export function packageOfficialPlugins({
   published = new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
   expires = "2027-12-31T00:00:00Z",
   pluginDirs = PORTABLE_OFFICIAL_PLUGINS,
-  seedCacheDir = null,
-  signHostBin = null,
+  signBin = null,
   officialKeyPath = null,
   officialRole = "nexteda-official",
   indexKeyPath = null,
 }) {
   const assetsDir = path.join(outDir, "assets");
+  // A package left from an earlier run would be uploaded with the rest, missing from the checksums.
+  fs.rmSync(assetsDir, { recursive: true, force: true });
   fs.mkdirSync(assetsDir, { recursive: true });
-  if (seedCacheDir) {
-    fs.mkdirSync(seedCacheDir, { recursive: true });
-  }
 
   const base = releaseBaseUrl.replace(/\/+$/, "");
   const mirrors = mirrorBaseUrls.map((u) => u.replace(/\/+$/, ""));
@@ -329,14 +316,10 @@ export function packageOfficialPlugins({
     const zipSha256 = sha256Hex(zipBytes);
     checksums.push(`${zipSha256}  ${zipName}`);
 
-    if (seedCacheDir) {
-      writeSeedPluginDir(seedCacheDir, dirName, info.archiveEntries);
-    }
-
     let endorsement;
-    if (signHostBin && officialKeyPath) {
+    if (signBin && officialKeyPath) {
       const signedOut = execFileSync(
-        signHostBin,
+        signBin,
         [
           "plugin",
           "sign-endorsement",
@@ -399,10 +382,10 @@ export function packageOfficialPlugins({
   fs.writeFileSync(unsignedPath, `${JSON.stringify(indexObj, null, 2)}\n`, "utf8");
 
   let signedIndexPath = null;
-  if (signHostBin && indexKeyPath) {
+  if (signBin && indexKeyPath) {
     signedIndexPath = path.join(outDir, "marketplace.json");
     execFileSync(
-      signHostBin,
+      signBin,
       ["plugin", "sign-index", unsignedPath, "--key", indexKeyPath, "--out", signedIndexPath],
       { encoding: "utf8" },
     );
@@ -416,7 +399,7 @@ export function packageOfficialPlugins({
   };
 }
 
-function parseCliArgs(argv) {
+export function parseCliArgs(argv) {
   const args = {
     pluginsRoot: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "plugins"),
     outDir: null,
@@ -425,15 +408,16 @@ function parseCliArgs(argv) {
     sequence: 1,
     published: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
     expires: "2027-12-31T00:00:00Z",
-    seedCacheDir: null,
-    signHostBin: null,
+    signBin: null,
     officialKeyPath: null,
     officialRole: "nexteda-official",
     indexKeyPath: null,
   };
 
+  const given = new Set();
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
+    given.add(flag);
     const next = () => {
       if (i + 1 >= argv.length) {
         throw new Error(`Missing value for ${flag}`);
@@ -466,11 +450,8 @@ function parseCliArgs(argv) {
       case "--expires":
         args.expires = next();
         break;
-      case "--seed-cache":
-        args.seedCacheDir = path.resolve(next());
-        break;
-      case "--sign-host":
-        args.signHostBin = path.resolve(next());
+      case "--sign-bin":
+        args.signBin = path.resolve(next());
         break;
       case "--official-key":
         args.officialKeyPath = path.resolve(next());
@@ -486,6 +467,10 @@ function parseCliArgs(argv) {
     }
   }
 
+  // A second release signed with the same sequence is one no installed copy will take.
+  if (args.indexKeyPath && !(given.has("--sequence") && given.has("--expires"))) {
+    throw new Error("--index-key requires --sequence and --expires");
+  }
   if (!args.outDir) {
     throw new Error("Required flag: --out <output-dir>");
   }

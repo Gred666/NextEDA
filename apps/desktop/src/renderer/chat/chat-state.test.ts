@@ -5,6 +5,8 @@ import { type ChatAction, type ChatState, canSend, chatReducer, initialChatState
 
 const run = (actions: ChatAction[], from: ChatState = initialChatState) => actions.reduce(chatReducer, from);
 const ready = { type: "worker", state: { phase: "ready", host: { state: "none" } } } as const;
+/** Worker 接上时先发的那一条；收到它才能发 */
+const greeting: ChatAction = { type: "server", messages: [{ type: "hello", transcript: [] }] };
 const event = (turnId: string, e: Extract<ServerMessage, { type: "turn/event" }>["event"]): ChatAction => ({
   type: "server",
   messages: [{ type: "turn/event", turnId, event: e }],
@@ -28,6 +30,7 @@ describe("chatReducer", () => {
   it("一轮：发送、流式文字拼成一段、工具另起一条、结束", () => {
     const s = run([
       ready,
+      greeting,
       { type: "send", turnId: "t1", text: "你好" },
       event("t1", { kind: "text", text: "你" }),
       event("t1", { kind: "text", text: "好" }),
@@ -98,6 +101,7 @@ describe("chatReducer", () => {
   it("思考只是等待，正文一来就清掉；停止先标 cancelling，aborted 回来才结束，已有文字保留", () => {
     let s = run([
       ready,
+      greeting,
       { type: "send", turnId: "t1", text: "a" },
       event("t1", { kind: "thinking", text: "…" }),
     ]);
@@ -162,7 +166,7 @@ describe("chatReducer", () => {
     });
     expect(s.activeTurnId).toBeNull();
     expect(canSend(s)).toBe(false);
-    expect(canSend(run([ready], s))).toBe(true);
+    expect(canSend(run([ready, greeting], s))).toBe(true);
   });
 
   it("没有在跑的一轮时换 Worker：界面不动", () => {
@@ -636,5 +640,35 @@ describe("整理过历史的对话", () => {
     const before = run([ready, { type: "send", turnId: "t1", text: "问" }, event("t1", tool)]);
     expect(parts(run([compacted("reviewer")], before))).toEqual(parts(before));
     expect(parts(run([compacted("lead")], before)).at(-1)).toEqual(line);
+  });
+});
+
+describe("接上 Worker 之前（hello 还没到）", () => {
+  const hello = (running?: Extract<ServerMessage, { type: "hello" }>["running"]): ChatAction => ({
+    type: "server",
+    messages: [{ type: "hello", transcript: [], ...(running ? { running } : {}) }],
+  });
+
+  it("就绪了还不能发，hello 到了才能；换进程后重新等", () => {
+    const connected = run([ready]);
+    expect(canSend(connected)).toBe(false);
+    const s = run([hello()], connected);
+    expect(canSend(s)).toBe(true);
+    const restarting = run([{ type: "worker", state: { phase: "starting" } }, ready], s);
+    expect(canSend(restarting)).toBe(false);
+    const crashed = run([{ type: "worker", state: { phase: "crashed", reason: "x" } }, ready], s);
+    expect(canSend(crashed)).toBe(false);
+    expect(canSend(run([hello()], crashed))).toBe(true);
+  });
+
+  it("有一轮在跑：不能发，结束后能发，滞后的事件不让它复活", () => {
+    const running = { turnId: "t1", input: "问", stopping: false, replay: [] };
+    const s = run([ready, hello(running)]);
+    expect(s.activeTurnId).toBe("t1");
+    expect(canSend(s)).toBe(false);
+    const done = run([end("t1", "done")], s);
+    expect(canSend(done)).toBe(true);
+    const late = run([event("t1", { kind: "text", text: "晚到" })], done);
+    expect(late).toEqual(done);
   });
 });
