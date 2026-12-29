@@ -395,6 +395,11 @@ pub fn commit_tool_pin(
     })
 }
 
+/// Whether the project has a pin for the plugin, matching or not.
+pub(crate) fn has_pin(pin_path: &Path, plugin_id: &str) -> bool {
+    read_pin_file(pin_path).is_ok_and(|file| file.pins.contains_key(plugin_id))
+}
+
 fn read_pin_file(pin_path: &Path) -> Result<PinFile> {
     match fs::symlink_metadata(pin_path) {
         Ok(meta) => {

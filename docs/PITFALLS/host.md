@@ -88,7 +88,7 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 
 ## 宿主的 `tools/list` 不能等插件启动
 
-#228 代理初版让 `tools/list` 先等进程插件启动完（最多 15 s）再返回。已有的 `mcp_stdio_pipelined_read_requests_do_not_stall_behind_large_workcopy` 立刻失败：48 MiB 工作副本并发时，`tools/list` 要在 50 ms 内返回。做法：`tools/list` 只列此刻已在运行、且钉住相符的插件工具；插件起来后若有可暴露的工具，宿主发一次 `notifications/tools/list_changed`，客户端再列一次。调用插件工具和钉住时才等该插件启动。那条并发测试后来改为先等插件启动完再计时，测不到这一条了。
+#228 代理初版让 `tools/list` 先等进程插件启动完（最多 15 s）再返回。已有的 `mcp_stdio_pipelined_read_requests_do_not_stall_behind_large_workcopy` 立刻失败：48 MiB 工作副本并发时，`tools/list` 要在 50 ms 内返回。做法：`tools/list` 只列此刻已经知道、且钉住相符的插件工具（没在运行的插件，列这个版本上次在本机答的，#595）；正在启动的插件起来后若有可暴露的工具，宿主发一次 `notifications/tools/list_changed`，客户端再列一次。调用插件工具和钉住时才等该插件启动。那条并发测试后来改为先等插件启动完再计时，测不到这一条了。
 
 守它的测试：`crates/host/tests/mcp_stdio.rs` 的 `mcp_stdio_lists_tools_while_a_plugin_is_still_starting`
 
