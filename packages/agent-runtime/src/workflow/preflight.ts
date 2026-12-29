@@ -171,7 +171,7 @@ class Preflight {
   private whyNoRole(name: string): string {
     const { profiles } = this.options;
     const problem = profiles.problems().find((p) => !p.loaded && nameKey(p.name) === nameKey(name));
-    if (problem) return `角色「${problem.name}」现在用不了：${problem.message}`;
+    if (problem) return `角色「${problem.name}」现在用不了：${problem.message}（${problem.file}）`;
     return `没有「${oneLine(name, 64)}」这个角色。现在有 ${listed(profiles.list().map((p) => p.name))}。`;
   }
 

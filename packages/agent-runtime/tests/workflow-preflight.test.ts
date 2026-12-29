@@ -111,7 +111,7 @@ describe("what stops a workflow before it starts", () => {
     ],
     写坏的角色: [
       steps("a: { role: Broken, do: x }"),
-      /^第 4 行 步骤「a」：角色「broken」现在用不了：readOnly 只能写 true 或 false/,
+      /^第 4 行 步骤「a」：角色「broken」现在用不了：readOnly 只能写 true 或 false.*broken\.md）$/,
     ],
     没有的厂商: [
       steps("a:", "  role: lead", "  do: x", "  model: antropic/claude-opus-5-6"),
