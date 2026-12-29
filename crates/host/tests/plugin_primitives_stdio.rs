@@ -10,7 +10,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const LEGACY_PROTOCOL: &str = "2025-11-25";
 const MODERN_PROTOCOL: &str = "2026-07-28";
@@ -50,11 +50,23 @@ struct Client {
 
 impl Client {
     fn spawn(project: &Path, plugins: &Path, data: &Path, node: &Path, major: u32) -> Result<Self> {
+        Self::spawn_with(project, plugins, data, node, major, &[])
+    }
+
+    fn spawn_with(
+        project: &Path,
+        plugins: &Path,
+        data: &Path,
+        node: &Path,
+        major: u32,
+        flags: &[&str],
+    ) -> Result<Self> {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
         cmd.args(["mcp", "--project"])
             .arg(project)
             .arg("--plugins")
             .arg(plugins)
+            .args(flags)
             .env("NEXTEDA_DATA_DIR", data)
             .env("NEXTEDA_NODE", node)
             .stdin(Stdio::piped())
@@ -87,6 +99,16 @@ impl Client {
         let mut line = String::new();
         self.stdout.read_line(&mut line)?;
         serde_json::from_str(&line).with_context(|| format!("parse MCP message: {line:?}"))
+    }
+
+    /// The next request or answer.
+    fn next(&mut self) -> Result<Value> {
+        loop {
+            let msg = self.read()?;
+            if msg.get("id").is_some() {
+                return Ok(msg);
+            }
+        }
     }
 
     fn initialize(&mut self, capabilities: Value) -> Result<()> {
@@ -174,22 +196,6 @@ impl Client {
                 return Ok(msg["result"]["tools"].clone());
             }
         }
-    }
-
-    fn wait_plugin_ready(&mut self, plugin_id: &str) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while Instant::now() < deadline {
-            let listed = self.call_with("plugins_list", json!({}), |_| json!({}))?;
-            if let Some(plugins) = listed["structuredContent"]["plugins"].as_array()
-                && plugins.iter().any(|p| {
-                    p["id"] == plugin_id && p["process"]["state"].as_str() == Some("running")
-                })
-            {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        anyhow::bail!("plugin {plugin_id} did not reach running state in time")
     }
 
     fn shutdown(mut self) -> Result<()> {
@@ -291,6 +297,11 @@ rl.on('line', async (line) => {
           name: 'exercise',
           description: 'Exercise plugin-data, confirm proxy, and pack mounts',
           inputSchema: { type: 'object' }
+        }, {
+          name: 'peek',
+          description: 'Reads only',
+          inputSchema: { type: 'object' },
+          annotations: { readOnlyHint: true }
         }]
       }
     });
@@ -324,6 +335,13 @@ rl.on('line', async (line) => {
         out.written = true;
       } else {
         out.written = false;
+      }
+      if (args.askAgain) {
+        const again = await request('elicitation/create', {
+          mode: 'form', message: 'and one more thing',
+          requestedSchema: { type: 'object', properties: { approve: { type: 'boolean' } } }
+        });
+        out.again = again.action;
       }
     } else if (args.mode === 'url_elicit') {
       out.elicit = await request('elicitation/create', {
@@ -411,7 +429,6 @@ fn generic_plugin_data_confirm_proxy_and_pack_mount_work_end_to_end() -> Result<
     // Session 1 on project-a: pin the plugin, test confirm proxy (decline, approve + spoofing check, url refuse)
     let mut client = Client::spawn(&proj_a, &plugins, &data, &node, major)?;
     client.initialize(json!({ "elicitation": {} }))?;
-    client.wait_plugin_ready("test.prim")?;
     let pin = client.call_with(
         "plugins_verify_tool_pins",
         json!({ "pluginId": "test.prim" }),
@@ -498,7 +515,6 @@ fn generic_plugin_data_confirm_proxy_and_pack_mount_work_end_to_end() -> Result<
     // - confirm fails closed when client has no elicitation capability
     let mut client2 = Client::spawn(&proj_b, &plugins, &data, &node, major)?;
     client2.initialize(json!({ "elicitation": {} }))?;
-    client2.wait_plugin_ready("test.prim")?;
     client2.call_with(
         "plugins_verify_tool_pins",
         json!({ "pluginId": "test.prim" }),
@@ -542,7 +558,6 @@ fn generic_plugin_data_confirm_proxy_and_pack_mount_work_end_to_end() -> Result<
     // Session 3 on project-b with a client declaring NO elicitation capability: confirm fails closed.
     let mut deaf = Client::spawn(&proj_b, &plugins, &data, &node, major)?;
     deaf.initialize(json!({}))?;
-    deaf.wait_plugin_ready("test.prim")?;
     let blocked = deaf.call_with(
         "test_prim__exercise",
         json!({ "mode": "write_confirmed", "message": "try without client elicitation", "value": "forged" }),
@@ -558,25 +573,6 @@ fn generic_plugin_data_confirm_proxy_and_pack_mount_work_end_to_end() -> Result<
 
     // Session 4 on MCP 2026-07-28 (`InputRequiredResult`): approve, decline, and TOCTOU refusal.
     let mut modern = Client::spawn(&proj_b, &plugins, &data, &node, major)?;
-    // Wait until plugin is ready (modern requests carry per-request `_meta`, no initialize needed).
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let listed = modern.call_modern(json!({ "name": "plugins_list", "arguments": {} }))?;
-        if listed["structuredContent"]["plugins"]
-            .as_array()
-            .is_some_and(|ps| {
-                ps.iter()
-                    .any(|p| p["id"] == "test.prim" && p["process"]["state"] == "running")
-            })
-        {
-            break;
-        }
-        anyhow::ensure!(
-            Instant::now() < deadline,
-            "plugin not ready on modern session"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
     let write_args = json!({
         "mode": "write_confirmed",
         "message": "2026-07-28 写入确认",
@@ -649,6 +645,87 @@ fn generic_plugin_data_confirm_proxy_and_pack_mount_work_end_to_end() -> Result<
         fs::read_to_string(data.join("plugin-data/test_prim/note.txt"))?,
         "written-via-2026-07-28"
     );
+    // Two questions in one call: the approval covers the first. What it wrote then stands, and the
+    // answer must not say otherwise.
+    let twice = json!({ "mode": "write_confirmed", "message": "first", "askAgain": true,
+        "value": "after-the-first" });
+    let asked = modern.call_modern(json!({ "name": "test_prim__exercise", "arguments": twice }))?;
+    let done = modern.call_modern(json!({
+        "name": "test_prim__exercise",
+        "arguments": twice,
+        "requestState": asked["requestState"],
+        "inputResponses": { "confirm": { "action": "accept", "content": { "approve": true } } }
+    }))?;
+    assert_eq!(done["structuredContent"]["written"], true, "{done}");
+    assert_eq!(done["structuredContent"]["again"], "decline", "{done}");
+    assert!(!done.to_string().contains("not written"), "{done}");
+    assert!(done.to_string().contains("asked a second time"), "{done}");
     modern.shutdown()?;
     Ok(())
+}
+
+/// The person's time is not the plugin's: an open card neither uses up the call's time limit nor
+/// holds up reading, and a question nobody could read whole is not put to them.
+#[test]
+fn an_open_question_costs_the_plugin_nothing() -> Result<()> {
+    let Some((node, major)) = find_node() else {
+        eprintln!("skipped: needs node 22+");
+        return Ok(());
+    };
+    let tmp = tempfile::tempdir()?;
+    let at = |name: &str| tmp.path().join(name);
+    for dir in ["plugins", "data", "project"] {
+        fs::create_dir_all(at(dir))?;
+    }
+    write_primitives_plugin(&at("plugins"))?;
+    let limit = ["--plugin-call-timeout-secs", "2"];
+    let mut client = Client::spawn_with(
+        &at("project"),
+        &at("plugins"),
+        &at("data"),
+        &node,
+        major,
+        &limit,
+    )?;
+    client.initialize(json!({ "elicitation": {} }))?;
+    let accept = || json!({ "action": "accept", "content": { "approve": true } });
+    let pin = json!({ "pluginId": "test.prim" });
+    client.call_with("plugins_verify_tool_pins", pin, |_| accept())?;
+    let pid = |client: &mut Client| -> Result<Value> {
+        let listed = client.call_with("plugins_list", json!({}), |_| json!({}))?;
+        Ok(listed["structuredContent"]["plugins"][0]["process"]["pid"].clone())
+    };
+    let before = pid(&mut client)?;
+
+    client.next_id += 2;
+    let (write, peek) = (client.next_id - 2, client.next_id - 1);
+    let call = |id: u64, name: &str, arguments: Value| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments } })
+    };
+    let arguments = json!({ "mode": "write_confirmed", "value": "answered late" });
+    client.send(&call(write, "test_prim__exercise", arguments))?;
+    let card = client.next()?;
+    assert_eq!(card["method"], "elicitation/create", "{card}");
+    // Read while the card is open.
+    client.send(&call(peek, "test_prim__peek", json!({})))?;
+    let read = client.next()?;
+    assert_eq!(read["id"], peek, "{read}");
+    assert_ne!(read["result"]["isError"], true, "{read}");
+    // Longer than the plugin has for a call.
+    std::thread::sleep(Duration::from_secs(4));
+    client.send(&json!({ "jsonrpc": "2.0", "id": card["id"], "result": accept() }))?;
+    let written = client.next()?;
+    assert_eq!(written["id"], write, "{written}");
+    assert_eq!(
+        written["result"]["structuredContent"]["written"], true,
+        "{written}"
+    );
+    assert_eq!(pid(&mut client)?, before, "the plugin was restarted");
+
+    let long = json!({ "mode": "write_confirmed", "message": "x".repeat(64_001) });
+    let refused = client.call_with("test_prim__exercise", long, |_| panic!("shown"))?;
+    assert_eq!(refused["structuredContent"]["written"], false, "{refused}");
+    assert!(refused.to_string().contains("64001 characters"));
+    client.shutdown()
 }

@@ -41,6 +41,7 @@ function makeFakeSandbox() {
   // Fake binaries (tests run with skipHostCheck/skipSignatureCheck/skipNetProbe for pure offline speed)
   writeFile(path.join(targetDir, "nexteda-host.exe"), "fake-host-exe");
   writeFile(path.join(targetDir, "nexteda-cred.exe"), "fake-cred-exe");
+  writeFile(path.join(targetDir, "nexteda-pkg.exe"), "fake-pkg-exe");
   writeFile(path.join(targetDir, "nexteda-eda-jlceda.exe"), "fake-eda-exe");
   writeFile(fakeNode, "fake-node-26-binary");
   const fakeNodeSha = sha256File(fakeNode);
@@ -132,6 +133,7 @@ test("whitelist staging strips non-manifest files, auto-discovers bare .exe, and
     assert.deepEqual(res.bareExecutables, ["nexteda-eda-jlceda.exe"]);
     assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-host.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-cred.exe")));
+    assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-pkg.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-eda-jlceda.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "node.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "plugins/eda-jlceda/templates/v1/api.json")));

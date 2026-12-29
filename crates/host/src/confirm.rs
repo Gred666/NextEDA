@@ -44,8 +44,8 @@ pub const CARD_META_KEY: &str = "io.nexteda/card";
 pub const PLUGIN_CONFIRM_META_KEY: &str = nexteda_plugin_sdk::PLUGIN_CONFIRM_META_KEY;
 /// Prompts list at most this many changes; the digest still covers all of them.
 const MAX_LISTED_CHANGES: usize = 200;
-/// Cap on untrusted plugin confirmation text before truncation.
-const MAX_PLUGIN_CONFIRM_CHARS: usize = 8000;
+/// A plugin's question longer than this is refused: what would be cut off is what nobody read.
+pub(crate) const MAX_PLUGIN_CONFIRM_CHARS: usize = 64_000;
 const REQUEST_STATE_DOMAIN: &[u8] = b"nexteda-host/confirm/v1";
 pub(crate) const RECHECK_NOTE: &str = "同意后宿主会重新核对，与上面不一致就不执行。";
 
@@ -241,6 +241,19 @@ pub fn missing_capability_refusal(tool: &str) -> Refusal {
     )
 }
 
+/// Why a plugin's question is not shown at all.
+pub(crate) fn question_too_long(plugin_message: &str) -> Option<Refusal> {
+    let chars = plugin_message.chars().count();
+    (chars > MAX_PLUGIN_CONFIRM_CHARS).then(|| {
+        Refusal::new(
+            "refused_too_long",
+            format!(
+                "not written: the plugin asked with {chars} characters, more than the {MAX_PLUGIN_CONFIRM_CHARS} a person is shown; ask for less at a time"
+            ),
+        )
+    })
+}
+
 pub fn cancelled_refusal() -> Refusal {
     Refusal::new(
         "cancelled",
@@ -396,26 +409,10 @@ pub fn render_plugin_confirm_prompt(
         escape_for_prompt(namespaced_tool)
     );
     message.push_str("以下文字由插件提供，未经宿主核实，请仔细核对后再决定是否同意：\n");
-    let mut body = plugin_message;
-    let mut truncated = false;
-    let cut_at = plugin_message
-        .char_indices()
-        .nth(MAX_PLUGIN_CONFIRM_CHARS)
-        .map(|(i, _)| i);
-    if let Some(byte_idx) = cut_at {
-        body = &plugin_message[..byte_idx];
-        truncated = true;
-    }
-    if body.trim().is_empty() {
+    if plugin_message.trim().is_empty() {
         message.push_str("    | （插件未提供说明）\n");
     } else {
-        quote_block(&mut message, body);
-    }
-    if truncated {
-        let _ = writeln!(
-            message,
-            "（插件说明超过 {MAX_PLUGIN_CONFIRM_CHARS} 字，已截断）"
-        );
+        quote_block(&mut message, plugin_message);
     }
     message
         .push_str("只有点击同意后插件才会继续执行；宿主只向插件返回同意或拒绝，不收集其他输入。");
@@ -463,7 +460,7 @@ pub fn escape_for_prompt(raw: &str) -> String {
     out
 }
 
-pub(crate) fn is_invisible_format_char(ch: char) -> bool {
+pub fn is_invisible_format_char(ch: char) -> bool {
     matches!(
         ch,
         '\u{061C}'

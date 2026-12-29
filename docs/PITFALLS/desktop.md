@@ -234,3 +234,9 @@ Claude Sonnet 5.6 起，思考块之前的 `system`、`tools`、消息变过就�
 ## 内联 SVG 的宽高别写百分比
 
 宽高是百分比的内联 SVG，页面上任何地方的排版一变，浏览器就把它整张重排一遍：1000 个器件的图（约 5 万个节点）里，输入框多一行字要 78–179 ms，写死像素后 1–2 ms。`contain: strict` 加在哪一层都不管用（本机实测）。画布改大小时在 `ResizeObserver` 里改 `width`、`height` 属性（`SheetCanvas.tsx`，`e2e/host.spec.ts` 有断言）；不用 `style`，图里不许有 `style=`（恶意 SVG 那条测试查这个）。
+
+## 一轮里发给窗口的新消息要进重放，不然刷新就丢（2026-12-29）
+
+Worker 比页面活得久。刷新后的窗口只靠 `hello.running.replay` 摆回在跑的一轮，所以 `AgentSession` 里凡是改变这一轮画面的消息都走 `sendInTurn`，直接 `send` 的刷新后就没了。只在窗口本地改状态的操作（比如答决定卡）也要记一条。`agent-session.test.ts`「窗口重载时一轮还在跑」直接比刷新前后两份状态，新加消息时往里添一步。
+
+守它的测试：`apps/desktop/src/worker/agent-session.test.ts` 的 `并行的工具、子助手、整理、说明：步骤、耗时和调用编号都一样，之后的结果接得上`、`开着的卡、答过的卡、宿主撤回的卡：在这一轮里各出现一次，右边的图一样`
