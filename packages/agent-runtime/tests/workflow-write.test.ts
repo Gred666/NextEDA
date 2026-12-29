@@ -200,6 +200,15 @@ describe("saving a workflow", () => {
     expect(save(FILE.replaceAll("\n", "\r\n"), change)).toBe(file().replaceAll("\n", "\r\n"));
   });
 
+  it("takes no notice of a byte order mark in front of the first setting", () => {
+    const text = example("part-selection");
+    const change: Change = (w) => {
+      w.name = "两行\n名字";
+    };
+    expect(save(text, change)).toMatch(/^name: \|-\n {2}两行\n {2}名字\ndescription: /);
+    expect(save(`\ufeff${text}`, change)).toBe(`\ufeff${save(text, change)}`);
+  });
+
   it("writes a new file as the examples are laid out", () => {
     for (const name of EXAMPLES) {
       const { workflow } = parseWorkflow(example(name));
