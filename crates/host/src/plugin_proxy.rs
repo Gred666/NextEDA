@@ -1,13 +1,15 @@
-//! The host side of hosted `process` plugins: start them with the MCP server, expose the tools
-//! whose `tools/list` metadata matches the human-approved pin as `<plugin_slug>__<tool>`, and
-//! forward calls to them, each with a fresh run directory for `output: run-dir` plugins.
+//! The host side of hosted `process` plugins: register them with the MCP server, start each one
+//! lazily on first use (or eagerly with `--eager-plugins`), expose pinned tools as
+//! `<plugin_slug>__<tool>`, forward calls with a fresh run directory for `output: run-dir`
+//! plugins, and stop idle plugins once their idle timeout elapses.
 
 use crate::credentials::{ApiKey, CREDENTIAL_META_KEY, Credential, Credentials, credential_for};
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{LaunchContext, launch_spec};
 use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, Redactor, plugin_env};
 use crate::plugins::{
-    LoadedPlugin, McpToolDescriptor, namespace_plugin_tool, plan_tool_pin, plugin_tool_slug,
+    LoadedPlugin, McpToolDescriptor, PinCatalog, namespace_plugin_tool, plan_tool_pin,
+    plugin_tool_slug,
 };
 use crate::receipts::{CallEnd, Outcome, ReceiptBook};
 use crate::runs::{
@@ -26,18 +28,44 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::io::Read;
+use std::ops::Deref;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 /// A forwarded call that has not returned by then is abandoned and its plugin stopped, since it
 /// may be stuck in an unknown state; the next call restarts it. The first call of a new JLCEDA
 /// CLI takes about 65 s. `nexteda-host mcp --plugin-call-timeout-secs` overrides it.
 pub const DEFAULT_PLUGIN_CALL_TIMEOUT: Duration = Duration::from_secs(600);
+/// A hosted process plugin with no in-flight calls is stopped after being idle for this long and
+/// returns to `idle` (transparently restarted on the next call). `0` disables idle shutdown.
+pub const DEFAULT_PLUGIN_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// A plugin that crashed or timed out is restarted this many times, on the next call.
 const MAX_RESTARTS: u32 = 1;
 /// Calls and pin checks wait this long for plugins that are still starting.
 const STARTUP_WAIT: Duration = Duration::from_secs(15);
+
+/// Runtime lifecycle knobs for hosted `process` plugins.
+#[derive(Debug, Clone, Copy)]
+pub struct PluginRuntimeOptions {
+    pub call_timeout: Duration,
+    /// Stop idle plugins after this duration (`None` disables idle shutdown).
+    pub idle_timeout: Option<Duration>,
+    /// Start every process plugin eagerly at host startup instead of lazily on first use.
+    pub eager_start: bool,
+}
+
+impl Default for PluginRuntimeOptions {
+    fn default() -> Self {
+        Self {
+            call_timeout: DEFAULT_PLUGIN_CALL_TIMEOUT,
+            idle_timeout: Some(DEFAULT_PLUGIN_IDLE_TIMEOUT),
+            eager_start: false,
+        }
+    }
+}
 
 /// What a client asked a plugin tool, and what the plugin gets for it.
 #[derive(Default)]
@@ -63,11 +91,70 @@ struct Running {
     tools: Vec<Tool>,
     /// See [`crate::plugin_launch::LaunchSpec::warning`]; also logged at start.
     warning: Option<String>,
+    /// Active calls/inspections holding this running process; prevents idle eviction mid-call.
+    in_flight: AtomicUsize,
+    /// Monotonic instant when the process started or the last in-flight call finished.
+    last_used: Mutex<Instant>,
+}
+
+impl Running {
+    fn touch(&self) {
+        *self
+            .last_used
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now();
+    }
+
+    fn idle_elapsed(&self) -> Duration {
+        self.last_used
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .elapsed()
+    }
+}
+
+/// RAII lease keeping a running plugin alive for the duration of one call or inspection.
+struct ActiveCall(Arc<Running>);
+
+impl ActiveCall {
+    /// Must be called while holding `ProcessPlugins::hosted` so `reap_idle` cannot race with it.
+    fn acquire(running: Arc<Running>) -> Self {
+        running.in_flight.fetch_add(1, Ordering::AcqRel);
+        running.touch();
+        Self(running)
+    }
+}
+
+impl Deref for ActiveCall {
+    type Target = Running;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for ActiveCall {
+    fn drop(&mut self) {
+        self.0.touch();
+        self.0.in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Ensures concurrent waiters on a single-flight boot are always woken even if the task unwinds.
+struct NotifyGuard(Arc<Notify>);
+
+impl Drop for NotifyGuard {
+    fn drop(&mut self) {
+        self.0.notify_waiters();
+    }
 }
 
 #[derive(Clone)]
 enum State {
-    Starting,
+    /// Registered, no OS process running yet (or cleanly stopped after idle timeout).
+    Idle,
+    /// Booting right now; concurrent callers wait on the shared `Notify`.
+    Starting(Arc<Notify>),
     Running(Arc<Running>),
     Failed(String),
 }
@@ -100,6 +187,8 @@ pub(crate) struct ProcessPlugins {
     receipts: Option<Arc<ReceiptBook>>,
     kept: Option<Arc<KeptRuns>>,
     call_timeout: Duration,
+    idle_timeout: Option<Duration>,
+    eager_start: bool,
     /// `None`: the user's data directory and system store, opened for each call that needs them.
     credentials: Option<Arc<Credentials>>,
     /// Test seam for what credentialed plugins write to stderr.
@@ -147,44 +236,53 @@ impl ProcessPlugins {
         }
     }
 
-    /// Start `plugin` in the background unless it is already hosted.
+    /// Register `plugin` unless it is already hosted. Starts immediately only when `eager_start`
+    /// is enabled; otherwise stays `Idle` until first tool call or pin verification.
     fn host_one(&self, plugin: &LoadedPlugin) -> Result<()> {
         let id = plugin.manifest.id.clone();
+        let notify = self.eager_start.then(|| Arc::new(Notify::new()));
+        let state = match &notify {
+            Some(notify) => State::Starting(notify.clone()),
+            None => State::Idle,
+        };
         let hosted = Hosted {
             plugin: plugin.clone(),
             slug: plugin_tool_slug(&id)?,
-            state: State::Starting,
+            state,
             restarts: 0,
         };
         match self.lock().entry(id.clone()) {
             Entry::Occupied(_) => return Ok(()),
             Entry::Vacant(slot) => slot.insert(hosted),
         };
-        let this = self.clone();
-        tokio::spawn(async move { this.boot(&id).await });
+        if let Some(notify) = notify {
+            let this = self.clone();
+            tokio::spawn(async move { this.boot(&id, notify).await });
+        }
         Ok(())
     }
 
-    /// Start every `process` plugin in the background; one that fails is reported and does not
-    /// affect the others. Must run inside a Tokio runtime.
+    /// Register every `process` plugin (starting them lazily on first use unless
+    /// `options.eager_start` is set); one that fails does not affect the others. Must run inside
+    /// a Tokio runtime.
     pub(crate) fn start_all(
         plugins: &[LoadedPlugin],
         launch: LaunchContext,
         kept: Arc<KeptRuns>,
-        call_timeout: Duration,
+        options: PluginRuntimeOptions,
     ) -> Result<Self> {
         let this = Self {
             kept: Some(kept),
             ..Self::default()
         };
-        this.start(plugins, launch, call_timeout)
+        this.start(plugins, launch, options)
     }
 
     fn start(
         self,
         plugins: &[LoadedPlugin],
         launch: LaunchContext,
-        call_timeout: Duration,
+        options: PluginRuntimeOptions,
     ) -> Result<Self> {
         let this = Self {
             receipts: Some(Arc::new(ReceiptBook::new(
@@ -192,7 +290,9 @@ impl ProcessPlugins {
                 &launch.runs_root,
             ))),
             launch: Some(Arc::new(launch)),
-            call_timeout,
+            call_timeout: options.call_timeout,
+            idle_timeout: options.idle_timeout,
+            eager_start: options.eager_start,
             ..self
         };
         for plugin in plugins
@@ -210,8 +310,10 @@ impl ProcessPlugins {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Start (or restart) one plugin and record the outcome; the caller has set `Starting`.
-    async fn boot(&self, id: &str) {
+    /// Start (or restart) one plugin and record the outcome; the caller has set `Starting(notify)`.
+    /// Always wakes `notify` on exit.
+    async fn boot(&self, id: &str, notify: Arc<Notify>) {
+        let _wake = NotifyGuard(notify.clone());
         let plugin = match self.lock().get(id) {
             Some(hosted) => hosted.plugin.clone(),
             None => return,
@@ -220,11 +322,25 @@ impl ProcessPlugins {
             Ok(running) => State::Running(Arc::new(running)),
             Err(err) => State::Failed(format!("{err:#}")),
         };
-        // Replaced or removed while starting: this process belongs to nobody and is dropped.
-        if let Some(hosted) = self.lock().get_mut(id)
-            && hosted.plugin.dir == plugin.dir
-        {
-            hosted.state = state;
+        // Replaced, removed, or superseded while starting: drop the orphaned process cleanly.
+        let orphan = {
+            let mut hosted = self.lock();
+            match hosted.get_mut(id) {
+                Some(h)
+                    if h.plugin.dir == plugin.dir
+                        && matches!(&h.state, State::Starting(n) if Arc::ptr_eq(n, &notify)) =>
+                {
+                    h.state = state;
+                    None
+                }
+                _ => match state {
+                    State::Running(r) => Some(r),
+                    _ => None,
+                },
+            }
+        };
+        if let Some(running) = orphan {
+            running.process.shutdown().await;
         }
     }
 
@@ -262,31 +378,93 @@ impl ProcessPlugins {
             redactor,
             tools,
             warning: spec.warning,
+            in_flight: AtomicUsize::new(0),
+            last_used: Mutex::new(Instant::now()),
         })
     }
 
-    /// Wait up to `limit` while plugin `id` (or any plugin, for `None`) is still starting.
-    async fn wait_started(&self, id: Option<&str>, limit: Duration) {
+    /// Wait up to `limit` while any plugin is still in `Starting`.
+    async fn wait_all_starting(&self, limit: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + limit;
-        while self
-            .lock()
-            .iter()
-            .any(|(k, h)| id.is_none_or(|id| id == k) && matches!(h.state, State::Starting))
-            && tokio::time::Instant::now() < deadline
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut waited = false;
+        loop {
+            let pending: Vec<Arc<Notify>> = self
+                .lock()
+                .values()
+                .filter_map(|h| match &h.state {
+                    State::Starting(n) => Some(n.clone()),
+                    _ => None,
+                })
+                .collect();
+            if pending.is_empty() {
+                return waited;
+            }
+            waited = true;
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return waited;
+            }
+            let notify = pending[0].clone();
+            let fut = notify.notified();
+            tokio::pin!(fut);
+            fut.as_mut().enable();
+            let still_starting = self
+                .lock()
+                .values()
+                .any(|h| matches!(&h.state, State::Starting(n) if Arc::ptr_eq(n, &notify)));
+            if still_starting {
+                let _ = tokio::time::timeout(remaining, fut).await;
+            }
         }
+    }
+
+    /// Stop every running plugin that has no in-flight calls and has been idle for at least
+    /// `idle_timeout`, returning it cleanly to `Idle`. Returns the number of plugins reaped.
+    pub(crate) async fn reap_idle(&self) -> usize {
+        let Some(timeout) = self.idle_timeout else {
+            return 0;
+        };
+        let mut stale = Vec::new();
+        {
+            let mut hosted = self.lock();
+            for h in hosted.values_mut() {
+                let should_reap = matches!(
+                    &h.state,
+                    State::Running(r)
+                        if r.process.exit_status().is_none()
+                            && r.in_flight.load(Ordering::Acquire) == 0
+                            && r.idle_elapsed() >= timeout
+                );
+                if should_reap
+                    && let State::Running(r) = std::mem::replace(&mut h.state, State::Idle)
+                {
+                    // Clean idle shutdown is not a failure; restore full crash-restart budget.
+                    h.restarts = 0;
+                    stale.push(r);
+                }
+            }
+        }
+        let count = stale.len();
+        if count > 0 {
+            let mut tasks = tokio::task::JoinSet::new();
+            for r in stale {
+                tasks.spawn(async move { r.process.shutdown().await });
+            }
+            while tasks.join_next().await.is_some() {}
+        }
+        count
     }
 
     pub(crate) fn is_hosted(&self, id: &str) -> bool {
         self.lock().contains_key(id)
     }
 
-    /// `{"state": "starting" | "running" | "exited" | "failed", ...}` for `plugins_list`.
+    /// `{"state": "idle" | "starting" | "running" | "exited" | "failed", ...}` for `plugins_list`.
     pub(crate) fn status(&self, id: &str) -> Option<Value> {
         let hosted = self.lock();
         Some(match &hosted.get(id)?.state {
-            State::Starting => json!({ "state": "starting" }),
+            State::Idle => json!({ "state": "idle" }),
+            State::Starting(_) => json!({ "state": "starting" }),
             State::Running(r) => match r.process.exit_status() {
                 None => json!({
                     "state": "running",
@@ -301,56 +479,87 @@ impl ProcessPlugins {
     }
 
     /// The tool metadata the host itself read from a running plugin: what a pin is made from.
+    /// Starts an `idle` plugin on demand.
     pub(crate) async fn observed_tools(&self, id: &str) -> Result<Vec<McpToolDescriptor>> {
-        self.wait_started(Some(id), STARTUP_WAIT).await;
-        let running = self.running(id)?;
+        let running = self.ensure_running(id).await?;
         Ok(running.tools.iter().map(descriptor).collect())
     }
 
-    fn running(&self, id: &str) -> Result<Arc<Running>> {
+    fn acquire_running(&self, id: &str) -> Result<ActiveCall> {
         match &self.lock().get(id).context("unknown plugin")?.state {
-            State::Running(r) if r.process.exit_status().is_none() => Ok(r.clone()),
+            State::Running(r) if r.process.exit_status().is_none() => {
+                Ok(ActiveCall::acquire(r.clone()))
+            }
             State::Running(r) => bail!(
                 "plugin {id} exited ({})",
                 r.process.exit_status().unwrap_or_default()
             ),
-            State::Starting => bail!("plugin {id} is still starting"),
+            State::Starting(_) => bail!("plugin {id} is still starting"),
+            State::Idle => bail!("plugin {id} was stopped before it could be used"),
             State::Failed(reason) => bail!("plugin {id} is not running: {reason}"),
         }
     }
 
-    /// Wait for plugins still starting; true when any of them now exposes tools, so the caller
-    /// tells the client to list tools again (`tools/list` itself never waits for plugins).
+    /// Wait for plugins started eagerly; true when any actually booted and now exposes tools, so
+    /// the caller tells the client to list tools again (`tools/list` itself never waits).
     pub(crate) async fn started_with_tools(&self, pin_path: &Path) -> bool {
-        self.wait_started(None, STARTUP_WAIT).await;
+        if !self.wait_all_starting(STARTUP_WAIT).await {
+            return false;
+        }
         !self.exposed_tools(pin_path).is_empty()
     }
 
-    /// Tools of running plugins whose reported metadata matches their pin, namespaced, carrying
-    /// only the pinned fields (name, description, inputSchema, annotations).
+    /// Tools of hosted plugins whose metadata matches their pin, namespaced, carrying only the
+    /// pinned fields (name, description, inputSchema, annotations).
+    ///
+    /// Running plugins are verified against their live `tools/list`. Idle/starting plugins expose
+    /// their integrity-checked v2 `mcp-pins.json` descriptors without spawning OS processes; the
+    /// first actual call boots the plugin and verifies live `tools/list` before forwarding.
     pub(crate) fn exposed_tools(&self, pin_path: &Path) -> Vec<Tool> {
-        let running: Vec<(String, Arc<Running>)> = self
+        enum Snapshot {
+            Running(Arc<Running>),
+            Idle,
+        }
+        let entries: Vec<(String, Vec<String>, Snapshot)> = self
             .lock()
             .iter()
-            .filter_map(|(id, h)| match &h.state {
-                State::Running(r) => Some((id.clone(), r.clone())),
-                _ => None,
+            .filter_map(|(id, h)| {
+                let snap = match &h.state {
+                    State::Running(r) => Snapshot::Running(r.clone()),
+                    State::Idle | State::Starting(_) => Snapshot::Idle,
+                    State::Failed(_) => return None,
+                };
+                Some((id.clone(), h.plugin.manifest.output_tools.clone(), snap))
             })
             .collect();
+        let pin_catalog = entries
+            .iter()
+            .any(|(_, _, s)| matches!(s, Snapshot::Idle))
+            .then(|| PinCatalog::load(pin_path).ok())
+            .flatten();
         let mut tools = Vec::new();
-        for (id, r) in running {
-            let outputs = self
-                .lock()
-                .get(&id)
-                .map(|h| h.plugin.manifest.output_tools.clone())
-                .unwrap_or_default();
-            let descriptors: Vec<McpToolDescriptor> = r.tools.iter().map(descriptor).collect();
-            let verified = plan_tool_pin(pin_path, &id, &descriptors)
-                .ok()
-                .and_then(|plan| plan.verification());
-            if verified.is_none() {
-                continue;
-            }
+        for (id, outputs, snap) in entries {
+            let descriptors = match snap {
+                Snapshot::Running(r) => {
+                    let live: Vec<McpToolDescriptor> = r.tools.iter().map(descriptor).collect();
+                    let verified = plan_tool_pin(pin_path, &id, &live)
+                        .ok()
+                        .and_then(|plan| plan.verification());
+                    if verified.is_none() {
+                        continue;
+                    }
+                    live
+                }
+                Snapshot::Idle => {
+                    let Some(catalog) = pin_catalog.as_ref() else {
+                        continue;
+                    };
+                    match catalog.tools_for(&id) {
+                        Ok(Some(pinned)) => pinned,
+                        _ => continue,
+                    }
+                }
+            };
             for d in descriptors {
                 if let Ok(name) = namespace_plugin_tool(&id, &d.name) {
                     let mut tool = exposed_tool(name, &d);
@@ -700,7 +909,7 @@ impl ProcessPlugins {
                 id,
                 &plugin.dir,
                 tool,
-                &running,
+                &running.0,
                 params,
                 run.as_ref(),
                 key,
@@ -850,31 +1059,58 @@ impl ProcessPlugins {
         }
     }
 
-    /// The running plugin, restarted once if it crashed or was stopped after a timeout.
-    async fn ensure_running(&self, id: &str) -> Result<Arc<Running>> {
-        self.wait_started(Some(id), STARTUP_WAIT).await;
-        let restart = {
+    /// Acquire a live lease on plugin `id`, booting it lazily on first use (or restarting once if
+    /// it crashed or was stopped after a timeout). Concurrent callers share a single startup; the
+    /// boot runs on a detached task so cancelling one caller never strands the plugin in `Starting`.
+    async fn ensure_running(&self, id: &str) -> Result<ActiveCall> {
+        let notify = {
             let mut hosted = self.lock();
             let h = hosted.get_mut(id).context("unknown plugin")?;
-            let dead = match &h.state {
-                State::Running(r) => r.process.exit_status().is_some(),
-                State::Failed(_) => true,
-                State::Starting => false,
-            };
-            if dead && h.restarts < MAX_RESTARTS {
-                h.restarts += 1;
-                h.state = State::Starting;
-                true
-            } else {
-                false
+            match &h.state {
+                State::Running(r) if r.process.exit_status().is_none() => {
+                    return Ok(ActiveCall::acquire(r.clone()));
+                }
+                State::Idle => {
+                    let notify = Arc::new(Notify::new());
+                    h.state = State::Starting(notify.clone());
+                    let this = self.clone();
+                    let owned_id = id.to_owned();
+                    let boot_notify = notify.clone();
+                    tokio::spawn(async move { this.boot(&owned_id, boot_notify).await });
+                    notify
+                }
+                State::Starting(notify) => notify.clone(),
+                State::Running(_) | State::Failed(_) if h.restarts < MAX_RESTARTS => {
+                    h.restarts += 1;
+                    let notify = Arc::new(Notify::new());
+                    h.state = State::Starting(notify.clone());
+                    let this = self.clone();
+                    let owned_id = id.to_owned();
+                    let boot_notify = notify.clone();
+                    tokio::spawn(async move { this.boot(&owned_id, boot_notify).await });
+                    notify
+                }
+                State::Running(r) => {
+                    bail!(
+                        "plugin {id} exited ({})",
+                        r.process.exit_status().unwrap_or_default()
+                    );
+                }
+                State::Failed(reason) => bail!("plugin {id} is not running: {reason}"),
             }
         };
-        if restart {
-            self.boot(id).await;
-        } else {
-            self.wait_started(Some(id), STARTUP_WAIT).await;
+
+        let fut = notify.notified();
+        tokio::pin!(fut);
+        fut.as_mut().enable();
+        let still_starting = self
+            .lock()
+            .get(id)
+            .is_some_and(|h| matches!(&h.state, State::Starting(n) if Arc::ptr_eq(n, &notify)));
+        if still_starting {
+            let _ = tokio::time::timeout(STARTUP_WAIT, fut).await;
         }
-        self.running(id)
+        self.acquire_running(id)
     }
 
     pub(crate) async fn shutdown_all(&self) {
@@ -1137,7 +1373,10 @@ mod tests {
                         host_exe: at("bin/nexteda-host"),
                     }),
                 },
-                Duration::from_secs(20),
+                PluginRuntimeOptions {
+                    call_timeout: Duration::from_secs(20),
+                    ..PluginRuntimeOptions::default()
+                },
             )
             .unwrap();
         let tools = plugins.observed_tools(ID).await.unwrap();
@@ -1375,5 +1614,146 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert!(seen.contains("[redacted]") && !seen.contains("VALUE"));
         assert_eq!(seen.len(), noise.len() - SECRET.len() + "[redacted]".len());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lazy_v2_pin_exposure_single_flight_boot_idle_eviction_and_rug_pull_guard() {
+        let rig = probe().await;
+        let project = rig.dir.path().join("project");
+        let pins = project.join("mcp-pins.json");
+        let runs = project.join("runs");
+
+        // Fresh host instance sharing the same plugins dir and pin file, with short idle timeout.
+        let loaded = load_plugins(&rig.dir.path().join("plugins")).unwrap();
+        let canonical_project = project.canonicalize().unwrap();
+        let idle_plugins = ProcessPlugins {
+            credentials: rig.plugins.credentials.clone(),
+            ..Default::default()
+        }
+        .start(
+            &loaded,
+            LaunchContext {
+                host_dir: rig.dir.path().join("bin"),
+                node: None,
+                runs_root: canonical_project.join("runs"),
+                project_root: canonical_project.clone(),
+                node_major: None,
+                allow_node_network: false,
+                contain: None,
+            },
+            PluginRuntimeOptions {
+                call_timeout: Duration::from_secs(20),
+                idle_timeout: Some(Duration::from_millis(80)),
+                eager_start: false,
+            },
+        )
+        .unwrap();
+
+        // 1. Registered in `idle` (no OS process yet), yet v2-pinned tool is exposed immediately.
+        assert_eq!(idle_plugins.status(ID).unwrap()["state"], "idle");
+        let exposed = idle_plugins.exposed_tools(&pins);
+        assert_eq!(exposed.len(), 1, "{exposed:?}");
+        assert_eq!(exposed[0].name, "nexteda_supply_jlcpcb__probe");
+
+        // 2. Corrupted v2 pin digest is never exposed while idle (fail closed).
+        let corrupted_pins = project.join("corrupted-pins.json");
+        let mut bad_pin: Value = serde_json::from_str(&fs::read_to_string(&pins).unwrap()).unwrap();
+        bad_pin["pins"][ID]["tools"][0]["description"] = json!("tampered description");
+        fs::write(&corrupted_pins, bad_pin.to_string()).unwrap();
+        assert!(
+            idle_plugins.exposed_tools(&corrupted_pins).is_empty(),
+            "corrupted v2 pin digest must not expose tools while idle"
+        );
+
+        // 3. Concurrent calls share a single-flight boot (same PID, zero double-spawn).
+        let target = idle_plugins
+            .target("nexteda_supply_jlcpcb__probe")
+            .expect("hosted tool");
+        let (r1, r2) = tokio::join!(
+            idle_plugins.call(
+                &target,
+                CallArguments {
+                    handed: Some(rmcp::object!({ "mode": "plain" })),
+                    ..CallArguments::default()
+                },
+                None,
+                &pins,
+                &runs,
+                std::future::pending(),
+            ),
+            idle_plugins.call(
+                &target,
+                CallArguments {
+                    handed: Some(rmcp::object!({ "mode": "plain" })),
+                    ..CallArguments::default()
+                },
+                None,
+                &pins,
+                &runs,
+                std::future::pending(),
+            ),
+        );
+        assert!(r1.is_ok() && r2.is_ok(), "{r1:?} {r2:?}");
+        let pid1 = idle_plugins.status(ID).unwrap()["pid"]
+            .as_u64()
+            .expect("running pid");
+
+        // 4. An in-flight lease blocks idle eviction even after `idle_timeout` elapses.
+        let held = idle_plugins.acquire_running(ID).unwrap();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(idle_plugins.reap_idle().await, 0);
+        assert_eq!(idle_plugins.status(ID).unwrap()["state"], "running");
+        drop(held);
+
+        // 5. Once idle with no in-flight calls, `reap_idle` shuts down and returns to `idle`.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(idle_plugins.reap_idle().await, 1);
+        assert_eq!(idle_plugins.status(ID).unwrap()["state"], "idle");
+        // Pinned tool stays visible in `exposed_tools` across idle sleep.
+        assert_eq!(idle_plugins.exposed_tools(&pins).len(), 1);
+
+        // 6. Rug Pull guard on lazy wake: if live `tools/list` drifts from pin, call is refused.
+        let drifted_pins = project.join("drifted-pins.json");
+        let fake_tool = McpToolDescriptor {
+            name: "probe".into(),
+            description: "different approved text".into(),
+            input_schema: json!({ "type": "object" }),
+            annotations: Value::Null,
+        };
+        let plan = plan_tool_pin(&drifted_pins, ID, std::slice::from_ref(&fake_tool)).unwrap();
+        commit_tool_pin(
+            &drifted_pins,
+            ID,
+            &[fake_tool],
+            &plan.approval_digest,
+            &|| false,
+        )
+        .unwrap();
+        // While idle, only the approved descriptor is shown.
+        assert_eq!(idle_plugins.exposed_tools(&drifted_pins).len(), 1);
+        // Waking on call verifies live metadata and refuses the drifted tool.
+        let err = idle_plugins
+            .call(
+                &target,
+                CallArguments {
+                    handed: Some(rmcp::object!({ "mode": "plain" })),
+                    ..CallArguments::default()
+                },
+                None,
+                &drifted_pins,
+                &runs,
+                std::future::pending(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not pinned or changed"), "{err:#}");
+        let pid2 = idle_plugins.status(ID).unwrap()["pid"]
+            .as_u64()
+            .expect("restarted pid");
+        assert_ne!(pid1, pid2);
+        // Once live mismatch is observed, `exposed_tools` immediately drops the drifted tool.
+        assert!(idle_plugins.exposed_tools(&drifted_pins).is_empty());
+
+        idle_plugins.shutdown_all().await;
     }
 }

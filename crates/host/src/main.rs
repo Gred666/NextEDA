@@ -62,7 +62,7 @@ fn main() -> Result<()> {
             test_plugin(&PathBuf::from(dir), secs)
         }
         _ => bail!(
-            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
+            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] [--plugin-idle-secs <n>] [--eager-plugins] | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
         ),
     }
 }
@@ -296,7 +296,7 @@ fn run_mcp(args: &[&str]) -> Result<()> {
     let mut plugins: Option<PathBuf> = None;
     let mut readonly = false;
     let mut review_timeout = nexteda_host::DEFAULT_REVIEW_TIMEOUT;
-    let mut plugin_call_timeout = nexteda_host::DEFAULT_PLUGIN_CALL_TIMEOUT;
+    let mut plugin_options = nexteda_host::PluginRuntimeOptions::default();
     let mut idx = 0;
     while idx < args.len() {
         match args[idx] {
@@ -315,6 +315,14 @@ fn run_mcp(args: &[&str]) -> Result<()> {
                 plugins = Some(PathBuf::from(value));
             }
             "--readonly" => readonly = true,
+            "--eager-plugins" => plugin_options.eager_start = true,
+            "--plugin-idle-secs" => {
+                idx += 1;
+                let secs: u64 = args.get(idx).and_then(|v| v.parse().ok()).ok_or_else(|| {
+                    anyhow::anyhow!("--plugin-idle-secs requires a non-negative integer")
+                })?;
+                plugin_options.idle_timeout = (secs > 0).then(|| Duration::from_secs(secs));
+            }
             flag @ ("--review-timeout-secs" | "--plugin-call-timeout-secs") => {
                 idx += 1;
                 let secs: u64 = args
@@ -327,7 +335,7 @@ fn run_mcp(args: &[&str]) -> Result<()> {
                 if flag == "--review-timeout-secs" {
                     review_timeout = Duration::from_secs(secs);
                 } else {
-                    plugin_call_timeout = Duration::from_secs(secs);
+                    plugin_options.call_timeout = Duration::from_secs(secs);
                 }
             }
             flag => bail!("unknown mcp flag {flag:?}"),
@@ -346,6 +354,6 @@ fn run_mcp(args: &[&str]) -> Result<()> {
         &data_dir,
         readonly,
         review_timeout,
-        plugin_call_timeout,
+        plugin_options,
     )
 }
