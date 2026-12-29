@@ -31,6 +31,7 @@ pub mod mcp;
 pub mod measurement;
 pub mod names;
 pub(crate) mod object_fingerprints;
+pub mod pkg_helper;
 pub mod plugin_launch;
 pub mod plugin_process;
 pub(crate) mod plugin_proxy;
