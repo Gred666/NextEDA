@@ -115,7 +115,7 @@ python -I testcases/t1-model-adapter/check.py all
 
 | 目录 | 职责 |
 | --- | --- |
-| `crates/` | Rust 薄工程宿主（`nexteda-host`）与插件 SDK（`nexteda-plugin-sdk`） |
+| `crates/` | Rust 薄工程宿主（`nexteda-host`）、存取服务密钥的独立程序（`nexteda-cred`，由宿主启动）、共用的 Ed25519 和 DSSE 签名库（`nexteda-crypto-ed25519`）与插件 SDK（`nexteda-plugin-sdk`） |
 | `plugins/` | 两层插件：数据包 `pack-jlceda-basics`、`pack-mcu-hardware-skills`、`pack-stackup-jlcpcb`、`pack-schematic-review`、`pack-scpi-instruments`；进程插件 `eda-jlceda`、`review-schematic`、`datasheet-extract`、`mfg-check`、`impedance-check`、`sim-ngspice`、`bringup`、`dev-scpi`、`dev-ut61eplus` |
 | `packs-trial/` | 试用中的经验包（`pack-jlceda-behaviors`）：宿主和安装包默认不加载，对照证明有用后移进 `plugins/`（#373） |
 | `packages/` | TS / Node Agent 编排运行时（`agent-runtime`） |

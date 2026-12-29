@@ -35,9 +35,7 @@ fn main() -> Result<()> {
         ["sandbox-exec", rest @ ..] => {
             std::process::exit(nexteda_host::sandbox::exec(rest)? as i32)
         }
-        ["credentials", rest @ ..] => {
-            std::process::exit(nexteda_host::credentials::forward_cli(rest)?)
-        }
+        ["credentials", rest @ ..] => std::process::exit(nexteda_host::credentials::run_cli(rest)?),
         ["plugin-check", source] => check_plugin(source),
         ["market-check", market] => check_market(market),
         ["plugin-manager"] => manage_plugins(None),

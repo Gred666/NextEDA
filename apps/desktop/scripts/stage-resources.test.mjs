@@ -131,6 +131,7 @@ test("whitelist staging strips non-manifest files, auto-discovers bare .exe, and
     });
     assert.deepEqual(res.bareExecutables, ["nexteda-eda-jlceda.exe"]);
     assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-host.exe")));
+    assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-cred.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-eda-jlceda.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "node.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "plugins/eda-jlceda/templates/v1/api.json")));

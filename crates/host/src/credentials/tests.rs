@@ -1,32 +1,4 @@
 use super::*;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-
-/// An in-memory store; `broken` makes every access fail, like a machine without a keyring.
-#[derive(Clone, Default)]
-pub(crate) struct MemoryStore {
-    pub entries: Arc<Mutex<BTreeMap<String, String>>>,
-    pub broken: bool,
-}
-
-impl SecretStore for MemoryStore {
-    fn get(&self, account: &str) -> Result<Option<String>> {
-        ensure!(!self.broken, "no credential store on this machine");
-        Ok(self.entries.lock().unwrap().get(account).cloned())
-    }
-    fn set(&self, account: &str, secret: &str) -> Result<()> {
-        ensure!(!self.broken, "no credential store on this machine");
-        self.entries
-            .lock()
-            .unwrap()
-            .insert(account.into(), secret.into());
-        Ok(())
-    }
-    fn delete(&self, account: &str) -> Result<bool> {
-        ensure!(!self.broken, "no credential store on this machine");
-        Ok(self.entries.lock().unwrap().remove(account).is_some())
-    }
-}
 
 fn manifest(id: &str, entry: &str, wanted: &[&str]) -> PluginManifest {
     serde_json::from_value(json!({
@@ -49,6 +21,7 @@ fn only_the_known_plugin_and_executable_get_the_key() {
         Some(JLCPCB_OPENAPI)
     );
     assert_eq!(ours("third.party", "x", &[]).unwrap(), None);
+    // Another id, a script or another executable under our id, another or a second credential.
     assert!(ours("third.party", entry, &[JLCPCB_OPENAPI]).is_err());
     assert!(ours(id, "server.mjs", &[JLCPCB_OPENAPI]).is_err());
     assert!(ours(id, "nexteda-datasheet", &[JLCPCB_OPENAPI]).is_err());
@@ -56,17 +29,68 @@ fn only_the_known_plugin_and_executable_get_the_key() {
     assert!(ours(id, entry, &[JLCPCB_OPENAPI, JLCPCB_OPENAPI]).is_err());
 }
 
+/// Only the program in the host's own directory will do, and it runs there, for the host's data
+/// directory.
 #[test]
-fn missing_helper_fails_closed_without_panicking() {
+fn the_helper_is_the_program_next_to_the_host() {
     let dir = tempfile::tempdir().unwrap();
-    let missing = dir.path().join("no-such-nexteda-cred");
-    let meta = load_from_helper_exe(&missing, JLCPCB_OPENAPI).meta();
-    assert_eq!(meta["mode"], "none");
-    assert!(
-        meta["reason"]
-            .as_str()
-            .unwrap()
-            .contains("credential helper"),
-        "{meta}"
+    let (bin, data) = (dir.path().join("bin"), dir.path().join("data"));
+    std::fs::create_dir(&bin).unwrap();
+    let error = helper_in(&bin, &data).unwrap_err().to_string();
+    assert!(error.contains("is missing"), "{error}");
+
+    let exe = bin.join(format!("nexteda-cred{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&exe, "").unwrap();
+    let command = helper_in(&bin, &data).unwrap();
+    assert_eq!(command.get_program(), exe.as_os_str());
+    assert_eq!(command.get_current_dir(), Some(bin.as_path()));
+    assert_eq!(
+        command.get_envs().collect::<Vec<_>>(),
+        [(
+            std::ffi::OsStr::new("NEXTEDA_DATA_DIR"),
+            Some(data.as_os_str())
+        )]
     );
+}
+
+#[test]
+fn an_answer_is_read_and_never_quoted_when_it_is_bad() {
+    let ok = std::process::ExitStatus::default();
+    let answer = |status, stdout: &str| {
+        read_answer(&Output {
+            status,
+            stdout: stdout.into(),
+            stderr: b"no store here".into(),
+        })
+    };
+    let live = |secret: &str| {
+        json!({ "mode": "live", "appId": "a", "accessKey": "b", "secretKey": secret }).to_string()
+    };
+    for (stdout, mode) in [
+        (live("leaky-value"), "live"),
+        (json!({ "mode": "sample" }).to_string(), "sample"),
+        (
+            json!({ "mode": "none", "reason": "no key" }).to_string(),
+            "none",
+        ),
+    ] {
+        let meta = answer(ok, &stdout).ok().unwrap().meta();
+        assert_eq!(meta, serde_json::from_str::<Value>(&stdout).unwrap());
+        assert_eq!(meta["mode"], mode);
+    }
+
+    #[cfg(windows)]
+    let failed: std::process::ExitStatus = std::os::windows::process::ExitStatusExt::from_raw(1);
+    #[cfg(unix)]
+    let failed: std::process::ExitStatus = std::os::unix::process::ExitStatusExt::from_raw(1 << 8);
+    for (status, stdout) in [
+        (failed, live("leaky-value")),
+        (ok, live("leaky-value has a space")),
+        (ok, live("leaky-value").replace("\"}", "")),
+        (ok, String::new()),
+    ] {
+        let error = format!("{:#}", answer(status, &stdout).err().unwrap());
+        assert!(!error.contains("leaky"), "{error}");
+        assert_eq!(error.contains("no store here"), !status.success());
+    }
 }

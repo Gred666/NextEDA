@@ -62,4 +62,7 @@ fn bad_keys_and_extra_args_are_refused_without_printing_secrets() {
     assert!(!ok && text.contains("unknown credential"), "{text}");
     let (ok, _) = run(dir.path(), &["set", "jlcpcb-openapi", "a-key"], "");
     assert!(!ok);
+    // Without the data directory it would look under another account name.
+    let (ok, text) = run(Path::new(""), &["status", "jlcpcb-openapi"], "");
+    assert!(!ok && text.contains("nexteda-host credentials"), "{text}");
 }

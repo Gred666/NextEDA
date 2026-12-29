@@ -20,11 +20,10 @@ fn main() -> Result<()> {
     }
 }
 
-/// Manage or fetch a service key. Keys are read from the terminal or stdin, never from command
-/// line arguments, and only `get` (the machine helper protocol for `nexteda-host`) writes JSON
-/// to stdout.
+/// Manage or fetch a service key. Keys are read from the terminal or stdin, never from the command
+/// line, and only `get`, which `nexteda-host` reads through a pipe, ever prints one.
 fn run(action: &str, id: &str) -> Result<()> {
-    let credentials = Credentials::open_default()?;
+    let credentials = Credentials::open()?;
     match action {
         "set" => {
             let key = ApiKey {

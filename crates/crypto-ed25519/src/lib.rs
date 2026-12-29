@@ -1,8 +1,8 @@
 //! Shared Ed25519 + DSSE v1 PAE primitives backed by `aws-lc-rs` (#595).
 //!
 //! Single source of truth for:
-//! - RFC 8032 Ed25519 key generation, signing, verification, and secure key-file I/O
-//! - Explicit rejection of all 8 small-order Edwards25519 public keys
+//! - RFC 8032 Ed25519 key generation, signing, verification, and key files
+//! - Rejection of the small-order Edwards25519 public keys in every encoding
 //! - Deterministic `keyid` derivation (`SHA-256("nexteda-ed25519-keyid-v1\0" || pubkey)[..16]`)
 //! - DSSE v1 Pre-Authentication Encoding (PAE) and envelope signing/verification
 //!
@@ -13,7 +13,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use aws_lc_rs::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE as BASE64_URL};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -23,55 +23,39 @@ use std::path::Path;
 /// Standard DSSE `payloadType` for in-toto Attestation Statement v1.
 pub const IN_TOTO_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
 
-/// All 8 small-order points on Edwards25519, explicitly rejected during public-key parsing
-/// and signature verification (prevents small-subgroup / malleable-key attacks).
-pub const WEAK_ED25519_PUBKEYS: &[[u8; 32]] = &[
-    // Identity (0, 1)
-    [
-        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0,
-    ],
-    // Order 2: (0, -1)
-    [
-        0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-        0xff, 0x7f,
-    ],
-    // Order 4 points
-    [
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0,
-    ],
-    [
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0x80,
-    ],
-    // Order 8 points
+/// The y-coordinates, sign bit cleared, of the 8 small-order points on Edwards25519. A key on one
+/// of them verifies signatures nobody made. `p` and `p + 1` also encode y = 0 and y = 1.
+const SMALL_ORDER_Y: [[u8; 32]; 7] = [
+    y_byte(0x00, 0x00, 0x00),
+    y_byte(0x01, 0x00, 0x00),
+    // Order 8
     [
         0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67,
         0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac,
         0x03, 0x7a,
     ],
     [
-        0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67,
-        0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac,
-        0x03, 0xfa,
-    ],
-    [
         0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98,
         0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53,
         0xfc, 0x05,
     ],
-    [
-        0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98,
-        0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53,
-        0xfc, 0x85,
-    ],
+    // p - 1, p, p + 1
+    y_byte(0xec, 0xff, 0x7f),
+    y_byte(0xed, 0xff, 0x7f),
+    y_byte(0xee, 0xff, 0x7f),
 ];
 
-/// DSSE v1 Envelope (`payloadType`, base64 `payload`, and one or more `signatures`).
+const fn y_byte(first: u8, middle: u8, last: u8) -> [u8; 32] {
+    let mut y = [middle; 32];
+    y[0] = first;
+    y[31] = last;
+    y
+}
+
+/// DSSE v1 Envelope (`payloadType`, base64 `payload`, and one or more `signatures`). Fields it does
+/// not know are ignored and `keyid` may be left out, as the DSSE parsing rules say.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct DsseEnvelope {
     pub payload_type: String,
     pub payload: String,
@@ -80,8 +64,8 @@ pub struct DsseEnvelope {
 
 /// One signature entry inside a [`DsseEnvelope`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct DsseSignature {
+    #[serde(default)]
     pub keyid: String,
     pub sig: String,
 }
@@ -130,10 +114,12 @@ fn decode_lower_nibble(b: u8) -> Result<u8> {
     }
 }
 
-/// Reject small-order Edwards25519 public keys.
+/// Reject small-order Edwards25519 public keys, in every encoding.
 pub fn check_ed25519_pubkey(pubkey: &[u8; 32]) -> Result<()> {
+    let mut y = *pubkey;
+    y[31] &= 0x7f;
     ensure!(
-        !WEAK_ED25519_PUBKEYS.contains(pubkey),
+        !SMALL_ORDER_Y.contains(&y),
         "rejecting weak small-order Ed25519 public key"
     );
     Ok(())
@@ -191,26 +177,37 @@ pub fn verify_raw(pubkey: &[u8; 32], message: &[u8], signature: &[u8]) -> Result
         .map_err(|_| anyhow!("Ed25519 signature verification failed"))
 }
 
-/// Verify a [`DsseEnvelope`] against a caller-supplied `keyid -> pubkey` lookup.
+/// Either base64 alphabet: DSSE signers may use both.
+fn decode_base64(text: &str) -> Result<Vec<u8>> {
+    BASE64
+        .decode(text)
+        .or_else(|_| BASE64_URL.decode(text))
+        .context("invalid base64")
+}
+
+/// Verify a [`DsseEnvelope`] of the expected type against a caller-supplied `keyid -> pubkey` lookup.
 ///
 /// Succeeds if at least one signature matches its resolved public key (and the resolved public
 /// key's derived `keyid` matches the signature's `keyid`). Fails closed when the envelope has
 /// no signatures, malformed base64, unknown keys, weak keys, or invalid signatures.
-pub fn verify_dsse<F>(envelope: &DsseEnvelope, mut lookup_pubkey: F) -> Result<VerifiedDsse>
+pub fn verify_dsse<F>(
+    envelope: &DsseEnvelope,
+    expected_payload_type: &str,
+    mut lookup_pubkey: F,
+) -> Result<VerifiedDsse>
 where
     F: FnMut(&str) -> Option<[u8; 32]>,
 {
     ensure!(
-        !envelope.payload_type.is_empty(),
-        "DSSE envelope payloadType must not be empty"
+        envelope.payload_type == expected_payload_type,
+        "DSSE payloadType is {:?}, not {expected_payload_type:?}",
+        envelope.payload_type
     );
     ensure!(
         !envelope.signatures.is_empty(),
         "DSSE envelope carries no signatures"
     );
-    let payload = BASE64
-        .decode(envelope.payload.as_bytes())
-        .context("decode DSSE base64 payload")?;
+    let payload = decode_base64(&envelope.payload).context("decode the DSSE payload")?;
     let signing_input = pae(&envelope.payload_type, &payload);
     let mut last_err = anyhow!("no matching trusted key found in DSSE signatures");
     for entry in &envelope.signatures {
@@ -225,7 +222,7 @@ where
             last_err = anyhow!("keyid mismatch for resolved public key {}", entry.keyid);
             continue;
         }
-        let sig_bytes = match BASE64.decode(entry.sig.as_bytes()) {
+        let sig_bytes = match decode_base64(&entry.sig) {
             Ok(b) => b,
             Err(_) => {
                 last_err = anyhow!("invalid base64 signature for keyid {}", entry.keyid);
@@ -268,13 +265,6 @@ impl Ed25519Signer {
         Self::from_keypair(pair)
     }
 
-    /// Construct a signer from a PKCS#8 v1/v2 document.
-    pub fn from_pkcs8(pkcs8: &[u8]) -> Result<Self> {
-        let pair = Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8)
-            .map_err(|_| anyhow!("parse Ed25519 PKCS#8 private key"))?;
-        Self::from_keypair(pair)
-    }
-
     fn from_keypair(pair: Ed25519KeyPair) -> Result<Self> {
         let pub_slice = pair.public_key().as_ref();
         ensure!(
@@ -293,31 +283,6 @@ impl Ed25519Signer {
             pubkey_hex,
             key_id,
         })
-    }
-
-    /// Load an existing 32-byte seed file (64-char hex or raw 32 bytes), or create a new one
-    /// with restrictive permissions (0600 on Unix) if absent. Refuses symlinks.
-    pub fn load_or_create_seed_file(path: &Path) -> Result<Self> {
-        match fs::symlink_metadata(path) {
-            Ok(meta) => {
-                ensure!(
-                    !meta.file_type().is_symlink() && meta.is_file(),
-                    "refusing to read Ed25519 key from symlink or non-regular file: {}",
-                    path.display()
-                );
-                let raw = fs::read(path)
-                    .with_context(|| format!("read Ed25519 key file {}", path.display()))?;
-                let seed = decode_seed_file_bytes(&raw)
-                    .with_context(|| format!("parse Ed25519 seed file {}", path.display()))?;
-                Self::from_seed(&seed)
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                let (signer, seed) = Self::generate()?;
-                write_seed_file(path, &seed)?;
-                Ok(signer)
-            }
-            Err(err) => Err(err).with_context(|| format!("stat Ed25519 key {}", path.display())),
-        }
     }
 
     pub fn pubkey_bytes(&self) -> &[u8; 32] {
@@ -358,17 +323,30 @@ impl Ed25519Signer {
     }
 }
 
-fn decode_seed_file_bytes(raw: &[u8]) -> Result<[u8; 32]> {
-    if raw.len() == 32 {
-        let mut seed = [0u8; 32];
-        seed.copy_from_slice(raw);
-        return Ok(seed);
-    }
-    let text = std::str::from_utf8(raw).context("seed file must be 32 raw bytes or 64-char hex")?;
-    parse_hex_exact::<32>(text.trim())
+/// The seed in a key file: 64 hex characters. Anything else is a damaged file, never a key.
+pub fn decode_seed(raw: &[u8]) -> Result<[u8; 32]> {
+    let text = std::str::from_utf8(raw).map_err(|_| anyhow!("a seed file is 64 hex characters"))?;
+    // The error would name a byte of the seed.
+    parse_hex_exact::<32>(text.trim()).map_err(|_| anyhow!("a seed file is 64 hex characters"))
 }
 
-fn write_seed_file(path: &Path, seed: &[u8; 32]) -> Result<()> {
+/// Read a seed file. Refuses links.
+pub fn read_seed_file(path: &Path) -> Result<[u8; 32]> {
+    let meta = fs::symlink_metadata(path)
+        .with_context(|| format!("read Ed25519 key file {}", path.display()))?;
+    ensure!(
+        meta.is_file(),
+        "refusing to read an Ed25519 key from a link or non-regular file: {}",
+        path.display()
+    );
+    let raw =
+        fs::read(path).with_context(|| format!("read Ed25519 key file {}", path.display()))?;
+    decode_seed(&raw).with_context(|| format!("parse Ed25519 key file {}", path.display()))
+}
+
+/// Write a seed file, readable by its owner only on Unix. Never replaces an existing file; two
+/// processes that may both create the same key have to take a lock around it.
+pub fn write_seed_file(path: &Path, seed: &[u8; 32]) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -414,13 +392,19 @@ mod tests {
     }
 
     #[test]
-    fn all_eight_small_order_pubkeys_are_rejected() {
-        assert_eq!(WEAK_ED25519_PUBKEYS.len(), 8);
-        for weak in WEAK_ED25519_PUBKEYS {
-            let hex = hex_encode(weak);
-            assert!(parse_ed25519_pubkey(&hex).is_err(), "accepted weak {hex}");
-            assert!(verify_raw(weak, b"hello", &[0u8; 64]).is_err());
+    fn small_order_pubkeys_are_rejected_in_every_encoding() {
+        for y in SMALL_ORDER_Y {
+            for sign in [0x00, 0x80] {
+                let mut weak = y;
+                weak[31] |= sign;
+                let hex = hex_encode(&weak);
+                assert!(parse_ed25519_pubkey(&hex).is_err(), "accepted weak {hex}");
+                let error = verify_raw(&weak, b"hello", &[0u8; 64]).unwrap_err();
+                assert!(error.to_string().contains("small-order"), "{hex}: {error}");
+            }
         }
+        let (signer, _) = Ed25519Signer::generate().unwrap();
+        parse_ed25519_pubkey(signer.pubkey_hex()).unwrap();
     }
 
     #[test]
@@ -434,33 +418,81 @@ mod tests {
         let payload = br#"{"predicateType":"nexteda.check/v1"}"#;
         let env = signer.sign_dsse(IN_TOTO_PAYLOAD_TYPE, payload).unwrap();
 
-        let verified = verify_dsse(&env, |kid| {
-            (kid == signer.key_id()).then_some(*signer.pubkey_bytes())
-        })
-        .unwrap();
+        let ours = |kid: &str| (kid == signer.key_id()).then_some(*signer.pubkey_bytes());
+        let verified = verify_dsse(&env, IN_TOTO_PAYLOAD_TYPE, ours).unwrap();
         assert_eq!(verified.key_id, signer.key_id());
         assert_eq!(verified.payload, payload);
 
-        // Tampering payloadType fails PAE verification
-        let mut wrong_type = env.clone();
-        wrong_type.payload_type = "application/json".into();
-        assert!(verify_dsse(&wrong_type, |_| Some(*signer.pubkey_bytes())).is_err());
+        // An envelope of another type is refused, and so is one that was relabelled to fit.
+        assert!(verify_dsse(&env, "application/json", ours).is_err());
+        let mut relabelled = env.clone();
+        relabelled.payload_type = "application/json".into();
+        assert!(verify_dsse(&relabelled, "application/json", ours).is_err());
 
-        // Wrong key fails
-        assert!(verify_dsse(&env, |_| Some(*other.pubkey_bytes())).is_err());
+        let mut tampered = env.clone();
+        tampered.payload = BASE64.encode(br#"{"predicateType":"nexteda.check/v2"}"#);
+        assert!(verify_dsse(&tampered, IN_TOTO_PAYLOAD_TYPE, ours).is_err());
 
-        // Unknown key fails closed
-        assert!(verify_dsse(&env, |_| None).is_err());
+        // Another key under this keyid, which may well have signed it, an unknown keyid and no
+        // signature at all.
+        let theirs = |_: &str| Some(*other.pubkey_bytes());
+        assert!(verify_dsse(&env, IN_TOTO_PAYLOAD_TYPE, theirs).is_err());
+        let mut borrowed = other.sign_dsse(IN_TOTO_PAYLOAD_TYPE, payload).unwrap();
+        assert!(verify_dsse(&borrowed, IN_TOTO_PAYLOAD_TYPE, theirs).is_ok());
+        borrowed.signatures[0].keyid = signer.key_id().to_owned();
+        assert!(verify_dsse(&borrowed, IN_TOTO_PAYLOAD_TYPE, theirs).is_err());
+        assert!(verify_dsse(&env, IN_TOTO_PAYLOAD_TYPE, |_| None).is_err());
+        let mut unsigned = env.clone();
+        unsigned.signatures.clear();
+        assert!(verify_dsse(&unsigned, IN_TOTO_PAYLOAD_TYPE, ours).is_err());
+    }
+
+    /// What the DSSE parsing rules allow another signer to write.
+    #[test]
+    fn envelopes_of_other_signers_are_read() {
+        let (signer, _) = Ed25519Signer::generate().unwrap();
+        let ours = |kid: &str| (kid == signer.key_id()).then_some(*signer.pubkey_bytes());
+        // Bytes whose standard base64 has both `+` and `/`.
+        let payload = [0xfb, 0xef, 0xbe, 0xff, 0xff, 0xff];
+        let env = signer.sign_dsse(IN_TOTO_PAYLOAD_TYPE, &payload).unwrap();
+        assert!(env.payload.contains('+') && env.payload.contains('/'));
+        let url = |text: &str| text.replace('+', "-").replace('/', "_");
+        let foreign = serde_json::json!({
+            "payloadType": env.payload_type,
+            "payload": url(&env.payload),
+            "signatures": [
+                { "sig": "AAAA" },
+                { "keyid": env.signatures[0].keyid, "sig": url(&env.signatures[0].sig), "cert": "x" },
+            ],
+            "extra": 1,
+        });
+        let foreign: DsseEnvelope = serde_json::from_value(foreign).unwrap();
+        let verified = verify_dsse(&foreign, IN_TOTO_PAYLOAD_TYPE, ours).unwrap();
+        assert_eq!(verified.payload, payload);
     }
 
     #[test]
-    fn seed_file_round_trips_and_rejects_non_regular_files() {
+    fn a_seed_file_round_trips_and_is_never_replaced_or_half_read() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("keys/device.ed25519");
-        let created = Ed25519Signer::load_or_create_seed_file(&path).unwrap();
-        let reloaded = Ed25519Signer::load_or_create_seed_file(&path).unwrap();
-        assert_eq!(created.pubkey_hex(), reloaded.pubkey_hex());
-        assert_eq!(created.key_id(), reloaded.key_id());
-        assert!(Ed25519Signer::load_or_create_seed_file(dir.path()).is_err());
+        assert!(read_seed_file(&path).is_err());
+        let (signer, seed) = Ed25519Signer::generate().unwrap();
+        write_seed_file(&path, &seed).unwrap();
+        assert_eq!(read_seed_file(&path).unwrap(), seed);
+        let again = Ed25519Signer::from_seed(&seed).unwrap();
+        assert_eq!(again.key_id(), signer.key_id());
+
+        let (_, other) = Ed25519Signer::generate().unwrap();
+        assert!(write_seed_file(&path, &other).is_err());
+        assert_eq!(read_seed_file(&path).unwrap(), seed);
+        assert!(read_seed_file(dir.path()).is_err());
+
+        // Cut off at 32 characters it is still not a (different) key, and the error keeps quiet.
+        let text = fs::read(&path).unwrap();
+        fs::write(&path, &text[..32]).unwrap();
+        assert!(read_seed_file(&path).is_err());
+        fs::write(&path, [&b"Z"[..], &text[1..]].concat()).unwrap();
+        let error = format!("{:#}", read_seed_file(&path).unwrap_err());
+        assert!(!error.contains("0x5a"), "{error}");
     }
 }

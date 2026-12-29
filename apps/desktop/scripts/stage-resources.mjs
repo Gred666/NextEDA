@@ -3,7 +3,8 @@
 // Zero third-party dependencies (Node built-ins only).
 //
 // Stages into `<out>` (mapped to `resources/` via electron-builder extraResources):
-//   - `nexteda-host[.exe]` (verified non-empty and via `--version`)
+//   - `nexteda-host[.exe]` and `nexteda-cred[.exe]`, which it starts from the same directory
+//     (verified non-empty and via `--version`)
 //   - Official Node 26 LTS `node.exe` (verified via pinned SHA-256, OpenJS Authenticode signature,
 //     and `--permission` network-denial probe)
 //   - Auto-discovered bare-name `process` plugin executables from `<target-dir>` (e.g. `nexteda-eda-jlceda.exe`)
@@ -433,41 +434,28 @@ export async function stageResources(opts) {
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 
-  // 1. Stage nexteda-host binary (must be a non-empty regular file) and verify --version.
+  // 1. Stage nexteda-host and nexteda-cred (must be non-empty regular files) and verify --version.
   const hostName = `nexteda-host${exeSuffix}`;
-  const hostSrc = path.join(targetDir, hostName);
-  if (!lstatOrNull(hostSrc)) {
-    throw new Error(`missing host binary: ${hostSrc}`);
-  }
   const hostDest = path.join(outDir, hostName);
-  copyRegularFile(hostSrc, hostDest, { requireNonEmpty: true });
-  if (!opts.skipHostCheck) {
-    const ver = spawnSync(hostDest, ["--version"], {
-      encoding: "utf8",
-      timeout: SUBPROCESS_TIMEOUT_MS,
-    });
-    if (ver.error || ver.status !== 0) {
-      const detail = ver.error?.message || ver.stderr?.trim() || "unknown error";
-      throw new Error(`staged ${hostName} --version failed (${ver.status}): ${detail}`);
+  for (const [name, what] of [
+    [hostName, "host"],
+    [`nexteda-cred${exeSuffix}`, "credential helper"],
+  ]) {
+    const src = path.join(targetDir, name);
+    if (!lstatOrNull(src)) {
+      throw new Error(`missing ${what} binary: ${src}`);
     }
-  }
-
-  // 1b. Stage standalone credential helper nexteda-cred beside nexteda-host.
-  const credName = `nexteda-cred${exeSuffix}`;
-  const credSrc = path.join(targetDir, credName);
-  if (!lstatOrNull(credSrc)) {
-    throw new Error(`missing credential helper binary: ${credSrc}`);
-  }
-  const credDest = path.join(outDir, credName);
-  copyRegularFile(credSrc, credDest, { requireNonEmpty: true });
-  if (!opts.skipHostCheck) {
-    const ver = spawnSync(credDest, ["--version"], {
-      encoding: "utf8",
-      timeout: SUBPROCESS_TIMEOUT_MS,
-    });
-    if (ver.error || ver.status !== 0) {
-      const detail = ver.error?.message || ver.stderr?.trim() || "unknown error";
-      throw new Error(`staged ${credName} --version failed (${ver.status}): ${detail}`);
+    const dest = path.join(outDir, name);
+    copyRegularFile(src, dest, { requireNonEmpty: true });
+    if (!opts.skipHostCheck) {
+      const ver = spawnSync(dest, ["--version"], {
+        encoding: "utf8",
+        timeout: SUBPROCESS_TIMEOUT_MS,
+      });
+      if (ver.error || ver.status !== 0) {
+        const detail = ver.error?.message || ver.stderr?.trim() || "unknown error";
+        throw new Error(`staged ${name} --version failed (${ver.status}): ${detail}`);
+      }
     }
   }
 

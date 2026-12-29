@@ -1,8 +1,13 @@
-//! Standalone OS credential helper (`nexteda-cred`) (#595).
+//! `nexteda-cred`: the only program that opens the operating system's credential store (#595).
 //!
-//! Isolates all OS keyring dependencies (`keyring-core`, Windows Credential Manager, macOS
-//! Keychain, Linux Secret Service / `zbus`, `rpassword`) outside `nexteda-host`. `nexteda-host`
-//! spawns `nexteda-cred get <id>` on demand ONLY when a plugin declaring `credentials` runs.
+//! `nexteda-host` starts it from its own directory: `get` when a plugin that declares
+//! `credentials` is called, the rest behind `nexteda-host credentials`. Keys never go into a file,
+//! an environment variable or an argument. The host also says which data directory it works for
+//! (`NEXTEDA_DATA_DIR`); where that is by default is decided in `nexteda-host` alone, because the
+//! account a key is saved under is named after it.
+//!
+//! Sample mode replaces the key with recorded sample data. It is a marker file in the data
+//! directory, so only the user can switch it on, and results say they are samples.
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -46,7 +51,7 @@ impl ApiKey {
     }
 }
 
-/// Wire response returned by `nexteda-cred get <id>` and mapped into plugin `_meta`.
+/// What `nexteda-cred get <id>` prints, and what the host passes on in the plugin's `_meta`.
 pub enum Credential {
     Live(ApiKey),
     Sample,
@@ -131,58 +136,32 @@ impl SecretStore for OsStore {
     }
 }
 
-/// Resolve the user's data directory identically to `nexteda-host::data_dir::default_data_dir`.
-pub fn default_data_dir() -> Result<PathBuf> {
-    if let Some(dir) = env_path("NEXTEDA_DATA_DIR") {
-        ensure!(
-            dir.is_absolute(),
-            "NEXTEDA_DATA_DIR must be an absolute path, not {}",
-            dir.display()
-        );
-        return Ok(dir);
-    }
-    standard_dir().context("no user data directory; set NEXTEDA_DATA_DIR")
-}
-
-fn standard_dir() -> Option<PathBuf> {
-    let home = home_dir().filter(|dir| dir.is_absolute());
-    if cfg!(windows) {
-        home.map(|d| d.join(".nexteda-data"))
-    } else if cfg!(target_os = "macos") {
-        home.map(|d| d.join("Library/Application Support/NextEDA"))
-    } else {
-        env_path("XDG_DATA_HOME")
-            .or_else(|| home.map(|d| d.join(".local/share")))
-            .map(|d| d.join("nexteda"))
-    }
-}
-
-fn env_path(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-}
-
+/// Whether an assistant's command started this program: the host runs those under a restricted
+/// token (`docs/命令护栏.md`). The credential store itself does not mind such a token, so without
+/// this check a command only has to run `nexteda-cred get` to see a key. A program written to call
+/// the store directly still can.
 #[cfg(windows)]
-fn home_dir() -> Option<PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_Profile, SHGetKnownFolderPath};
-    let mut path = std::ptr::null_mut();
-    // SAFETY: on success `path` is a NUL-terminated string; it is ours to free either way.
+fn in_a_guarded_command() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::{IsTokenRestricted, TOKEN_QUERY};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token = std::ptr::null_mut();
+    // SAFETY: `token` receives a handle that is closed here. Not being able to look counts as yes.
     unsafe {
-        let result = SHGetKnownFolderPath(&FOLDERID_Profile, 0, std::ptr::null_mut(), &mut path);
-        let home = (result == 0).then(|| {
-            let len = (0..).take_while(|&i| *path.add(i) != 0).count();
-            std::ffi::OsString::from_wide(std::slice::from_raw_parts(path, len)).into()
-        });
-        CoTaskMemFree(path.cast());
-        home
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return true;
+        }
+        let restricted = IsTokenRestricted(token) != 0;
+        CloseHandle(token);
+        restricted
     }
 }
 
+/// Commands have no guard on macOS and Linux.
 #[cfg(not(windows))]
-use std::env::home_dir;
+fn in_a_guarded_command() -> bool {
+    false
+}
 
 pub struct Credentials {
     data_dir: PathBuf,
@@ -202,9 +181,16 @@ impl Credentials {
         })
     }
 
-    /// The user's data directory and the system credential store.
-    pub fn open_default() -> Result<Self> {
-        Self::new(&default_data_dir()?, Box::new(OsStore))
+    /// The data directory the host names and the system credential store.
+    pub fn open() -> Result<Self> {
+        let data_dir = std::env::var_os("NEXTEDA_DATA_DIR")
+            .filter(|dir| !dir.is_empty())
+            .context("nexteda-host starts this program; use `nexteda-host credentials`")?;
+        ensure!(
+            !in_a_guarded_command(),
+            "the assistant's commands may not use saved keys; run this in your own terminal"
+        );
+        Self::new(Path::new(&data_dir), Box::new(OsStore))
     }
 
     fn known(id: &str) -> Result<()> {
@@ -272,11 +258,11 @@ impl Credentials {
                 Ok(key) if key.check().is_ok() => Credential::Live(key),
                 // The parse error could quote the secret.
                 _ => none(format!(
-                    "the saved key is not readable; set it again with `nexteda-cred set {id}`"
+                    "the saved key is not readable; set it again with `nexteda-host credentials set {id}`"
                 )),
             },
             Ok(None) => none(format!(
-                "no key; the user can save one with `nexteda-cred set {id}`"
+                "no key; the user can save one with `nexteda-host credentials set {id}`"
             )),
             Err(err) => none(format!("{err:#}")),
         }
