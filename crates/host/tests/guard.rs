@@ -535,6 +535,56 @@ fn everyday_tools_work_as_without_the_guard() -> Result<()> {
     Ok(())
 }
 
+/// `nexteda-cred get` prints a key, and a command may start any program. Saves a made-up key in
+/// the real credential store, under an account named after the temporary folder, and removes it.
+#[test]
+#[ignore = "touches the system credential store"]
+fn the_credential_helper_refuses_a_command() -> Result<()> {
+    let mut cargo = Command::new(env!("CARGO"));
+    cargo.args(["build", "--locked", "--workspace", "--bin", "nexteda-cred"]);
+    if !cfg!(debug_assertions) {
+        cargo.arg("--release");
+    }
+    assert!(cargo.status()?.success(), "cannot build nexteda-cred");
+
+    let f = Fixture::new()?;
+    let on_host = |action: &str, input: &str| -> Result<Output> {
+        let mut child = Command::new(HOST)
+            .args(["credentials", action, "jlcpcb-openapi"])
+            .env("NEXTEDA_DATA_DIR", &f.data)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child.stdin.take().unwrap().write_all(input.as_bytes())?;
+        Ok(child.wait_with_output()?)
+    };
+    let helper = Path::new(HOST).with_file_name("nexteda-cred.exe");
+    let get = format!("\"{}\" get jlcpcb-openapi", helper.display());
+    let remove = format!("\"{HOST}\" credentials remove jlcpcb-openapi");
+
+    let saved = on_host("set", "app\naccess\nmade-up-secret\n")?;
+    // Nothing may fail between here and the last `remove`, or the key stays behind.
+    let plain = f.plain_with_data(&get);
+    let tried = [f.guarded(&get), f.guarded(&remove)];
+    let status = on_host("status", "");
+    let cleaned = on_host("remove", "")?;
+
+    assert!(saved.status.success(), "{}", text(&saved));
+    assert!(text(&plain?).contains("made-up-secret"));
+    for output in tried {
+        let output = output?;
+        let said = text(&output);
+        assert!(!output.status.success(), "{said}");
+        assert!(said.contains("may not use saved keys"), "{said}");
+        assert!(!said.contains("made-up-secret"), "{said}");
+    }
+    let status = text(&status?);
+    assert!(status.contains("a key is saved"), "{status}");
+    assert!(text(&cleaned).contains("removed"), "{}", text(&cleaned));
+    Ok(())
+}
+
 #[test]
 fn a_command_cannot_open_the_processes_that_hold_keys() -> Result<()> {
     let f = Fixture::new()?;
