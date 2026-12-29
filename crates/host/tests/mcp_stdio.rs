@@ -3036,10 +3036,17 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
         let full = dir.canonicalize()?.display().to_string();
         Ok(full.strip_prefix(r"\\?\").unwrap_or(&full).to_owned())
     };
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    // The datagram socket is where the plugin's datagram would arrive. Windows keeps some ports for
+    // itself for one protocol and not the other, so the first free TCP port may not do.
+    let (listener, datagrams) = (0..20)
+        .find_map(|_| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+            let port = listener.local_addr().ok()?.port();
+            let datagrams = std::net::UdpSocket::bind(("127.0.0.1", port)).ok()?;
+            Some((listener, datagrams))
+        })
+        .context("no port free for both TCP and UDP")?;
     let port = listener.local_addr()?.port();
-    // Where the plugin's datagram would arrive.
-    let datagrams = std::net::UdpSocket::bind(("127.0.0.1", port))?;
     datagrams.set_nonblocking(true)?;
     let secrets = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"];
 
@@ -3367,10 +3374,10 @@ fn mcp_stdio_a_contained_plugin_leaves_nothing_behind() -> Result<()> {
     client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     wait_for_plugins_to_settle(&mut client)?;
     wait_until("left by the killed host", &|| {
-        names(&inputs).is_empty() && profiles(&left) == 0
+        // The record goes last, after what it stands for. None is new: the idle plugin gets a
+        // container when it is called.
+        names(&inputs).is_empty() && profiles(&left) == 0 && names(&records).is_empty()
     })?;
-    // Idle plugin creates no container until actually invoked.
-    assert_eq!(names(&records), [""; 0]);
     let resumed = client.call_tool("test_probe__probe", json!({}))?;
     assert_ne!(resumed["isError"], true, "{resumed}");
     let now = names(&records);
