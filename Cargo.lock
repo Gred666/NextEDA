@@ -1623,6 +1623,7 @@ dependencies = [
  "hmac",
  "libc",
  "nexteda-plugin-sdk",
+ "nexteda-sandbox",
  "rmcp",
  "serde",
  "serde_json",
@@ -1666,6 +1667,20 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "nexteda-sandbox"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "getrandom 0.4.4",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
