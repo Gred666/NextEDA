@@ -203,4 +203,13 @@ mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机�
 
 ## 提升工作副本前查「复核过没有」，要按副本的内容查（#437）
 
-工作副本改过的东西在提升之前不在工程里，按工程文件判，复核过旧内容的记录一条都不过期，提醒永远不出；反过来，在副本上记的结论按工程判全是过期的。做法：带 `runId` 列证据，用副本顶替工程里的同名文件（记证据时用的同一个 `checked_tree`），电路对象的指纹也要从副本读。
+工作副本改过的东西在提升之前不在工程里，按工程文件判，复核过旧内容的记录一条都不过期，提醒永远不出；反过来，在副本上记的结论按工程判全是过期的。做法：带 `runId` 列证据，用副本顶替工程里的同名文件（记证据时用的同一个 `checked_tree`），并在 #588 迁移到 Evidence DAG 后通过 `refs/workcopy/<runId>` 隔离工作副本证据分支。
+
+## Evidence DAG 与历史 `evidence.jsonl` 共存时的四类踩坑（2026-12-28，#588）
+
+1. **被篡改的 JSONL 行会导致 DAG 合并去重漏记，冒出重复行**：当外部工具篡改 `evidence.jsonl` 中某一行时，该行被判 `Integrity::Altered`，若没有把匹配到同一 `legacy_id` 的 DAG 节点提前加入 `seen_dag_nodes`，合并输出会同时吐出篡改行和 DAG 副本。做法：只要 `dag_record.legacy_id == Some(record.id)`，无论 JSONL 行是否被改，立即把对应 `node_id` 记入 `seen_dag_nodes`。
+2. **旧记录迁移进 DAG 不得静默升格为 `Sound`**：早于签名机制的 `BeforeMarks` 记录导入 DAG 后，若直接看 DAG 验签通过就把兼容视图标成 `Sound`，会破坏历史记录「无法核对迁移前是否被改过」的诚实语义。做法：仅对 `recorded_unix_ms.is_some()` 且经 DSSE Ed25519 验签的新记录赋予 `verified_by_dag`。
+3. **`find_inputs` 对根目录普通文件无差别展开兄弟文件，会把 `references/` 和 `artifacts/` 污染进回执输入**：只有 EDA 工程清单文件（如 `.eprj3`、`.kicad_pro` 等）才需要展开同目录设计兄弟文件；普通文件只记录自身，且根目录展开必须显式跳过 `references/` 与 `artifacts/`。
+4. **导出切片哈希与离线 Python Ed25519 验签的精确一致性**：
+   - Gerber（`G04`/`%TF.CreationDate*%`）、Excellon（`;` 注释）与 PADS 导出头部常含时间戳，不剥离会直接击穿 Early Cutoff；
+   - `keyId` 的域分离前缀 `b"nexteda-ed25519-keyid-v1\0" + pub_bytes` 与 DSSE PAE 编码必须在 Rust `dsse.rs` 与交付包内置纯 Python 校验脚本 `verify_evidence.py` 间逐字节一致，且必须用真实 Python 3 跑端到端验签与篡改测试（含重算 `MANIFEST.json` 后的伪造签名测试）。

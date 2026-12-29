@@ -1032,14 +1032,14 @@ M30
 
 ---
 
-## 证据的对象指纹（#357 第 3 步，2026-12-23）
+## 零 IR 导出切片与观测输出（#588 取代 #357 `jlceda_object_fingerprints`）
 
-新工具 `jlceda_object_fingerprints`，只给 NextEDA 宿主用（清单里的 `objectFingerprints`，见[插件规范](插件规范.md)第七节和[证据按对象过期](证据按对象过期.md)）：
+> 2026-12-28（[#588](https://github.com/Gred666/NextEDA/issues/588) PR #591）：已删除 `plugins/eda-jlceda/src/fingerprint.rs`（净删 621 行）与 `jlceda_object_fingerprints` 工具，并从清单移除 `objectFingerprints`（该设计在宿主与插件间引入了电路对象伪 IR 并导致 90 秒后台无头轮询）。
 
-- **输入**：`{projectRoot, files: [一个 .eprj3], objects: ["part:R5", "net:3V3", ...]}`，`projectRoot` 必须是这次调用运行目录里的 `copy/`。工具对所有客户端可见，`projectRoot` 可能来自模型：不是本机盘上的绝对路径（网络共享、设备名、相对路径、带 `.` 或 `..`）时，在碰文件系统之前就拒绝，因为在 Windows 上光是查一下 `\\server\share` 的路径就会去连那台机器（审查时补，2026-12-23）。只打开宿主放在那里的副本，工程本身、工作副本、带 `..` 的路径都拒绝；没有运行目录也拒绝。
-- **读什么**：问到 `net:`、`placement:` 时只做一次普通回读；问到 `part:`、`via:`、`vias:`、`tracks:`、`pour:` 时加读几何（封装、焊盘、过孔网络、走线、铺铜），问到 `part:` 时再读一次 `inspect` 拿原理图属性；问到 `stackup:board` 时跑一遍设计检查，用它读到的叠层。
-- **输出**：`{objects: {键: SHA-256}, unknown: {键: 原因}}`。丝印、设计规则暂时都是 `unknown`（3b 再扩）。
-- **未验证**：只在模拟 CLI 上跑过；真机上 `inspect` 属性里有没有会自己变化的项，要在 Windows 上确认。
+现行实现：
+- **清单观测声明**：`nexteda-plugin.json` 声明 `observationTools: ["jlceda_check_design", "jlceda_read_ratlines"]`，`jlceda_check_design` 与 `jlceda_read_ratlines` 在返回中附带结构化 `observations`（ERC/DRC/未布线飞线），由宿主签发为 DSSE Ed25519 `Observation` 节点。
+- **确定性导出切片（`src/export.rs` `canonical_export_slices()`）**：`jlceda_export_manufacturing` 导出 Gerber ZIP、Excellon 钻孔与 PADS 网表后，剥离头部时间戳/日期/生成注释并计算每层规范化 SHA-256，输出 `SliceManifest` 供宿主 Evidence DAG 执行零 IR Early Cutoff。
+- **未验证**：真机嘉立创 `4.1.128` 多次修改非铜层后连续导出的铜层切片字节级确定性尚未在 Windows 真机实测（离线规范化器与 mock CLI 测试全过）。
 
 ## v2 Layer 2 标准 MCP 封装、宿主工作副本接入与视觉 Diff（#228，2026-12-14）
 

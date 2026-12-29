@@ -95,6 +95,14 @@ cargo test --locked -p nexteda-host --lib seal
 cargo test --locked -p nexteda-host --lib chain
 cargo test --locked -p nexteda-host --lib logs
 cargo test --locked -p nexteda-host --test attest_stdio written_past_the_host
+# 零 IR 内容寻址 Evidence DAG（#588）：DSSE Ed25519 签验、SQLite 派生索引、Early Cutoff、反驳/替代/豁免边、RTM、跨设备信任与 Git set-union 合并：
+cargo test --locked -p nexteda-plugin-sdk
+cargo test --locked -p nexteda-host --test evidence_dag
+cargo test --locked -p nexteda-host --test evidence_dag_stdio
+# 3,000 条证据 Release 基准（旧线性扫描 781.83 ms vs DAG SQLite 索引 16.68 ms，47× 提速）：
+cargo test --release --locked -p nexteda-host --test evidence_dag bench_3000_claims_dag_vs_legacy -- --ignored --nocapture
+# 便携交付包（SLSA VSA v1 + 零依赖纯 Python RFC 8032 Ed25519 离线验签与 3 类篡改拦截，需要 PATH 上有 python3/python）：
+cargo test --locked -p nexteda-host --test portable_bundle
 # 进程插件的环境清理、工作目录、进程树回收（宿主拉起进程插件；PATH 上要有 node，没有就跳过）：
 cargo test --locked -p nexteda-host --lib plugin_process
 # 进程插件入口解析与 Node --permission 授权（PATH 上要有 node 22.13+，没有就跳过）：
