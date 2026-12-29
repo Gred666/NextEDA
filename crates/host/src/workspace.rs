@@ -12,6 +12,7 @@ use crate::kept_runs::{KeptRuns, Originals};
 use crate::measurement::{self, Measurement, MeasurementInput};
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::{EvidenceSource, canonical_sha256, hex_sha256};
+pub use nexteda_sandbox::fs_util::{display_path, is_link_or_reparse};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -50,8 +51,6 @@ pub const MAX_READ_BYTES: usize = 512 * 1024;
 /// user's call.
 const RUNTIME_DIR_GITIGNORE: &str =
     "# Created by NextEDA: keeps host runtime state out of Git.\n*\n";
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 /// Append-only audit entry stored in `.nexteda/audit.jsonl` (or readonly app cache).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2096,33 +2095,7 @@ pub(crate) fn short_digest(digest: &str) -> &str {
     digest.get(..12).unwrap_or(digest)
 }
 
-/// Format a path cleanly for cross-platform MCP JSON output, stripping Windows `\\?\` verbatim prefixes.
-pub fn display_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    #[cfg(windows)]
-    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-        return format!("//{}", unc.replace('\\', "/"));
-    }
-    #[cfg(windows)]
-    let raw = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-    raw.replace('\\', "/")
-}
-
-pub(crate) fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
-    if meta.is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
-}
-
-pub(crate) fn hash_file_streaming(path: &Path) -> Result<String> {
+pub fn hash_file_streaming(path: &Path) -> Result<String> {
     hash_reader(File::open(path)?)
 }
 
@@ -2140,7 +2113,7 @@ pub(crate) fn hash_reader(mut file: impl Read) -> Result<String> {
 }
 
 /// Create a collision-free temporary file in `parent` using `create_new(true)` (never follows symlinks).
-pub(crate) fn create_unique_temp_file(parent: &Path, base_name: &str) -> Result<(PathBuf, File)> {
+pub fn create_unique_temp_file(parent: &Path, base_name: &str) -> Result<(PathBuf, File)> {
     let pid = std::process::id();
     for _ in 0..64 {
         let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -2159,7 +2132,7 @@ pub(crate) fn create_unique_temp_file(parent: &Path, base_name: &str) -> Result<
     )
 }
 
-pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let parent = path
         .parent()
         .context("atomic json target has no parent directory")?;

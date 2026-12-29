@@ -21,15 +21,16 @@ use std::path::Path;
 pub const MANIFEST_FILE: &str = "nexteda-plugin.json";
 const STATE_FILE: &str = "state.json";
 const STATE_VERSION: u32 = 1;
-pub(crate) const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
-pub(crate) const MAX_ENTRIES: usize = 2000;
-pub(crate) const MAX_FILE_BYTES: u64 = 16 << 20;
-pub(crate) const MAX_TOTAL_BYTES: u64 = 64 << 20;
+pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+pub const MAX_ENTRIES: usize = 2000;
+pub const MAX_FILE_BYTES: u64 = 16 << 20;
+pub const MAX_TOTAL_BYTES: u64 = 64 << 20;
 const MAX_PATH_CHARS: usize = 180;
 const MAX_NAME_CHARS: usize = 40;
 const MAX_VERSION_CHARS: usize = 32;
-pub(crate) const MAX_DESCRIPTION_CHARS: usize = 80;
-const SCRIPT_EXTENSIONS: [&str; 3] = [".mjs", ".cjs", ".js"];
+pub const MAX_DESCRIPTION_CHARS: usize = 80;
+pub const NODE_EXTENSIONS: [&str; 3] = [".mjs", ".cjs", ".js"];
+pub const PYTHON_EXTENSION: &str = ".py";
 
 /// Why an installed plugin did not load: which plugin, which file and line, and what to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -158,7 +159,7 @@ pub struct Inspected {
 }
 
 /// Why `rel` (with `/` separators) may not be a file inside a plugin on any platform.
-pub(crate) fn bad_path(rel: &str) -> Option<&'static str> {
+pub fn bad_path(rel: &str) -> Option<&'static str> {
     if rel.chars().count() > MAX_PATH_CHARS {
         return Some("路径太长");
     }
@@ -217,7 +218,7 @@ fn line_of(raw: &str, key: &str) -> Option<usize> {
     raw.lines().position(|l| l.contains(&quoted)).map(|i| i + 1)
 }
 
-pub(crate) fn parse_problem(file: &str, err: &serde_json::Error) -> PluginProblem {
+pub fn parse_problem(file: &str, err: &serde_json::Error) -> PluginProblem {
     let text = err.to_string();
     let quoted = text.split('`').nth(1).unwrap_or_default();
     let fix = if err.is_syntax() || err.is_eof() {
@@ -374,19 +375,27 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
         )),
         PluginKind::Process => {
             let entry = m.entry.as_deref().unwrap_or_default();
-            if !SCRIPT_EXTENSIONS.iter().any(|ext| entry.ends_with(ext)) {
+            let is_node = NODE_EXTENSIONS.iter().any(|ext| entry.ends_with(ext));
+            let is_python = entry.ends_with(PYTHON_EXTENSION);
+            if !is_node && !is_python {
                 Some((
                     "entry",
-                    "只收 Node 脚本：exe、Python 等程序没法限制它读写和联网",
-                    "entry 写 .mjs、.cjs 或 .js 文件",
+                    "只收 Node (.mjs/.cjs/.js) 或 Python (.py) 脚本",
+                    "entry 写 .mjs、.cjs、.js 或 .py 文件",
                 ))
             } else if !m.files.iter().any(|f| f == entry) {
                 Some(("entry", "entry 没有列在 files 里", "把它加进 files"))
-            } else if p.external_binary != ["node"] {
+            } else if is_node && p.external_binary != ["node"] {
                 Some((
                     "externalBinary",
-                    "permissions.externalBinary 只能声明 node",
+                    "Node 插件的 permissions.externalBinary 只能声明 node",
                     "在 permissions 里写 \"externalBinary\": [\"node\"]",
+                ))
+            } else if is_python && p.external_binary != ["python"] {
+                Some((
+                    "externalBinary",
+                    "Python 插件的 permissions.externalBinary 只能声明 python",
+                    "在 permissions 里写 \"externalBinary\": [\"python\"]",
                 ))
             } else if RESERVED_HOST_TOOL_PREFIXES
                 .iter()
@@ -406,6 +415,16 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
 
 /// Read the plugin in `dir` and check it against the rules for user plugins. Nothing is run.
 pub fn inspect_plugin(dir: &Path) -> Result<Inspected, Box<PluginProblem>> {
+    inspect(dir, true)
+}
+
+/// The same for one of NextEDA's own plugins, which may be called that: for signing it, not for
+/// installing it.
+pub fn inspect_own_plugin(dir: &Path) -> Result<Inspected, Box<PluginProblem>> {
+    inspect(dir, false)
+}
+
+fn inspect(dir: &Path, by_a_user: bool) -> Result<Inspected, Box<PluginProblem>> {
     let path = dir.join(MANIFEST_FILE);
     let file = display_path(&path);
     let at = |line: Option<usize>, message: String, fix: &str| {
@@ -443,7 +462,7 @@ pub fn inspect_plugin(dir: &Path) -> Result<Inspected, Box<PluginProblem>> {
         problem.plugin = Some(manifest.id.clone());
         problem
     };
-    if let Some((key, message, fix)) = broken_rule(&manifest) {
+    if by_a_user && let Some((key, message, fix)) = broken_rule(&manifest) {
         return Err(named(at(line_of(&raw, key), message.to_owned(), fix)));
     }
     manifest.validate().map_err(|e| {

@@ -125,6 +125,20 @@ export interface RolesReport {
 /** 对话里说过的一句话；`fold` 是更早的部分从给模型的历史里整理走的地方（和运行时的同名类型一致） */
 export type TranscriptEntry = { role: "user" | "assistant"; text: string } | { role: "fold" };
 
+/** 在跑的一轮的一条消息，重载的窗口按顺序过一遍。`decision/answered` 是这张卡在原来的窗口里答过了 */
+export type TurnReplay =
+  | Extract<ServerMessage, { type: "turn/event" | "turn/signal" | "decision/request" | "decision/closed" }>
+  | { type: "decision/answered"; id: string; approved: boolean };
+
+export interface RunningTurn {
+  turnId: string;
+  /** 用户这一轮说的话 */
+  input: string;
+  /** 点过停止，还没停下来 */
+  stopping: boolean;
+  replay: TurnReplay[];
+}
+
 /** 渲染进程 → Worker。渲染进程不可信，Worker 逐项核对（main/guard.ts 的 parseClientMessage） */
 export type ClientMessage =
   | { type: "turn/start"; turnId: string; input: string }
@@ -386,13 +400,17 @@ export type WorkerControl = { type: "export-bundle"; outputPath: string };
 
 /** Worker → 渲染进程 */
 export type ServerMessage =
-  /** 端口接通时发一次：Worker 手里已有的对话（有项目目录时来自 .nexteda/sessions），重启后靠它恢复界面 */
+  /**
+   * 端口接通时发一次：Worker 手里已有的对话（有项目目录时来自 .nexteda/sessions），重启和重载后靠它恢复界面。
+   * 收到它之前窗口不知道有没有在跑的一轮，不接新的话。有一轮在跑时 `transcript` 不含这一轮，它在 `running` 里
+   */
   | {
       type: "hello";
       transcript: readonly TranscriptEntry[];
       usage?: SessionUsage;
       context?: ContextUsage;
       unfinished?: UnfinishedTurn;
+      running?: RunningTurn;
     }
   | ({ type: "decision/request" } & DecisionRequest)
   /** 决策已经没有意义（这一轮停了、Worker 重启）：卡片标成失效 */
@@ -418,7 +436,8 @@ export type ServerMessage =
   | ({ type: "roles" } & RolesReport)
   /** 导出交付包进行到哪了 */
   | { type: "export"; status: ExportStatus }
-  | { type: "turn/event"; turnId: string; event: TurnEvent }
+  /** `at` 只在 `running.replay` 里有：这条当时发出的时间（毫秒时间戳），步骤耗时照它算 */
+  | { type: "turn/event"; turnId: string; event: TurnEvent; at?: number }
   | { type: "turn/signal"; turnId: string; signal: TurnSignal }
   | {
       type: "turn/end";
