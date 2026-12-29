@@ -9,6 +9,7 @@
 //! - Non-blocking standard MCP stdio gateway shared by desktop built-in Agent and external Agents
 //! - Host-initiated human confirmation (MCP elicitation) bound to the reviewed change digest
 
+pub mod bounds_gate;
 pub mod bundle;
 pub(crate) mod chain;
 pub mod confirm;
