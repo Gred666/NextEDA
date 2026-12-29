@@ -3,13 +3,13 @@
 //! process tree) on a throwaway project, speaks plain JSON-RPC to it so that every stray line is
 //! seen, and says for each check whether it passed and why.
 
-use crate::plugin_launch::{LaunchContext, launch_spec, node_major};
-use crate::plugin_process::{HANDSHAKE_TIMEOUT, plugin_env, tree};
-use crate::plugins::{LoadedPlugin, compute_plugin_content_sha256, compute_tool_pin_sha256};
-use crate::runs::allocate_run_dir;
-use crate::user_plugins::inspect_plugin;
-use crate::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
 use anyhow::{Context, Result, anyhow, ensure};
+use nexteda_host::plugin_launch::{LaunchContext, launch_spec, node_major};
+use nexteda_host::plugin_process::{HANDSHAKE_TIMEOUT, plugin_env, tree};
+use nexteda_host::plugins::{LoadedPlugin, compute_plugin_content_sha256, compute_tool_pin_sha256};
+use nexteda_host::runs::allocate_run_dir;
+use nexteda_host::user_plugins::inspect_plugin;
+use nexteda_host::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
 use nexteda_plugin_sdk::{McpToolDescriptor, OutputScope, PluginKind, PluginManifest};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -108,9 +108,9 @@ impl std::fmt::Display for Report {
 /// The manifest of the plugin in `dir`, held to the rules that apply to it: the built-in ones for
 /// `nexteda.*`, otherwise those for installing.
 fn check_manifest(dir: &Path) -> Result<PluginManifest> {
-    let path = dir.join(crate::user_plugins::MANIFEST_FILE);
+    let path = dir.join(nexteda_host::user_plugins::MANIFEST_FILE);
     let raw = fs::read_to_string(&path)
-        .with_context(|| format!("读不到 {}", crate::user_plugins::MANIFEST_FILE))?;
+        .with_context(|| format!("读不到 {}", nexteda_host::user_plugins::MANIFEST_FILE))?;
     let is_builtin = serde_json::from_str::<Value>(&raw)
         .ok()
         .and_then(|v| v.get("id")?.as_str().map(|id| id.starts_with("nexteda.")))
@@ -121,7 +121,7 @@ fn check_manifest(dir: &Path) -> Result<PluginManifest> {
     let manifest: PluginManifest = serde_json::from_str(&raw).map_err(|e| {
         anyhow!(
             "{}",
-            crate::user_plugins::parse_problem(&display_path(&path), &e)
+            nexteda_host::user_plugins::parse_problem(&display_path(&path), &e)
         )
     })?;
     manifest.validate()?;

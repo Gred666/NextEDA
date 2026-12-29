@@ -1,8 +1,8 @@
 //! Installing from a folder, a zip and a git repository: what is refused, and that nothing is
-//! left half done. The installed result is run by the real host in `mcp_stdio.rs`.
+//! left half done. The installed result is run by the real host in `install_and_run.rs`.
 
-use nexteda_host::plugin_install::{Installer, Staged};
 use nexteda_host::user_plugins::{PluginProblem, Source, load_user_plugins, read_state};
+use nexteda_pkg::plugin_install::{Installer, Staged};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::fs::{self, File};

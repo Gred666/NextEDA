@@ -4,6 +4,7 @@ members = [
     "crates/cred",
     "crates/plugin-sdk",
     "crates/host",
+    "crates/pkg",
     "plugins/eda-jlceda",
     "plugins/datasheet-extract",
     "plugins/sim-ngspice",

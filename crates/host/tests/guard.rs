@@ -777,19 +777,38 @@ fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
     installed["name"] = "inside".into();
     installed["description"] = "probe".into();
     fs::write(source.join("nexteda-plugin.json"), installed.to_string())?;
-    let installer = nexteda_host::plugin_install::Installer {
-        data_dir: &f.data,
-        builtins: &[],
-        cancelled: &|| false,
-        allow_local_git: false,
-    };
-    let staged = installer
-        .stage(&source.to_string_lossy())
+    let store_dir = f.data.join("plugins/store/test.inside");
+    fs::create_dir_all(&store_dir)?;
+    fs::copy(source.join("probe.mjs"), store_dir.join("probe.mjs"))?;
+    fs::copy(
+        source.join("nexteda-plugin.json"),
+        store_dir.join("nexteda-plugin.json"),
+    )?;
+    let inspected = nexteda_host::user_plugins::inspect_plugin(&store_dir)
         .map_err(|p| anyhow::anyhow!("{p}"))?;
-    let digest = staged.inspected.digest.clone();
-    installer
-        .commit(staged, &digest)
-        .map_err(|p| anyhow::anyhow!("{p}"))?;
+    let mut plugins_state = std::collections::BTreeMap::new();
+    plugins_state.insert(
+        "test.inside".to_owned(),
+        nexteda_host::user_plugins::Installed {
+            dir: "test.inside".to_owned(),
+            digest: inspected.digest,
+            file_hashes: inspected.file_hashes,
+            enabled: true,
+            installed_at_ms: 1,
+            source: nexteda_host::user_plugins::Source::Folder {
+                location: source.to_string_lossy().into_owned(),
+            },
+            market: None,
+            withdrawals: Default::default(),
+        },
+    );
+    nexteda_host::workspace::write_json_atomic(
+        &f.data.join("plugins/state.json"),
+        &nexteda_host::user_plugins::StateFile {
+            version: 1,
+            plugins: plugins_state,
+        },
+    )?;
     fs::write(f.project.join(".nexteda/evidence.jsonl"), "")?;
     let mut host = Command::new(HOST)
         .args(["mcp", "--project"])

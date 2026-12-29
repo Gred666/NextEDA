@@ -70,8 +70,27 @@ impl McpClient {
         Self::start(cmd)
     }
 
+    /// Ensure `nexteda-pkg` is built beside `nexteda-host` before calling package subcommands.
+    fn ensure_pkg_built() {
+        static BUILT: std::sync::Once = std::sync::Once::new();
+        BUILT.call_once(|| {
+            let mut cargo = Command::new(env!("CARGO"));
+            cargo
+                .args(["build", "--locked", "--workspace", "--bin", "nexteda-pkg"])
+                .current_dir(env!("CARGO_MANIFEST_DIR"));
+            if !cfg!(debug_assertions) {
+                cargo.arg("--release");
+            }
+            assert!(
+                cargo.status().unwrap().success(),
+                "cannot build nexteda-pkg"
+            );
+        });
+    }
+
     /// The server the application installs plugins through.
     fn spawn_manager(data: &Path, builtins: &Path) -> Result<Self> {
+        Self::ensure_pkg_built();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
         cmd.arg("plugin-manager")
             .arg("--plugins")
@@ -2398,112 +2417,6 @@ fn mcp_stdio_plugin_fingerprints_expire_only_the_changed_part() -> Result<()> {
     client.shutdown()
 }
 
-/// Install the probe script from a folder, a zip and a git repository, then pin and call each one
-/// through the real host, in a data directory with Chinese and spaces in its path (#447).
-#[test]
-fn mcp_stdio_runs_plugins_installed_from_folder_zip_and_git() -> Result<()> {
-    use nexteda_host::plugin_install::Installer;
-    let Some((node, major)) = node_with_permission() else {
-        eprintln!("skipped: needs node 22.13+ on PATH");
-        return Ok(());
-    };
-    let (builtins, project, scratch) = (tempdir()?, tempdir()?, tempdir()?);
-    let data = scratch.path().join("应用 数据");
-    let probe = fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe-plugin/probe.mjs"),
-    )?;
-    let files = |id: &str| {
-        let manifest = json!({
-            "schemaVersion": 1, "id": id, "name": id, "description": "探针", "version": "1.0.0",
-            "kind": "process", "license": "MIT", "entry": "脚本 目录/probe.mjs",
-            "files": ["脚本 目录/probe.mjs"],
-            "permissions": { "filesystem": "none", "network": "none", "externalBinary": ["node"] },
-            "signature": { "publisher": "test", "status": "unsigned" }
-        });
-        [
-            ("nexteda-plugin.json", manifest.to_string().into_bytes()),
-            ("脚本 目录/probe.mjs", probe.clone()),
-        ]
-    };
-
-    let folder = scratch.path().join("源 文件夹");
-    for (name, bytes) in files("c.folder") {
-        fs::create_dir_all(folder.join("脚本 目录"))?;
-        fs::write(folder.join(name), bytes)?;
-    }
-    let archive = scratch.path().join("插件.zip");
-    let mut zip = zip::ZipWriter::new(fs::File::create(&archive)?);
-    for (name, bytes) in files("c.zip") {
-        zip.start_file(name, zip::write::SimpleFileOptions::default())?;
-        zip.write_all(&bytes)?;
-    }
-    zip.finish()?;
-    let repo = git2::Repository::init(scratch.path().join("repo"))?;
-    let mut index = repo.index()?;
-    for (name, bytes) in files("c.git") {
-        fs::create_dir_all(scratch.path().join("repo/脚本 目录"))?;
-        fs::write(scratch.path().join("repo").join(name), bytes)?;
-        index.add_path(Path::new(name))?;
-    }
-    let who = git2::Signature::now("t", "t@example.invalid")?;
-    let tree = repo.find_tree(index.write_tree()?)?;
-    repo.commit(Some("HEAD"), &who, &who, "c", &tree, &[])?;
-    let repo_path = scratch
-        .path()
-        .join("repo")
-        .to_string_lossy()
-        .replace('\\', "/");
-    let url = format!("file:///{}", repo_path.trim_start_matches('/'));
-
-    let installer = Installer {
-        data_dir: &data,
-        builtins: &[],
-        cancelled: &|| false,
-        allow_local_git: true,
-    };
-    for source in [
-        folder.to_str().context("folder")?,
-        archive.to_str().context("zip")?,
-        &url,
-    ] {
-        let staged = installer
-            .stage(source)
-            .map_err(|p| anyhow::anyhow!("{p}"))?;
-        let digest = staged.inspected.digest.clone();
-        installer
-            .commit(staged, &digest)
-            .map_err(|p| anyhow::anyhow!("{p}"))?;
-    }
-    // What was installed from can go away.
-    fs::remove_dir_all(&folder)?;
-    fs::remove_file(&archive)?;
-
-    let mut envs = node_env(&node, major);
-    envs.push(("NEXTEDA_DATA_DIR", data.to_str().context("data dir")?));
-    let mut client =
-        McpClient::spawn_with_env(project.path(), builtins.path(), false, None, &[], &envs)?;
-    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
-    wait_for_plugins_to_settle(&mut client)?;
-    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
-    for (id, tool) in [
-        ("c.folder", "c_folder__probe"),
-        ("c.zip", "c_zip__probe"),
-        ("c.git", "c_git__probe"),
-    ] {
-        let pinned = client.call_tool("plugins_verify_tool_pins", json!({ "pluginId": id }))?;
-        assert_eq!(pinned["structuredContent"]["status"], "pinned", "{pinned}");
-        let call = client.call_tool(tool, json!({}))?;
-        assert_ne!(call["isError"], true, "{call}");
-        let flags = call["structuredContent"]["execArgv"]
-            .as_array()
-            .context("flags")?;
-        assert!(flags.contains(&json!("--permission")), "{call}");
-        let cwd = call["structuredContent"]["cwd"].as_str().context("cwd")?;
-        assert!(cwd.contains("应用 数据"), "{cwd}");
-    }
-    client.shutdown()
-}
-
 /// Nothing is fetched without a person, and nothing at all from a private address. `.invalid`
 /// never resolves, so an approved call gets as far as the network and no further.
 #[test]
@@ -3329,19 +3242,15 @@ fn mcp_stdio_a_contained_plugin_leaves_nothing_behind() -> Result<()> {
     edited["description"] = json!("探针");
     edited["permissions"]["filesystem"] = json!("project-readonly");
     fs::write(&manifest, edited.to_string())?;
-    let installer = nexteda_host::plugin_install::Installer {
-        data_dir: &data,
-        builtins: &[],
-        cancelled: &|| false,
-        allow_local_git: false,
-    };
-    let staged = installer
-        .stage(source.to_str().context("source")?)
-        .map_err(|p| anyhow::anyhow!("{p}"))?;
-    let digest = staged.inspected.digest.clone();
-    installer
-        .commit(staged, &digest)
-        .map_err(|p| anyhow::anyhow!("{p}"))?;
+    let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+    manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    let installed = manager.call_tool("plugin_install", json!({ "source": source }))?;
+    assert_eq!(
+        installed["structuredContent"]["status"], "installed",
+        "{installed}"
+    );
+    manager.shutdown()?;
 
     let mut envs = node_env(&node, major);
     envs.push(("NEXTEDA_DATA_DIR", data.to_str().context("data dir")?));
@@ -3589,6 +3498,7 @@ fn a_view_declaration_is_checked() {
 }
 
 fn list_in_market(market: &Path, version: &str) -> Result<()> {
+    McpClient::ensure_pkg_built();
     let plugin = market.join("parts");
     pack_source(&plugin, version, json!({}))?;
     let checked = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
@@ -3746,9 +3656,29 @@ fn plugin_manager_holds_back_a_version_on_its_first_day() -> Result<()> {
         list_in_market(&market, version)?;
         let path = market.join("marketplace.json");
         let mut index: Value = serde_json::from_slice(&fs::read(&path)?)?;
-        let at = nexteda_host::market::now_ms() - hours_ago * 3_600_000;
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let at_secs = now_secs - hours_ago * 3_600;
+        let days = at_secs.div_euclid(86_400);
+        let tod = at_secs.rem_euclid(86_400);
+        let (h, m, s) = (tod / 3600, (tod % 3600) / 60, tod % 60);
+        // Howard Hinnant's civil_from_days algorithm (UTC, zero external date crates).
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let mut y = yoe as i64 + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+        if mo <= 2 {
+            y += 1;
+        }
         index["plugins"][0]["published"] =
-            json!(jiff::Timestamp::from_millisecond(at)?.to_string());
+            json!(format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z"));
         fs::write(path, index.to_string())?;
         Ok(())
     };
@@ -3967,6 +3897,7 @@ fn mcp_stdio_a_withdrawn_version_leaves_the_project() -> Result<()> {
         "signature": { "publisher": "test", "status": "unsigned" }
     });
     fs::write(source.join("nexteda-plugin.json"), manifest.to_string())?;
+    McpClient::ensure_pkg_built();
     let checked = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
         .arg("plugin-check")
         .arg(&source)
