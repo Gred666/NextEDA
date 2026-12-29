@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildRecheckPrompt,
   evidenceMark,
   handoverLabel,
   hostLabel,
@@ -42,6 +43,10 @@ describe("看板的人话", () => {
     expect(staleReason("bound file removed: x")).toBe("删了 x");
     expect(staleReason("artifact changed: out/gerber.zip")).toBe("产物变了 out/gerber.zip");
     expect(staleReason("artifact missing: out/bom.csv")).toBe("产物缺失 out/bom.csv");
+    expect(staleReason("slice source changed; re-export needed: board.eprj3")).toBe(
+      "源文件已改，需重新切分导出 board.eprj3",
+    );
+    expect(staleReason("slice removed: board.eprj3:bom")).toBe("切分项已移除 board.eprj3:bom");
     expect(staleReason("slice changed: F.Cu")).toBe("切分内容变了 F.Cu");
     expect(staleReason("requirement R-2 changed: voltage updated")).toBe("需求 R-2 的内容改了");
     expect(staleReason("decision D-1 changed")).toBe("决策 D-1 的内容改了");
@@ -53,6 +58,7 @@ describe("看板的人话", () => {
     expect(evidenceMark({ verdict: "pass", stale: false })).toBe("pass");
     expect(evidenceMark({ verdict: "pass", stale: true })).toBe("none");
     expect(evidenceMark({ verdict: "pass", stale: false, sourceUnverified: true })).toBe("none");
+    expect(evidenceMark({ verdict: "fail", stale: false, sourceUnverified: true })).toBe("fail");
     expect(evidenceMark({ verdict: "pass", stale: false, integrity: "altered" })).toBe("fail");
     expect(evidenceMark({ verdict: "pass", stale: false, signerTrust: "tampered" })).toBe("fail");
     expect(evidenceMark({ verdict: "pass", stale: false, openDefeaters: ["deadbeef"] })).toBe("fail");
@@ -81,6 +87,25 @@ describe("看板的人话", () => {
     );
     expect(originalsWarning({ state: "kept", missing: [], changed: [] })).toBeNull();
     expect(originalsWarning({ state: "missing", missing: ["a.json"], changed: [] })).toContain("a.json");
+    const prompt = buildRecheckPrompt([
+      {
+        depth: 0,
+        pluginId: "nexteda.eda-jlceda",
+        tool: "jlceda_export_production",
+        staleInputs: ["hardware/board.eprj3"],
+        affectedClaims: ["c1"],
+      },
+      {
+        depth: 1,
+        pluginId: "nexteda.mfg-check",
+        tool: "mfg_cross_check",
+        staleInputs: [],
+        affectedClaims: ["c1", "c2"],
+      },
+    ]);
+    expect(prompt).toContain("1. jlceda_export_production（变更输入：hardware/board.eprj3）");
+    expect(prompt).toContain("2. mfg_cross_check");
+    expect(prompt).toContain("supersedes");
   });
 });
 

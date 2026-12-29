@@ -63,6 +63,7 @@ export function hasEvidenceDetail(e: BoardEvidence): boolean {
       e.sourceUnverified ||
       (e.openDefeaters && e.openDefeaters.length > 0) ||
       (e.dependsOn && e.dependsOn.length > 0) ||
+      (e.filesChangedObjectsUnchanged && e.filesChangedObjectsUnchanged.length > 0) ||
       e.instrument ||
       e.reading ||
       e.confirmedVia ||

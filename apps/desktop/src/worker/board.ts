@@ -145,6 +145,7 @@ const parseEvidence = (raw: Record<string, unknown>): BoardEvidence[] =>
     const integrity = optStr(e.integrity);
     const openDefeaters = strings(e.openDefeaters);
     const dependsOn = strings(e.dependsOn);
+    const filesChangedObjectsUnchanged = strings(e.filesChangedObjectsUnchanged);
     const instrument = optStr(e.instrument);
     const reading = optStr(e.reading);
     const confirmedVia = optStr(e.confirmedVia);
@@ -166,6 +167,7 @@ const parseEvidence = (raw: Record<string, unknown>): BoardEvidence[] =>
       ...(e.discardedWorkcopy === true ? { discardedWorkcopy: true } : {}),
       ...(openDefeaters.length > 0 ? { openDefeaters } : {}),
       ...(dependsOn.length > 0 ? { dependsOn } : {}),
+      ...(filesChangedObjectsUnchanged.length > 0 ? { filesChangedObjectsUnchanged } : {}),
       ...(instrument ? { instrument } : {}),
       ...(reading ? { reading } : {}),
       ...(confirmedVia ? { confirmedVia } : {}),

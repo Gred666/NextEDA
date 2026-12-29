@@ -365,8 +365,10 @@ export interface BoardEvidence {
   discardedWorkcopy?: boolean;
   /** 当前指向该结论的未解决反驳节点 ID */
   openDefeaters?: string[];
-  /** 依赖的工程对象，如 req:R-1、decision:D-2 */
+  /** 依赖的工程对象，如 req:R-1、decision:D-2、slice:<file>:<selector> */
   dependsOn?: string[];
+  /** 源文件已改但所依赖切分/对象未变（Early Cutoff 保持有效的文件路径） */
+  filesChangedObjectsUnchanged?: string[];
   /** 实测仪器名称 */
   instrument?: string;
   /** 实测读数 */

@@ -31,6 +31,8 @@ export function Stage({
   facts,
   experience,
   onLookup,
+  onRecheck,
+  recheckDisabled,
   offline,
   hasProject,
   actions,
@@ -40,6 +42,8 @@ export function Stage({
   facts: ChatState["facts"];
   experience: ChatState["experience"];
   onLookup: (query: PartQuery) => void;
+  onRecheck?: (prompt: string) => void;
+  recheckDisabled?: boolean;
   offline: boolean;
   hasProject: boolean;
   actions: ProjectActions;
@@ -172,6 +176,8 @@ export function Stage({
                 logProblems={snapshot?.logProblems}
                 requirements={snapshot?.requirements}
                 recheckSteps={snapshot?.recheckSteps}
+                onRecheck={onRecheck}
+                recheckDisabled={recheckDisabled}
               />
             )}
           </div>

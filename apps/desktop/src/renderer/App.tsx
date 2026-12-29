@@ -175,6 +175,10 @@ export function App() {
               facts={chat.state.facts}
               experience={chat.state.experience}
               onLookup={chat.lookupPart}
+              onRecheck={chat.send}
+              recheckDisabled={
+                chat.state.worker.phase !== "ready" || chat.state.activeTurnId !== null || keyMissing
+              }
               offline={chat.state.worker.phase !== "ready"}
               hasProject={project.dir !== null}
               actions={actions}

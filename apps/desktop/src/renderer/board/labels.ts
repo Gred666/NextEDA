@@ -3,6 +3,7 @@ import type {
   BoardEvidence,
   BoardEvidenceOriginals,
   BoardEvidenceReview,
+  BoardRecheckStep,
   BoardRequirementRow,
   BoardStatus,
   HostStatus,
@@ -65,6 +66,10 @@ export function staleReason(reason: string): string {
   if (artifact) {
     return `${artifact[1] === "missing" ? "产物缺失" : "产物变了"} ${artifact[2]}`;
   }
+  const sliceSource = /^slice source changed; re-export needed: (.+)$/.exec(reason);
+  if (sliceSource) return `源文件已改，需重新切分导出 ${sliceSource[1]}`;
+  const sliceRemoved = /^slice removed: (.+)$/.exec(reason);
+  if (sliceRemoved) return `切分项已移除 ${sliceRemoved[1]}`;
   const slice = /^slice changed: (.+)$/.exec(reason);
   if (slice) return `切分内容变了 ${slice[1]}`;
   const req = /^requirement (.+?) changed(?::.*)?$/.exec(reason);
@@ -80,8 +85,9 @@ export type EvidenceMark = "pass" | "fail" | "none";
 /**
  * 证据的状态记号：
  * - 篡改/签名异常或存在未解决反驳：一律标红 ▲，绝不标绿；
- * - 已失效或来源未经宿主核验：一律虚线圈 ◌，不能再读成通过；
- * - 其余按 verdict 映射。
+ * - 已失效：一律虚线圈 ◌，不能再读成当前有效；
+ * - 明确没通过（fail）：标红 ▲，即使未附工具运行记录也不能掩盖失败；
+ * - 来源未经宿主核验的 pass：降级为虚线圈 ◌，不能读成已验证通过。
  */
 export function evidenceMark(
   e: Pick<
@@ -91,8 +97,10 @@ export function evidenceMark(
 ): EvidenceMark {
   if (e.integrity === "altered" || e.signerTrust === "tampered") return "fail";
   if ((e.openDefeaters?.length ?? 0) > 0) return "fail";
-  if (e.stale || e.sourceUnverified) return "none";
-  return e.verdict === "pass" ? "pass" : e.verdict === "fail" ? "fail" : "none";
+  if (e.stale) return "none";
+  if (e.verdict === "fail") return "fail";
+  if (e.sourceUnverified) return "none";
+  return e.verdict === "pass" ? "pass" : "none";
 }
 
 /** Ed25519 签名信任等级的人话 */
@@ -147,6 +155,17 @@ export function originalsWarning(originals: BoardEvidenceOriginals | undefined):
   if (originals.missing.length > 0) parts.push(`原始文件已缺失：${originals.missing.join("、")}`);
   if (originals.changed.length > 0) parts.push(`原始文件已改动：${originals.changed.join("、")}`);
   return parts.join("；") || "原始文件状态异常";
+}
+
+/** 按 DAG 拓扑重检顺序拼出给助手的一键重检指令 */
+export function buildRecheckPrompt(steps: readonly BoardRecheckStep[]): string {
+  const ordered = steps
+    .map((step, idx) => {
+      const inputs = step.staleInputs.length > 0 ? `（变更输入：${step.staleInputs.join("、")}）` : "";
+      return `${idx + 1}. ${step.tool}${inputs}`;
+    })
+    .join("；");
+  return `请按以下拓扑依赖顺序重新执行失效检查，并在完成后用 workspace_record_evidence 记录新结论（通过 supersedes 替代旧的失效结论）：${ordered}。`;
 }
 
 /** 清单里的签名状态：不把 `unsigned` 之类的英文原样给人看 */

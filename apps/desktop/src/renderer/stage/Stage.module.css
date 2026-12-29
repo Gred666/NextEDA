@@ -385,6 +385,39 @@ button.find:focus-visible {
   white-space: nowrap;
 }
 
+.sectionActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.recheckAction {
+  min-height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--color-outline);
+  border-radius: var(--radius-xs);
+  background: none;
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  font-weight: 500;
+  color: var(--color-on-surface);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-effects),
+    color var(--motion-effects);
+}
+
+.recheckAction:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.recheckAction:hover:not(:disabled) {
+  background: var(--color-surface-container-low);
+}
+
 .sectionNote {
   margin: 4px 12px 8px;
   font-size: var(--text-sm);
@@ -414,6 +447,7 @@ button.find:focus-visible {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
+  gap: 2px;
 }
 
 .detailToggle {
@@ -422,13 +456,16 @@ button.find:focus-visible {
   justify-content: center;
   width: 28px;
   height: 28px;
-  margin: 8px 6px 0 0;
+  margin: 10px 4px 0 0;
   padding: 0;
   border: 0;
   border-radius: var(--radius-xs);
   background: none;
   color: var(--color-on-surface-variant);
   cursor: pointer;
+  transition:
+    background-color var(--motion-effects),
+    color var(--motion-effects);
 }
 
 .detailToggle:hover {

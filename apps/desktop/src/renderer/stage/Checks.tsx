@@ -7,6 +7,7 @@ import type {
   CheckRun,
 } from "../../shared/agent-protocol";
 import {
+  buildRecheckPrompt,
   evidenceMark,
   integrityWarning,
   originalsWarning,
@@ -34,6 +35,8 @@ export function Checks({
   logProblems,
   requirements,
   recheckSteps,
+  onRecheck,
+  recheckDisabled,
 }: {
   evidence: BoardEvidence[];
   runs: CheckRun[];
@@ -41,6 +44,8 @@ export function Checks({
   logProblems?: readonly string[];
   requirements?: readonly BoardRequirementRow[];
   recheckSteps?: readonly BoardRecheckStep[];
+  onRecheck?: (prompt: string) => void;
+  recheckDisabled?: boolean;
 }) {
   const known = useSheetFocus((s) => s.refs);
   const drawn = useSheetFocus((s) => s.drawn);
@@ -232,7 +237,22 @@ export function Checks({
         <section className={styles.section} aria-labelledby="recheck-title">
           <div className={styles.sectionHead}>
             <h2 id="recheck-title">建议重检顺序</h2>
-            <span className={styles.sectionSummary}>共 {recheckSteps.length} 步</span>
+            <span className={styles.sectionActions}>
+              <span className={styles.sectionSummary}>共 {recheckSteps.length} 步</span>
+              {onRecheck && (
+                <button
+                  type="button"
+                  className={styles.recheckAction}
+                  disabled={recheckDisabled}
+                  title={
+                    recheckDisabled ? "助手未就绪或正在回复，暂时不能发起重检" : "让助手按依赖顺序重新检查"
+                  }
+                  onClick={() => onRecheck(buildRecheckPrompt(recheckSteps))}
+                >
+                  按序重检
+                </button>
+              )}
+            </span>
           </div>
           <ol className={styles.recheckList}>
             {recheckSteps.map((step) => (
@@ -307,6 +327,11 @@ function EvidenceDetail({ item }: { item: BoardEvidence }) {
       {item.review && <p className={styles.detailLine}>{reviewLabel(item.review)}</p>}
       {item.dependsOn && item.dependsOn.length > 0 && (
         <p className={styles.detailLine}>依赖对象：{item.dependsOn.join("、")}</p>
+      )}
+      {item.filesChangedObjectsUnchanged && item.filesChangedObjectsUnchanged.length > 0 && (
+        <p className={styles.detailLine}>
+          早期截断：源文件 {item.filesChangedObjectsUnchanged.join("、")} 已改动，但所依赖切分未变
+        </p>
       )}
       {item.quotes && item.quotes.length > 0 && (
         <div className={styles.quotes}>
