@@ -40,6 +40,7 @@ function makeFakeSandbox() {
 
   // Fake binaries (tests run with skipHostCheck/skipSignatureCheck/skipNetProbe for pure offline speed)
   writeFile(path.join(targetDir, "nexteda-host.exe"), "fake-host-exe");
+  writeFile(path.join(targetDir, "nexteda-cred.exe"), "fake-cred-exe");
   writeFile(path.join(targetDir, "nexteda-eda-jlceda.exe"), "fake-eda-exe");
   writeFile(fakeNode, "fake-node-26-binary");
   const fakeNodeSha = sha256File(fakeNode);

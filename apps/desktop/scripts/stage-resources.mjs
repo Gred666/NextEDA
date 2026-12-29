@@ -452,6 +452,25 @@ export async function stageResources(opts) {
     }
   }
 
+  // 1b. Stage standalone credential helper nexteda-cred beside nexteda-host.
+  const credName = `nexteda-cred${exeSuffix}`;
+  const credSrc = path.join(targetDir, credName);
+  if (!lstatOrNull(credSrc)) {
+    throw new Error(`missing credential helper binary: ${credSrc}`);
+  }
+  const credDest = path.join(outDir, credName);
+  copyRegularFile(credSrc, credDest, { requireNonEmpty: true });
+  if (!opts.skipHostCheck) {
+    const ver = spawnSync(credDest, ["--version"], {
+      encoding: "utf8",
+      timeout: SUBPROCESS_TIMEOUT_MS,
+    });
+    if (ver.error || ver.status !== 0) {
+      const detail = ver.error?.message || ver.stderr?.trim() || "unknown error";
+      throw new Error(`staged ${credName} --version failed (${ver.status}): ${detail}`);
+    }
+  }
+
   // 2. Stage and verify pinned Node 26 LTS runtime (hashing only once on valid cache hit).
   const verifyNodeOpts = {
     skipSignatureCheck: Boolean(opts.skipSignatureCheck),
@@ -661,7 +680,11 @@ export async function stageResources(opts) {
       ? null
       : collectThirdParty({
           repoRoot,
-          bins: ["nexteda-host", ...[...bareExecutables].map((b) => b.slice(0, b.length - exeSuffix.length))],
+          bins: [
+            "nexteda-host",
+            "nexteda-cred",
+            ...[...bareExecutables].map((b) => b.slice(0, b.length - exeSuffix.length)),
+          ],
         }));
   const notices = buildThirdPartyNotices({
     stagedPlugins,

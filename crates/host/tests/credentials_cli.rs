@@ -4,8 +4,27 @@
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Once;
+
+fn ensure_cred_helper_built() {
+    static BUILT: Once = Once::new();
+    BUILT.call_once(|| {
+        let mut cargo = Command::new(env!("CARGO"));
+        cargo
+            .args(["build", "--locked", "--workspace", "--bin", "nexteda-cred"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"));
+        if !cfg!(debug_assertions) {
+            cargo.arg("--release");
+        }
+        assert!(
+            cargo.status().unwrap().success(),
+            "cannot build nexteda-cred"
+        );
+    });
+}
 
 fn run(data_dir: &Path, args: &[&str], stdin: &str) -> (bool, String) {
+    ensure_cred_helper_built();
     let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
         .args(args)
         .env("NEXTEDA_DATA_DIR", data_dir)

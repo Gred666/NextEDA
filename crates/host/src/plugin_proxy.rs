@@ -562,17 +562,12 @@ impl ProcessPlugins {
         .await
     }
 
-    /// The system stores block (and the Linux one runs its own executor), so not on this thread.
+    /// The credential helper runs as a short-lived child process, so keep it off the async worker.
     async fn load_credential(&self, id: &'static str) -> Result<Credential> {
         let injected = self.credentials.clone();
         tokio::task::spawn_blocking(move || match injected {
             Some(credentials) => credentials.load(id),
-            None => match Credentials::open_default() {
-                Ok(credentials) => credentials.load(id),
-                Err(err) => Credential::None {
-                    reason: format!("{err:#}"),
-                },
-            },
+            None => crate::credentials::load_via_helper(id),
         })
         .await
         .context("read the plugin's credential")

@@ -1,22 +1,20 @@
-//! Keys for the online services the official plugins call. They live in the operating system's
-//! credential store, never in a file, an environment variable or a tool argument; the user enters
-//! them with `nexteda-host credentials`. The host hands a key to one plugin it knows, inside the
-//! `_meta` of a forwarded call (see `docs/插件规范.md`).
+//! Host-side credential contract and on-demand IPC client for `nexteda-cred` (#595).
 //!
-//! Sample mode replaces the key with recorded sample data. It is a marker file in the data
-//! directory, so only the user can switch it on, and results say they are samples.
+//! All OS keyring dependencies (`keyring-core`, platform stores, `rpassword`) live exclusively in
+//! the standalone `nexteda-cred` executable next to `nexteda-host`. The host spawns `nexteda-cred`
+//! on demand ONLY when a plugin declaring `credentials` is called (never searched on `PATH`).
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::PluginManifest;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// The `_meta` key a plugin receives its credential under.
 pub const CREDENTIAL_META_KEY: &str = "io.nexteda/credential";
 pub const JLCPCB_OPENAPI: &str = "jlcpcb-openapi";
-const SERVICE: &str = "NextEDA";
 
 /// Who may receive which credential. The entry is a bare name, which only resolves to an
 /// executable next to the host, so a plugin directory cannot bring its own code under this id.
@@ -101,67 +99,130 @@ impl Credential {
     }
 }
 
-/// The operating system's credential store, or a stand-in for tests.
+#[derive(Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+enum HelperWire {
+    #[serde(rename_all = "camelCase")]
+    Live {
+        app_id: String,
+        access_key: String,
+        secret_key: String,
+    },
+    Sample,
+    None {
+        reason: String,
+    },
+}
+
+/// Resolve `nexteda-cred[.exe]` strictly beside `nexteda-host` (never searched on `PATH`).
+pub fn helper_exe() -> Result<PathBuf> {
+    let host = std::env::current_exe().context("locate the host executable")?;
+    let dir = host
+        .parent()
+        .context("host executable has no parent directory")?;
+    let exe = dir.join(format!("nexteda-cred{}", std::env::consts::EXE_SUFFIX));
+    ensure!(
+        exe.is_file(),
+        "credential helper {} not found next to the host",
+        exe.display()
+    );
+    Ok(exe)
+}
+
+/// Fetch a credential on demand via the standalone `nexteda-cred` helper process.
+/// Never quotes raw stdout bytes in error messages so partial secrets cannot leak.
+pub fn load_via_helper(id: &str) -> Credential {
+    let exe = match helper_exe() {
+        Ok(exe) => exe,
+        Err(err) => {
+            return Credential::None {
+                reason: format!("{err:#}"),
+            };
+        }
+    };
+    load_from_helper_exe(&exe, id)
+}
+
+pub(crate) fn load_from_helper_exe(exe: &Path, id: &str) -> Credential {
+    let mut cmd = Command::new(exe);
+    cmd.args(["get", id])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = match cmd.output() {
+        Ok(output) => output,
+        Err(err) => {
+            return Credential::None {
+                reason: format!("could not run credential helper: {err}"),
+            };
+        }
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let reason = if stderr.is_empty() {
+            format!("credential helper exited with {}", output.status)
+        } else {
+            format!("credential helper failed: {stderr}")
+        };
+        return Credential::None { reason };
+    }
+    match serde_json::from_slice::<HelperWire>(&output.stdout) {
+        Ok(HelperWire::Live {
+            app_id,
+            access_key,
+            secret_key,
+        }) => {
+            let key = ApiKey {
+                app_id,
+                access_key,
+                secret_key,
+            };
+            if key.check().is_ok() {
+                Credential::Live(key)
+            } else {
+                Credential::None {
+                    reason: format!(
+                        "the saved key is not readable; set it again with `nexteda-cred set {id}`"
+                    ),
+                }
+            }
+        }
+        Ok(HelperWire::Sample) => Credential::Sample,
+        Ok(HelperWire::None { reason }) => Credential::None { reason },
+        Err(_) => Credential::None {
+            reason: "credential helper returned an unreadable response".to_owned(),
+        },
+    }
+}
+
+/// Forward `nexteda-host credentials set|sample|status|remove <id>` directly to `nexteda-cred`.
+pub fn forward_cli(args: &[&str]) -> Result<i32> {
+    match args {
+        ["set" | "sample" | "status" | "remove", _] => {}
+        _ => bail!("usage: nexteda-host credentials set|sample|status|remove jlcpcb-openapi"),
+    }
+    let exe = helper_exe()?;
+    let status = Command::new(&exe)
+        .args(args)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .with_context(|| format!("start credential helper {}", exe.display()))?;
+    Ok(status.code().unwrap_or(1))
+}
+
+/// Test-seam secret store abstraction used by in-process proxy tests without touching OS keyrings.
 pub trait SecretStore: Send + Sync {
     fn get(&self, account: &str) -> Result<Option<String>>;
     fn set(&self, account: &str, secret: &str) -> Result<()>;
-    /// `false` when there was nothing to delete.
     fn delete(&self, account: &str) -> Result<bool>;
-}
-
-/// Windows Credential Manager, the macOS keychain, or the Secret Service on Linux.
-pub struct OsStore;
-
-/// Two of the store's errors carry the stored bytes, which `{:?}` would print.
-fn store_error(err: keyring_core::Error) -> anyhow::Error {
-    use keyring_core::Error;
-    match err {
-        Error::BadEncoding(_) | Error::BadDataFormat(..) => {
-            anyhow!("the saved secret is unreadable")
-        }
-        other => anyhow!("{other}"),
-    }
-}
-
-impl OsStore {
-    fn entry(account: &str) -> Result<keyring_core::Entry> {
-        use keyring_core::api::CredentialStoreApi;
-        #[cfg(windows)]
-        let store = windows_native_keyring_store::Store::new();
-        #[cfg(target_os = "macos")]
-        let store = apple_native_keyring_store::keychain::Store::new();
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let store = zbus_secret_service_keyring_store::Store::new();
-        store
-            .and_then(|store| store.build(SERVICE, account, None))
-            .map_err(store_error)
-            .context("open the system credential store")
-    }
-}
-
-impl SecretStore for OsStore {
-    fn get(&self, account: &str) -> Result<Option<String>> {
-        match Self::entry(account)?.get_password() {
-            Ok(secret) => Ok(Some(secret)),
-            Err(keyring_core::Error::NoEntry) => Ok(None),
-            Err(err) => Err(store_error(err)).context("read the system credential store"),
-        }
-    }
-
-    fn set(&self, account: &str, secret: &str) -> Result<()> {
-        Self::entry(account)?
-            .set_password(secret)
-            .map_err(store_error)
-            .context("write the system credential store")
-    }
-
-    fn delete(&self, account: &str) -> Result<bool> {
-        match Self::entry(account)?.delete_credential() {
-            Ok(()) => Ok(true),
-            Err(keyring_core::Error::NoEntry) => Ok(false),
-            Err(err) => Err(store_error(err)).context("delete from the system credential store"),
-        }
-    }
 }
 
 pub struct Credentials {
@@ -182,11 +243,6 @@ impl Credentials {
         })
     }
 
-    /// The user's data directory and the system credential store.
-    pub fn open_default() -> Result<Self> {
-        Self::new(&crate::data_dir::default_data_dir()?, Box::new(OsStore))
-    }
-
     fn known(id: &str) -> Result<()> {
         if !CONSUMERS.iter().any(|(_, _, credential)| *credential == id) {
             bail!("unknown credential {id:?}; the only one is {JLCPCB_OPENAPI}");
@@ -194,7 +250,6 @@ impl Credentials {
         Ok(())
     }
 
-    /// Keys are kept per data directory, so a second directory (a test) never sees them.
     fn account(&self, id: &str) -> String {
         format!("{id}@{}", self.data_dir.display())
     }
@@ -212,7 +267,6 @@ impl Credentials {
         Ok(())
     }
 
-    /// Use recorded sample data. A saved key stays and is not used until a key is set again.
     pub fn use_sample(&self, id: &str) -> Result<()> {
         Self::known(id)?;
         let marker = self.sample_marker(id);
@@ -229,7 +283,6 @@ impl Credentials {
         }
     }
 
-    /// Forget the key and leave sample mode; `false` when there was neither.
     pub fn remove(&self, id: &str) -> Result<bool> {
         Self::known(id)?;
         let sample = self.leave_sample_mode(id)?;
@@ -245,13 +298,12 @@ impl Credentials {
         match self.store.get(&self.account(id)) {
             Ok(Some(secret)) => match serde_json::from_str::<ApiKey>(&secret) {
                 Ok(key) if key.check().is_ok() => Credential::Live(key),
-                // The parse error could quote the secret.
                 _ => none(format!(
-                    "the saved key is not readable; set it again with `nexteda-host credentials set {id}`"
+                    "the saved key is not readable; set it again with `nexteda-cred set {id}`"
                 )),
             },
             Ok(None) => none(format!(
-                "no key; the user can save one with `nexteda-host credentials set {id}`"
+                "no key; the user can save one with `nexteda-cred set {id}`"
             )),
             Err(err) => none(format!("{err:#}")),
         }

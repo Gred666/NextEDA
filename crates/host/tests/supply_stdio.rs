@@ -99,13 +99,23 @@ fn plugins_dir(root: &Path) -> std::path::PathBuf {
 fn build_the_plugin() {
     let mut cargo = Command::new(env!("CARGO"));
     cargo
-        .args(["build", "--locked", "--workspace", "--bin"])
-        .arg("nexteda-supply-jlcpcb")
+        .args([
+            "build",
+            "--locked",
+            "--workspace",
+            "--bin",
+            "nexteda-supply-jlcpcb",
+            "--bin",
+            "nexteda-cred",
+        ])
         .current_dir(env!("CARGO_MANIFEST_DIR"));
     if !cfg!(debug_assertions) {
         cargo.arg("--release");
     }
-    assert!(cargo.status().unwrap().success(), "cannot build the plugin");
+    assert!(
+        cargo.status().unwrap().success(),
+        "cannot build the plugin and credential helper"
+    );
 }
 
 #[test]
