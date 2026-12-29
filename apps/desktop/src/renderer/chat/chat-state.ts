@@ -1,21 +1,22 @@
 // 对话栏的状态：一个纯函数 reducer，端口来的消息和用户操作都从这里过。不碰 DOM，好单测。
-import type {
-  ChatBoard,
-  CheckRun,
-  DecisionRequest,
-  DiffImage,
-  EdaStatus,
-  ExperienceAnswer,
-  ExportStatus,
-  PartFact,
-  RunningTurn,
-  SelectionFact,
-  ServerMessage,
-  TranscriptEntry,
-  TurnEvent,
-  TurnOutcome,
-  UnfinishedTurn,
-  WorkerState,
+import {
+  type ChatBoard,
+  type CheckRun,
+  type DecisionRequest,
+  type DiffImage,
+  type EdaStatus,
+  EXPERIENCE_PLUGIN_ID,
+  type ExperienceAnswer,
+  type ExportStatus,
+  type PartFact,
+  type RunningTurn,
+  type SelectionFact,
+  type ServerMessage,
+  type TranscriptEntry,
+  type TurnEvent,
+  type TurnOutcome,
+  type UnfinishedTurn,
+  type WorkerState,
 } from "../../shared/agent-protocol";
 
 export type AgentPart =
@@ -261,9 +262,14 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
   if (message.type === "board") {
     // 重启后第一次还没读到东西时，别把留下的那一份换成空的
     if (message.snapshot === null && state.board?.stale) return state;
+    const authorized = message.snapshot?.plugins.some((p) => p.id === EXPERIENCE_PLUGIN_ID && p.authorized);
     return {
       ...state,
       board: { snapshot: message.snapshot, ...(message.error ? { error: message.error } : {}) },
+      // 授权过了：说「没授权」的那几条不算数，开着的面板会重新查
+      experience: authorized
+        ? Object.fromEntries(Object.entries(state.experience).filter(([, answer]) => !answer.unauthorized))
+        : state.experience,
     };
   }
   if (message.type === "facts") {

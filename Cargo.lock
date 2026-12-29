@@ -1598,6 +1598,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexteda-experience"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nexteda-plugin-sdk",
+ "rmcp",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "nexteda-host"
 version = "0.1.0"
 dependencies = [
@@ -1610,7 +1625,6 @@ dependencies = [
  "nexteda-plugin-sdk",
  "nexteda-sandbox",
  "rmcp",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",

@@ -222,7 +222,7 @@ mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机�
 
 代价：被认成数值的文字从索引里遮掉，也就没了原来的前缀匹配和大小写不敏感。认错一次，这个词就搜不到了（`6N137` 被当成 6.137 nF，搜不到 `6N137SDM`；`16MHz` 遮掉后搜 `16mhz` 落空）。加新的数值写法时，拿型号和各种大小写各试一遍，和不归一时的结果比，不能只看测试集的命中数。
 
-守它的测试：`crates/host/tests/experience_search.rs` 的 `value_normalization_positive_and_negative_cases`；`crates/host/tests/experience_search.rs` 的 `part_numbers_and_everyday_spellings_are_still_found`
+守它的测试：`plugins/experience-library/tests/experience_search.rs` 的 `value_normalization_positive_and_negative_cases`；`plugins/experience-library/tests/experience_search.rs` 的 `part_numbers_and_everyday_spellings_are_still_found`
 
 ## 经验库 `reindex_part` 漏掉测量列，全量重建用相关子查询会退化到 O(N²)（2026-12-25）
 
@@ -230,7 +230,7 @@ mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机�
 
 做法：`reindex_part` 补全三列测量条件（忽略 `—`）；v2 迁移新增 `records_part_id` 索引，并用线性三表扫描（`parts`、`channels`、`records` 各扫一遍在内存按 `part_id` 聚合）一次性写入 `search`，1 万条重建实测中位数 256.9 ms。
 
-守它的测试：`crates/host/tests/experience_search.rs` 的 `value_normalization_positive_and_negative_cases`（只守测量列。重建耗时只有默认忽略的 `benchmark_10k_records_rebuild_and_query` 在量）
+守它的测试：`plugins/experience-library/tests/experience_search.rs` 的 `value_normalization_positive_and_negative_cases`（只守测量列。重建耗时只有默认忽略的 `benchmark_10k_records_rebuild_and_query` 在量）
 
 ## 锁和「是不是新的」要放在一起想（2026-12-26）
 

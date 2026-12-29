@@ -13,7 +13,6 @@ hmac = "0.13"
 nexteda-plugin-sdk = { path = "../plugin-sdk" }
 nexteda-sandbox = { path = "../sandbox" }
 rmcp.workspace = true
-rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

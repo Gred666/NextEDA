@@ -359,6 +359,31 @@ describe("chatReducer", () => {
       s = run([{ type: "server", messages: [{ type: "board", snapshot: snap, error: "boom" }] }], s);
       expect(s.board).toEqual({ snapshot: snap, error: "boom" });
     });
+    it("经验库授权过了：说没授权的那条不算数，别的留着", () => {
+      const experience = (authorized: boolean) => {
+        const plugin = {
+          id: "nexteda.experience",
+          name: "",
+          version: "",
+          kind: "process",
+          signature: "",
+          authorized,
+        };
+        return run([
+          ready,
+          {
+            type: "server",
+            messages: [
+              { type: "experience", key: "C1", answer: { error: "not pinned", unauthorized: true } },
+              { type: "experience", key: "C2", answer: { error: "boom" } },
+              { type: "board", snapshot: { ...snap, plugins: [plugin] } },
+            ],
+          },
+        ]).experience;
+      };
+      expect(Object.keys(experience(false))).toEqual(["C1", "C2"]);
+      expect(Object.keys(experience(true))).toEqual(["C2"]);
+    });
     it("换进程清掉；崩溃时留着标旧，新数据来了换掉，空的不顶掉它", () => {
       const s = run([{ type: "server", messages: [{ type: "board", snapshot: snap }] }]);
       expect(run([{ type: "worker", state: { phase: "starting" } }], s).board).toBeNull();

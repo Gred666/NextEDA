@@ -377,8 +377,12 @@ export interface ExperienceRecord {
 
 /** 查到的记录（没有就是空的），或没查成的原因 */
 export type ExperienceAnswer =
-  | { records: ExperienceRecord[]; error?: undefined }
-  | { records?: undefined; error: string };
+  | { records: ExperienceRecord[]; error?: undefined; unauthorized?: undefined }
+  /** `unauthorized`：经验库插件还没有经人授权，授权后能查 */
+  | { records?: undefined; error: string; unauthorized?: true };
+
+/** 经验库插件（`plugins/experience-library`） */
+export const EXPERIENCE_PLUGIN_ID = "nexteda.experience";
 
 export type SelectionStatus = "pass" | "unverified" | "fail";
 

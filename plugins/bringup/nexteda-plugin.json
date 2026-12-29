@@ -12,7 +12,7 @@
     "lib/readings.mjs",
     "mcp/server.mjs"
   ],
-  "contentSha256": "ad162a516895cfd7669306cc348287ac0c0d26d837fdc18913a3c7f46b9cb3e9",
+  "contentSha256": "4a68d7ebf92111ddfd5259eea93b24cb7c238e0e4de2023908117cd03b86f585",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",
