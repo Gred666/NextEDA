@@ -19,7 +19,7 @@ fn empty_page() -> Value {
         .iter()
         .map(|t| ((*t).to_owned(), json!({})))
         .collect();
-    json!({"snapshot": snapshot, "details": {}})
+    json!({"snapshot": snapshot, "details": {}, "symbols": {}})
 }
 
 fn plan_on(state: &Value, request: Value) -> Plan {
@@ -363,7 +363,7 @@ fn any_difference_from_the_saved_page_is_named() {
     assert_eq!(differences(&good), Vec::<String>::new());
 
     type Edit = fn(&mut Value);
-    let cases: [(&str, Edit); 14] = [
+    let cases: [(&str, Edit); 16] = [
         ("net OLD: missing [R3.1]", |s| {
             s["snapshot"]["nets"]["OLD"] = json!(["R1.1", "R2.1"]);
         }),
@@ -390,6 +390,12 @@ fn any_difference_from_the_saved_page_is_named() {
         }),
         ("existing part R1 changed", |s| {
             s["snapshot"]["parts"].as_object_mut().unwrap().remove("R1");
+        }),
+        ("existing part R2 was turned or relabelled", |s| {
+            s["details"]["R2"]["rotation"] = json!(90);
+        }),
+        ("existing part R1 was turned or mirrored", |s| {
+            s["details"]["R1"]["mirror"] = json!(true);
         }),
         ("unrequested part R4", |s| {
             s["snapshot"]["parts"]["R4"] = json!({});
