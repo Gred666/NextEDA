@@ -106,6 +106,8 @@ cargo test --locked -p nexteda-host --lib plugin_process
 cargo test --locked -p nexteda-host --lib plugin_launch
 # 宿主拉起并代理进程插件：钉住门控、转发与运行目录、崩溃重启、取消、超时、旧 Node 拒绝（PATH 上要有 node 22.13+，没有就跳过；Node 25 前测试自己设 NEXTEDA_ALLOW_NODE_NETWORK=1）：
 cargo test --locked -p nexteda-host --test mcp_stdio -- proxies cancels refuses_network
+# 通用插件宿主三原语（#595）：plugin-data 跨项目持久目录、confirm 宿主代转人工确认、packs 只读资料包挂载（跨进程真宿主 + Node --permission）：
+cargo test --locked -p nexteda-host --test plugin_primitives_stdio
 # 经宿主代理真实调用 eda-jlceda（要本机嘉立创 CLI，先 cargo build -p nexteda-eda-jlceda）：
 cargo test --locked -p nexteda-host --test mcp_stdio live_eda -- --ignored --nocapture
 # eda-jlceda 只开宿主工作副本 .nexteda/workcopy/<runId>/ 下的工程，别的路径在开会话前就拒绝（#228、#232）：
