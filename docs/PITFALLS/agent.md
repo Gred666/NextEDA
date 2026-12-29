@@ -152,7 +152,7 @@ Ollama 的 OpenAI 兼容端点设不了上下文长度，服务端按显存只�
 
 ## 流正常结束，不等于回复说完了（2026-12-26）
 
-OpenAI SDK 遇到 `[DONE]` 或连接提前断开都只是让迭代结束，分不出来；Gemini SDK 同样。做法：没有结束原因又没看到 `[DONE]` 就报错（`client.ts` 的 `watchForDone`）。另外，Anthropic SDK 会拒发预计超过 10 分钟的非流式请求（`max_tokens` 超过 21333），调大默认值时不流式的路径（子 Agent）会直接报错。
+OpenAI SDK 遇到 `[DONE]` 或连接提前断开都只是让迭代结束，分不出来；Gemini SDK 同样。做法：没有结束原因又没看到 `[DONE]` 就报错（`client.ts` 的 `watchForDone`）。另外，Anthropic SDK 会拒发预计超过 10 分钟的非流式请求（`max_tokens` 超过 21333）：不流式的路径（子 Agent）默认值压在这个数以内，用户自己设得更大就改走流式。
 
 守它的测试：`packages/agent-runtime/tests/continue-reply.test.ts` 的 `takes a chat stream with [DONE] and no finish reason, but not one with neither`；`packages/agent-runtime/tests/continue-reply.test.ts` 的 `is the model's when streaming and within the SDK's 10-minute bound when not`
 
