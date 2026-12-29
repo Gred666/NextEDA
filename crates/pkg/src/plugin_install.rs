@@ -668,6 +668,25 @@ impl Installer<'_> {
                 "只填公开仓库的地址",
             ));
         }
+        if let Some(host) = https.map(host_of) {
+            // libgit2 decodes `%` and Windows folds full-width letters, so the name asked for
+            // would not be the one checked here.
+            if !host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c))
+            {
+                return Err(bad(
+                    "主机名里有不认识的字符".into(),
+                    "只用英文字母、数字、点和横线；中文域名写成 xn-- 开头的样子",
+                ));
+            }
+            if is_this_computer(host) {
+                return Err(bad(
+                    "不能从本机的地址取仓库".into(),
+                    "选本机的文件夹或 zip 来装",
+                ));
+            }
+        }
         set_timeouts();
         let network = |e: git2::Error| {
             bad(
@@ -679,7 +698,7 @@ impl Installer<'_> {
         let mut remote = repo.remote_anonymous(url).map_err(network)?;
         let mut callbacks = git2::RemoteCallbacks::new();
         // Never the user's credentials: without this libgit2 signs in to intranet hosts with
-        // the Windows login.
+        // the Windows login. It does not cover this computer: see `is_this_computer`.
         callbacks.credentials(|_, _, _| Err(git2::Error::from_str("仓库要求登录")));
         let too_big = std::cell::Cell::new(false);
         callbacks.transfer_progress(|p| {
@@ -782,6 +801,32 @@ impl Installer<'_> {
 /// The last part of a `/`-separated path.
 fn file_name(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_owned()
+}
+
+/// The host in what follows `https://`, without its port or brackets.
+fn host_of(rest: &str) -> &str {
+    let authority = rest.split(['/', '?']).next().unwrap_or(rest);
+    match authority.strip_prefix('[') {
+        Some(ip) => ip.split(']').next().unwrap_or(ip),
+        None => authority.split(':').next().unwrap_or(authority),
+    }
+}
+
+/// WinHTTP signs in to this computer with the Windows login by itself, before any callback is
+/// asked.
+fn is_this_computer(host: &str) -> bool {
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
+    // `x.localhost` and the short forms of an address (`127.1`, `0x7f000001`) name it too. No
+    // public host name ends in a number, so those are all refused.
+    let last = name.rsplit('.').next().unwrap_or(&name);
+    match name.parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(ip) => ip.is_loopback() || ip.is_unspecified(),
+        Err(_) => {
+            matches!(last, "localhost" | "loopback")
+                || last.starts_with("0x")
+                || last.bytes().all(|b| b.is_ascii_digit())
+        }
+    }
 }
 
 /// libgit2 waits for ever by default.

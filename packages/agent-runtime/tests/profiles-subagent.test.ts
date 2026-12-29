@@ -19,7 +19,10 @@ import { AgentProfileRegistry, parseAgentProfileMarkdown } from "../src/profiles
 import { JsonlSessionStore } from "../src/session.js";
 
 describe("Declarative Markdown AgentProfileRegistry (project > user > pack > builtin)", () => {
-  it("parses frontmatter, preserves nested namespacing, and applies override precedence", () => {
+  // Starts an outside program. A cold start on a loaded Windows CI runner has taken more than 5 s.
+  it("parses frontmatter, preserves nested namespacing, and applies override precedence", {
+    timeout: 30_000,
+  }, () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "nexteda-profiles-"));
     try {
       const packDir = path.join(root, "pack-agents");
