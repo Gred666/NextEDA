@@ -15,9 +15,11 @@ function makeFakeInstall({ includeNgspice = false, extraPlugins = [] } = {}) {
   const installDir = path.join(base, "install");
   const resourcesDir = path.join(installDir, "resources");
   const hostName = process.platform === "win32" ? "nexteda-host.exe" : "nexteda-host";
+  const credName = process.platform === "win32" ? "nexteda-cred.exe" : "nexteda-cred";
   const nodeName = process.platform === "win32" ? "node.exe" : "node";
 
   writeFile(path.join(resourcesDir, hostName), "fake-host-binary");
+  writeFile(path.join(resourcesDir, credName), "fake-cred-binary");
   writeFile(path.join(resourcesDir, nodeName), "fake-node-binary");
   writeFile(path.join(resourcesDir, "THIRD-PARTY-NOTICES.txt"), "Notices\n");
 
@@ -259,6 +261,24 @@ test("verifyInstalled rejects missing or empty required installed assets", async
         }),
       /missing required installed asset \(ngspice_con\.exe\)/,
     );
+
+    // Without the credential helper the online plugins find no key
+    const credExe = path.join(
+      box.resourcesDir,
+      process.platform === "win32" ? "nexteda-cred.exe" : "nexteda-cred",
+    );
+    fs.renameSync(credExe, `${credExe}.away`);
+    await assert.rejects(
+      () =>
+        verifyInstalled({
+          installDir: box.installDir,
+          timeoutMs: 5_000,
+          expectNgspice: false,
+          hostCommand: { command: process.execPath, argsPrefix: [box.hostScript] },
+        }),
+      /missing required installed asset \(nexteda-cred\)/,
+    );
+    fs.renameSync(`${credExe}.away`, credExe);
 
     // Empty host binary must be rejected
     const hostName = process.platform === "win32" ? "nexteda-host.exe" : "nexteda-host";

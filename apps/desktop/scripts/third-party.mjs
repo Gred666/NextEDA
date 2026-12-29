@@ -4,7 +4,7 @@
 // - npm: electron-vite bundles everything the app imports into `out/` (electron-builder ships only `out/**`),
 //   so the packages to credit are the ones `apps/desktop/src` imports at run time, the dependencies of the
 //   workspace packages it imports (`@nexteda/agent-runtime`), and their dependencies, as pnpm installed them.
-// - Rust: the crates compiled into the staged executables (`nexteda-host` and the bare-name plugin
+// - Rust: the crates compiled into the staged executables (`nexteda-host`, `nexteda-cred` and the bare-name plugin
 //   executables), taken from `cargo metadata` for the installer's target, normal dependencies only
 //   (build- and dev-dependencies are not shipped). Proc-macro crates are normal dependencies and stay
 //   listed with what they depend on: the code they generate is compiled into the executables.

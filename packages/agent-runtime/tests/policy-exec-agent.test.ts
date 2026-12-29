@@ -72,7 +72,10 @@ describe("PolicyEngine and local project command execution", () => {
     ).toBe("external_network_upload");
   });
 
-  it("catches single-file deletes, shell redirections, inline network scripts, and enforces UTF-8 byte cap + timeout tree kill", async () => {
+  // Starts an outside program. A cold start on a loaded Windows CI runner has taken more than 5 s.
+  it("catches single-file deletes, shell redirections, inline network scripts, and enforces UTF-8 byte cap + timeout tree kill", {
+    timeout: 30_000,
+  }, async () => {
     const policy = new PolicyEngine();
     expect(policy.classifyCommand("rm bom.csv")).toBe("destructive_file_op");
     expect(policy.classifyCommand("del bom.csv")).toBe("destructive_file_op");
@@ -153,7 +156,10 @@ describe("PolicyEngine and local project command execution", () => {
 });
 
 describe("LeadEngineerAgent and clean-context independent review", () => {
-  it("runs a multi-turn local tool loop and keeps reviewer context isolated", async () => {
+  // Starts an outside program. A cold start on a loaded Windows CI runner has taken more than 5 s.
+  it("runs a multi-turn local tool loop and keeps reviewer context isolated", {
+    timeout: 30_000,
+  }, async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-agent-"));
     try {
       writeFileSync(path.join(dir, "bom.csv"), "Designator,Part\nR1,C25804\n", "utf8");
@@ -303,7 +309,8 @@ describe("LeadEngineerAgent and clean-context independent review", () => {
   });
 });
 
-describe("Local command output on Windows", () => {
+// Starts an outside program. A cold start on a loaded Windows CI runner has taken more than 5 s.
+describe("Local command output on Windows", { timeout: 30_000 }, () => {
   // Commands run in a hidden console that uses the system OEM code page, as chcp.com reports there.
   const hiddenConsoleCodePage =
     process.platform === "win32"
