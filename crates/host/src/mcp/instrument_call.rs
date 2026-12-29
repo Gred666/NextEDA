@@ -5,16 +5,22 @@
 use super::{HostMcpServer, tool_error};
 use crate::confirm::{self, Refusal};
 use crate::instrument::{self, OUTPUT_OFF, Planned, Rejected};
+use crate::plugin_process::PluginConfirmHandler;
 use crate::plugin_proxy::{CallArguments, Target};
 use anyhow::{Result, anyhow};
 use nexteda_plugin_sdk::EvidenceSource;
 use nexteda_plugin_sdk::instrument::InstrumentCall;
-use rmcp::model::{CallToolRequestParams, CallToolResponse, ContentBlock, JsonObject};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, ContentBlock, ElicitRequestParams, ElicitResult,
+    ElicitationAction, JsonObject,
+};
 use rmcp::{ErrorData as McpError, RoleServer, service::RequestContext};
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::sync::Arc;
 
 const OUTPUT_ACTION: &str = "instrument_output";
 const ACCESS_ACTION: &str = "instrument_access";
+const PLUGIN_CONFIRM_ACTION: &str = "plugin_confirm";
 
 impl HostMcpServer {
     pub(super) async fn call_plugin(
@@ -53,12 +59,17 @@ impl HostMcpServer {
             }
             None => None,
         };
+        let confirm_handler = target.confirm.then(|| {
+            let namespaced = request.name.to_string();
+            self.plugin_confirm_handler(&target, namespaced, ctx.clone())
+        });
         let forwarded = self
             .processes
             .call(
                 &target,
                 arguments,
                 instrument,
+                confirm_handler,
                 &self.pin_path,
                 &self.runs_root,
                 ctx.ct.cancelled(),
@@ -188,6 +199,7 @@ impl HostMcpServer {
                 target,
                 arguments,
                 Some(planned.call.clone()),
+                None,
                 &self.pin_path,
                 &self.runs_root,
                 ctx.ct.cancelled(),
@@ -257,6 +269,86 @@ impl HostMcpServer {
         })
         .await
         .map_err(join_error)
+    }
+
+    /// Build a host-mediated elicitation handler for a `permissions.confirm = true` plugin call.
+    /// Only binary approve/decline form confirmations are forwarded; URL elicitations, custom input
+    /// schemas, and clients without live form-elicitation support fail closed with `Decline`.
+    fn plugin_confirm_handler(
+        &self,
+        target: &Target,
+        namespaced_tool: String,
+        ctx: RequestContext<RoleServer>,
+    ) -> PluginConfirmHandler {
+        let this = self.clone();
+        let plugin_id = target.id.clone();
+        let plugin_name = target.name.clone();
+        Arc::new(move |request| {
+            let this = this.clone();
+            let plugin_id = plugin_id.clone();
+            let plugin_name = plugin_name.clone();
+            let namespaced_tool = namespaced_tool.clone();
+            let ctx = ctx.clone();
+            Box::pin(async move {
+                let message = match request {
+                    ElicitRequestParams::FormElicitationParams { message, .. } => message,
+                    // Plugins may never open URL/OAuth prompts through the host.
+                    _ => {
+                        this.audit(
+                            PLUGIN_CONFIRM_ACTION,
+                            format!("{plugin_id} {namespaced_tool}"),
+                            "refused_non_form",
+                        )
+                        .await
+                        .ok();
+                        return ElicitResult::new(ElicitationAction::Decline);
+                    }
+                };
+                if !confirm::client_accepts_form(&ctx) || confirm::uses_input_required(&ctx) {
+                    this.audit(
+                        PLUGIN_CONFIRM_ACTION,
+                        format!("{plugin_id} {namespaced_tool}"),
+                        "unconfirmed",
+                    )
+                    .await
+                    .ok();
+                    return ElicitResult::new(ElicitationAction::Decline);
+                }
+                let prompt = confirm::render_plugin_confirm_prompt(
+                    &plugin_id,
+                    &plugin_name,
+                    &namespaced_tool,
+                    &message,
+                );
+                match this.confirmer.ask(&namespaced_tool, &prompt, &ctx).await {
+                    Ok(()) => {
+                        this.audit(
+                            PLUGIN_CONFIRM_ACTION,
+                            format!("{plugin_id} {namespaced_tool}"),
+                            "approved",
+                        )
+                        .await
+                        .ok();
+                        ElicitResult::new(ElicitationAction::Accept)
+                            .with_content(json!({ confirm::APPROVE_FIELD: true }))
+                    }
+                    Err(refusal) => {
+                        this.audit(
+                            PLUGIN_CONFIRM_ACTION,
+                            format!("{plugin_id} {namespaced_tool}"),
+                            refusal.audit_status,
+                        )
+                        .await
+                        .ok();
+                        if refusal.audit_status == "cancelled" {
+                            ElicitResult::new(ElicitationAction::Cancel)
+                        } else {
+                            ElicitResult::new(ElicitationAction::Decline)
+                        }
+                    }
+                }
+            })
+        })
     }
 
     async fn audit(

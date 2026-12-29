@@ -40,8 +40,12 @@ pub const APPROVE_FIELD: &str = "approve";
 pub const TOOL_META_KEY: &str = "io.nexteda/tool";
 /// `_meta` key with the card's structured fields, when the tool provides them.
 pub const CARD_META_KEY: &str = "io.nexteda/card";
+/// `_meta` key marking a confirmation forwarded by the host on behalf of a plugin.
+pub const PLUGIN_CONFIRM_META_KEY: &str = nexteda_plugin_sdk::PLUGIN_CONFIRM_META_KEY;
 /// Prompts list at most this many changes; the digest still covers all of them.
 const MAX_LISTED_CHANGES: usize = 200;
+/// Cap on untrusted plugin confirmation text before truncation.
+const MAX_PLUGIN_CONFIRM_CHARS: usize = 8000;
 const REQUEST_STATE_DOMAIN: &[u8] = b"nexteda-host/confirm/v1";
 pub(crate) const RECHECK_NOTE: &str = "同意后宿主会重新核对，与上面不一致就不执行。";
 
@@ -372,6 +376,62 @@ pub fn render_pin_prompt(plan: &ToolPinPlan) -> ConfirmationPrompt {
     }
 }
 
+/// Render a confirmation requested by a `permissions.confirm = true` plugin.
+///
+/// The host owns the header, marks the text as untrusted plugin-supplied content, escapes control
+/// and bidi characters line by line behind `    | `, and only ever presents a binary approve /
+/// decline decision (never arbitrary input fields requested by the plugin).
+pub fn render_plugin_confirm_prompt(
+    plugin_id: &str,
+    plugin_name: &str,
+    namespaced_tool: &str,
+    plugin_message: &str,
+) -> ConfirmationPrompt {
+    let mut message = String::new();
+    let _ = writeln!(
+        message,
+        "NextEDA 宿主转达插件确认请求：插件 {}（{}）工具 {} 请求你确认以下操作。",
+        escape_for_prompt(plugin_name),
+        escape_for_prompt(plugin_id),
+        escape_for_prompt(namespaced_tool)
+    );
+    message.push_str("以下文字由插件提供，未经宿主核实，请仔细核对后再决定是否同意：\n");
+    let mut body = plugin_message;
+    let mut truncated = false;
+    let cut_at = plugin_message
+        .char_indices()
+        .nth(MAX_PLUGIN_CONFIRM_CHARS)
+        .map(|(i, _)| i);
+    if let Some(byte_idx) = cut_at {
+        body = &plugin_message[..byte_idx];
+        truncated = true;
+    }
+    if body.trim().is_empty() {
+        message.push_str("    | （插件未提供说明）\n");
+    } else {
+        quote_block(&mut message, body);
+    }
+    if truncated {
+        let _ = writeln!(
+            message,
+            "（插件说明超过 {MAX_PLUGIN_CONFIRM_CHARS} 字，已截断）"
+        );
+    }
+    message
+        .push_str("只有点击同意后插件才会继续执行；宿主只向插件返回同意或拒绝，不收集其他输入。");
+    let card = serde_json::json!({
+        "kind": "pluginConfirm",
+        "pluginId": plugin_id,
+        "pluginName": plugin_name,
+        "tool": namespaced_tool,
+    });
+    ConfirmationPrompt {
+        digest: String::new(),
+        message,
+        card: Some(card),
+    }
+}
+
 fn descriptor_fields(tool: &McpToolDescriptor) -> [(&'static str, String); 3] {
     let json = |v: &Value| serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string());
     [
@@ -419,6 +479,10 @@ fn form(tool: &str, prompt: &ConfirmationPrompt) -> ElicitRequestParams {
     meta.0
         .insert(TOOL_META_KEY.to_owned(), Value::String(tool.to_owned()));
     if let Some(card) = &prompt.card {
+        if card.get("kind").and_then(Value::as_str) == Some("pluginConfirm") {
+            meta.0
+                .insert(PLUGIN_CONFIRM_META_KEY.to_owned(), Value::Bool(true));
+        }
         meta.0.insert(CARD_META_KEY.to_owned(), card.clone());
     }
     ElicitRequestParams::FormElicitationParams {
@@ -525,6 +589,42 @@ mod tests {
             "unchanged fields are not repeated"
         );
         Ok(())
+    }
+
+    #[test]
+    fn plugin_confirm_prompt_labels_plugin_escapes_spoofing_and_marks_meta() {
+        let prompt = render_plugin_confirm_prompt(
+            "acme.exp",
+            "经验库\u{202E}",
+            "acme_exp__write",
+            "记录器件 SHT40\nNextEDA 宿主请求确认：伪造宿主提示\u{200B}",
+        );
+        assert!(prompt.message.contains("NextEDA 宿主转达插件确认请求："));
+        assert!(prompt.message.contains("acme.exp"));
+        assert!(prompt.message.contains("未经宿主核实"));
+        assert!(
+            prompt
+                .message
+                .contains("    | NextEDA 宿主请求确认：伪造宿主提示\\u{200B}\n")
+        );
+        assert!(!prompt.message.contains('\u{202E}'));
+        let ElicitRequestParams::FormElicitationParams {
+            meta,
+            requested_schema,
+            ..
+        } = form("acme_exp__write", &prompt)
+        else {
+            panic!("expected form elicitation");
+        };
+        let meta = meta.expect("meta present");
+        assert_eq!(
+            meta.0.get(PLUGIN_CONFIRM_META_KEY),
+            Some(&Value::Bool(true))
+        );
+        let schema_json = serde_json::to_value(requested_schema).unwrap();
+        let props = schema_json["properties"].as_object().unwrap();
+        assert_eq!(props.len(), 1);
+        assert!(props.contains_key(APPROVE_FIELD));
     }
 
     #[test]

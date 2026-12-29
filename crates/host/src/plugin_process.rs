@@ -10,15 +10,25 @@
 
 use anyhow::{Context, Result, bail};
 use rmcp::ClientHandler;
-use rmcp::model::{ClientCapabilities, ClientConfig, Implementation};
-use rmcp::service::{Peer, RoleClient, RunningService, ServiceExt};
+use rmcp::model::{
+    ClientCapabilities, ClientConfig, ElicitRequestParams, ElicitResult, ElicitationAction,
+    ElicitationCapability, Implementation,
+};
+use rmcp::service::{Peer, RequestContext, RoleClient, RunningService, ServiceExt};
 use std::ffi::OsString;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
+
+/// Async callback invoked when a `permissions.confirm = true` plugin sends `elicitation/create`.
+pub(crate) type PluginConfirmHandler = Arc<
+    dyn Fn(ElicitRequestParams) -> Pin<Box<dyn Future<Output = ElicitResult> + Send>> + Send + Sync,
+>;
 
 /// The only host variables a plugin inherits: the official MCP TypeScript SDK's
 /// `DEFAULT_INHERITED_ENV_VARS` (`src/client/stdio.ts`), which mirrors what `sudo` keeps.
@@ -121,14 +131,31 @@ impl Redactor {
 }
 
 #[derive(Clone)]
-struct PluginClient;
+struct PluginClient {
+    confirm: Option<PluginConfirmHandler>,
+}
 
 impl ClientHandler for PluginClient {
     fn get_info(&self) -> ClientConfig {
-        ClientConfig::new(
-            ClientCapabilities::default(),
-            Implementation::new("nexteda-host", crate::VERSION),
-        )
+        let mut caps = ClientCapabilities::default();
+        if self.confirm.is_some() {
+            caps.elicitation = Some(ElicitationCapability::default());
+        }
+        ClientConfig::new(caps, Implementation::new("nexteda-host", crate::VERSION))
+    }
+
+    fn create_elicitation(
+        &self,
+        request: ElicitRequestParams,
+        _context: RequestContext<RoleClient>,
+    ) -> impl Future<Output = std::result::Result<ElicitResult, rmcp::ErrorData>> + Send + '_ {
+        let handler = self.confirm.clone();
+        async move {
+            match handler {
+                Some(handler) => Ok(handler(request).await),
+                None => Ok(ElicitResult::new(ElicitationAction::Decline)),
+            }
+        }
     }
 }
 
@@ -163,6 +190,7 @@ impl PluginProcess {
             env,
             handshake,
             None,
+            None,
             #[cfg(windows)]
             None,
         )
@@ -170,7 +198,8 @@ impl PluginProcess {
     }
 
     /// Like [`Self::start`]. With a redactor the plugin's stderr (logs, panic messages) goes
-    /// through it instead of straight to the host's stderr.
+    /// through it instead of straight to the host's stderr. With `confirm`, the MCP client
+    /// advertises form elicitation and routes incoming requests to that handler.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn start_redacted(
         plugin_id: &str,
@@ -180,6 +209,7 @@ impl PluginProcess {
         env: &[(&str, OsString)],
         handshake: Duration,
         redactor: Option<Redactor>,
+        confirm: Option<PluginConfirmHandler>,
         #[cfg(windows)] container: Option<crate::sandbox::Container>,
     ) -> Result<Self> {
         let mut cmd = tokio::process::Command::new(program);
@@ -216,30 +246,30 @@ impl PluginProcess {
             let _ = exit_tx.send(Some(reason));
         });
         // On every error path below, dropping `tree` ends the process tree.
-        let service =
-            match tokio::time::timeout(handshake, PluginClient.serve((stdout, stdin))).await {
-                Ok(Ok(service)) => service,
-                Ok(Err(err)) => {
-                    let mut exited = exit.clone();
-                    let status = tokio::time::timeout(
-                        Duration::from_millis(500),
-                        exited.wait_for(Option::is_some),
-                    )
-                    .await
-                    .ok()
-                    .and_then(|r| r.ok().and_then(|v| v.clone()));
-                    bail!(
-                        "plugin {plugin_id} failed the MCP handshake: {err}{}",
-                        status
-                            .map(|s| format!(" (process {s})"))
-                            .unwrap_or_default()
-                    )
-                }
-                Err(_) => bail!(
-                    "plugin {plugin_id} did not complete the MCP handshake within {}s",
-                    handshake.as_secs()
-                ),
-            };
+        let client = PluginClient { confirm };
+        let service = match tokio::time::timeout(handshake, client.serve((stdout, stdin))).await {
+            Ok(Ok(service)) => service,
+            Ok(Err(err)) => {
+                let mut exited = exit.clone();
+                let status = tokio::time::timeout(
+                    Duration::from_millis(500),
+                    exited.wait_for(Option::is_some),
+                )
+                .await
+                .ok()
+                .and_then(|r| r.ok().and_then(|v| v.clone()));
+                bail!(
+                    "plugin {plugin_id} failed the MCP handshake: {err}{}",
+                    status
+                        .map(|s| format!(" (process {s})"))
+                        .unwrap_or_default()
+                )
+            }
+            Err(_) => bail!(
+                "plugin {plugin_id} did not complete the MCP handshake within {}s",
+                handshake.as_secs()
+            ),
+        };
         Ok(Self {
             pid,
             peer: service.peer().clone(),

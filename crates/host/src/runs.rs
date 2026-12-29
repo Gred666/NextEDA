@@ -711,6 +711,9 @@ mod tests {
             permissions: PluginPermissions {
                 filesystem: FilesystemScope::ProjectReadonly,
                 output,
+                data: nexteda_plugin_sdk::DataScope::None,
+                confirm: false,
+                packs: vec![],
                 network: "none".into(),
                 credentials: vec![],
                 external_binary: vec![],

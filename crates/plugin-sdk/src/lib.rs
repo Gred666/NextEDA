@@ -22,6 +22,15 @@ pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 /// those once at spawn, and on Windows a working directory cannot be deleted while the process
 /// lives. The host sets this key itself and drops any value a client sent.
 pub const RUN_DIR_META_KEY: &str = "io.nexteda/runDir";
+/// `tools/call` request `_meta` key carrying the absolute path of a `permissions.data = plugin-data`
+/// plugin's persistent cross-project directory (`<data_dir>/plugin-data/<plugin_slug>/`).
+pub const DATA_DIR_META_KEY: &str = "io.nexteda/dataDir";
+/// `tools/call` request `_meta` key carrying the read-only mounted Layer-1 pack descriptors
+/// (`{ "<pack-id>": { "dir", "version", "contentSha256" } }`) declared in `permissions.packs`.
+pub const PACKS_META_KEY: &str = "io.nexteda/packs";
+/// Elicitation `_meta` key marking a confirmation forwarded by the host on behalf of a plugin.
+pub const PLUGIN_CONFIRM_META_KEY: &str = "io.nexteda/pluginConfirm";
+pub const MAX_DECLARED_PACKS: usize = 16;
 
 /// Plugin classification enforced by the Rust host.
 /// Active layers in NextEDA v2: `Pack` (Layer 1) and `Process` (Layer 2 standard MCP).
@@ -55,12 +64,48 @@ pub enum OutputScope {
     RunDir,
 }
 
+/// Where a plugin may keep its own persistent data across projects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DataScope {
+    #[default]
+    None,
+    /// Host-managed persistent folder under `<data_dir>/plugin-data/<plugin_slug>/`.
+    /// Requires `permissions.network = "none"`.
+    PluginData,
+}
+
+impl DataScope {
+    fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn is_valid_plugin_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginPermissions {
     pub filesystem: FilesystemScope,
     #[serde(default)]
     pub output: OutputScope,
+    #[serde(default, skip_serializing_if = "DataScope::is_none")]
+    pub data: DataScope,
+    /// Allow the plugin to request binary human confirmation (approve / decline) through the host.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub confirm: bool,
+    /// Verified Layer-1 `pack` plugin IDs mounted read-only when installed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packs: Vec<String>,
     pub network: String,
     #[serde(default)]
     pub credentials: Vec<String>,
@@ -249,10 +294,7 @@ impl PluginManifest {
             self.schema_version
         );
         ensure!(
-            !self.id.is_empty()
-                && self.id.bytes().all(|b| b.is_ascii_lowercase()
-                    || b.is_ascii_digit()
-                    || matches!(b, b'.' | b'-')),
+            is_valid_plugin_id(&self.id),
             "invalid plugin id {:?}",
             self.id
         );
@@ -285,6 +327,24 @@ impl PluginManifest {
                     self.id
                 );
                 ensure!(
+                    self.permissions.data == DataScope::None,
+                    "{:?} plugin {} must declare data=none",
+                    self.kind,
+                    self.id
+                );
+                ensure!(
+                    !self.permissions.confirm,
+                    "{:?} plugin {} cannot request confirm",
+                    self.kind,
+                    self.id
+                );
+                ensure!(
+                    self.permissions.packs.is_empty(),
+                    "{:?} plugin {} cannot request packs",
+                    self.kind,
+                    self.id
+                );
+                ensure!(
                     self.permissions.network == "none",
                     "{:?} plugin {} must declare network=none",
                     self.kind,
@@ -304,6 +364,28 @@ impl PluginManifest {
                     "process plugin {} must declare a non-empty entry",
                     self.id
                 );
+                if self.permissions.data == DataScope::PluginData {
+                    ensure!(
+                        self.permissions.network == "none",
+                        "plugin {}: data=plugin-data requires network=none (persistent user data plugins cannot access the network)",
+                        self.id
+                    );
+                }
+                ensure!(
+                    self.permissions.packs.len() <= MAX_DECLARED_PACKS,
+                    "plugin {}: permissions.packs lists more than {MAX_DECLARED_PACKS} packs",
+                    self.id
+                );
+                let mut seen_packs = std::collections::BTreeSet::new();
+                for pack_id in &self.permissions.packs {
+                    ensure!(
+                        is_valid_plugin_id(pack_id)
+                            && pack_id != &self.id
+                            && seen_packs.insert(pack_id),
+                        "plugin {}: permissions.packs entry {pack_id:?} must be a unique valid pack id other than self",
+                        self.id
+                    );
+                }
             }
         }
         if let Some(decl) = &self.object_fingerprints {
@@ -455,6 +537,9 @@ mod tests {
             permissions: PluginPermissions {
                 filesystem: FilesystemScope::None,
                 output: OutputScope::None,
+                data: DataScope::None,
+                confirm: false,
+                packs: vec![],
                 network: "none".into(),
                 credentials: vec![],
                 external_binary: vec![],
@@ -481,6 +566,59 @@ mod tests {
         manifest.permissions.output = OutputScope::None;
         manifest.permissions.network = "allowlist:example.com".into();
         assert!(manifest.validate().is_err());
+
+        manifest.permissions.network = "none".into();
+        manifest.permissions.data = DataScope::PluginData;
+        assert!(manifest.validate().is_err());
+
+        manifest.permissions.data = DataScope::None;
+        manifest.permissions.confirm = true;
+        assert!(manifest.validate().is_err());
+
+        manifest.permissions.confirm = false;
+        manifest.permissions.packs = vec!["nexteda.pack-a".into()];
+        assert!(manifest.validate().is_err());
+    }
+
+    #[test]
+    fn process_plugin_data_confirm_and_packs_rules_are_enforced() {
+        let mut m = process_manifest();
+        m.permissions.data = DataScope::PluginData;
+        m.permissions.confirm = true;
+        m.permissions.packs = vec!["nexteda.pack-a".into(), "acme.model-pack".into()];
+        m.validate().unwrap();
+
+        // Exfiltration barrier: persistent plugin-data cannot combine with network access.
+        let mut net = m.clone();
+        net.permissions.network = "allowlist:example.com".into();
+        assert!(format!("{:#}", net.validate().unwrap_err()).contains("requires network=none"));
+
+        // Duplicate, invalid, self-referential, or too many pack IDs are rejected.
+        let mut dup = m.clone();
+        dup.permissions.packs.push("nexteda.pack-a".into());
+        assert!(dup.validate().is_err());
+
+        let mut bad = m.clone();
+        bad.permissions.packs = vec!["../escape".into()];
+        assert!(bad.validate().is_err());
+
+        let mut self_ref = m.clone();
+        self_ref.permissions.packs = vec![m.id.clone()];
+        assert!(self_ref.validate().is_err());
+
+        let mut too_many = m.clone();
+        too_many.permissions.packs = (0..=MAX_DECLARED_PACKS)
+            .map(|i| format!("a.p{i}"))
+            .collect();
+        assert!(too_many.validate().is_err());
+
+        // Serialization omits defaults so existing manifests remain byte-compatible.
+        let default_perms: PluginPermissions =
+            serde_json::from_value(json!({ "filesystem": "none", "network": "none" })).unwrap();
+        let serialized = serde_json::to_value(&default_perms).unwrap();
+        assert!(serialized.get("data").is_none());
+        assert!(serialized.get("confirm").is_none());
+        assert!(serialized.get("packs").is_none());
     }
 
     #[test]

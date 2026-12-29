@@ -4,8 +4,12 @@
 
 use crate::credentials::{ApiKey, CREDENTIAL_META_KEY, Credential, credential_for};
 use crate::kept_runs::KeptRuns;
-use crate::plugin_launch::{LaunchContext, launch_spec};
-use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, Redactor, plugin_env};
+use crate::plugin_launch::{
+    LaunchContext, PackMount, collect_pack_mounts, launch_spec, plugin_data_dir,
+};
+use crate::plugin_process::{
+    HANDSHAKE_TIMEOUT, PluginConfirmHandler, PluginProcess, Redactor, plugin_env,
+};
 use crate::plugins::{
     LoadedPlugin, McpToolDescriptor, namespace_plugin_tool, plan_tool_pin, plugin_tool_slug,
 };
@@ -15,12 +19,15 @@ use crate::runs::{
     run_index_uri,
 };
 use crate::sandbox::{Inputs, input_dir};
+use crate::workspace::display_path;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
-use nexteda_plugin_sdk::{FilesystemScope, OutputScope, PluginKind};
+use nexteda_plugin_sdk::{
+    DATA_DIR_META_KEY, DataScope, FilesystemScope, OutputScope, PACKS_META_KEY, PluginKind,
+};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ContentBlock, JsonObject, MetaObject, RequestMetaObject,
-    Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResult, ContentBlock, ElicitResult, ElicitationAction,
+    JsonObject, MetaObject, RequestMetaObject, Tool, ToolAnnotations,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -59,10 +66,39 @@ struct Running {
     process: PluginProcess,
     /// Set for a plugin that is handed a key: its stderr passes through this.
     redactor: Option<Redactor>,
+    /// Active confirmation callback during a client tool call (for `permissions.confirm = true`).
+    confirm_slot: Arc<Mutex<Option<PluginConfirmHandler>>>,
+    /// Serializes calls on `confirm = true` plugins so elicitation attribution is unambiguous.
+    confirm_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Exact read-only packs granted at launch for this plugin (`permissions.packs`).
+    mounted_packs: BTreeMap<String, PackMount>,
     /// `tools/list` as the plugin reported it right after the handshake.
     tools: Vec<Tool>,
     /// See [`crate::plugin_launch::LaunchSpec::warning`]; also logged at start.
     warning: Option<String>,
+}
+
+/// Clears `confirm_slot` when the active tool call finishes, cancels, or unwinds.
+struct ConfirmSlotGuard {
+    slot: Arc<Mutex<Option<PluginConfirmHandler>>>,
+}
+
+impl Drop for ConfirmSlotGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.slot.lock() {
+            *guard = None;
+        }
+    }
+}
+
+fn declared_pack_subset(
+    declared: &[String],
+    all: &BTreeMap<String, PackMount>,
+) -> BTreeMap<String, PackMount> {
+    declared
+        .iter()
+        .filter_map(|id| all.get(id).map(|m| (id.clone(), m.clone())))
+        .collect()
 }
 
 #[derive(Clone)]
@@ -83,9 +119,12 @@ struct Hosted {
 #[derive(Clone)]
 pub(crate) struct Target {
     pub(crate) id: String,
+    pub(crate) name: String,
     pub(crate) tool: String,
     /// Listed in `outputTools`.
     pub(crate) output: bool,
+    /// Declares `permissions.confirm = true`.
+    pub(crate) confirm: bool,
     pub(crate) devices: Vec<String>,
 }
 
@@ -96,6 +135,7 @@ pub(crate) const PLUGIN_POLL: Duration = Duration::from_millis(500);
 #[derive(Clone, Default)]
 pub(crate) struct ProcessPlugins {
     hosted: Arc<Mutex<BTreeMap<String, Hosted>>>,
+    pack_mounts: Arc<Mutex<BTreeMap<String, PackMount>>>,
     launch: Option<Arc<LaunchContext>>,
     receipts: Option<Arc<ReceiptBook>>,
     kept: Option<Arc<KeptRuns>>,
@@ -119,6 +159,14 @@ impl ProcessPlugins {
         if self.launch.is_none() {
             return;
         }
+        let next_packs = collect_pack_mounts(plugins);
+        {
+            let mut mounts = self
+                .pack_mounts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *mounts = next_packs.clone();
+        }
         let wanted: BTreeMap<&str, &LoadedPlugin> = plugins
             .iter()
             .filter(|p| p.manifest.kind == PluginKind::Process)
@@ -126,9 +174,18 @@ impl ProcessPlugins {
             .collect();
         let mut stopped = Vec::new();
         self.lock().retain(|id, hosted| {
-            let keep = wanted
-                .get(id.as_str())
-                .is_some_and(|p| p.dir == hosted.plugin.dir);
+            let keep = wanted.get(id.as_str()).is_some_and(|p| {
+                if p.dir != hosted.plugin.dir {
+                    return false;
+                }
+                if let State::Running(running) = &hosted.state
+                    && !p.manifest.permissions.packs.is_empty()
+                {
+                    let expected = declared_pack_subset(&p.manifest.permissions.packs, &next_packs);
+                    return running.mounted_packs == expected;
+                }
+                true
+            });
             if !keep && let State::Running(running) = &hosted.state {
                 stopped.push(running.clone());
             }
@@ -186,7 +243,10 @@ impl ProcessPlugins {
         launch: LaunchContext,
         call_timeout: Duration,
     ) -> Result<Self> {
+        let mut pack_mounts = launch.pack_dirs.clone();
+        pack_mounts.extend(collect_pack_mounts(plugins));
         let this = Self {
+            pack_mounts: Arc::new(Mutex::new(pack_mounts)),
             receipts: Some(Arc::new(ReceiptBook::new(
                 &launch.project_root,
                 &launch.runs_root,
@@ -229,11 +289,19 @@ impl ProcessPlugins {
     }
 
     async fn start_one(&self, plugin: &LoadedPlugin) -> Result<Running> {
-        let launch = self
+        let launch_base = self
             .launch
             .as_ref()
             .context("process plugins are not hosted")?;
-        let spec = launch_spec(plugin, launch)?;
+        let all_packs = self
+            .pack_mounts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let mounted_packs = declared_pack_subset(&plugin.manifest.permissions.packs, &all_packs);
+        let mut launch = (**launch_base).clone();
+        launch.pack_dirs = all_packs;
+        let spec = launch_spec(plugin, &launch)?;
         let env = plugin_env(|key| std::env::var_os(key));
         let id = &plugin.manifest.id;
         if let Some(warning) = &spec.warning {
@@ -241,6 +309,24 @@ impl ProcessPlugins {
         }
         let redactor = credential_for(&plugin.manifest)?
             .map(|_| self.stderr.clone().unwrap_or_else(Redactor::to_host_stderr));
+        let confirm_slot: Arc<Mutex<Option<PluginConfirmHandler>>> = Arc::default();
+        let confirm_handler: Option<PluginConfirmHandler> =
+            plugin.manifest.permissions.confirm.then(|| {
+                let slot = Arc::clone(&confirm_slot);
+                Arc::new(move |params| {
+                    let active = slot
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .clone();
+                    Box::pin(async move {
+                        match active {
+                            Some(handler) => handler(params).await,
+                            None => ElicitResult::new(ElicitationAction::Decline),
+                        }
+                    })
+                        as std::pin::Pin<Box<dyn Future<Output = ElicitResult> + Send>>
+                }) as PluginConfirmHandler
+            });
         let process = PluginProcess::start_redacted(
             id,
             &spec.program,
@@ -249,6 +335,7 @@ impl ProcessPlugins {
             &env,
             HANDSHAKE_TIMEOUT,
             redactor.clone(),
+            confirm_handler,
             #[cfg(windows)]
             spec.container,
         )
@@ -260,6 +347,9 @@ impl ProcessPlugins {
         Ok(Running {
             process,
             redactor,
+            confirm_slot,
+            confirm_gate: Arc::new(tokio::sync::Mutex::new(())),
+            mounted_packs,
             tools,
             warning: spec.warning,
         })
@@ -377,8 +467,10 @@ impl ProcessPlugins {
         let (id, h) = hosted.iter().find(|(_, h)| h.slug == slug)?;
         Some(Target {
             id: id.clone(),
+            name: h.plugin.manifest.name.clone(),
             tool: tool.to_owned(),
             output: h.plugin.manifest.output_tools.iter().any(|t| t == tool),
+            confirm: h.plugin.manifest.permissions.confirm,
             devices: h.plugin.manifest.permissions.devices.clone(),
         })
     }
@@ -391,11 +483,13 @@ impl ProcessPlugins {
 
     /// Forward a client's call. An output tool is only forwarded with the values the person approved.
     /// A call that is not a change leaves the host's receipt of it, which evidence can cite.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn call(
         &self,
         target: &Target,
         arguments: CallArguments,
         instrument: Option<InstrumentCall>,
+        confirm: Option<PluginConfirmHandler>,
         pin_path: &Path,
         runs_root: &Path,
         cancelled: impl Future<Output = ()>,
@@ -443,6 +537,7 @@ impl ProcessPlugins {
                 Ok(handed)
             },
             instrument,
+            confirm,
             pin_path,
             runs_root,
             witness,
@@ -554,6 +649,7 @@ impl ProcessPlugins {
                 arguments(run).map(Some)
             },
             None,
+            None,
             pin_path,
             runs_root,
             witness,
@@ -580,6 +676,7 @@ impl ProcessPlugins {
         tool: &str,
         arguments: impl FnOnce(Option<&Path>) -> Result<Option<JsonObject>>,
         instrument: Option<InstrumentCall>,
+        confirm: Option<PluginConfirmHandler>,
         pin_path: &Path,
         runs_root: &Path,
         witness: Option<Witness>,
@@ -643,6 +740,35 @@ impl ProcessPlugins {
                 serde_json::to_value(instrument)?,
             );
         }
+        if plugin.manifest.permissions.data == DataScope::PluginData {
+            let root = self
+                .launch
+                .as_ref()
+                .and_then(|l| l.data_dir.as_deref())
+                .with_context(|| {
+                    format!(
+                        "plugin {id} declares data=plugin-data, but no host data directory is configured"
+                    )
+                })?;
+            let dir = plugin_data_dir(root, &plugin_tool_slug(id)?)?;
+            meta.0
+                .insert(DATA_DIR_META_KEY.to_owned(), json!(display_path(&dir)));
+        }
+        if !plugin.manifest.permissions.packs.is_empty() {
+            let mut packs = serde_json::Map::new();
+            for (pack_id, mount) in &running.mounted_packs {
+                packs.insert(
+                    pack_id.clone(),
+                    json!({
+                        "dir": display_path(&mount.dir),
+                        "version": mount.version,
+                        "contentSha256": mount.content_sha256,
+                    }),
+                );
+            }
+            meta.0
+                .insert(PACKS_META_KEY.to_owned(), Value::Object(packs));
+        }
         if !meta.0.is_empty() {
             params.meta = Some(RequestMetaObject(meta));
         }
@@ -689,6 +815,25 @@ impl ProcessPlugins {
                 None
             }
         };
+        // Serialize every call on a `confirm = true` plugin so no overlapping call can ever
+        // piggyback onto another call's active confirmation handler.
+        let _confirm_gate = if plugin.manifest.permissions.confirm {
+            Some(running.confirm_gate.lock().await)
+        } else {
+            None
+        };
+        let _confirm_guard =
+            if let Some(handler) = confirm.filter(|_| plugin.manifest.permissions.confirm) {
+                *running
+                    .confirm_slot
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handler);
+                Some(ConfirmSlotGuard {
+                    slot: Arc::clone(&running.confirm_slot),
+                })
+            } else {
+                None
+            };
         let answer = self
             .exchange(
                 id,
@@ -701,6 +846,8 @@ impl ProcessPlugins {
                 cancelled,
             )
             .await;
+        drop(_confirm_guard);
+        drop(_confirm_gate);
         blocking(move || {
             let mut result = match answer {
                 Ok(result) => result,
@@ -1120,6 +1267,8 @@ mod tests {
                     node: None,
                     runs_root: project.join("runs"),
                     project_root: project,
+                    data_dir: None,
+                    pack_dirs: BTreeMap::new(),
                     node_major: None,
                     allow_node_network: false,
                     contain: (filesystem != "none").then(|| crate::plugin_launch::Contain {
@@ -1158,6 +1307,7 @@ mod tests {
                         handed: Some(rmcp::object!({ "mode": mode })),
                         ..CallArguments::default()
                     },
+                    None,
                     None,
                     &project.join("mcp-pins.json"),
                     &project.join("runs"),
@@ -1255,6 +1405,7 @@ mod tests {
                     ..CallArguments::default()
                 },
                 None,
+                None,
                 &project.join("mcp-pins.json"),
                 &project.join("runs"),
                 std::future::pending(),
@@ -1312,6 +1463,7 @@ mod tests {
             .call(
                 &target,
                 CallArguments::default(),
+                None,
                 None,
                 &at("project/mcp-pins.json"),
                 &at("project/runs"),

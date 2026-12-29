@@ -12,7 +12,7 @@ use crate::user_plugins::{
 };
 use crate::workspace::display_path;
 use anyhow::{Result, anyhow};
-use nexteda_plugin_sdk::{FilesystemScope, OutputScope, PluginKind, PluginManifest};
+use nexteda_plugin_sdk::{DataScope, FilesystemScope, OutputScope, PluginKind, PluginManifest};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
     ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -95,11 +95,24 @@ fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
 fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<&'static str> {
     let project = |m: &PluginManifest| m.permissions.filesystem == FilesystemScope::ProjectReadonly;
     let output = |m: &PluginManifest| m.permissions.output == OutputScope::RunDir;
+    let data = |m: &PluginManifest| m.permissions.data == DataScope::PluginData;
     let code = |m: &PluginManifest| m.kind == PluginKind::Process;
     [
         (code(new) && !code(old), "运行插件自带的脚本"),
         (project(new) && !project(old), "读这个项目里的文件"),
         (output(new) && !output(old), "在项目里保存结果文件"),
+        (data(new) && !data(old), "跨项目保存插件自己的数据"),
+        (
+            new.permissions.confirm && !old.permissions.confirm,
+            "通过宿主向你弹出确认请求",
+        ),
+        (
+            new.permissions
+                .packs
+                .iter()
+                .any(|p| !old.permissions.packs.contains(p)),
+            "只读访问指定的已装资料包",
+        ),
         (
             new.views
                 .iter()

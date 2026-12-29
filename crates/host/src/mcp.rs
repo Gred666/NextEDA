@@ -1664,6 +1664,7 @@ pub fn serve_stdio(
     let mut server =
         HostMcpServer::open(project_dir, plugins_dir, data_dir, readonly, review_timeout)?;
     let mut launch = LaunchContext::from_host_env(&server.project_root, &server.runs_root)?;
+    launch.data_dir = Some(data_dir.to_path_buf());
     launch.contain = Some(Contain {
         installed: data_dir.join("plugins").join("store"),
         records: data_dir.join("plugins").join("containers"),
