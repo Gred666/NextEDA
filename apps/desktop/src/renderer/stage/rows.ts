@@ -1,5 +1,11 @@
 // 检查页和物料页的行怎么拼：纯函数，好单测
-import type { BoardEvidence, CheckId, CheckRun, PartFact } from "../../shared/agent-protocol";
+import type {
+  BoardEvidence,
+  BoardRequirementRow,
+  CheckId,
+  CheckRun,
+  PartFact,
+} from "../../shared/agent-protocol";
 import type { EvidenceMark } from "../board/labels";
 import type { DrawnPart } from "../sheet/focus";
 
@@ -45,17 +51,62 @@ export const checkRows = (runs: readonly CheckRun[]): CheckRow[] =>
     ...resultOf(runs.find((r) => r.id === id)),
   }));
 
-/** 有问题或结果旧了时，页签上跟一个记号 */
+/** 已被替代或来自已放弃工作副本的历史记录，不计入主线当前状态 */
+export const isActiveEvidence = (e: Pick<BoardEvidence, "superseded" | "discardedWorkcopy">): boolean =>
+  e.superseded !== true && e.discardedWorkcopy !== true;
+
+/** 是否包含可展开查看的溯源/签名/手册/实测/评审细节 */
+export function hasEvidenceDetail(e: BoardEvidence): boolean {
+  return Boolean(
+    e.signerTrust ||
+      (e.integrity && e.integrity !== "sound") ||
+      e.sourceUnverified ||
+      (e.openDefeaters && e.openDefeaters.length > 0) ||
+      (e.dependsOn && e.dependsOn.length > 0) ||
+      e.instrument ||
+      e.reading ||
+      e.confirmedVia ||
+      (e.quotes && e.quotes.length > 0) ||
+      e.review ||
+      (e.originals && e.originals.state !== "kept") ||
+      e.nodeId,
+  );
+}
+
+export interface WorstMarkContext {
+  tamperedNodesCount?: number;
+  openDefeatersCount?: number;
+  logProblems?: readonly string[];
+  requirements?: readonly BoardRequirementRow[];
+}
+
+/** 有问题、篡改异常、未解决反驳或结果旧了时，页签上跟一个记号 */
 export function worstMark(
   evidence: readonly BoardEvidence[],
   runs: readonly CheckRun[],
+  context?: WorstMarkContext,
 ): EvidenceMark | null {
+  const active = evidence.filter(isActiveEvidence);
   if (
-    evidence.some((e) => !e.stale && e.verdict === "fail") ||
+    (context?.tamperedNodesCount ?? 0) > 0 ||
+    (context?.logProblems?.length ?? 0) > 0 ||
+    (context?.openDefeatersCount ?? 0) > 0 ||
+    context?.requirements?.some((r) => r.status === "defeated") ||
+    active.some(
+      (e) =>
+        e.integrity === "altered" ||
+        e.signerTrust === "tampered" ||
+        (e.openDefeaters?.length ?? 0) > 0 ||
+        (!e.stale && e.verdict === "fail"),
+    ) ||
     runs.some((r) => !r.outdated && r.outcome === "issues")
   )
     return "fail";
-  return evidence.some((e) => e.stale) || runs.some((r) => r.outdated) ? "none" : null;
+  return active.some((e) => e.stale || e.sourceUnverified) ||
+    context?.requirements?.some((r) => r.status === "stale") ||
+    runs.some((r) => r.outdated)
+    ? "none"
+    : null;
 }
 
 export interface BomRow {

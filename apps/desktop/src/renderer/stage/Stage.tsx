@@ -10,7 +10,7 @@ import { caveatOf } from "../sheet/pointing";
 import { SheetCanvas } from "../sheet/SheetCanvas";
 import { Bom } from "./Bom";
 import { Checks } from "./Checks";
-import { worstMark } from "./rows";
+import { isActiveEvidence, worstMark } from "./rows";
 import styles from "./Stage.module.css";
 
 const TABS = [
@@ -58,9 +58,15 @@ export function Stage({
     setHeard(turn);
     setTab("sch");
   }
-  const evidence = board?.snapshot?.evidence ?? [];
+  const snapshot = board?.snapshot ?? null;
+  const evidence = snapshot?.evidence ?? [];
   const runs = facts?.checks ?? [];
-  const worst = worstMark(evidence, runs);
+  const worst = worstMark(evidence, runs, {
+    tamperedNodesCount: snapshot?.status.tamperedNodesCount,
+    openDefeatersCount: snapshot?.status.openDefeatersCount,
+    logProblems: snapshot?.logProblems,
+    requirements: snapshot?.requirements,
+  });
   // 检查页左边还看得见图
   const beside = tab === "chk" && figure !== null;
   const at = TABS.findIndex(([key]) => key === tab);
@@ -158,7 +164,16 @@ export function Stage({
                 onLookup={onLookup}
               />
             )}
-            {tab === "chk" && <Checks evidence={evidence} runs={runs} />}
+            {tab === "chk" && (
+              <Checks
+                evidence={evidence}
+                runs={runs}
+                status={snapshot?.status}
+                logProblems={snapshot?.logProblems}
+                requirements={snapshot?.requirements}
+                recheckSteps={snapshot?.recheckSteps}
+              />
+            )}
           </div>
         )}
       </div>
@@ -247,13 +262,20 @@ function Schematic({
 
 function Foot({ board, runs }: { board: ChatBoard | null; runs: CheckRun[] }) {
   const snapshot = board?.snapshot;
-  const evidence = snapshot?.evidence ?? [];
-  const stale = evidence.filter((e) => e.stale).length;
+  const active = (snapshot?.evidence ?? []).filter(isActiveEvidence);
+  const stale = active.filter((e) => e.stale).length;
+  const tampered = snapshot?.status.tamperedNodesCount ?? 0;
+  const defeaters = snapshot?.status.openDefeatersCount ?? 0;
+  const requirements = snapshot?.requirements;
+  const verifiedReqs = requirements?.filter((r) => r.status === "verified").length ?? 0;
   const summary =
     [
       runs.length > 0 && `跑过 ${runs.length} 项检查`,
-      evidence.length > 0 && `${evidence.length} 条检查记录`,
+      active.length > 0 && `${active.length} 条检查记录`,
       stale > 0 && `${stale} 条已失效`,
+      defeaters > 0 && `${defeaters} 条反驳`,
+      tampered > 0 && `${tampered} 处签名异常`,
+      requirements && requirements.length > 0 && `需求 ${verifiedReqs}/${requirements.length} 已验证`,
     ]
       .filter(Boolean)
       .join(" · ") || "检查：没跑";

@@ -78,11 +78,13 @@ export function App() {
       setEdaDismissed(true);
     }
   };
-  // 有图或有检查结论才分出右边；都没有时只有居中的对话
+  // 有图、有检查结论或发现证据篡改/日志异常才分出右边；都没有时只有居中的对话
   const hasStage =
     chat.state.figure !== null ||
     chat.state.facts !== null ||
-    (chat.state.board?.snapshot?.evidence.length ?? 0) > 0;
+    (chat.state.board?.snapshot?.evidence.length ?? 0) > 0 ||
+    (chat.state.board?.snapshot?.status.tamperedNodesCount ?? 0) > 0 ||
+    (chat.state.board?.snapshot?.logProblems?.length ?? 0) > 0;
 
   // 还没聊过、也没有图：首页
   const home = chat.state.items.length === 0 && !hasStage;

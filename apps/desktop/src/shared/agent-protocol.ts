@@ -271,6 +271,56 @@ export type TurnSignal =
 
 export type TurnOutcome = "done" | "aborted" | "failed";
 
+/** Ed25519 签名信任等级（Evidence DAG，#588） */
+export type SignerTrust =
+  | "verifiedLocal"
+  | "verifiedTrustedPeer"
+  | "verifiedExternalKey"
+  | "legacyBeforeMarks"
+  | "tampered";
+
+/** 证据原文引用（来自数据手册缓存核验） */
+export interface BoardEvidenceQuote {
+  datasheet: string;
+  page: number;
+  text: string;
+  url?: string;
+}
+
+/** 独立评审结论 */
+export interface BoardEvidenceReview {
+  role: string;
+  model: string;
+  independent: boolean;
+  outcome: string;
+}
+
+/** 证据依赖的插件原始文件是否完整 */
+export interface BoardEvidenceOriginals {
+  state: string;
+  missing: string[];
+  changed: string[];
+  note?: string;
+}
+
+/** 需求追踪矩阵（RTM）的一行（`workspace_requirements_matrix`） */
+export interface BoardRequirementRow {
+  requirementId: string;
+  status: "verified" | "defeated" | "stale" | "unverified";
+  activePassCount: number;
+  openDefeaterCount: number;
+  staleSupportCount: number;
+}
+
+/** 拓扑重检计划的一步（`workspace_recheck_plan.steps`） */
+export interface BoardRecheckStep {
+  depth: number;
+  pluginId: string;
+  tool: string;
+  staleInputs: string[];
+  affectedClaims: string[];
+}
+
 /** 看板：宿主报上来的工程状态（`workspace_status`）、证据（`workspace_list_evidence`）、插件（`plugins_list`） */
 export interface BoardStatus {
   /** `readonly` 或 `managed` */
@@ -282,6 +332,16 @@ export interface BoardStatus {
   fileCount: number;
   /** 绑定的文件改了而失效的证据条数 */
   staleEvidenceCount: number;
+  /** 当前存在未解决反驳边的活动证据条数（#588） */
+  openDefeatersCount?: number;
+  /** 尚未被活动通过结论覆盖的需求数（#588） */
+  unverifiedRequirementsCount?: number;
+  /** 未通过 SHA-256 或 Ed25519 签名校验的 DAG 节点数（#588） */
+  tamperedNodesCount?: number;
+  /** Evidence DAG 索引中的总节点数（#588） */
+  dagNodeCount?: number;
+  /** 证据日志或 DAG 校验发现的问题 */
+  logProblems?: string[];
 }
 
 export interface BoardEvidence {
@@ -293,6 +353,34 @@ export interface BoardEvidence {
   reference: string;
   stale: boolean;
   staleReasons: string[];
+  /** Content-Addressed Evidence DAG 节点 ID（SHA-256） */
+  nodeId?: string;
+  /** Ed25519 签名信任等级 */
+  signerTrust?: SignerTrust;
+  /** 记录完整性：sound、beforeMarks、otherKey、newer、altered */
+  integrity?: string;
+  /** 已被更新的已验证结论替代或豁免，默认折叠不计入失效 */
+  superseded?: boolean;
+  /** 记在已放弃的工作副本上，不计入主线失效 */
+  discardedWorkcopy?: boolean;
+  /** 当前指向该结论的未解决反驳节点 ID */
+  openDefeaters?: string[];
+  /** 依赖的工程对象，如 req:R-1、decision:D-2 */
+  dependsOn?: string[];
+  /** 实测仪器名称 */
+  instrument?: string;
+  /** 实测读数 */
+  reading?: string;
+  /** 人工确认渠道 */
+  confirmedVia?: string;
+  /** 宿主核验过的器件手册原页摘录 */
+  quotes?: BoardEvidenceQuote[];
+  /** 独立评审信息 */
+  review?: BoardEvidenceReview;
+  /** 插件原始输出文件是否仍在 */
+  originals?: BoardEvidenceOriginals;
+  /** 声称来源是工具或手册，但宿主未见到对应记录 */
+  sourceUnverified?: boolean;
 }
 
 export interface BoardPlugin {
@@ -312,6 +400,12 @@ export interface BoardSnapshot {
   status: BoardStatus;
   evidence: BoardEvidence[];
   plugins: BoardPlugin[];
+  /** 证据日志或 DAG 信封的异常提示（来自状态或证据清单） */
+  logProblems?: string[];
+  /** 实时需求追踪矩阵（RTM，仅支持 DAG 的宿主提供） */
+  requirements?: BoardRequirementRow[];
+  /** 失效后的拓扑重检顺序（仅存在失效结论且宿主支持时提供） */
+  recheckSteps?: BoardRecheckStep[];
 }
 
 /** 界面手里的看板数据：最近一份，连续取不到时带 `error` */

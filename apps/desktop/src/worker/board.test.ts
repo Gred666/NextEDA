@@ -355,4 +355,161 @@ describe("BoardFeed", () => {
     feed.stop();
     expect(feed.latest()).toBe(out[0]);
   });
+
+  it("支持 Evidence DAG 的宿主：解析签名/溯源字段，并行加载需求覆盖矩阵与拓扑重检步骤，异常时优雅降级", async () => {
+    const calls: string[] = [];
+    let failRtm = false;
+    const dagHost: BoardHost = {
+      async callTool(name) {
+        calls.push(name);
+        if (name === "workspace_status") {
+          return {
+            isError: false,
+            text: "",
+            structuredContent: {
+              mode: "managed",
+              handoverMode: "host_controlled",
+              approvalEpoch: 2,
+              docsPresent: ["project.md"],
+              fileCount: 4,
+              projectDigest: "dag-1",
+              staleEvidenceCount: 1,
+              openDefeatersCount: 1,
+              unverifiedRequirementsCount: 1,
+              tamperedNodesCount: 1,
+              dagNodeCount: 5,
+              logProblems: ["DAG node abc failed signature"],
+            },
+          };
+        }
+        if (name === "workspace_list_evidence") {
+          return {
+            isError: false,
+            text: "",
+            structuredContent: {
+              evidence: [
+                {
+                  id: 1,
+                  subject: "U1 供电电压",
+                  verdict: "pass",
+                  source: "datasheet",
+                  reference: "ds-1",
+                  stale: true,
+                  staleReasons: ["requirement R-1 changed: text modified"],
+                  nodeId: "a".repeat(64),
+                  signerTrust: "verifiedLocal",
+                  integrity: "sound",
+                  dependsOn: ["req:R-1"],
+                  openDefeaters: ["b".repeat(64)],
+                  quotes: [{ datasheet: "c".repeat(64), page: 4, text: "VCC = 3.3V ± 5%" }],
+                  review: { role: "reviewer", model: "claude", independent: true, outcome: "no_issues" },
+                  originals: { state: "missing", missing: ["runs/r1/out.json"], changed: [] },
+                },
+                {
+                  id: 2,
+                  subject: "旧版检查",
+                  verdict: "fail",
+                  source: "tool",
+                  reference: "old",
+                  stale: false,
+                  staleReasons: [],
+                  superseded: true,
+                },
+              ],
+              logProblems: ["DAG node abc failed signature", "line 3 corrupted"],
+            },
+          };
+        }
+        if (name === "workspace_requirements_matrix") {
+          if (failRtm) return { isError: true, text: "unknown tool" };
+          return {
+            isError: false,
+            text: "",
+            structuredContent: {
+              requirements: [
+                {
+                  requirementId: "R-1",
+                  status: "defeated",
+                  activePassCount: 1,
+                  openDefeaterCount: 1,
+                  staleSupportCount: 0,
+                },
+                {
+                  requirementId: "R-2",
+                  status: "verified",
+                  activePassCount: 2,
+                  openDefeaterCount: 0,
+                  staleSupportCount: 0,
+                },
+              ],
+            },
+          };
+        }
+        if (name === "workspace_recheck_plan") {
+          return {
+            isError: false,
+            text: "",
+            structuredContent: {
+              steps: [
+                {
+                  depth: 0,
+                  pluginId: "nexteda.eda-jlceda",
+                  tool: "jlceda_check_design",
+                  staleInputs: ["hardware/sch.epro"],
+                  affectedClaims: ["a".repeat(64)],
+                },
+              ],
+            },
+          };
+        }
+        if (name === "plugins_list") return { isError: false, text: JSON.stringify({ plugins: [] }) };
+        return { isError: true, text: "unknown" };
+      },
+    };
+    const out: BoardMessage[] = [];
+    const feed = new BoardFeed(dagHost, (m) => out.push(m), { now: () => clock });
+    await feed.start();
+    const snap = out[0]?.snapshot;
+    expect(snap?.status).toMatchObject({
+      openDefeatersCount: 1,
+      unverifiedRequirementsCount: 1,
+      tamperedNodesCount: 1,
+      dagNodeCount: 5,
+    });
+    expect(snap?.logProblems).toEqual(["DAG node abc failed signature", "line 3 corrupted"]);
+    expect(snap?.evidence[0]).toMatchObject({
+      nodeId: "a".repeat(64),
+      signerTrust: "verifiedLocal",
+      openDefeaters: ["b".repeat(64)],
+      dependsOn: ["req:R-1"],
+      quotes: [{ datasheet: "c".repeat(64), page: 4, text: "VCC = 3.3V ± 5%" }],
+      review: { role: "reviewer", model: "claude", independent: true, outcome: "no_issues" },
+      originals: { state: "missing", missing: ["runs/r1/out.json"], changed: [] },
+    });
+    expect(snap?.evidence[1]?.superseded).toBe(true);
+    expect(snap?.requirements?.map((r) => [r.requirementId, r.status])).toEqual([
+      ["R-1", "defeated"],
+      ["R-2", "verified"],
+    ]);
+    expect(snap?.recheckSteps).toEqual([
+      {
+        depth: 0,
+        pluginId: "nexteda.eda-jlceda",
+        tool: "jlceda_check_design",
+        staleInputs: ["hardware/sch.epro"],
+        affectedClaims: ["a".repeat(64)],
+      },
+    ]);
+
+    // 即使 workspace_requirements_matrix 返回错误，也不影响主快照推送
+    failRtm = true;
+    feed.notifyUpdated();
+    await feed.refresh();
+    feed.stop();
+    expect(out).toHaveLength(2);
+    expect(out[1]?.error).toBeUndefined();
+    expect(out[1]?.snapshot?.requirements).toBeUndefined();
+    expect(calls).toContain("workspace_requirements_matrix");
+    expect(calls).toContain("workspace_recheck_plan");
+  });
 });

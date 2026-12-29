@@ -4,8 +4,14 @@ import {
   handoverLabel,
   hostLabel,
   hostView,
+  integrityWarning,
   modeLabel,
+  originalsWarning,
+  reviewLabel,
+  rtmMark,
+  rtmStatusLabel,
   signatureLabel,
+  signerTrustLabel,
   sourceLabel,
   staleReason,
 } from "./labels";
@@ -34,17 +40,47 @@ describe("看板的人话", () => {
   it("宿主给的英文失效原因翻成一句话，认不出的原样给", () => {
     expect(staleReason("bound file modified: hardware/a.txt")).toBe("改了 hardware/a.txt");
     expect(staleReason("bound file removed: x")).toBe("删了 x");
+    expect(staleReason("artifact changed: out/gerber.zip")).toBe("产物变了 out/gerber.zip");
+    expect(staleReason("artifact missing: out/bom.csv")).toBe("产物缺失 out/bom.csv");
+    expect(staleReason("slice changed: F.Cu")).toBe("切分内容变了 F.Cu");
+    expect(staleReason("requirement R-2 changed: voltage updated")).toBe("需求 R-2 的内容改了");
+    expect(staleReason("decision D-1 changed")).toBe("决策 D-1 的内容改了");
+    expect(staleReason("tampered DSSE envelope")).toBe("签名或内容校验失败");
     expect(staleReason("something else")).toBe("something else");
   });
 
-  it("失效的证据不能读成通过：一律虚线圈", () => {
+  it("失效、篡改、存在反驳或来源未核验的证据绝不能读成通过", () => {
     expect(evidenceMark({ verdict: "pass", stale: false })).toBe("pass");
     expect(evidenceMark({ verdict: "pass", stale: true })).toBe("none");
+    expect(evidenceMark({ verdict: "pass", stale: false, sourceUnverified: true })).toBe("none");
+    expect(evidenceMark({ verdict: "pass", stale: false, integrity: "altered" })).toBe("fail");
+    expect(evidenceMark({ verdict: "pass", stale: false, signerTrust: "tampered" })).toBe("fail");
+    expect(evidenceMark({ verdict: "pass", stale: false, openDefeaters: ["deadbeef"] })).toBe("fail");
     expect(evidenceMark({ verdict: "fail", stale: false })).toBe("fail");
     expect(evidenceMark({ verdict: "unverified", stale: false })).toBe("none");
     expect(signatureLabel("unsigned-local")).toBe("本机自带，未签名");
     expect(signatureLabel("unsigned")).toBe("未签名");
     expect(signatureLabel("something-new")).toBe("签名状态未知"); // 不把没见过的英文原样给人看
+  });
+
+  it("DAG 签名信任、RTM、独立评审与原始文件告警均翻译为中文人话", () => {
+    expect(signerTrustLabel("verifiedLocal")).toContain("本机");
+    expect(signerTrustLabel("verifiedTrustedPeer")).toContain("可信协作者");
+    expect(signerTrustLabel("verifiedExternalKey")).toContain("其他设备");
+    expect(signerTrustLabel("tampered")).toContain("不可信");
+    expect(integrityWarning("sound")).toBeNull();
+    expect(integrityWarning("altered")).toContain("不可信");
+    expect(rtmStatusLabel("verified")).toBe("已验证");
+    expect(rtmStatusLabel("defeated")).toBe("存在反驳");
+    expect(rtmMark("verified")).toBe("pass");
+    expect(rtmMark("defeated")).toBe("fail");
+    expect(rtmMark("stale")).toBe("none");
+    expect(rtmMark("unverified")).toBe("none");
+    expect(reviewLabel({ role: "reviewer", model: "claude", independent: true, outcome: "no_issues" })).toBe(
+      "独立评审（reviewer / claude）：未发现问题",
+    );
+    expect(originalsWarning({ state: "kept", missing: [], changed: [] })).toBeNull();
+    expect(originalsWarning({ state: "missing", missing: ["a.json"], changed: [] })).toContain("a.json");
   });
 });
 

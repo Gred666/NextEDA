@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BoardEvidence, CheckRun } from "../../shared/agent-protocol";
-import { bomRows, checkRows, worstMark } from "./rows";
+import { bomRows, checkRows, hasEvidenceDetail, isActiveEvidence, worstMark } from "./rows";
 
 const run = (over: Partial<CheckRun>): CheckRun => ({
   id: "drc",
@@ -29,14 +29,39 @@ describe("检查清单", () => {
     expect(drc(run({ outdated: true }))?.result).toContain("要重跑");
   });
 
-  it("页签上的记号：有问题优先，其次旧了", () => {
+  it("页签上的记号：有问题优先，其次旧了；已替代或已放弃工作副本的历史记录不拖累当前状态", () => {
     const stale = { stale: true, verdict: "pass" } as BoardEvidence;
     const fail = { stale: false, verdict: "fail" } as BoardEvidence;
+    const supersededFail = { stale: false, verdict: "fail", superseded: true } as BoardEvidence;
+    const discardedStale = { stale: true, verdict: "pass", discardedWorkcopy: true } as BoardEvidence;
+    const defeated = { stale: false, verdict: "pass", openDefeaters: ["n1"] } as BoardEvidence;
     expect(worstMark([], [])).toBeNull();
     expect(worstMark([stale], [])).toBe("none");
     expect(worstMark([stale], [run({ outcome: "issues" })])).toBe("fail");
     expect(worstMark([fail], [])).toBe("fail");
     expect(worstMark([], [run({ outcome: "issues", outdated: true })])).toBe("none");
+    expect(worstMark([supersededFail, discardedStale], [])).toBeNull();
+    expect(worstMark([defeated], [])).toBe("fail");
+    expect(worstMark([], [], { tamperedNodesCount: 1 })).toBe("fail");
+    expect(worstMark([], [], { logProblems: ["corrupt"] })).toBe("fail");
+    expect(
+      worstMark([], [], {
+        requirements: [
+          {
+            requirementId: "R-1",
+            status: "defeated",
+            activePassCount: 1,
+            openDefeaterCount: 1,
+            staleSupportCount: 0,
+          },
+        ],
+      }),
+    ).toBe("fail");
+    expect(isActiveEvidence(supersededFail)).toBe(false);
+    expect(isActiveEvidence(discardedStale)).toBe(false);
+    expect(isActiveEvidence(fail)).toBe(true);
+    expect(hasEvidenceDetail(fail)).toBe(false);
+    expect(hasEvidenceDetail({ ...fail, signerTrust: "verifiedLocal" })).toBe(true);
   });
 });
 
