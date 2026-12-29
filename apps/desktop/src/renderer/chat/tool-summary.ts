@@ -37,8 +37,6 @@ const ACTIONS: Record<string, (a: Args) => string> = {
   workspace_record_evidence: (a) => `记下结论${quoted(a.subject)}`,
   workspace_list_evidence: () => "查看记下的结论",
   workspace_recheck_plan: () => "列出改图后要重做的检查",
-  workspace_requirements_matrix: () => "查看需求验证覆盖矩阵",
-  workspace_evidence_graph: () => "查看证据溯源图谱",
   workspace_audit_log: () => "查看操作记录",
   workspace_export_bundle: () => "导出交付包",
   plugins_list: () => "查看插件",
