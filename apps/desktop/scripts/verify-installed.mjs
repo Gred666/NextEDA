@@ -88,11 +88,12 @@ function startHostMcp(command, argsPrefix, projectDir, pluginsDir, dataDir) {
     command,
     [...argsPrefix, "mcp", "--project", projectDir, "--plugins", pluginsDir, "--eager-plugins"],
     {
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-    // 不指定就是用户真实的数据目录：会写进去，用户自己装的、停用的插件也会影响结果
-    env: { ...process.env, NEXTEDA_DATA_DIR: dataDir },
-  });
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      // 不指定就是用户真实的数据目录：会写进去，用户自己装的、停用的插件也会影响结果
+      env: { ...process.env, NEXTEDA_DATA_DIR: dataDir },
+    },
+  );
 
   const waiting = new Map();
   let stdoutBuf = "";
