@@ -813,13 +813,18 @@ fn host_of(rest: &str) -> &str {
 /// WinHTTP signs in to this computer with the Windows login by itself, before any callback is
 /// asked.
 fn is_this_computer(host: &str) -> bool {
-    let name = host.trim_end_matches('.');
-    ["localhost", "loopback"]
-        .iter()
-        .any(|own| name.eq_ignore_ascii_case(own))
-        || name
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
+    // `x.localhost` and the short forms of an address (`127.1`, `0x7f000001`) name it too. No
+    // public host name ends in a number, so those are all refused.
+    let last = name.rsplit('.').next().unwrap_or(&name);
+    match name.parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(ip) => ip.is_loopback() || ip.is_unspecified(),
+        Err(_) => {
+            matches!(last, "localhost" | "loopback")
+                || last.starts_with("0x")
+                || last.bytes().all(|b| b.is_ascii_digit())
+        }
+    }
 }
 
 /// libgit2 waits for ever by default.

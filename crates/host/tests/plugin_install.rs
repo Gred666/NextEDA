@@ -395,6 +395,12 @@ fn repository_addresses_and_contents_that_are_refused() {
         "127.0.0.1:8443",
         "[::1]",
         "[0:0:0:0:0:0:0:1]:8443",
+        "[::ffff:127.0.0.1]",
+        "0.0.0.0",
+        "127.1",
+        "2130706433",
+        "0x7f.0.0.1",
+        "plugins.localhost",
     ] {
         for rest in ["/r.git", "?r", ""] {
             let problem = strict
