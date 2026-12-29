@@ -8,6 +8,7 @@
 //!   secret key.
 
 use crate::evidence_dag::dsse::{Ed25519Signer, hex_bytes, key_id_of_pubkey, parse_ed25519_pubkey};
+use crate::evidence_dag::store::write_bytes_atomic;
 use crate::workspace::ensure_regular_file_or_absent;
 use anyhow::{Context, Result, ensure};
 use nexteda_crypto_ed25519::{decode_seed, generate_seed};
@@ -268,7 +269,7 @@ impl TrustBook {
         let path = signers_dir.join(format!("{}.pub.json", local.key_id()));
         if !ensure_regular_file_or_absent(&path)? {
             let bytes = serde_json::to_vec_pretty(&local.public_record(None))?;
-            fs::write(&path, bytes)?;
+            write_bytes_atomic(&path, &bytes, true)?;
         }
         Ok(())
     }
@@ -293,9 +294,10 @@ impl TrustBook {
         };
         let signers_dir = dag_root.join("signers");
         fs::create_dir_all(&signers_dir)?;
-        fs::write(
-            signers_dir.join(format!("{kid}.pub.json")),
-            serde_json::to_vec_pretty(&record)?,
+        write_bytes_atomic(
+            &signers_dir.join(format!("{kid}.pub.json")),
+            &serde_json::to_vec_pretty(&record)?,
+            false,
         )?;
         self.known_signers.insert(kid.clone(), record);
 
@@ -303,9 +305,10 @@ impl TrustBook {
             schema_version: 1,
             peers: self.trusted_peers.clone(),
         };
-        fs::write(
-            dag_root.join("trusted-peers.json"),
-            serde_json::to_vec_pretty(&peers_doc)?,
+        write_bytes_atomic(
+            &dag_root.join("trusted-peers.json"),
+            &serde_json::to_vec_pretty(&peers_doc)?,
+            false,
         )?;
         Ok(kid)
     }

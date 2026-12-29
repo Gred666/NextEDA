@@ -24,6 +24,72 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Atomically write `bytes` to `path` via a unique sibling `.tmp` file + `sync_data` + `rename`
+/// so concurrent readers never observe a zero-byte or half-written file.
+pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8], immutable: bool) -> Result<()> {
+    let parent = path
+        .parent()
+        .context("atomic write target has no parent directory")?;
+    let name = path
+        .file_name()
+        .context("atomic write target missing file name")?
+        .to_string_lossy();
+    let pid = std::process::id();
+    let (tmp, mut file) = loop {
+        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{name}.{pid}.{seq}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => break (candidate, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(e).with_context(|| format!("create temp file {}", candidate.display()));
+            }
+        }
+    };
+    let res = (|| -> Result<()> {
+        file.write_all(bytes)?;
+        file.sync_data()?;
+        drop(file);
+        for attempt in 0..10 {
+            match fs::rename(&tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(_) if immutable && path.is_file() => {
+                    let _ = fs::remove_file(&tmp);
+                    return Ok(());
+                }
+                Err(e)
+                    if cfg!(windows)
+                        && e.kind() == std::io::ErrorKind::PermissionDenied
+                        && attempt < 9 =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(e) => {
+                    return Err(e).with_context(|| {
+                        format!(
+                            "atomically replace {} from {}",
+                            path.display(),
+                            tmp.display()
+                        )
+                    });
+                }
+            }
+        }
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
 
 #[derive(Debug, Clone)]
 pub struct ObjectStore {
@@ -54,7 +120,7 @@ impl ObjectStore {
             .join(format!("{node_id}.dsse.json")))
     }
 
-    /// Write an immutable DSSE object if not already present (idempotent, MSIX-safe in-place).
+    /// Write an immutable DSSE object atomically if not already present (idempotent).
     pub fn put_object(&self, node_id: &str, raw_bytes: &[u8]) -> Result<PathBuf> {
         ensure!(
             hex_sha256(raw_bytes) == node_id,
@@ -67,20 +133,8 @@ impl ObjectStore {
         if ensure_regular_file_or_absent(&path)? {
             return Ok(path);
         }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .or_else(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    OpenOptions::new().write(true).open(&path)
-                } else {
-                    Err(e)
-                }
-            })
+        write_bytes_atomic(&path, raw_bytes, true)
             .with_context(|| format!("write DAG object {}", path.display()))?;
-        file.write_all(raw_bytes)?;
-        file.sync_data()?;
         Ok(path)
     }
 
@@ -162,19 +216,14 @@ impl ObjectStore {
         Ok(Some(parsed))
     }
 
-    /// Persist a branch ref pointer (MSIX-safe in-place truncate+sync).
+    /// Persist a branch ref pointer atomically so concurrent readers never see a truncated file.
     pub fn write_ref(&self, branch: &BranchRef) -> Result<()> {
         let path = self.ref_path(&branch.name)?;
         ensure_regular_file_or_absent(&path)?;
-        let bytes = serde_json::to_vec_pretty(branch)?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&path)
+        let mut bytes = serde_json::to_vec_pretty(branch)?;
+        bytes.push(b'\n');
+        write_bytes_atomic(&path, &bytes, false)
             .with_context(|| format!("write branch ref {}", path.display()))?;
-        file.write_all(&bytes)?;
-        file.sync_data()?;
         Ok(())
     }
 
@@ -233,4 +282,58 @@ pub fn validate_ref_name(name: &str) -> Result<()> {
         "branch ref name contains illegal characters: {name:?}"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+    use tempfile::tempdir;
+
+    #[test]
+    fn concurrent_write_ref_and_put_object_never_expose_partial_files() -> Result<()> {
+        let dir = tempdir()?;
+        let store = Arc::new(ObjectStore::open(dir.path().to_path_buf())?);
+        let initial = BranchRef {
+            schema_version: REF_SCHEMA_VERSION,
+            name: "main".to_owned(),
+            updated_unix_ms: 1,
+            frontier: BTreeMap::from([("file:a.txt".into(), "0".repeat(64))]),
+            promoted_branches: Vec::new(),
+        };
+        store.write_ref(&initial)?;
+
+        let threads = 8;
+        let barrier = Arc::new(Barrier::new(threads));
+        let mut handles = Vec::new();
+        for t in 0..threads {
+            let store = store.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || -> Result<()> {
+                barrier.wait();
+                for i in 0..25 {
+                    let payload = format!(r#"{{"t":{t},"i":{i},"pad":"{}"}}"#, "x".repeat(512));
+                    let id = hex_sha256(payload.as_bytes());
+                    store.put_object(&id, payload.as_bytes())?;
+                    let branch = BranchRef {
+                        schema_version: REF_SCHEMA_VERSION,
+                        name: "main".to_owned(),
+                        updated_unix_ms: (t * 100 + i) as u64,
+                        frontier: BTreeMap::from([(format!("file:t{t}_{i}.txt"), id)]),
+                        promoted_branches: Vec::new(),
+                    };
+                    store.write_ref(&branch)?;
+                    let loaded = store.read_ref("main")?.expect("main ref present");
+                    ensure!(loaded.name == "main");
+                }
+                Ok(())
+            }));
+        }
+        for h in handles {
+            h.join().expect("worker thread panicked")?;
+        }
+        let scanned = store.scan_objects()?;
+        assert_eq!(scanned.len(), threads * 25);
+        Ok(())
+    }
 }
