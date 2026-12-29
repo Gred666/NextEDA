@@ -77,14 +77,26 @@ fn pkg_exe() -> Result<PathBuf> {
 /// Forward package/market/conformance subcommands directly to `nexteda-pkg`.
 fn forward_pkg(args: &[String]) -> Result<i32> {
     let exe = pkg_exe()?;
-    let status = Command::new(&exe)
-        .args(args)
+    let mut cmd = Command::new(&exe);
+    cmd.args(args)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
-        .with_context(|| format!("start package helper {}", exe.display()))?;
-    Ok(status.code().unwrap_or(1))
+        .stderr(Stdio::inherit());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = cmd.exec();
+        return Err(
+            anyhow::Error::new(err).context(format!("exec package helper {}", exe.display()))
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        let status = cmd
+            .status()
+            .with_context(|| format!("start package helper {}", exe.display()))?;
+        Ok(status.code().unwrap_or(1))
+    }
 }
 
 /// Refresh added markets in the background via `nexteda-pkg market-refresh`, only when the user
