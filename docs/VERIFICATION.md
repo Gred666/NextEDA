@@ -42,7 +42,10 @@ cargo test --locked -p nexteda-host --test market
 cargo test --locked -p nexteda-host --test mcp_stdio withdrawn
 # 上架检查：`market-check` 不收自检没过的，闭源的照收（要 Node 22.13+）：
 cargo test --locked -p nexteda-host --test plugin_test a_market
-# 命令护栏（仅 Windows，真进程、真权限；`--ignored` 那条要联网，CI 单独跑）：
+# 共用签名库（RFC 8032、DSSE 测试向量，弱公钥）和凭据程序；`--ignored` 那条会在真的系统凭据库里存一把假密钥再删掉：
+cargo test --locked -p nexteda-crypto-ed25519 -p nexteda-cred
+cargo test --locked -p nexteda-host --test credentials_cli
+# 命令护栏（仅 Windows，真进程、真权限；`--ignored` 的两条要联网、要写系统凭据库，CI 单独跑）：
 cargo test --locked -p nexteda-host --test guard
 cargo test --locked -p nexteda-host --lib guard::
 # 刚发布的版本：默认不替换已装的，点了才装：

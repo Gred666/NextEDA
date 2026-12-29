@@ -2491,7 +2491,7 @@ fn small_drawing() -> (Value, Value, Value) {
             {"pinNumber": "2", "pinName": "2", "x": second, "y": 100, "side": "right"}
         ]})
     };
-    let before = json!({"details": {}, "snapshot": {
+    let before = json!({"details": {}, "symbols": {}, "snapshot": {
         "parts": {}, "wires": {}, "nets": {}, "placements": {}, "vias": {}, "pcbNets": {}
     }});
     let mut after = before.clone();
@@ -2555,10 +2555,14 @@ fn a_schematic_is_planned_without_writing_and_drawn_once_with_readback() -> Resu
 }
 
 #[test]
-fn a_drawing_that_cannot_be_right_is_refused_and_an_unproven_one_is_unknown() -> Result<()> {
+fn a_drawing_that_cannot_be_right_is_refused_or_taken_back() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
     let manifest = mock_workcopy(dir.path(), "run-1")?;
+    let work = Path::new(&manifest)
+        .parent()
+        .context("workcopy")?
+        .to_owned();
     let (mut request, before, after) = small_drawing();
     request["workcopyManifest"] = json!(manifest);
     let library = case1_library()?;
@@ -2587,25 +2591,158 @@ fn a_drawing_that_cannot_be_right_is_refused_and_an_unproven_one_is_unknown() ->
     assert!(text.contains("nothing was written; 2 problem(s)"), "{text}");
     assert!(text.contains("\"R2.3\"") && text.contains("R8"), "{text}");
 
-    // The write succeeded, but the reopened page lacks a connection.
+    // The write succeeded, but the reopened page lacks a connection; or the reply was lost,
+    // whether or not the page changed. Never sent again, and the copy ends up as it was.
+    let original = tree_bytes(&work)?;
     let mut lost = after.clone();
     lost["snapshot"]["nets"] = json!({"+3V3": ["R1.2"]});
-    let (unknown, writes) = draw(&request, &lost, "")?;
+    for (after, mode, says) in [
+        (&lost, "", "net +3V3: missing [R2.2]"),
+        (
+            &after,
+            "lose_draw_reply",
+            "the saved page matches the request",
+        ),
+        (&after, "fail_draw", "net +3V3: missing [R1.2 R2.2]"),
+        (&after, "damage_draw", "the saved page matches the request"),
+    ] {
+        let (failed, writes) = draw(&request, after, mode)?;
+        assert_eq!((&failed["status"], writes), (&json!("failed"), 1), "{mode}");
+        assert_eq!(failed["doNotReplay"], false, "{failed}");
+        let text = detail(&failed);
+        assert!(
+            text.contains("nothing was changed") && text.contains(says),
+            "{mode}: {text}"
+        );
+        assert_eq!(tree_bytes(&work)?, original, "{mode}");
+    }
+
+    // The files are back, but the page does not read as before.
+    let (unknown, writes) = draw(&request, &lost, "remember_edit")?;
     assert_eq!((&unknown["status"], writes), (&json!("unknown_outcome"), 1));
     assert_eq!(unknown["doNotReplay"], true, "{unknown}");
-    assert!(detail(&unknown).contains("net +3V3: missing [R2.2]"));
+    assert!(detail(&unknown).contains("reads differently"), "{unknown}");
+    assert!(
+        detail(&unknown).contains("net +3V3: missing [R2.2]"),
+        "{unknown}"
+    );
     assert!(unknown["observation"]["digest"].is_string(), "{unknown}");
+    // The editing session cannot be closed, so its files are left alone.
+    let (unknown, _) = draw(&request, &after, "stuck_after_edit")?;
+    assert_eq!(unknown["status"], "unknown_outcome", "{unknown}");
+    assert_ne!(tree_bytes(&work)?, original);
+    mock.set_mode("")?;
+    client.shutdown()?;
+    Ok(())
+}
 
-    // The reply was lost: never sent again, whether or not the page changed.
-    for (mode, says) in [
-        ("lose_draw_reply", "the saved page matches the request"),
-        ("fail_draw", "net +3V3: missing [R1.2 R2.2]"),
-        ("damage_draw", "the saved page matches the request"),
-    ] {
-        let (unknown, writes) = draw(&request, &after, mode)?;
-        assert_eq!((&unknown["status"], writes), (&json!("unknown_outcome"), 1));
-        assert!(detail(&unknown).contains(says), "{mode}: {unknown}");
-    }
+#[test]
+fn a_mid_write_draw_failure_rolls_back_the_workcopy() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
+    let manifest = mock_workcopy(dir.path(), "run-1")?;
+    let work = Path::new(&manifest)
+        .parent()
+        .context("workcopy")?
+        .to_owned();
+    std::fs::write(work.join("sheet.esch2"), "original")?;
+    let original = tree_bytes(&work)?;
+    let (mut request, before, after) = small_drawing();
+    request["workcopyManifest"] = json!(manifest);
+    mock.set_page(&case1_library()?, &before, &after)?;
+    mock.set_mode("partial_draw")?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_apply_schematic", "arguments": request }),
+    )?;
+    assert_eq!(resp["result"]["isError"], true, "{resp}");
+    let failed = &resp["result"]["structuredContent"];
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["doNotReplay"], false, "{failed}");
+    let text = failed["detail"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("nothing was changed") && text.contains("EXECUTION_ERROR"),
+        "{text}"
+    );
+    assert_eq!(mock.count("invoke|draw")?, 1);
+    assert_eq!(tree_bytes(&work)?, original);
+    assert_eq!(mock.open_sessions()?, Vec::<String>::new());
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn an_editor_crash_during_draw_rolls_back_the_workcopy() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
+    let manifest = mock_workcopy(dir.path(), "run-1")?;
+    let work = Path::new(&manifest)
+        .parent()
+        .context("workcopy")?
+        .to_owned();
+    std::fs::write(work.join("sheet.esch2"), "original")?;
+    let original = tree_bytes(&work)?;
+    let (mut request, before, after) = small_drawing();
+    request["workcopyManifest"] = json!(manifest);
+    mock.set_page(&case1_library()?, &before, &after)?;
+    mock.set_mode("crash_draw")?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_apply_schematic", "arguments": request }),
+    )?;
+    assert_eq!(resp["result"]["isError"], true, "{resp}");
+    let failed = &resp["result"]["structuredContent"];
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["doNotReplay"], false, "{failed}");
+    let text = failed["detail"].as_str().unwrap_or_default();
+    assert!(text.contains("nothing was changed"), "{text}");
+    assert_eq!(mock.count("invoke|draw")?, 1);
+    assert_eq!(tree_bytes(&work)?, original);
+    assert_eq!(mock.open_sessions()?, Vec::<String>::new());
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn a_reopen_mismatch_after_draw_rolls_back_the_workcopy() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
+    let manifest = mock_workcopy(dir.path(), "run-1")?;
+    let work = Path::new(&manifest)
+        .parent()
+        .context("workcopy")?
+        .to_owned();
+    let original = tree_bytes(&work)?;
+    let (mut request, before, after) = small_drawing();
+    request["workcopyManifest"] = json!(manifest);
+    let mut shifted = after.clone();
+    shifted["snapshot"]["parts"]["R1"]["x"] = json!(105);
+    mock.set_page(&case1_library()?, &before, &shifted)?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_apply_schematic", "arguments": request }),
+    )?;
+    assert_eq!(resp["result"]["isError"], true, "{resp}");
+    let failed = &resp["result"]["structuredContent"];
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["doNotReplay"], false, "{failed}");
+    let text = failed["detail"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("nothing was changed") && text.contains("part R1: asked"),
+        "{text}"
+    );
+    assert_eq!(mock.count("invoke|draw")?, 1);
+    assert_eq!(tree_bytes(&work)?, original);
+    assert_eq!(mock.open_sessions()?, Vec::<String>::new());
     client.shutdown()?;
     Ok(())
 }
@@ -3072,7 +3209,7 @@ fn object_fingerprints_read_only_the_hosts_copy_in_the_run_directory() -> Result
     std::fs::write(
         root.join("page/before.json"),
         json!({"snapshot": {"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}},
-               "details": {}})
+               "details": {}, "symbols": {}})
         .to_string(),
     )?;
     // The host copies the board's own folder to `<runDir>/copy/<same relative path>`.

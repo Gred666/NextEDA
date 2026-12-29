@@ -1,5 +1,7 @@
 [workspace]
 members = [
+    "crates/crypto-ed25519",
+    "crates/cred",
     "crates/plugin-sdk",
     "crates/host",
     "plugins/eda-jlceda",

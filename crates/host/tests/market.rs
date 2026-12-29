@@ -586,3 +586,20 @@ fn withdrawn_content_is_stopped_wherever_it_came_from() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn market_index_with_utf8_bom_reports_bom_fix() -> Result<()> {
+    let scratch = tempdir()?;
+    let (data, market) = (scratch.path().join("data"), scratch.path().join("m"));
+    fs::create_dir_all(&market)?;
+    let installer = installer(&data);
+    let raw = format!(
+        "\u{feff}{}",
+        json!({ "schemaVersion": 2, "sequence": 1, "plugins": [] })
+    );
+    fs::write(market.join("marketplace.json"), raw)?;
+    let said = refusal(Market::load(&installer, &market.display().to_string()));
+    assert!(said.contains("UTF-8 BOM"), "{said}");
+    assert!(said.contains("无 BOM"), "{said}");
+    Ok(())
+}

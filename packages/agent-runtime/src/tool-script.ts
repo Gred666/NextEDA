@@ -3,6 +3,7 @@
 // here and goes the way a direct call goes.
 import { Worker } from "node:worker_threads";
 import type { ToolCallBlock, ToolResultBlock, ToolSpec } from "./models/types.js";
+import { SEARCH_TOOLS_TOOL_NAME } from "./tool-disclosure.js";
 import { READ_TOOL_OUTPUT_TOOL_NAME } from "./tool-output.js";
 
 export const TOOL_SCRIPT_TOOL_NAME = "run_tool_script";
@@ -31,11 +32,12 @@ export const TOOL_SCRIPT_SPEC: ToolSpec = {
   },
 };
 
-/** A script cannot delegate, start a script, or page through saved output: it gets whole results. */
+/** A script cannot delegate, start a script, search deferred tools, or page through saved output. */
 export const NOT_CALLABLE_FROM_SCRIPT: ReadonlySet<string> = new Set([
   "delegate_subagent",
   TOOL_SCRIPT_TOOL_NAME,
   READ_TOOL_OUTPUT_TOOL_NAME,
+  SEARCH_TOOLS_TOOL_NAME,
 ]);
 
 export interface ToolScriptLimits {

@@ -484,3 +484,36 @@ fn the_record_is_not_trusted_blindly() {
         "{problems:?}"
     );
 }
+
+#[test]
+fn external_binary_and_utf8_bom_errors_say_how_to_fix() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("p");
+    let mut m = manifest("a.script", "脚本插件");
+    m["kind"] = json!("process");
+    m["entry"] = json!("server.mjs");
+    m["files"] = json!(["server.mjs"]);
+    m["permissions"]["externalBinary"] = json!([]);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("server.mjs"), "// ok\n").unwrap();
+    fs::write(dir.join("nexteda-plugin.json"), m.to_string()).unwrap();
+
+    let err = inspect_plugin(&dir).unwrap_err();
+    assert!(
+        err.message.contains("permissions.externalBinary"),
+        "expected field name in message: {err}"
+    );
+    assert!(
+        err.fix.contains("\"externalBinary\": [\"node\"]"),
+        "expected concrete fix: {err}"
+    );
+
+    // UTF-8 BOM (default output of Windows PowerShell 5.1 Set-Content -Encoding UTF8).
+    m["permissions"]["externalBinary"] = json!(["node"]);
+    let with_bom = format!("\u{feff}{}", serde_json::to_string_pretty(&m).unwrap());
+    fs::write(dir.join("nexteda-plugin.json"), with_bom).unwrap();
+    let err = inspect_plugin(&dir).unwrap_err();
+    assert_eq!(err.line, Some(1), "{err}");
+    assert!(err.message.contains("UTF-8 BOM"), "{err}");
+    assert!(err.fix.contains("无 BOM"), "{err}");
+}
