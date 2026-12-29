@@ -1720,7 +1720,8 @@ mod tests {
             input_schema: json!({ "type": "object" }),
             annotations: Value::Null,
         };
-        let digest = nexteda_plugin_sdk::tool_surface::pin_digest(std::slice::from_ref(&theirs)).unwrap();
+        let digest =
+            nexteda_plugin_sdk::tool_surface::pin_digest(std::slice::from_ref(&theirs)).unwrap();
         let foreign = file(
             "foreign.json",
             json!({ "sha256": digest, "tools": [theirs] }),

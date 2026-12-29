@@ -553,6 +553,54 @@ mod tests {
     }
 
     #[test]
+    fn what_a_plugin_answered_is_kept_for_that_build_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |rel: &str| dir.path().join(rel);
+        fs::create_dir_all(at("plugin")).unwrap();
+        fs::create_dir_all(at("host")).unwrap();
+        fs::write(at("plugin/README.md"), "one").unwrap();
+        let exe = at("host").join(format!("probe-bin{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&exe, "first build").unwrap();
+        let ctx = LaunchContext {
+            host_dir: at("host"),
+            node: None,
+            project_root: dir.path().to_path_buf(),
+            runs_root: at("runs"),
+            node_major: None,
+            allow_node_network: false,
+            contain: None,
+        };
+        let build = || {
+            let plugin = plugin(
+                &at("plugin"),
+                "probe-bin",
+                json!({ "files": ["README.md"] }),
+            );
+            build_id(&plugin, &ctx).unwrap()
+        };
+        let first = build();
+        let tools = vec![crate::plugins::McpToolDescriptor {
+            name: "probe".into(),
+            description: "reads".into(),
+            input_schema: json!({ "type": "object" }),
+            annotations: Value::Null,
+        }];
+        let seen = crate::seen_tools::SeenTools::new(&at("data"));
+        assert!(seen.recall("test.probe", &first).is_none());
+        seen.remember("test.probe", &first, &tools).unwrap();
+        assert_eq!(build(), first);
+        assert_eq!(seen.recall("test.probe", &first), Some(tools));
+
+        // The manifest and its content hash say nothing about the executable next to the host.
+        fs::write(&exe, "second build, same version").unwrap();
+        let second = build();
+        assert_ne!(second, first);
+        assert!(seen.recall("test.probe", &second).is_none());
+        fs::write(at("plugin/README.md"), "two").unwrap();
+        assert_ne!(build(), second);
+    }
+
+    #[test]
     fn node_entries_run_under_the_permission_model() {
         let Some(node) = node_with_permission() else {
             eprintln!("skipped: needs node 22.13+ on PATH");
