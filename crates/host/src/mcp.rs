@@ -17,7 +17,9 @@ use crate::object_fingerprints::PluginFingerprinter;
 const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{Contain, LaunchContext};
-use crate::plugin_proxy::{CallArguments, PLUGIN_POLL, ProcessPlugins, blocking};
+use crate::plugin_proxy::{
+    CallArguments, PLUGIN_POLL, PluginRuntimeOptions, ProcessPlugins, blocking,
+};
 use crate::plugin_set::PluginSet;
 use crate::plugins::{commit_tool_pin, plan_tool_pin};
 use crate::receipts::read_run;
@@ -840,8 +842,8 @@ impl HostMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let args = Value::Object(request.arguments.clone().unwrap_or_default());
-        let prepared = (|| {
-            let cache = &self.datasheets;
+        let cache = Arc::clone(&self.datasheets);
+        let prepared = blocking(move || {
             let url = cache.check_url(required_str(&args, "url")?)?;
             let purpose = required_str(&args, "purpose")?.to_owned();
             let expected = optional_str(&args, "sha256")?
@@ -853,7 +855,8 @@ impl HostMcpServer {
                 (false, None) => cache.from_url(&url)?,
             };
             Ok::<_, anyhow::Error>((url, purpose, expected, cached))
-        })();
+        })
+        .await;
         let (url, purpose, expected, cached) = match prepared {
             Ok(prepared) => prepared,
             Err(err) => return Ok(tool_error(format!("{err:#}"))),
@@ -874,7 +877,7 @@ impl HostMcpServer {
         let message = format!(
             "NextEDA 宿主请求确认：联网下载一份器件手册。\n网址：{}\n域名：{}\n用途（模型填写，未核实）：{}\n只接收公网 https 上的 PDF，跳转后的地址同样检查；最大 {} MB，最长 {} 秒。文件存进本机缓存，不写入工程。",
             confirm::escape_for_prompt(url.as_str()),
-            confirm::escape_for_prompt(url.host_str().unwrap_or_default()),
+            confirm::escape_for_prompt(url.host_str()),
             confirm::escape_for_prompt(&purpose.chars().take(200).collect::<String>()),
             datasheets::MAX_PDF_BYTES / 1024 / 1024,
             datasheets::FETCH_TIMEOUT.as_secs(),
@@ -1628,8 +1631,8 @@ impl ServerHandler for HostMcpServer {
     }
 }
 
-/// Notice plugin changes while nothing is being called, and tell the client when the tools it
-/// was shown are no longer the tools there are.
+/// Notice plugin changes while nothing is being called, reap idle plugin processes, and tell the
+/// client when the tools it was shown are no longer the tools there are.
 async fn watch_plugins(server: HostMcpServer, peer: Peer<RoleServer>) {
     let names = |server: &HostMcpServer| -> Vec<String> {
         let tools = server.processes.exposed_tools(&server.pin_path);
@@ -1641,6 +1644,7 @@ async fn watch_plugins(server: HostMcpServer, peer: Peer<RoleServer>) {
         if peer.is_transport_closed() {
             return;
         }
+        server.processes.reap_idle().await;
         server.follow_plugin_changes();
         let current = names(&server);
         // The names alone would miss a change that came and went between two looks, or a tool
@@ -1659,11 +1663,12 @@ pub fn serve_stdio(
     data_dir: &Path,
     readonly: bool,
     review_timeout: Duration,
-    plugin_call_timeout: Duration,
+    plugin_options: PluginRuntimeOptions,
 ) -> Result<()> {
     let mut server =
         HostMcpServer::open(project_dir, plugins_dir, data_dir, readonly, review_timeout)?;
     let mut launch = LaunchContext::from_host_env(&server.project_root, &server.runs_root)?;
+    launch.data_dir = Some(data_dir.to_path_buf());
     launch.contain = Some(Contain {
         installed: data_dir.join("plugins").join("store"),
         records: data_dir.join("plugins").join("containers"),
@@ -1682,13 +1687,22 @@ pub fn serve_stdio(
             }
         });
     }
+    let data_dir = data_dir.to_path_buf();
+    let inputs_root = server.runs_root.join(".input");
+    rt.spawn_blocking(move || {
+        if let Err(err) = crate::sandbox::sweep_all_inputs(&inputs_root) {
+            eprintln!("nexteda-host warning: remove old plugin inputs: {err:#}");
+        }
+    });
     rt.block_on(async move {
         let loaded = server.plugins.get();
         server.processes = ProcessPlugins::start_all(
             &loaded.plugins,
             launch,
             server.kept.clone(),
-            plugin_call_timeout,
+            &data_dir,
+            server.pin_path.clone(),
+            plugin_options,
         )?;
         if let Some(oracle) = PluginFingerprinter::new(
             &loaded.plugins,

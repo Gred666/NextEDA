@@ -1,0 +1,34 @@
+name: 原理图双模型交叉复核
+description: 导出原理图网表并由两家不同厂商模型独立盲审，不过则汇总修改再复审。
+inputs:
+  schematic: { label: 原理图工程路径, default: hardware/main.eprj3 }
+  reviewer_a: { label: 复核模型 A, default: anthropic/claude-sonnet-5-6 }
+  reviewer_b: { label: 复核模型 B, default: openai/gpt-6.3-astra }
+limits:
+  steps: 80
+  tokens: 400000
+steps:
+  prepare:
+    role: lead
+    pass: nexteda_eda_jlceda__jlceda_export_schematic
+    do: >
+      首次运行：导出 {{schematic}} 最新网表与 BOM（jlceda_export_schematic），顺跑 schreview_run 供下游盲审参考。
+      若为复核退回轮次：先逐条处理两家复核意见，在工作副本修改原理图（待宿主确认转正）后重新导出并预检。
+  review_a:
+    role: reviewer
+    model: "{{reviewer_a}}"
+    needs: prepare
+    pass: review
+    redo: { step: prepare, times: 3 }
+    do: 独立核对 {{schematic}} 原件与上游网表/规则报告，找反例并调用 submit_review 提交结论，写明看过哪些文件。
+  review_b:
+    role: reviewer
+    model: "{{reviewer_b}}"
+    needs: prepare
+    pass: review
+    redo: { step: prepare, times: 3 }
+    do: 独立核对 {{schematic}} 电源树、接口保护与引脚定义，找反例并调用 submit_review 提交结论，写明看过哪些文件。
+  signoff:
+    confirm: 两家模型均已完成独立复核，请查看复核摘要与遗留未验证项，确认冻结原理图？
+    needs: [review_a, review_b]
+    redo: { step: prepare, times: 2 }

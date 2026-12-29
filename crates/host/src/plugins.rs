@@ -218,7 +218,7 @@ impl ToolPinPlan {
     }
 }
 
-pub(crate) fn plugin_tool_slug(plugin_id: &str) -> Result<String> {
+pub fn plugin_tool_slug(plugin_id: &str) -> Result<String> {
     let bytes = plugin_id.as_bytes();
     ensure!(
         !bytes.is_empty()
@@ -393,6 +393,11 @@ pub fn commit_tool_pin(
         digest: plan.digest,
         namespaced_tools: plan.namespaced_tools,
     })
+}
+
+/// Whether the project has a pin for the plugin, matching or not.
+pub(crate) fn has_pin(pin_path: &Path, plugin_id: &str) -> bool {
+    read_pin_file(pin_path).is_ok_and(|file| file.pins.contains_key(plugin_id))
 }
 
 fn read_pin_file(pin_path: &Path) -> Result<PinFile> {

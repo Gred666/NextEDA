@@ -3,13 +3,8 @@
 
 use super::*;
 use crate::confirm::{ConfirmationPrompt, RECHECK_NOTE, escape_for_prompt};
-use crate::evidence_quote::QuoteInput;
-use crate::measurement::MeasurementInput;
-use anyhow::{Context, ensure};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
-use std::fs;
 
 /// A batch is the top-level conclusion plus at most this many in `also`.
 const MAX_ALSO: usize = 49;

@@ -32,6 +32,23 @@ pub fn sweep_inputs(dir: &Path) -> Result<()> {
     })
 }
 
+/// Remove abandoned input copies across every plugin subdirectory under `runs/.input/`.
+pub fn sweep_all_inputs(inputs_root: &Path) -> Result<()> {
+    let Ok(meta) = fs::symlink_metadata(inputs_root) else {
+        return Ok(());
+    };
+    if is_link_or_reparse(&meta) || !meta.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(inputs_root)? {
+        let path = entry?.path();
+        if fs::symlink_metadata(&path).is_ok_and(|m| !is_link_or_reparse(&m) && m.is_dir()) {
+            sweep_inputs(&path)?;
+        }
+    }
+    Ok(())
+}
+
 /// The copies made for one call; removed when the call is over.
 pub struct Inputs {
     dir: PathBuf,

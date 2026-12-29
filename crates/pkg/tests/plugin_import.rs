@@ -1,7 +1,7 @@
 //! Converting Agent Plugins (#236): what converts passes the install checks, the rest says why.
 
-use nexteda_host::plugin_import::import_agent_plugin;
 use nexteda_host::user_plugins::inspect_plugin;
+use nexteda_pkg::plugin_import::import_agent_plugin;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;

@@ -10,15 +10,25 @@
 
 use anyhow::{Context, Result, bail};
 use rmcp::ClientHandler;
-use rmcp::model::{ClientCapabilities, ClientConfig, Implementation};
-use rmcp::service::{Peer, RoleClient, RunningService, ServiceExt};
+use rmcp::model::{
+    ClientCapabilities, ClientConfig, ElicitRequestParams, ElicitResult, ElicitationAction,
+    ElicitationCapability, Implementation, ProtocolVersion,
+};
+use rmcp::service::{Peer, RequestContext, RoleClient, RunningService, ServiceExt};
 use std::ffi::OsString;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
+
+/// Async callback invoked when a `permissions.confirm = true` plugin sends `elicitation/create`.
+pub(crate) type PluginConfirmHandler = Arc<
+    dyn Fn(ElicitRequestParams) -> Pin<Box<dyn Future<Output = ElicitResult> + Send>> + Send + Sync,
+>;
 
 /// The only host variables a plugin inherits: the official MCP TypeScript SDK's
 /// `DEFAULT_INHERITED_ENV_VARS` (`src/client/stdio.ts`), which mirrors what `sudo` keeps.
@@ -121,14 +131,38 @@ impl Redactor {
 }
 
 #[derive(Clone)]
-struct PluginClient;
+struct PluginClient {
+    confirm: Option<PluginConfirmHandler>,
+}
 
 impl ClientHandler for PluginClient {
     fn get_info(&self) -> ClientConfig {
-        ClientConfig::new(
-            ClientCapabilities::default(),
-            Implementation::new("nexteda-host", crate::VERSION),
-        )
+        let mut caps = ClientCapabilities::default();
+        if self.confirm.is_some() {
+            caps.elicitation = Some(ElicitationCapability::default());
+        }
+        let config = ClientConfig::new(caps, Implementation::new("nexteda-host", crate::VERSION));
+        if self.confirm.is_some() {
+            // Pin 2025-11-25 on the host<->plugin leg so rmcp-based plugins can send
+            // server-to-client `elicitation/create` regardless of external client protocol.
+            config.with_protocol_version(ProtocolVersion::V_2025_11_25)
+        } else {
+            config
+        }
+    }
+
+    fn create_elicitation(
+        &self,
+        request: ElicitRequestParams,
+        _context: RequestContext<RoleClient>,
+    ) -> impl Future<Output = std::result::Result<ElicitResult, rmcp::ErrorData>> + Send + '_ {
+        let handler = self.confirm.clone();
+        async move {
+            match handler {
+                Some(handler) => Ok(handler(request).await),
+                None => Ok(ElicitResult::new(ElicitationAction::Decline)),
+            }
+        }
     }
 }
 
@@ -163,6 +197,7 @@ impl PluginProcess {
             env,
             handshake,
             None,
+            None,
             #[cfg(windows)]
             None,
         )
@@ -170,7 +205,8 @@ impl PluginProcess {
     }
 
     /// Like [`Self::start`]. With a redactor the plugin's stderr (logs, panic messages) goes
-    /// through it instead of straight to the host's stderr.
+    /// through it instead of straight to the host's stderr. With `confirm`, the MCP client
+    /// advertises form elicitation and routes incoming requests to that handler.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn start_redacted(
         plugin_id: &str,
@@ -180,6 +216,7 @@ impl PluginProcess {
         env: &[(&str, OsString)],
         handshake: Duration,
         redactor: Option<Redactor>,
+        confirm: Option<PluginConfirmHandler>,
         #[cfg(windows)] container: Option<crate::sandbox::Container>,
     ) -> Result<Self> {
         let mut cmd = tokio::process::Command::new(program);
@@ -216,30 +253,30 @@ impl PluginProcess {
             let _ = exit_tx.send(Some(reason));
         });
         // On every error path below, dropping `tree` ends the process tree.
-        let service =
-            match tokio::time::timeout(handshake, PluginClient.serve((stdout, stdin))).await {
-                Ok(Ok(service)) => service,
-                Ok(Err(err)) => {
-                    let mut exited = exit.clone();
-                    let status = tokio::time::timeout(
-                        Duration::from_millis(500),
-                        exited.wait_for(Option::is_some),
-                    )
-                    .await
-                    .ok()
-                    .and_then(|r| r.ok().and_then(|v| v.clone()));
-                    bail!(
-                        "plugin {plugin_id} failed the MCP handshake: {err}{}",
-                        status
-                            .map(|s| format!(" (process {s})"))
-                            .unwrap_or_default()
-                    )
-                }
-                Err(_) => bail!(
-                    "plugin {plugin_id} did not complete the MCP handshake within {}s",
-                    handshake.as_secs()
-                ),
-            };
+        let client = PluginClient { confirm };
+        let service = match tokio::time::timeout(handshake, client.serve((stdout, stdin))).await {
+            Ok(Ok(service)) => service,
+            Ok(Err(err)) => {
+                let mut exited = exit.clone();
+                let status = tokio::time::timeout(
+                    Duration::from_millis(500),
+                    exited.wait_for(Option::is_some),
+                )
+                .await
+                .ok()
+                .and_then(|r| r.ok().and_then(|v| v.clone()));
+                bail!(
+                    "plugin {plugin_id} failed the MCP handshake: {err}{}",
+                    status
+                        .map(|s| format!(" (process {s})"))
+                        .unwrap_or_default()
+                )
+            }
+            Err(_) => bail!(
+                "plugin {plugin_id} did not complete the MCP handshake within {}s",
+                handshake.as_secs()
+            ),
+        };
         Ok(Self {
             pid,
             peer: service.peer().clone(),
@@ -280,7 +317,7 @@ impl PluginProcess {
 }
 
 #[cfg(windows)]
-pub(crate) mod tree {
+pub mod tree {
     use anyhow::{Context, Result, ensure};
     use std::io::Error;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
@@ -298,7 +335,7 @@ pub(crate) mod tree {
 
     /// A Job Object that ends every process in it when terminated or when its last handle closes
     /// (including when the host itself dies).
-    pub(crate) struct ProcessTree(HANDLE);
+    pub struct ProcessTree(HANDLE);
 
     // SAFETY: a job handle is a kernel object reference usable from any thread.
     unsafe impl Send for ProcessTree {}
@@ -306,12 +343,12 @@ pub(crate) mod tree {
 
     /// Start suspended so the plugin cannot start a child before it is in the job, and without a
     /// console window when the host runs under a GUI.
-    pub(crate) fn prepare(cmd: &mut tokio::process::Command) {
+    pub fn prepare(cmd: &mut tokio::process::Command) {
         cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
     }
 
     impl ProcessTree {
-        pub(crate) fn adopt(child: &tokio::process::Child) -> Result<Self> {
+        pub fn adopt(child: &tokio::process::Child) -> Result<Self> {
             let process = child.raw_handle().context("plugin has no process handle")?;
             let pid = child.id().context("plugin has no pid")?;
             // SAFETY: plain Win32 calls on handles this function owns or borrows from `child`.
@@ -345,7 +382,7 @@ pub(crate) mod tree {
             }
         }
 
-        pub(crate) fn kill(&self) {
+        pub fn kill(&self) {
             // SAFETY: the job handle is open until drop.
             unsafe { TerminateJobObject(self.0, 1) };
         }
@@ -393,23 +430,23 @@ pub(crate) mod tree {
 }
 
 #[cfg(unix)]
-pub(crate) mod tree {
+pub mod tree {
     use anyhow::{Context, Result};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// The plugin's process group (`pgid == pid`). Unlike a Windows job it does not end with the
     /// host; a plugin that outlives a crashed host sees EOF on stdin and should exit.
-    pub(crate) struct ProcessTree {
+    pub struct ProcessTree {
         pgid: libc::pid_t,
         killed: AtomicBool,
     }
 
-    pub(crate) fn prepare(cmd: &mut tokio::process::Command) {
+    pub fn prepare(cmd: &mut tokio::process::Command) {
         cmd.process_group(0);
     }
 
     impl ProcessTree {
-        pub(crate) fn adopt(child: &tokio::process::Child) -> Result<Self> {
+        pub fn adopt(child: &tokio::process::Child) -> Result<Self> {
             let pid = child.id().context("plugin has no pid")?;
             Ok(Self {
                 pgid: libc::pid_t::try_from(pid).context("pid out of range")?,
@@ -417,7 +454,7 @@ pub(crate) mod tree {
             })
         }
 
-        pub(crate) fn kill(&self) {
+        pub fn kill(&self) {
             self.killed.store(true, Ordering::SeqCst);
             // SAFETY: plain syscall; ESRCH (group already gone) is fine.
             unsafe { libc::killpg(self.pgid, libc::SIGKILL) };
@@ -589,10 +626,18 @@ mod tests {
                     process.shutdown().await;
                 } else {
                     drop(process);
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                // Ending a job returns before its processes are gone: one that is inside a file
+                // write finishes it first, which takes a moment on a loaded machine.
+                let mut ended = false;
+                for _ in 0..20 {
+                    ended = !beating(&workcopy).await;
+                    if ended {
+                        break;
+                    }
                 }
                 assert!(
-                    !beating(&workcopy).await,
+                    ended,
                     "grandchild outlived its plugin (graceful={graceful})"
                 );
                 fs::remove_dir_all(&workcopy).unwrap();

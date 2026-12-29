@@ -2,19 +2,7 @@
 //! so a promote of exactly that content leaves it valid and any other content leaves it stale
 //! (`docs/证据按对象过期.md`). Nothing rewrites the record.
 
-#[cfg(test)]
-use super::fs_ops::workcopy_meta_path;
-#[cfg(test)]
-use super::types::WorkcopyMeta;
 use super::*;
-use anyhow::ensure;
-#[cfg(test)]
-use nexteda_plugin_sdk::hex_sha256;
-use std::fs;
-#[cfg(test)]
-use std::fs::File;
-#[cfg(test)]
-use std::time::SystemTime;
 
 /// The files a record is about: what the project holds, with a work copy laid over it if the
 /// check ran there.

@@ -16,9 +16,10 @@ use crate::plugins::{
 };
 use crate::runs::plugin_runs_dir;
 use crate::sandbox::{input_dir, sweep_inputs};
-use crate::workspace::display_path;
+use crate::workspace::{display_path, is_link_or_reparse};
 use anyhow::{Context, Result, bail, ensure};
-use nexteda_plugin_sdk::{FilesystemScope, OutputScope, PluginKind};
+use nexteda_plugin_sdk::{DataScope, FilesystemScope, OutputScope, PluginKind};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -41,6 +42,14 @@ pub struct LaunchSpec {
     pub container: Option<crate::sandbox::Container>,
 }
 
+/// A verified Layer-1 `pack` plugin available for read-only mounting into process plugins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackMount {
+    pub dir: PathBuf,
+    pub version: String,
+    pub content_sha256: String,
+}
+
 /// Where entries resolve and which paths a Node plugin may be granted.
 #[derive(Debug, Clone)]
 pub struct LaunchContext {
@@ -50,6 +59,10 @@ pub struct LaunchContext {
     pub node: Option<PathBuf>,
     pub project_root: PathBuf,
     pub runs_root: PathBuf,
+    /// User data directory (`<data_dir>/plugin-data/<slug>/` for `permissions.data = plugin-data`).
+    pub data_dir: Option<PathBuf>,
+    /// Verified Layer-1 pack directories keyed by pack `manifest.id` (for `permissions.packs`).
+    pub pack_dirs: BTreeMap<String, PackMount>,
     /// Major version `node --version` reported; `None` when it could not be read.
     pub node_major: Option<u32>,
     /// `NEXTEDA_ALLOW_NODE_NETWORK=1` (development only, see the module docs).
@@ -57,6 +70,64 @@ pub struct LaunchContext {
     /// Where installed plugins live. Those run in a container (Windows only), started through
     /// `host_exe sandbox-exec`.
     pub contain: Option<Contain>,
+}
+
+/// Create and return the host-managed persistent data directory `<data_dir>/plugin-data/<slug>/`,
+/// refusing symlinks/reparse points so a planted link cannot redirect the write grant outside
+/// `<data_dir>`.
+pub fn plugin_data_dir(data_dir: &Path, slug: &str) -> Result<PathBuf> {
+    let base = data_dir.join("plugin-data");
+    if let Ok(meta) = std::fs::symlink_metadata(&base) {
+        ensure!(
+            !is_link_or_reparse(&meta) && meta.is_dir(),
+            "plugin-data directory {} is symlinked or not a directory",
+            base.display()
+        );
+    }
+    std::fs::create_dir_all(&base)
+        .with_context(|| format!("create plugin-data directory {}", base.display()))?;
+    let dir = base.join(slug);
+    if let Ok(meta) = std::fs::symlink_metadata(&dir) {
+        ensure!(
+            !is_link_or_reparse(&meta) && meta.is_dir(),
+            "plugin data directory {} is symlinked or not a directory",
+            dir.display()
+        );
+    }
+    std::fs::create_dir_all(&dir)
+        .with_context(|| format!("create plugin data directory {}", dir.display()))?;
+    let resolved = dir
+        .canonicalize()
+        .with_context(|| format!("resolve plugin data directory {}", dir.display()))?;
+    let resolved_base = base
+        .canonicalize()
+        .with_context(|| format!("resolve plugin-data directory {}", base.display()))?;
+    ensure!(
+        resolved.starts_with(&resolved_base),
+        "plugin data directory {} escapes {}",
+        resolved.display(),
+        resolved_base.display()
+    );
+    Ok(plain_path(&resolved))
+}
+
+/// Extract verified Layer-1 pack mounts from loaded plugins.
+pub fn collect_pack_mounts(plugins: &[LoadedPlugin]) -> BTreeMap<String, PackMount> {
+    plugins
+        .iter()
+        .filter(|p| p.manifest.kind == PluginKind::Pack)
+        .filter_map(|p| {
+            let dir = p.dir.canonicalize().ok()?;
+            Some((
+                p.manifest.id.clone(),
+                PackMount {
+                    dir: plain_path(&dir),
+                    version: p.manifest.version.clone(),
+                    content_sha256: p.manifest.content_sha256.clone(),
+                },
+            ))
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -76,7 +147,7 @@ impl LaunchContext {
 
     /// The rule for installed plugins, if `plugin_dir` is one. Not being able to tell is an
     /// error: taking it for one of ours would start it outside.
-    fn installed(&self, plugin_dir: &Path) -> Result<Option<&Contain>> {
+    pub(crate) fn installed(&self, plugin_dir: &Path) -> Result<Option<&Contain>> {
         let Some(contain) = self.contain.as_ref() else {
             return Ok(None);
         };
@@ -110,6 +181,8 @@ impl LaunchContext {
             node,
             project_root: project_root.to_path_buf(),
             runs_root: runs_root.to_path_buf(),
+            data_dir: None,
+            pack_dirs: BTreeMap::new(),
             node_major,
             allow_node_network: std::env::var_os(ALLOW_NODE_NETWORK_ENV).as_deref()
                 == Some("1".as_ref()),
@@ -139,6 +212,39 @@ fn parse_node_major(version: &str) -> Option<u32> {
         .ok()
 }
 
+/// The executable next to the host that a bare-name entry stands for.
+fn own_executable(entry: &str, ctx: &LaunchContext) -> Option<PathBuf> {
+    let bare = !entry.is_empty()
+        && entry
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    bare.then(|| {
+        ctx.host_dir
+            .join(format!("{entry}{}", std::env::consts::EXE_SUFFIX))
+    })
+}
+
+/// What tells one build of a plugin from another. The content hash does not cover an executable
+/// next to the host, so its size and time are part of it.
+pub(crate) fn build_id(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<String> {
+    let manifest = &plugin.manifest;
+    let mut build = format!("{}@{}", manifest.version, manifest.content_sha256);
+    if let Some(program) = manifest
+        .entry
+        .as_deref()
+        .and_then(|entry| own_executable(entry, ctx))
+    {
+        let meta = std::fs::metadata(&program)
+            .with_context(|| format!("inspect {}", program.display()))?;
+        let changed = meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        build += &format!(" {} bytes, {} ns", meta.len(), changed.as_nanos());
+    }
+    Ok(build)
+}
+
 /// How to start a `process` plugin (see the module docs for the entry forms). A Node entry runs
 /// under `--permission`, reading only its own directory (plus the project for
 /// `project-readonly`) and reading and writing only `runs/<pluginSlug>/` for `output: run-dir`:
@@ -161,14 +267,19 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
             .canonicalize()
             .with_context(|| format!("resolve plugin directory {}", plugin.dir.display()))?,
     );
-    if !entry.is_empty()
-        && entry
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        let program = ctx
-            .host_dir
-            .join(format!("{entry}{}", std::env::consts::EXE_SUFFIX));
+    let slug = plugin_tool_slug(&manifest.id)?;
+    let persistent_data = if manifest.permissions.data == DataScope::PluginData {
+        let root = ctx.data_dir.as_deref().with_context(|| {
+            format!(
+                "plugin {} declares data=plugin-data, but no host data directory is configured",
+                manifest.id
+            )
+        })?;
+        Some(plugin_data_dir(root, &slug)?)
+    } else {
+        None
+    };
+    if let Some(program) = own_executable(entry, ctx) {
         ensure!(
             program.is_file(),
             "plugin {} executable {} not found next to the host",
@@ -273,10 +384,21 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         ),
     }
     if manifest.permissions.output == OutputScope::RunDir {
-        let runs = plugin_runs_dir(&ctx.runs_root, &plugin_tool_slug(&manifest.id)?)?;
+        let runs = plugin_runs_dir(&ctx.runs_root, &slug)?;
         args.push(grant("read", &runs));
         args.push(grant("write", &runs));
         folders.push((runs, true));
+    }
+    if let Some(data) = persistent_data {
+        args.push(grant("read", &data));
+        args.push(grant("write", &data));
+        folders.push((data, true));
+    }
+    for pack_id in &manifest.permissions.packs {
+        if let Some(mount) = ctx.pack_dirs.get(pack_id) {
+            args.push(grant("read", &mount.dir));
+            folders.push((mount.dir.clone(), false));
+        }
     }
     args.push(cwd.join(entry).into_os_string());
     if contained.is_none() && ctx.installed(&plugin.dir)?.is_some() {
@@ -422,6 +544,8 @@ mod tests {
             node: Some(host_dir.join("node.exe")),
             project_root: project.clone(),
             runs_root: runs.clone(),
+            data_dir: Some(tmp.path().join("data")),
+            pack_dirs: BTreeMap::new(),
             node_major: Some(26),
             allow_node_network: false,
             contain: None,
@@ -527,6 +651,56 @@ mod tests {
     }
 
     #[test]
+    fn what_a_plugin_answered_is_kept_for_that_build_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |rel: &str| dir.path().join(rel);
+        fs::create_dir_all(at("plugin")).unwrap();
+        fs::create_dir_all(at("host")).unwrap();
+        fs::write(at("plugin/README.md"), "one").unwrap();
+        let exe = at("host").join(format!("probe-bin{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&exe, "first build").unwrap();
+        let ctx = LaunchContext {
+            host_dir: at("host"),
+            node: None,
+            project_root: dir.path().to_path_buf(),
+            runs_root: at("runs"),
+            data_dir: None,
+            pack_dirs: BTreeMap::new(),
+            node_major: None,
+            allow_node_network: false,
+            contain: None,
+        };
+        let build = || {
+            let plugin = plugin(
+                &at("plugin"),
+                "probe-bin",
+                json!({ "files": ["README.md"] }),
+            );
+            build_id(&plugin, &ctx).unwrap()
+        };
+        let first = build();
+        let tools = vec![crate::plugins::McpToolDescriptor {
+            name: "probe".into(),
+            description: "reads".into(),
+            input_schema: json!({ "type": "object" }),
+            annotations: Value::Null,
+        }];
+        let seen = crate::seen_tools::SeenTools::new(&at("data"));
+        assert!(seen.recall("test.probe", &first).is_none());
+        seen.remember("test.probe", &first, &tools).unwrap();
+        assert_eq!(build(), first);
+        assert_eq!(seen.recall("test.probe", &first), Some(tools));
+
+        // The manifest and its content hash say nothing about the executable next to the host.
+        fs::write(&exe, "second build, same version").unwrap();
+        let second = build();
+        assert_ne!(second, first);
+        assert!(seen.recall("test.probe", &second).is_none());
+        fs::write(at("plugin/README.md"), "two").unwrap();
+        assert_ne!(build(), second);
+    }
+
+    #[test]
     fn node_entries_run_under_the_permission_model() {
         let Some(node) = node_with_permission() else {
             eprintln!("skipped: needs node 22.13+ on PATH");
@@ -572,6 +746,8 @@ console.log(JSON.stringify({
             node: Some(node),
             project_root: project.clone(),
             runs_root: runs.clone(),
+            data_dir: Some(base.join("data")),
+            pack_dirs: BTreeMap::new(),
             node_major,
             // This test checks the file grants; the network check has its own test.
             allow_node_network: true,
@@ -625,6 +801,8 @@ console.log(JSON.stringify({
             node: Some(node.clone()),
             project_root: base.join("project"),
             runs_root: base.join("runs"),
+            data_dir: Some(base.join("data")),
+            pack_dirs: BTreeMap::new(),
             node_major: Some(26),
             allow_node_network: false,
             contain: Some(Contain {
@@ -676,6 +854,8 @@ console.log(JSON.stringify({
             node: Some(tmp.path().join("node.exe")),
             project_root: tmp.path().join("project"),
             runs_root: tmp.path().join("runs"),
+            data_dir: Some(tmp.path().join("data")),
+            pack_dirs: BTreeMap::new(),
             node_major: major,
             allow_node_network: allow,
             contain: None,
@@ -725,5 +905,96 @@ console.log(JSON.stringify({
         for bad in ["24.10.0", "", "vX.1", "node v26"] {
             assert_eq!(parse_node_major(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn plugin_data_and_packs_grants_are_scoped_and_symlink_safe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = plain_path(&tmp.path().canonicalize().unwrap());
+        let (plug, data_root, pack_a, pack_b) = (
+            base.join("plug"),
+            base.join("data"),
+            base.join("pack-a"),
+            base.join("pack-b"),
+        );
+        for d in [&plug, &data_root, &pack_a, &pack_b] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(plug.join("main.mjs"), "").unwrap();
+        fs::write(base.join("node.exe"), "").unwrap();
+
+        let mut pack_dirs = BTreeMap::new();
+        pack_dirs.insert(
+            "test.pack-a".to_owned(),
+            PackMount {
+                dir: pack_a.clone(),
+                version: "1.0.0".to_owned(),
+                content_sha256: "a".repeat(64),
+            },
+        );
+        pack_dirs.insert(
+            "test.pack-b".to_owned(),
+            PackMount {
+                dir: pack_b.clone(),
+                version: "1.0.0".to_owned(),
+                content_sha256: "b".repeat(64),
+            },
+        );
+        let ctx = LaunchContext {
+            host_dir: base.clone(),
+            node: Some(base.join("node.exe")),
+            project_root: base.join("project"),
+            runs_root: base.join("runs"),
+            data_dir: Some(data_root.clone()),
+            pack_dirs,
+            node_major: Some(26),
+            allow_node_network: false,
+            contain: None,
+        };
+
+        let loaded = plugin(
+            &plug,
+            "main.mjs",
+            json!({
+                "permissions": {
+                    "data": "plugin-data",
+                    "packs": ["test.pack-a", "test.optional-missing"]
+                }
+            }),
+        );
+        let spec = launch_spec(&loaded, &ctx).unwrap();
+        let expected_data = data_root.join("plugin-data").join("test_probe");
+        assert!(expected_data.is_dir());
+        assert!(spec.args.contains(&grant("read", &expected_data)));
+        assert!(spec.args.contains(&grant("write", &expected_data)));
+        // Declared installed pack gets READ ONLY, never WRITE; undeclared pack-b gets nothing.
+        assert!(spec.args.contains(&grant("read", &pack_a)));
+        assert!(!spec.args.contains(&grant("write", &pack_a)));
+        assert!(!spec.args.contains(&grant("read", &pack_b)));
+
+        // A symlinked plugin-data directory is rejected (even when pointing to another plugin's
+        // folder under the same `plugin-data` root, where `starts_with` alone would allow it).
+        let linked_root = base.join("linked-data");
+        let victim = linked_root.join("plugin-data").join("victim_plugin");
+        fs::create_dir_all(&victim).unwrap();
+        let link = linked_root.join("plugin-data").join("test_probe");
+        #[cfg(windows)]
+        let linked = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&victim)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        #[cfg(not(windows))]
+        let linked = std::os::unix::fs::symlink(&victim, &link).is_ok();
+        assert!(linked, "could not create a directory link for the test");
+        let planted = LaunchContext {
+            data_dir: Some(linked_root),
+            ..ctx
+        };
+        let err = format!("{:#}", launch_spec(&loaded, &planted).unwrap_err());
+        assert!(err.contains("symlinked"), "{err}");
     }
 }

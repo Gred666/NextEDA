@@ -1,16 +1,8 @@
 //! `evidence.jsonl` and `audit.jsonl` of a workspace, kept as [`crate::chain`] does.
 
-use super::evidence::audit_status;
 use super::*;
-use crate::chain::{Log, LogFile, Logged, Reading, Repairs, Vault};
+use crate::chain::{Log, LogFile, Logged, Reading, Repairs};
 use crate::kept_runs::CITED_RUNS;
-#[cfg(test)]
-use anyhow::Context;
-use serde::{Deserialize, Serialize};
-#[cfg(test)]
-use std::fs::{self, File, OpenOptions};
-#[cfg(test)]
-use std::io::Write;
 
 const EVIDENCE: &str = "evidence.jsonl";
 const AUDIT: &str = "audit.jsonl";

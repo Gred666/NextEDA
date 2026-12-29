@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
-/// Portable `/`-separated path without Windows verbatim `\\?\` prefix.
+/// Format a path cleanly for cross-platform MCP JSON output, stripping Windows `\\?\` verbatim prefixes.
 pub fn display_path(path: &Path) -> String {
     let raw = path.to_string_lossy();
     #[cfg(windows)]
@@ -37,7 +37,8 @@ pub fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
     false
 }
 
-/// Generate a collision-resistant run/container identifier (`<13-digit-ms>-<8-hex>`).
+/// `<unix ms, 13 digits>-<8 random hex>`: unique without coordination between hosts sharing a
+/// readonly cache, and sorts by creation time, which the host relies on to keep the newest runs.
 pub fn new_run_id() -> Result<String> {
     let mut random = [0u8; 4];
     getrandom::fill(&mut random).map_err(|e| anyhow::anyhow!("draw run id: {e}"))?;
@@ -70,7 +71,8 @@ pub fn ensure_existing_real_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `<runs_root>/<slug>/`, created if missing; refuses a link or junction at either level.
+/// `<runs_root>/<slug>/`, created if missing; refuses a link or junction at either level, since a
+/// Node plugin is granted write access to this directory.
 pub fn plugin_runs_dir(runs_root: &Path, slug: &str) -> Result<PathBuf> {
     ensure_real_dir(runs_root)?;
     let plugin_runs = runs_root.join(slug);
@@ -78,8 +80,12 @@ pub fn plugin_runs_dir(runs_root: &Path, slug: &str) -> Result<PathBuf> {
     Ok(plugin_runs)
 }
 
-/// Open `path` read-only without following links and verify the open handle resolves to `expected`.
+/// Open `path` for reading and confirm, on the open handle, that it really is the regular file at
+/// `expected` (a path free of links under a canonical root). Checking the path first and reading
+/// it afterwards would follow a link a plugin swaps in between the two.
 pub fn open_contained(path: &Path, expected: &Path) -> Result<File> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    test_hooks::before_open();
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -100,7 +106,8 @@ pub fn open_contained(path: &Path, expected: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+/// Windows and macOS file systems are case-insensitive by default; the handle reports the case on disk.
+pub fn same_path(a: &Path, b: &Path) -> bool {
     if cfg!(any(windows, target_vendor = "apple")) {
         a.to_string_lossy()
             .eq_ignore_ascii_case(&b.to_string_lossy())
@@ -152,8 +159,8 @@ fn final_path(file: &File) -> std::io::Result<PathBuf> {
     if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } == -1 {
         return Err(std::io::Error::last_os_error());
     }
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..end])))
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len])))
 }
 
 #[cfg(not(any(
@@ -165,6 +172,31 @@ fn final_path(file: &File) -> std::io::Result<PathBuf> {
 fn final_path(_file: &File) -> std::io::Result<PathBuf> {
     Err(std::io::Error::new(
         ErrorKind::Unsupported,
-        "cannot resolve an open file handle on this platform",
+        "cannot verify an open file's path on this platform",
     ))
+}
+
+/// Lets a test act in the window between a path check and the open in [`open_contained`].
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod test_hooks {
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnMut()>;
+
+    thread_local! {
+        static BEFORE_OPEN: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Run `hook` before every open on this thread, or stop doing so.
+    pub fn set_before_open(hook: Option<Hook>) {
+        BEFORE_OPEN.with(|slot| *slot.borrow_mut() = hook);
+    }
+
+    pub(super) fn before_open() {
+        BEFORE_OPEN.with(|slot| {
+            if let Some(hook) = slot.borrow_mut().as_mut() {
+                hook()
+            }
+        });
+    }
 }
