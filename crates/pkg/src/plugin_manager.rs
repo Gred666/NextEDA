@@ -7,9 +7,10 @@ use crate::plugin_install::{Installer, Staged};
 use crate::vendors::mentioned_vendors;
 use anyhow::{Result, anyhow};
 use nexteda_host::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
+use nexteda_host::plugin_launch::{LaunchContext, python_unavailable};
 use nexteda_host::plugins::{LoadedPlugin, load_plugins};
 use nexteda_host::user_plugins::{
-    Installed, PluginProblem, Source, inspect_plugin, load_user_plugins, read_state,
+    Installed, MANIFEST_FILE, PluginProblem, Source, inspect_plugin, load_user_plugins, read_state,
 };
 use nexteda_host::workspace::display_path;
 use nexteda_plugin_sdk::{DataScope, FilesystemScope, OutputScope, PluginKind, PluginManifest};
@@ -294,6 +295,33 @@ impl PluginManager {
                     ..Default::default()
                 }))
             }
+        }
+    }
+
+    /// Nobody is asked to approve a plugin that could not start on this computer.
+    fn starts_here(&self, staged: &Staged) -> Result<(), Refused> {
+        let manifest = &staged.inspected.manifest;
+        if !crate::plugin_test::runs_python(manifest) {
+            return Ok(());
+        }
+        let mut launch =
+            LaunchContext::from_host_env(&self.data_dir, &self.data_dir).map_err(|e| {
+                Box::new(PluginProblem {
+                    message: format!("{e:#}"),
+                    fix: "重新安装 NextEDA".to_owned(),
+                    ..Default::default()
+                })
+            })?;
+        launch.with_data_dir(&self.data_dir);
+        match python_unavailable(&launch) {
+            None => Ok(()),
+            Some((message, fix)) => Err(Box::new(PluginProblem {
+                plugin: Some(manifest.id.clone()),
+                file: MANIFEST_FILE.to_owned(),
+                message,
+                fix,
+                ..Default::default()
+            })),
         }
     }
 
@@ -602,7 +630,12 @@ impl PluginManager {
             _ => None,
         };
         let (this, ct) = (self.clone(), ctx.ct.clone());
-        let staged = blocking(move || this.stage(&want, &|| ct.is_cancelled())).await?;
+        let staged = blocking(move || {
+            let staged = this.stage(&want, &|| ct.is_cancelled())?;
+            this.starts_here(&staged)?;
+            Ok::<_, Refused>(staged)
+        })
+        .await?;
         let staged = match staged {
             Ok(staged) => staged,
             Err(problem) => return Ok(done(refused(&problem))),

@@ -1,4 +1,5 @@
 use anyhow::{Result, bail};
+use nexteda_host::plugin_launch::ALLOW_UNCONTAINED_PYTHON_ENV;
 use std::env;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -163,6 +164,14 @@ fn listable(
     runtime: &tokio::runtime::Runtime,
     staged: &nexteda_pkg::plugin_install::Staged,
 ) -> std::result::Result<String, String> {
+    // The market lists what strangers wrote. Node limits its plugins itself; nothing limits Python.
+    if nexteda_pkg::plugin_test::runs_python(&staged.inspected.manifest)
+        && std::env::var_os(ALLOW_UNCONTAINED_PYTHON_ENV).as_deref() != Some("1".as_ref())
+    {
+        return Err(format!(
+            "自检没跑：Python 插件在这里关不住，运行它等于让它用你的账号做任何事。先看代码；要在用完就扔、没有密钥的机器上跑，设 {ALLOW_UNCONTAINED_PYTHON_ENV}=1"
+        ));
+    }
     let report = runtime.block_on(nexteda_pkg::plugin_test::test_plugin(
         &staged.dir(),
         Duration::from_secs(60),

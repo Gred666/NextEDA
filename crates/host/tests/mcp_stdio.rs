@@ -2822,6 +2822,32 @@ fn installed_versions(client: &mut McpClient) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Nobody is asked about a Python plugin that could not start afterwards (#579): without a container
+/// anywhere but on Windows, and there without a Python that plugins may read.
+#[test]
+fn plugin_manager_does_not_offer_a_python_plugin_that_cannot_start() -> Result<()> {
+    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/minimal-python");
+    let mut client = McpClient::spawn_manager(&scratch.path().join("data"), builtins.path())?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    client.elicit = Some(Box::new(|_| {
+        ElicitReply::Answer(json!({ "action": "accept", "content": { "approve": true } }))
+    }));
+    let result = client.call_tool("plugin_install", json!({ "source": source }))?;
+    let problem = &result["structuredContent"]["problem"];
+    assert_eq!(result["structuredContent"]["status"], "refused", "{result}");
+    assert!(
+        problem["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("Python")),
+        "{result}"
+    );
+    assert!(client.server_requests.is_empty(), "the person was asked");
+    assert!(installed_versions(&mut client)?.is_empty());
+    client.shutdown()
+}
+
 /// Installing and updating happen only after the person approves the card (#447).
 #[test]
 fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<()> {
