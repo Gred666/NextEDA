@@ -4,6 +4,7 @@ members = [
     "crates/cred",
     "crates/plugin-sdk",
     "crates/host",
+    "crates/pkg",
     "plugins/eda-jlceda",
     "plugins/datasheet-extract",
     "plugins/sim-ngspice",
@@ -37,3 +38,7 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 # Hashing the 220 MB editor executable (self-test cache key) took 9 s unoptimized.
 [profile.dev.package.sha2]
 opt-level = 3
+
+[profile.release]
+strip = true
+lto = "thin"

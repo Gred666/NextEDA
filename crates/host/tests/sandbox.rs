@@ -184,6 +184,7 @@ fn the_container_alone_keeps_the_plugin_to_what_it_was_given() -> Result<()> {
         "project/runs/mine",
         "project/runs/other",
         "project/runs/.input/mine",
+        "project/runs/.input/updated",
         "data",
         "settings",
     ];
@@ -197,8 +198,12 @@ fn the_container_alone_keeps_the_plugin_to_what_it_was_given() -> Result<()> {
         grant(&at("store/mine"), false)?,
         grant(&at("project/runs/.input/mine"), false)?,
         grant(&at("project/runs/mine"), true)?,
+        grant(&at("project/runs/.input/updated"), false)?,
     ]
     .join(",");
+    // What an earlier version of the plugin could change and this one only reads: the old rule
+    // stays on the folder and gives nothing.
+    grant(&at("project/runs/.input/updated"), true)?;
     // Another plugin's folder is open to that plugin's container, not to this one.
     grant(&at("store/other"), false)?;
     grant(&at("project/runs/other"), true)?;
@@ -258,6 +263,7 @@ fn the_container_alone_keeps_the_plugin_to_what_it_was_given() -> Result<()> {
         allowed,
         [
             "read project/runs/.input/mine",
+            "read project/runs/.input/updated",
             "read project/runs/mine",
             "read store/mine",
             // Not kept out, and said so in docs/进程插件宿主.md: Windows lets every container.

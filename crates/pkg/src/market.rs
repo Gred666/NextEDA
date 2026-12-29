@@ -5,8 +5,8 @@
 //! a market listed can still be seen when it cannot be reached. See `docs/插件市场.md`.
 
 use crate::plugin_install::{Installer, Staged};
-use crate::user_plugins::{PluginProblem, Withdrawal, bad_path, inspect_plugin, read_state};
-use crate::workspace::{display_path, write_json_atomic};
+use nexteda_host::user_plugins::{PluginProblem, Withdrawal, bad_path, inspect_plugin, read_state};
+use nexteda_host::workspace::{display_path, write_json_atomic};
 use nexteda_plugin_sdk::PluginPermissions;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -585,7 +585,7 @@ fn plain(text: &str, max: usize) -> bool {
     text.chars().count() <= max
         && !text
             .chars()
-            .any(|c| c.is_control() || crate::confirm::is_invisible_format_char(c))
+            .any(|c| c.is_control() || nexteda_host::confirm::is_invisible_format_char(c))
 }
 
 fn is_digest(text: &str) -> bool {
@@ -629,7 +629,7 @@ pub fn refresh(data_dir: &Path) {
         allow_local_git: false,
     };
     let locations = added(&data_dir.join("plugins")).unwrap_or_else(|problem| {
-        eprintln!("nexteda-host warning: {problem}");
+        eprintln!("nexteda-pkg warning: {problem}");
         Vec::new()
     });
     for location in locations {
@@ -638,7 +638,7 @@ pub fn refresh(data_dir: &Path) {
             Err(problem) => Some(problem),
         };
         if let Some(problem) = problem {
-            eprintln!("nexteda-host warning: plugin market: {problem}");
+            eprintln!("nexteda-pkg warning: plugin market: {problem}");
         }
     }
 }

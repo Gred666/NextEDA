@@ -3,9 +3,11 @@
 //! converted: skills, or one Node/Python server over stdio. Anything else is refused with
 //! the reason. Nothing is installed; the result goes through the same checks as any other plugin.
 
-use crate::user_plugins::{MANIFEST_FILE, MAX_DESCRIPTION_CHARS, MAX_ENTRIES, inspect_plugin};
-use crate::workspace::is_link_or_reparse;
 use anyhow::{Context, Result, bail, ensure};
+use nexteda_host::user_plugins::{
+    MANIFEST_FILE, MAX_DESCRIPTION_CHARS, MAX_ENTRIES, inspect_plugin,
+};
+use nexteda_host::workspace::is_link_or_reparse;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;

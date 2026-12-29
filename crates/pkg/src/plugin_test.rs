@@ -3,14 +3,19 @@
 //! process tree) on a throwaway project, speaks plain JSON-RPC to it so that every stray line is
 //! seen, and says for each check whether it passed and why.
 
-use crate::plugin_launch::{LaunchContext, launch_spec, node_major};
-use crate::plugin_process::{HANDSHAKE_TIMEOUT, plugin_env, tree};
-use crate::plugins::{LoadedPlugin, compute_plugin_content_sha256, compute_tool_pin_sha256};
-use crate::runs::allocate_run_dir;
-use crate::user_plugins::inspect_plugin;
-use crate::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
 use anyhow::{Context, Result, anyhow, ensure};
-use nexteda_plugin_sdk::{McpToolDescriptor, OutputScope, PluginKind, PluginManifest};
+use nexteda_host::plugin_launch::{LaunchContext, launch_spec, node_major, plugin_data_dir};
+use nexteda_host::plugin_process::{HANDSHAKE_TIMEOUT, plugin_env, tree};
+use nexteda_host::plugins::{
+    LoadedPlugin, compute_plugin_content_sha256, compute_tool_pin_sha256, plugin_tool_slug,
+};
+use nexteda_host::runs::allocate_run_dir;
+use nexteda_host::user_plugins::inspect_plugin;
+use nexteda_host::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
+use nexteda_plugin_sdk::{
+    DATA_DIR_META_KEY, DataScope, McpToolDescriptor, OutputScope, PACKS_META_KEY,
+    PROJECT_ROOT_META_KEY, PluginKind, PluginManifest,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -108,9 +113,9 @@ impl std::fmt::Display for Report {
 /// The manifest of the plugin in `dir`, held to the rules that apply to it: the built-in ones for
 /// `nexteda.*`, otherwise those for installing.
 fn check_manifest(dir: &Path) -> Result<PluginManifest> {
-    let path = dir.join(crate::user_plugins::MANIFEST_FILE);
+    let path = dir.join(nexteda_host::user_plugins::MANIFEST_FILE);
     let raw = fs::read_to_string(&path)
-        .with_context(|| format!("读不到 {}", crate::user_plugins::MANIFEST_FILE))?;
+        .with_context(|| format!("读不到 {}", nexteda_host::user_plugins::MANIFEST_FILE))?;
     let is_builtin = serde_json::from_str::<Value>(&raw)
         .ok()
         .and_then(|v| v.get("id")?.as_str().map(|id| id.starts_with("nexteda.")))
@@ -121,7 +126,7 @@ fn check_manifest(dir: &Path) -> Result<PluginManifest> {
     let manifest: PluginManifest = serde_json::from_str(&raw).map_err(|e| {
         anyhow!(
             "{}",
-            crate::user_plugins::parse_problem(&display_path(&path), &e)
+            nexteda_host::user_plugins::parse_problem(&display_path(&path), &e)
         )
     })?;
     manifest.validate()?;
@@ -347,6 +352,12 @@ fn python_on_path() -> Option<PathBuf> {
     None
 }
 
+/// Whether checking it means running a program that nothing limits.
+pub fn runs_python(manifest: &PluginManifest) -> bool {
+    let entry = manifest.entry.as_deref().unwrap_or_default();
+    entry.ends_with(nexteda_host::user_plugins::PYTHON_EXTENSION)
+}
+
 /// Check the plugin in `dir`; `call_limit` is how long one tool call may take.
 pub async fn test_plugin(dir: &Path, call_limit: Duration) -> Report {
     let mut report = Report::default();
@@ -395,12 +406,22 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
     fs::write(&sample, "Designator,Comment\nR1,10k\nC1,100nF\n")?;
 
     let mut context = LaunchContext::from_host_env(&project, &runs)?;
+    let data = root.join("data");
+    fs::create_dir_all(&data)?;
+    context.data_dir = Some(data.clone());
     if context.node.is_none() {
         context.node = node_on_path();
         context.node_major = context.node.as_deref().and_then(node_major);
     }
     if context.python.is_none() {
         context.python = python_on_path();
+    }
+    if runs_python(&plugin.manifest) {
+        report.add(
+            Verdict::Warn,
+            "系统限制",
+            "Python 没有自己的权限开关，这里也没有容器：插件刚才能读写你的文件、能联网。只拿这条命令测自己写的或看过代码的插件",
+        );
     }
     if plugin.manifest.permissions.network == "none"
         && context.node_major.is_some_and(|major| major < 25)
@@ -524,7 +545,16 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
         if plugin.manifest.permissions.output == OutputScope::RunDir {
             let run = allocate_run_dir(&runs, &plugin.manifest)?;
             let (key, value) = run.request_meta();
-            params["_meta"] = json!({ key: value });
+            params["_meta"][key] = value;
+        }
+        if plugin.manifest.permissions.data == DataScope::PluginData {
+            let own = plugin_data_dir(&data, &plugin_tool_slug(&plugin.manifest.id)?)?;
+            params["_meta"][DATA_DIR_META_KEY] = json!(display_path(&own));
+            params["_meta"][PROJECT_ROOT_META_KEY] = json!(display_path(&project));
+        }
+        if !plugin.manifest.permissions.packs.is_empty() {
+            // None is installed here; a plugin has to do without.
+            params["_meta"][PACKS_META_KEY] = json!({});
         }
         // A wrong argument answered with an error is fine; no answer at all is not.
         match session.request("tools/call", params, limit).await {

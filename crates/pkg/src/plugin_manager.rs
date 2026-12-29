@@ -2,17 +2,18 @@
 //! the model, so the model has no tool that installs anything. Installing and updating ask the
 //! person through MCP elicitation, with the card's fields in `_meta` (`docs/用户插件.md`).
 
-use crate::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
 use crate::market::{self, Market};
-use crate::names::mentioned_vendors;
 use crate::plugin_install::{Installer, Staged};
-use crate::plugins::{LoadedPlugin, load_plugins};
-use crate::user_plugins::{
-    Installed, PluginProblem, Source, inspect_plugin, load_user_plugins, read_state,
-};
-use crate::workspace::display_path;
+use crate::vendors::mentioned_vendors;
 use anyhow::{Result, anyhow};
-use nexteda_plugin_sdk::{FilesystemScope, OutputScope, PluginKind, PluginManifest};
+use nexteda_host::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
+use nexteda_host::plugin_launch::{LaunchContext, python_unavailable};
+use nexteda_host::plugins::{LoadedPlugin, load_plugins};
+use nexteda_host::user_plugins::{
+    Installed, MANIFEST_FILE, PluginProblem, Source, inspect_plugin, load_user_plugins, read_state,
+};
+use nexteda_host::workspace::display_path;
+use nexteda_plugin_sdk::{DataScope, FilesystemScope, OutputScope, PluginKind, PluginManifest};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
     ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -91,15 +92,46 @@ fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
     }
 }
 
+/// What else it may do, beyond running and reading.
+fn also(m: &PluginManifest) -> Vec<String> {
+    let mut more = Vec::new();
+    if m.permissions.data == DataScope::PluginData {
+        more.push("在你电脑上它自己的文件夹里存东西，别的项目里也能用".to_owned());
+    }
+    if m.permissions.confirm {
+        more.push("用到一半时请 NextEDA 弹卡片问你".to_owned());
+    }
+    if !m.permissions.packs.is_empty() {
+        more.push(format!(
+            "读已装的资料包：{}",
+            m.permissions.packs.join("、")
+        ));
+    }
+    more
+}
+
 /// Permissions the new version has and the installed one did not.
 fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<&'static str> {
     let project = |m: &PluginManifest| m.permissions.filesystem == FilesystemScope::ProjectReadonly;
     let output = |m: &PluginManifest| m.permissions.output == OutputScope::RunDir;
+    let data = |m: &PluginManifest| m.permissions.data == DataScope::PluginData;
     let code = |m: &PluginManifest| m.kind == PluginKind::Process;
     [
         (code(new) && !code(old), "运行插件自带的脚本"),
         (project(new) && !project(old), "读这个项目里的文件"),
         (output(new) && !output(old), "在项目里保存结果文件"),
+        (data(new) && !data(old), "跨项目保存插件自己的数据"),
+        (
+            new.permissions.confirm && !old.permissions.confirm,
+            "通过宿主向你弹出确认请求",
+        ),
+        (
+            new.permissions
+                .packs
+                .iter()
+                .any(|p| !old.permissions.packs.contains(p)),
+            "只读访问指定的已装资料包",
+        ),
         (
             new.views
                 .iter()
@@ -266,6 +298,33 @@ impl PluginManager {
         }
     }
 
+    /// Nobody is asked to approve a plugin that could not start on this computer.
+    fn starts_here(&self, staged: &Staged) -> Result<(), Refused> {
+        let manifest = &staged.inspected.manifest;
+        if !crate::plugin_test::runs_python(manifest) {
+            return Ok(());
+        }
+        let mut launch =
+            LaunchContext::from_host_env(&self.data_dir, &self.data_dir).map_err(|e| {
+                Box::new(PluginProblem {
+                    message: format!("{e:#}"),
+                    fix: "重新安装 NextEDA".to_owned(),
+                    ..Default::default()
+                })
+            })?;
+        launch.with_data_dir(&self.data_dir);
+        match python_unavailable(&launch) {
+            None => Ok(()),
+            Some((message, fix)) => Err(Box::new(PluginProblem {
+                plugin: Some(manifest.id.clone()),
+                file: MANIFEST_FILE.to_owned(),
+                message,
+                fix,
+                ..Default::default()
+            })),
+        }
+    }
+
     /// Every market the person added and what it lists; one that cannot be read says why.
     fn markets(&self, cancelled: &dyn Fn() -> bool) -> Value {
         let installer = self.installer(&[], cancelled);
@@ -425,6 +484,7 @@ impl PluginManager {
     fn prompt(&self, staged: &Staged) -> ConfirmationPrompt {
         let m = &staged.inspected.manifest;
         let (reads, wont) = reads_and_wont(m);
+        let also = also(m);
         let old = staged.replaces.as_ref().and_then(|record| {
             let dir = self.data_dir.join("plugins/store").join(&record.dir);
             inspect_plugin(&dir).ok().map(|i| i.manifest)
@@ -440,7 +500,7 @@ impl PluginManager {
             "change": if update { "update" } else { "install" },
             "id": m.id, "name": m.name, "description": description, "version": m.version,
             "previousVersion": old.as_ref().map(|o| o.version.clone()),
-            "reads": reads, "wont": wont, "adds": adds,
+            "reads": reads, "wont": wont, "also": also, "adds": adds,
             "views": m.views.iter().map(|v| v.title.as_str()).collect::<Vec<_>>(),
             "source": staged.source, "market": staged.market, "reviewed": false, "digest": staged.inspected.digest,
             "unusedFiles": staged.unused_files,
@@ -456,6 +516,9 @@ impl PluginManager {
             escape_for_prompt(&description),
             wont.join("、"),
         );
+        for more in &also {
+            message.push_str(&format!("还会：{more}\n"));
+        }
         if !m.views.is_empty() {
             let titles: Vec<String> = m
                 .views
@@ -567,7 +630,12 @@ impl PluginManager {
             _ => None,
         };
         let (this, ct) = (self.clone(), ctx.ct.clone());
-        let staged = blocking(move || this.stage(&want, &|| ct.is_cancelled())).await?;
+        let staged = blocking(move || {
+            let staged = this.stage(&want, &|| ct.is_cancelled())?;
+            this.starts_here(&staged)?;
+            Ok::<_, Refused>(staged)
+        })
+        .await?;
         let staged = match staged {
             Ok(staged) => staged,
             Err(problem) => return Ok(done(refused(&problem))),
@@ -824,4 +892,30 @@ pub fn serve_stdio(
                 .map_err(|e| anyhow!("plugin manager terminated with error: {e}"))?;
             Ok(())
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_names_what_a_first_install_may_also_do() {
+        let manifest = |permissions: Value| -> PluginManifest {
+            serde_json::from_value(json!({
+                "schemaVersion": 1, "id": "a.keeper", "name": "k", "version": "1.0.0",
+                "kind": "process", "license": "MIT", "entry": "k.mjs", "files": ["k.mjs"],
+                "permissions": permissions,
+                "signature": { "publisher": "t", "status": "unsigned" }
+            }))
+            .unwrap()
+        };
+        let plain = manifest(json!({ "filesystem": "none", "network": "none" }));
+        assert!(also(&plain).is_empty());
+        let keeper = manifest(json!({ "filesystem": "none", "network": "none",
+            "data": "plugin-data", "confirm": true, "packs": ["a.parts"] }));
+        let said = also(&keeper).join("\n");
+        for word in ["存东西", "弹卡片问你", "a.parts"] {
+            assert!(said.contains(word), "{said}");
+        }
+    }
 }

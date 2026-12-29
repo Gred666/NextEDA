@@ -21,16 +21,16 @@ use std::path::Path;
 pub const MANIFEST_FILE: &str = "nexteda-plugin.json";
 const STATE_FILE: &str = "state.json";
 const STATE_VERSION: u32 = 1;
-pub(crate) const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
-pub(crate) const MAX_ENTRIES: usize = 2000;
-pub(crate) const MAX_FILE_BYTES: u64 = 16 << 20;
-pub(crate) const MAX_TOTAL_BYTES: u64 = 64 << 20;
+pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+pub const MAX_ENTRIES: usize = 2000;
+pub const MAX_FILE_BYTES: u64 = 16 << 20;
+pub const MAX_TOTAL_BYTES: u64 = 64 << 20;
 const MAX_PATH_CHARS: usize = 180;
 const MAX_NAME_CHARS: usize = 40;
 const MAX_VERSION_CHARS: usize = 32;
-pub(crate) const MAX_DESCRIPTION_CHARS: usize = 80;
-const NODE_EXTENSIONS: [&str; 3] = [".mjs", ".cjs", ".js"];
-const PYTHON_EXTENSION: &str = ".py";
+pub const MAX_DESCRIPTION_CHARS: usize = 80;
+pub const NODE_EXTENSIONS: [&str; 3] = [".mjs", ".cjs", ".js"];
+pub const PYTHON_EXTENSION: &str = ".py";
 
 /// Why an installed plugin did not load: which plugin, which file and line, and what to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -159,7 +159,7 @@ pub struct Inspected {
 }
 
 /// Why `rel` (with `/` separators) may not be a file inside a plugin on any platform.
-pub(crate) fn bad_path(rel: &str) -> Option<&'static str> {
+pub fn bad_path(rel: &str) -> Option<&'static str> {
     if rel.chars().count() > MAX_PATH_CHARS {
         return Some("路径太长");
     }
@@ -218,7 +218,7 @@ fn line_of(raw: &str, key: &str) -> Option<usize> {
     raw.lines().position(|l| l.contains(&quoted)).map(|i| i + 1)
 }
 
-pub(crate) fn parse_problem(file: &str, err: &serde_json::Error) -> PluginProblem {
+pub fn parse_problem(file: &str, err: &serde_json::Error) -> PluginProblem {
     let text = err.to_string();
     let quoted = text.split('`').nth(1).unwrap_or_default();
     let fix = if err.is_syntax() || err.is_eof() {

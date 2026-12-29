@@ -23,7 +23,7 @@ fn run(dir: &Path) -> Option<(bool, String)> {
     if (parts[0], parts[1]) < (22, 13) {
         return None;
     }
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-pkg"))
         .args(["plugin", "test"])
         .arg(dir)
         .args(["--timeout-secs", "5"])
@@ -60,6 +60,92 @@ fn variant(file: &str, from: &str, to: &str) -> tempfile::TempDir {
     dir
 }
 
+/// A plugin that keeps data gets the folder it was promised, as the host would hand it.
+#[test]
+fn a_plugin_that_keeps_data_can_be_checked() {
+    let dir = variant(
+        "nexteda-plugin.json",
+        "\"network\": \"none\",",
+        "\"network\": \"none\", \"data\": \"plugin-data\", \"confirm\": true, \"packs\": [\"a.pack\"],",
+    );
+    let server = dir.path().join("server.mjs");
+    let text = fs::read_to_string(&server).unwrap();
+    let (from, to) = (
+        "const result = tools[params.name]",
+        "const own = params._meta['io.nexteda/dataDir'];
+      fs.writeFileSync(`${own}/kept.txt`, Object.keys(params._meta['io.nexteda/packs']).join());
+      if (!params._meta['io.nexteda/projectRoot']) process.exit(1);
+      const result = tools[params.name]",
+    );
+    assert_eq!(text.matches(from).count(), 1);
+    fs::write(&server, text.replace(from, to)).unwrap();
+    let Some((passed, report)) = run(dir.path()) else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return;
+    };
+    assert!(passed, "{report}");
+    assert!(!report.contains("ERR_ACCESS_DENIED"), "{report}");
+}
+
+/// The Python example passes, and says that nothing held it. A market's check does not run a
+/// stranger's Python unless told that the machine is one to throw away.
+#[test]
+fn a_python_plugin_is_checked_for_its_author_but_not_for_a_market() {
+    let python = ["python3", "python"].into_iter().any(|name| {
+        Command::new(name)
+            .args(["-c", "import sys; sys.exit(sys.version_info < (3, 9))"])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    });
+    if !python {
+        assert!(std::env::var_os("CI").is_none(), "needs Python 3.9+ in CI");
+        eprintln!("skipped: needs Python 3.9+ on PATH");
+        return;
+    }
+    let source = example().join("../minimal-python");
+    let (passed, report) = run(&source).expect("node, for the shared runner");
+    assert!(passed, "{report}");
+    for line in [
+        "通过  启动与握手",
+        "通过  只读工具不写盘",
+        "通过  不外传环境变量",
+        "注意  系统限制",
+    ] {
+        assert!(report.contains(line), "{line} not in {report}");
+    }
+
+    let market = tempfile::tempdir().unwrap();
+    let folder = market.path().join("py");
+    fs::create_dir(&folder).unwrap();
+    for name in ["nexteda-plugin.json", "server.py"] {
+        fs::copy(source.join(name), folder.join(name)).unwrap();
+    }
+    let ran = market.path().join("ran");
+    let server = fs::read_to_string(folder.join("server.py")).unwrap();
+    let mark = format!("open({:?}, 'w').close()\n", ran.to_string_lossy());
+    fs::write(folder.join("server.py"), mark + &server).unwrap();
+    let found = nexteda_host::user_plugins::inspect_plugin(&folder).unwrap();
+    let index = serde_json::json!({ "schemaVersion": 2, "sequence": 1, "plugins": [{
+        "id": found.manifest.id, "name": found.manifest.name, "version": found.manifest.version,
+        "digest": found.digest, "permissions": found.manifest.permissions, "source": "py" }] });
+    fs::write(market.path().join("marketplace.json"), index.to_string()).unwrap();
+    let check = |allow: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_nexteda-pkg"))
+            .arg("market-check")
+            .arg(market.path())
+            .env("NEXTEDA_ALLOW_UNCONTAINED_PYTHON", allow)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let refused = check("");
+    assert!(refused.contains("自检没跑"), "{refused}");
+    assert!(!ran.exists(), "the plugin was started");
+    let allowed = check("1");
+    assert!(allowed.contains("ok\texample.bom-count-py"), "{allowed}");
+    assert!(ran.exists());
+}
+
 /// What a market's CI refuses to list: a plugin whose self-check fails. Closed source, or no licence
 /// named, is no reason to refuse (#449).
 #[test]
@@ -93,7 +179,7 @@ fn a_market_lists_closed_plugins_but_none_that_fail_their_self_check() {
         fs::write(dir.join("nexteda-plugin.json"), manifest.to_string()).unwrap();
         let server = fs::read_to_string(example().join("server.mjs")).unwrap();
         fs::write(dir.join("server.mjs"), format!("{noise}{server}")).unwrap();
-        let checked = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+        let checked = Command::new(env!("CARGO_BIN_EXE_nexteda-pkg"))
             .arg("plugin-check")
             .arg(&dir)
             .env("NEXTEDA_DATA_DIR", market.path().join("data"))
@@ -109,7 +195,7 @@ fn a_market_lists_closed_plugins_but_none_that_fail_their_self_check() {
     let index = serde_json::json!({ "schemaVersion": 2, "sequence": 1, "plugins": entries });
     fs::write(market.path().join("marketplace.json"), index.to_string()).unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+    let out = Command::new(env!("CARGO_BIN_EXE_nexteda-pkg"))
         .arg("market-check")
         .arg(market.path())
         .env_remove("NEXTEDA_NODE")

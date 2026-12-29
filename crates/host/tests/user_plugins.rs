@@ -433,6 +433,18 @@ fn a_user_script_plugin_starts_and_a_broken_script_does_not_affect_it() {
     install(root, &["a.probe", "b.crash"]);
 
     let mut host = Host::start_with_node(root, &node);
+    // Process plugins stay idle at startup until first use.
+    let initial = host.call("plugins_list", json!({})).unwrap();
+    let initial_states: Vec<Value> = initial["structuredContent"]["plugins"].as_array().unwrap()
+        [1..]
+        .iter()
+        .map(|p| p["process"]["state"].clone())
+        .collect();
+    assert_eq!(initial_states, [json!("idle"), json!("idle")]);
+    // Trigger lazy startup on both plugins.
+    for id in ["a.probe", "b.crash"] {
+        let _ = host.call("plugins_verify_tool_pins", json!({ "pluginId": id }));
+    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let states = loop {
         let listed = host.call("plugins_list", json!({})).unwrap();

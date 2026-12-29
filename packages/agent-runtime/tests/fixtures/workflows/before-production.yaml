@@ -1,0 +1,43 @@
+name: 投产前完整检查与打包
+description: 导出制造文件后做独立对账与阻抗检查，再由第二家模型终审并人工签核打包。
+inputs:
+  board: { label: 工程文件, default: hardware/main.eprj3 }
+  review_model: { label: 终审复核模型, default: reviewer }
+limits:
+  steps: 90
+  tokens: 500000
+steps:
+  export_mfg:
+    role: lead
+    pass: nexteda_eda_jlceda__jlceda_export_manufacturing
+    do: >
+      对 {{board}} 跑 jlceda_check_design（ERC/DRC），读取板子快照，导出 Gerber/钻孔/BOM/CPL 到运行目录。
+      退回重做时：先按问题在工作副本整改（待宿主确认转正）再重新检查与导出。
+  mfg_check:
+    role: mfg-checker
+    needs: export_mfg
+    pass: nexteda_mfg_check__mfg_cross_check
+    redo: { step: export_mfg, times: 2 }
+    do: 用上游制造包和板子快照运行链接调 mfg_cross_check，核对层数、板框、钻孔、BOM、CPL 极性与连通性并记证据。
+  impedance_check:
+    role: mfg-checker
+    needs: export_mfg
+    pass: nexteda_impedance_check__imp_check_board
+    redo: { step: export_mfg, times: 2 }
+    do: 调 imp_check_board 核对叠层与受控阻抗规则，并记录工具证据。
+  independent_review:
+    role: reviewer
+    model: "{{review_model}}"
+    needs: [export_mfg, mfg_check, impedance_check]
+    pass: review
+    redo: { step: export_mfg, times: 2 }
+    do: 核查 workspace_list_evidence 与过期清单，用 open_image 抽查渲染图，调 submit_review 写入独立复核记录，写明看过哪些文件。
+  release_signoff:
+    confirm: 请核对制造对账、阻抗与独立复核结论（规则通过不代表实板可用，仍需样机上电实测），是否放行打包？
+    needs: independent_review
+    redo: { step: export_mfg, times: 2 }
+  export_bundle:
+    role: lead
+    needs: release_signoff
+    pass: workspace_export_bundle
+    do: 调用 workspace_export_bundle 导出完整可交付压缩包，说明里面有什么、哪些原件没能放进去。

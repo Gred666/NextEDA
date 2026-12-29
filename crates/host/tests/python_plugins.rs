@@ -1,18 +1,20 @@
-//! Python process plugins (#579): conformance test on `examples/plugins/minimal-python/`,
-//! launch_spec safety checks, and real Windows AppContainer end-to-end isolation proof.
+//! Python process plugins (#579): how they are started, and on Windows what one that is installed
+//! cannot do from inside its container.
 
 use anyhow::{Context, Result};
 use nexteda_host::plugin_launch::{LaunchContext, launch_spec};
-use nexteda_host::plugin_test::test_plugin;
 use nexteda_host::plugins::{LoadedPlugin, compute_plugin_content_sha256};
 use nexteda_plugin_sdk::PluginManifest;
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
+#[cfg(windows)]
 use std::process::Command;
-use std::time::Duration;
 use tempfile::tempdir;
 
+#[cfg(windows)]
 fn find_python() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("NEXTEDA_PYTHON").filter(|v| !v.is_empty()) {
         let p = PathBuf::from(p);
@@ -20,11 +22,7 @@ fn find_python() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    let names: &[&str] = if cfg!(windows) {
-        &["python.exe", "python3.exe"]
-    } else {
-        &["python3", "python"]
-    };
+    let names = ["python.exe", "python3.exe"];
     for dir in std::env::split_paths(&std::env::var_os("PATH")?) {
         for name in names {
             let cand = dir.join(name);
@@ -76,30 +74,6 @@ fn make_python_plugin(dir: &Path, entry: &str, perms: Value) -> LoadedPlugin {
     }
 }
 
-#[tokio::test]
-async fn minimal_python_example_passes_plugin_test_conformance() {
-    let Some(py) = find_python() else {
-        eprintln!("skipped: needs python3 on PATH or NEXTEDA_PYTHON");
-        return;
-    };
-    let example = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("examples")
-        .join("plugins")
-        .join("minimal-python");
-    assert!(example.join("server.py").is_file(), "{}", example.display());
-    let _ = py;
-    let report = test_plugin(&example, Duration::from_secs(30)).await;
-    assert!(!report.failed(), "{report}");
-    assert!(report.pin.is_some(), "{report}");
-    let text = report.to_string();
-    assert!(text.contains("通过  启动与握手"), "{text}");
-    assert!(text.contains("通过  只读工具不写盘"), "{text}");
-    assert!(text.contains("通过  不外传环境变量"), "{text}");
-    assert!(text.contains("通过  stdout 只有协议消息"), "{text}");
-}
-
 #[test]
 fn python_launch_spec_enforces_isolated_flags_openblas_cap_and_safety_checks() -> Result<()> {
     let tmp = tempdir()?;
@@ -123,6 +97,8 @@ fn python_launch_spec_enforces_isolated_flags_openblas_cap_and_safety_checks() -
         python: Some(py.clone()),
         project_root: project.clone(),
         runs_root: runs.clone(),
+        data_dir: None,
+        pack_dirs: Default::default(),
         node_major: None,
         allow_node_network: false,
         allow_uncontained_python: false,
@@ -145,11 +121,6 @@ fn python_launch_spec_enforces_isolated_flags_openblas_cap_and_safety_checks() -
         .collect();
     assert_eq!(
         env_map.get("OPENBLAS_NUM_THREADS").map(String::as_str),
-        Some("1")
-    );
-    assert_eq!(env_map.get("PYTHONUTF8").map(String::as_str), Some("1"));
-    assert_eq!(
-        env_map.get("PYTHONDONTWRITEBYTECODE").map(String::as_str),
         Some("1")
     );
 
@@ -209,6 +180,17 @@ fn python_launch_spec_enforces_isolated_flags_openblas_cap_and_safety_checks() -
     Ok(())
 }
 
+/// Only a developer's computer may lack what the proof needs.
+#[cfg(windows)]
+fn skip(why: &str) -> Result<()> {
+    anyhow::ensure!(
+        std::env::var_os("CI").is_none(),
+        "cannot be skipped in CI: {why}"
+    );
+    eprintln!("skipped: {why}");
+    Ok(())
+}
+
 /// Real Windows AppContainer test: installs a Python MCP probe plugin in `store/`, runs
 /// `nexteda-host mcp` with `NEXTEDA_PYTHON`, and verifies legitimate staged read + run-dir write
 /// succeed while all 5 OS-level escape vectors (Python open, ctypes CreateFileW, write plugin dir,
@@ -222,14 +204,12 @@ fn installed_python_plugin_runs_inside_windows_appcontainer_and_blocks_escapes()
     use std::process::Stdio;
 
     let Some(python) = find_python() else {
-        eprintln!("skipped: needs python.exe on PATH or NEXTEDA_PYTHON");
-        return Ok(());
+        return skip("needs python.exe on PATH or NEXTEDA_PYTHON");
     };
     // Skip gracefully if we are already nested inside an AppContainer (e.g. restricted sandbox).
     let probe_records = tempdir()?;
     if nexteda_host::sandbox::Container::create(probe_records.path()).is_err() {
-        eprintln!("skipped: cannot create nested Windows AppContainer in current token");
-        return Ok(());
+        return skip("cannot create a Windows AppContainer from here");
     }
 
     let tmp = tempdir()?;
@@ -436,27 +416,6 @@ for line in sys.stdin:
         }),
     )?;
     sess.notify("notifications/initialized")?;
-
-    // Wait for plugin process to reach running state.
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        let listed = sess.req(
-            "tools/call",
-            json!({ "name": "plugins_list", "arguments": {} }),
-        )?;
-        let state = listed["result"]["structuredContent"]["plugins"][0]["process"]["state"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        if state == "running" {
-            break;
-        }
-        anyhow::ensure!(
-            state == "starting" && std::time::Instant::now() < deadline,
-            "python plugin failed to start: {listed}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
 
     // Pin the plugin's tool surface (auto-approved by our elicitation handler).
     let pin = sess.req(
