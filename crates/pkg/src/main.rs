@@ -15,6 +15,7 @@ fn main() -> Result<()> {
             println!("nexteda-pkg {}", nexteda_pkg::VERSION);
             Ok(())
         }
+        ["pack-zip"] => nexteda_pkg::bundle_zip::pack_zip_from_stdin(),
         ["plugin-check", source] => check_plugin(source),
         ["market-check", market] => check_market(market),
         ["fetch-check", raw_url] => fetch_check(raw_url),

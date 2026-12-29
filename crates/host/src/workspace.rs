@@ -2140,7 +2140,7 @@ pub(crate) fn hash_reader(mut file: impl Read) -> Result<String> {
 }
 
 /// Create a collision-free temporary file in `parent` using `create_new(true)` (never follows symlinks).
-pub(crate) fn create_unique_temp_file(parent: &Path, base_name: &str) -> Result<(PathBuf, File)> {
+pub fn create_unique_temp_file(parent: &Path, base_name: &str) -> Result<(PathBuf, File)> {
     let pid = std::process::id();
     for _ in 0..64 {
         let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
