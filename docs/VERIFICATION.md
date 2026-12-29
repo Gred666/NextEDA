@@ -100,7 +100,7 @@ cargo test --locked -p nexteda-plugin-sdk
 cargo test --locked -p nexteda-host --test evidence_dag
 cargo test --locked -p nexteda-host --test evidence_dag_stdio
 # 3,000 条证据 Release 基准（旧线性扫描 781.83 ms vs DAG SQLite 索引 16.68 ms，47× 提速）：
-cargo test --release --locked -p nexteda-host --test evidence_dag bench_3000_claims_dag_vs_legacy -- --ignored --nocapture
+cargo test --release --locked -p nexteda-host --test evidence_dag bench_dag_3000_claims_status_and_rtm -- --ignored --nocapture
 # 便携交付包（SLSA VSA v1 + 零依赖纯 Python RFC 8032 Ed25519 离线验签与 3 类篡改拦截，需要 PATH 上有 python3/python）：
 cargo test --locked -p nexteda-host --test portable_bundle
 # 进程插件的环境清理、工作目录、进程树回收（宿主拉起进程插件；PATH 上要有 node，没有就跳过）：
