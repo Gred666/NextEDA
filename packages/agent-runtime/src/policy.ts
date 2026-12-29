@@ -93,6 +93,7 @@ const FALLBACK_READONLY_MCP_TOOLS = new Set([
   "workspace_recheck_plan",
   "workspace_audit_log",
   "experience_query",
+  "nexteda_experience__experience_query",
   "plugins_list",
   "pack_read",
 ]);

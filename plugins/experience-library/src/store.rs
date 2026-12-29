@@ -12,7 +12,8 @@ mod schema;
 mod search;
 mod values;
 
-use crate::workspace::HeldLock;
+use crate::migrate::migrate_legacy_if_needed;
+use crate::prompt::{ConfirmationPrompt, HeldLock, RECHECK_NOTE, display_path, escape_for_prompt};
 pub use entry::{
     BoardEvidence, DatasheetEvidence, Entries, MeasurementEvidence, PartEntry, PreferenceEntry,
     ProblemEvidence, Query, Revocation, Scope,
@@ -26,7 +27,6 @@ use schema::{MIGRATIONS, backup, dump, migrate, user_version};
 use search::{count_exact_hits, fuse_ranks, index, index_body, log_miss, prepare_query, unindex};
 use values::compare_conditions;
 
-use crate::confirm::{ConfirmationPrompt, RECHECK_NOTE, escape_for_prompt};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::canonical_sha256;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -80,8 +80,6 @@ const EVIDENCE_COLUMNS: [(&str, &str); 12] = [
     ("revoked_reason", "revokedReason"),
 ];
 
-pub use crate::data_dir::default_data_dir;
-
 /// The library of one user, as seen from one project.
 pub struct ExperienceStore {
     dir: PathBuf,
@@ -89,28 +87,40 @@ pub struct ExperienceStore {
 }
 
 impl ExperienceStore {
-    /// `project_root` is canonical; `project` preferences are keyed by it.
-    pub fn new(data_dir: &Path, project_root: &Path) -> Result<Self> {
+    /// Open the library directly inside the host-managed plugin data directory
+    /// (`<data_dir>/plugin-data/nexteda_experience/`). If no plugin database exists yet and a
+    /// legacy `<data_dir>/experience/experience.db` is present, moves it over first.
+    /// `project` is the canonical project root as the host writes it; preferences of one project
+    /// are keyed by it.
+    pub fn in_plugin_dir(plugin_dir: &Path, project: &str) -> Result<Self> {
         ensure!(
-            data_dir.is_absolute(),
+            plugin_dir.is_absolute(),
             "the experience data directory must be absolute: {}",
-            data_dir.display()
+            plugin_dir.display()
         );
-        let dir = data_dir.join("experience");
-        let project_root = fs::canonicalize(project_root)?;
-        // The library must never travel with a project or land in its Git history.
-        let existing = dir.ancestors().find(|p| p.exists()).unwrap_or(&dir);
-        let canonical = fs::canonicalize(existing)
-            .with_context(|| format!("resolve {}", existing.display()))?;
-        let resolved = canonical.join(dir.strip_prefix(existing)?);
-        ensure!(
-            !resolved.starts_with(&project_root),
-            "the experience data directory {} is inside the project",
-            data_dir.display()
-        );
+        if !project.is_empty() {
+            let project_path = Path::new(project);
+            if let Ok(canonical_project) = fs::canonicalize(project_path) {
+                let existing = plugin_dir
+                    .ancestors()
+                    .find(|p| p.exists())
+                    .unwrap_or(plugin_dir);
+                if let Ok(canonical) = fs::canonicalize(existing)
+                    && let Ok(rel) = plugin_dir.strip_prefix(existing)
+                {
+                    let resolved = canonical.join(rel);
+                    ensure!(
+                        !resolved.starts_with(&canonical_project),
+                        "the experience data directory {} is inside the project",
+                        plugin_dir.display()
+                    );
+                }
+            }
+        }
+        migrate_legacy_if_needed(plugin_dir)?;
         Ok(Self {
-            dir,
-            project: crate::workspace::display_path(&project_root),
+            dir: plugin_dir.to_path_buf(),
+            project: project.to_owned(),
         })
     }
 
@@ -376,7 +386,7 @@ impl ExperienceStore {
         let mut message = String::new();
         let _ = writeln!(
             message,
-            "NextEDA 宿主请求确认：写入本机经验库。以后所有项目的选型都会参考，请逐条核对是不是事实。"
+            "写入本机经验库。以后所有项目的选型都会参考，请逐条核对是不是事实。"
         );
         let mut number = 0;
         let mut affected = Vec::new();
@@ -458,11 +468,7 @@ impl ExperienceStore {
             "replaced": replaced,
             "stillValid": affected,
         }))?;
-        Ok(ConfirmationPrompt {
-            digest,
-            message,
-            card: None,
-        })
+        Ok(ConfirmationPrompt { digest, message })
     }
 
     /// Write exactly the approved entries, all or nothing.
@@ -593,8 +599,8 @@ impl ExperienceStore {
             return Err(err.context(format!("export to {}", exports.display())));
         }
         Ok(json!({
-            "database": crate::workspace::display_path(&db),
-            "json": crate::workspace::display_path(&json_path),
+            "database": display_path(&db),
+            "json": display_path(&json_path),
         }))
     }
 }
@@ -888,7 +894,7 @@ fn revoke_prompt(conn: &Connection, revocation: &Revocation) -> Result<Confirmat
         unique.dedup();
         ensure!(unique.len() == ids.len(), "an id is listed twice");
     }
-    let mut message = String::from("NextEDA 宿主请求确认：从本机经验库撤下下面的内容。\n");
+    let mut message = String::from("从本机经验库撤下下面的内容。\n");
     let mut targets = Vec::new();
     if !record_ids.is_empty() {
         let reason = reason
@@ -943,11 +949,7 @@ fn revoke_prompt(conn: &Connection, revocation: &Revocation) -> Result<Confirmat
         "reason": reason,
         "targets": targets,
     }))?;
-    Ok(ConfirmationPrompt {
-        digest,
-        message,
-        card: None,
-    })
+    Ok(ConfirmationPrompt { digest, message })
 }
 
 fn now_ms() -> i64 {

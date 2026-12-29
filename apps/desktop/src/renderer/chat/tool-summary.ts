@@ -29,9 +29,6 @@ const ACTIONS: Record<string, (a: Args) => string> = {
   workspace_diff_workcopy: () => "对比副本和你的工程",
   workspace_promote_workcopy: () => "把改动写进你的工程",
   workspace_discard_workcopy: () => "丢掉这份副本",
-  experience_query: () => "查经验库",
-  experience_write: (a) =>
-    a.action === "revoke" ? "撤下经验库里的内容" : a.action === "export" ? "导出经验库备份" : "记进经验库",
   workspace_handover_to_user: () => "把工程交给你手改",
   workspace_reclaim_from_user: () => "接回工程接着做",
   workspace_record_evidence: (a) => `记下结论${quoted(a.subject)}`,
@@ -52,7 +49,10 @@ const ACTIONS: Record<string, (a: Args) => string> = {
 };
 
 /** 官方插件的工具（插件清单和插件源码里的名字） */
-const PLUGIN_ACTIONS: Record<string, string> = {
+const PLUGIN_ACTIONS: Record<string, string | ((a: Args) => string)> = {
+  experience_query: "查经验库",
+  experience_write: (a) =>
+    a.action === "revoke" ? "撤下经验库里的内容" : a.action === "export" ? "导出经验库备份" : "记进经验库",
   jlceda_probe: "检查嘉立创EDA 装好没有",
   jlceda_inspect_api_drift: "核对嘉立创的接口有没有变",
   jlceda_read_board: "读嘉立创里的原理图和 PCB",
@@ -99,15 +99,18 @@ const PLUGIN_ACTIONS: Record<string, string> = {
 };
 
 /** 插件工具在宿主里叫 `<插件>__<工具>`；不认识的说是插件做的一步，保留工具名 */
-function pluginAction(name: string): string | undefined {
+function pluginAction(name: string, args: Args): string | undefined {
   const at = name.indexOf("__");
   if (at <= 0) return undefined;
   const tool = name.slice(at + 2);
-  return PLUGIN_ACTIONS[tool] ?? `用插件做一步（${tool}）`;
+  const label = PLUGIN_ACTIONS[tool];
+  if (typeof label === "function") return label(args);
+  return label ?? `用插件做一步（${tool}）`;
 }
 
 export function summarizeCall(tool: Pick<Tool, "name" | "args">): string {
-  return ACTIONS[tool.name]?.(tool.args ?? {}) ?? pluginAction(tool.name) ?? `调用 ${tool.name}`;
+  const args = tool.args ?? {};
+  return ACTIONS[tool.name]?.(args) ?? pluginAction(tool.name, args) ?? `调用 ${tool.name}`;
 }
 
 /** 这几步合起来在做什么：有画图、改图、摆放的就说它，只是查东西就说查 */

@@ -41,6 +41,7 @@ export const HOST_PAIRED_NATIVE_PLUGINS = Object.freeze([
   "dev-scpi",
   "dev-ut61eplus",
   "eda-jlceda",
+  "experience-library",
   "sim-ngspice",
   "supply-jlcpcb",
 ]);

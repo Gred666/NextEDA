@@ -1,18 +1,61 @@
-//! The experience library through real `nexteda-host mcp` processes (#371 acceptance).
+//! The experience library plugin (`nexteda.experience`) through real `nexteda-host mcp`
+//! processes (#371 + #595 acceptance).
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::Once;
 use std::time::{Duration, Instant};
 use tempfile::{TempDir, tempdir};
 
 const LEGACY: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
-const QUERY: &str = "experience_query";
-const WRITE: &str = "experience_write";
+const PLUGIN_ID: &str = "nexteda.experience";
+const QUERY: &str = "nexteda_experience__experience_query";
+const WRITE: &str = "nexteda_experience__experience_write";
+
+static BUILD_PLUGIN: Once = Once::new();
+
+fn build_experience_plugin() {
+    BUILD_PLUGIN.call_once(|| {
+        let mut cargo = Command::new(env!("CARGO"));
+        cargo
+            .args([
+                "build",
+                "--locked",
+                "--workspace",
+                "--bin",
+                "nexteda-experience",
+            ])
+            .current_dir(env!("CARGO_MANIFEST_DIR"));
+        if !cfg!(debug_assertions) {
+            cargo.arg("--release");
+        }
+        assert!(
+            cargo.status().expect("run cargo build").success(),
+            "cannot build nexteda-experience plugin binary"
+        );
+    });
+}
+
+fn experience_plugins_dir(root: &Path) -> Result<PathBuf> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/experience-library");
+    let target = root.join("plugins/experience-library");
+    fs::create_dir_all(&target)?;
+    for name in ["nexteda-plugin.json", "README.md"] {
+        fs::copy(source.join(name), target.join(name))?;
+    }
+    Ok(root.join("plugins"))
+}
+
+fn plugin_db_path(data: &Path) -> PathBuf {
+    data.join("plugin-data")
+        .join("nexteda_experience")
+        .join("experience.db")
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Answer {
@@ -28,9 +71,11 @@ struct Host {
     stdout: BufReader<ChildStdout>,
     next_id: u64,
     modern: bool,
+    elicitation: bool,
     /// Text of every confirmation the person was shown.
     prompts: Vec<String>,
     _project: TempDir,
+    _plugins: TempDir,
 }
 
 impl Drop for Host {
@@ -41,12 +86,41 @@ impl Drop for Host {
 }
 
 impl Host {
-    /// A host on its own fresh project, sharing the library in `data`.
+    /// A host on its own fresh project, sharing the library in `data`, with `nexteda.experience`
+    /// hosted and pinned.
     fn start(data: &TempDir, protocol: &str, elicitation: bool) -> Result<Self> {
+        build_experience_plugin();
         let project = tempdir()?;
+        let plugins_holder = tempdir()?;
+        let plugins = experience_plugins_dir(plugins_holder.path())?;
+        // Always pin the plugin first using a pinning session when the caller itself cannot elicit.
+        if !elicitation {
+            let mut pinner = Self::start_inner(data, &project, &plugins, LEGACY, true)?;
+            pinner.ok("plugins_verify_tool_pins", json!({ "pluginId": PLUGIN_ID }))?;
+            drop(pinner);
+        }
+        let mut host = Self::start_inner(data, &project, &plugins, protocol, elicitation)?;
+        host._project = project;
+        host._plugins = plugins_holder;
+        if elicitation {
+            host.ok("plugins_verify_tool_pins", json!({ "pluginId": PLUGIN_ID }))?;
+            host.prompts.clear();
+        }
+        Ok(host)
+    }
+
+    fn start_inner(
+        data: &TempDir,
+        project: &TempDir,
+        plugins: &Path,
+        protocol: &str,
+        elicitation: bool,
+    ) -> Result<Self> {
         let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
             .args(["mcp", "--project"])
             .arg(project.path())
+            .arg("--plugins")
+            .arg(plugins)
             .env("NEXTEDA_DATA_DIR", data.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -58,8 +132,10 @@ impl Host {
             child,
             next_id: 0,
             modern: protocol == MODERN,
+            elicitation,
             prompts: Vec::new(),
-            _project: project,
+            _project: tempdir()?,
+            _plugins: tempdir()?,
         };
         if !host.modern {
             let capabilities = if elicitation {
@@ -93,10 +169,15 @@ impl Host {
     fn send_request(&mut self, method: &str, mut params: Value) -> Result<u64> {
         self.next_id += 1;
         if self.modern {
+            let caps = if self.elicitation {
+                json!({ "elicitation": {} })
+            } else {
+                json!({})
+            };
             params["_meta"] = json!({
                 "io.modelcontextprotocol/protocolVersion": MODERN,
                 "io.modelcontextprotocol/clientInfo": { "name": "t", "version": "1" },
-                "io.modelcontextprotocol/clientCapabilities": { "elicitation": {} },
+                "io.modelcontextprotocol/clientCapabilities": caps,
             });
         }
         let id = self.next_id;
@@ -220,6 +301,7 @@ fn experience_is_written_only_after_the_person_approves_on_both_protocols() -> R
         host.ok(WRITE, record(vec![part("TPD4E05U06DQAR")]))?;
         let prompt = host.prompts.last().context("prompt")?.clone();
         for shown in [
+            "NextEDA 宿主转达插件确认请求：",
             "TPD4E05U06DQAR",
             "手册核对过",
             "SLVSBO7I",
@@ -232,7 +314,7 @@ fn experience_is_written_only_after_the_person_approves_on_both_protocols() -> R
         }
 
         let audit = host.ok("workspace_audit_log", json!({}))?.to_string();
-        for line in ["experience_record", "declined", "approved"] {
+        for line in ["plugin_confirm", "declined", "approved"] {
             assert!(audit.contains(line), "{protocol}: {line} not in {audit}");
         }
 
@@ -335,8 +417,8 @@ fn experience_preferences_and_records_can_be_changed_and_exported_and_restored()
         serde_json::from_slice(&fs::read(exported["json"].as_str().context("json")?)?)?;
     assert_eq!(text["records"][0]["revoked_reason"], "手册改版");
     drop(host);
-    // Restore as the document describes: copy a backup over the library.
-    let db = data.path().join("experience").join("experience.db");
+    // Restore as the document describes: copy a backup over the plugin library.
+    let db = plugin_db_path(data.path());
     fs::remove_file(&db)?;
     fs::copy(exported["database"].as_str().context("db")?, &db)?;
     let mut restored = Host::start(&data, LEGACY, true)?;
@@ -363,7 +445,11 @@ fn experience_pack_publishes_approved_records_without_the_project() -> Result<()
     let pack = json!({ "action": "pack", "recordIds": [ids[0]] });
     // Nothing is written unless the person approves.
     host.refused(WRITE, pack.clone(), Answer::Decline)?;
-    let exports = data.path().join("experience").join("exports");
+    let exports = data
+        .path()
+        .join("plugin-data")
+        .join("nexteda_experience")
+        .join("exports");
     assert!(!exports.exists());
 
     let out = host.ok(WRITE, pack)?;
@@ -500,7 +586,7 @@ fn experience_reports_a_damaged_library_and_leaves_it_alone() -> Result<()> {
     let data = tempdir()?;
     let mut host = Host::start(&data, LEGACY, true)?;
     host.ok(WRITE, record(vec![part("A1")]))?;
-    let db = data.path().join("experience").join("experience.db");
+    let db = plugin_db_path(data.path());
     fs::write(&db, b"this is not a database")?;
     for (name, arguments) in [
         (QUERY, json!({})),
@@ -514,5 +600,92 @@ fn experience_reports_a_damaged_library_and_leaves_it_alone() -> Result<()> {
         );
     }
     assert_eq!(fs::read(&db)?, b"this is not a database");
+    Ok(())
+}
+
+#[test]
+fn experience_migrates_legacy_database_with_backup_and_row_count_check() -> Result<()> {
+    let data = tempdir()?;
+    let mut seed = Host::start(&data, LEGACY, true)?;
+    seed.ok(
+        WRITE,
+        json!({
+            "action": "record",
+            "parts": [part("LEGACY-SHT40")],
+            "preferences": [{ "statement": "优先 0603", "quote": "用 0603", "date": "2026-12-23", "scope": "all" }]
+        }),
+    )?;
+    drop(seed);
+
+    // Move the seeded database into the legacy host location `<data>/experience/` and wipe
+    // `<data>/plugin-data/` to simulate upgrading from the pre-plugin host.
+    let legacy_dir = data.path().join("experience");
+    fs::create_dir_all(&legacy_dir)?;
+    fs::copy(
+        plugin_db_path(data.path()),
+        legacy_dir.join("experience.db"),
+    )?;
+    fs::write(legacy_dir.join("experience.created"), b"")?;
+    fs::remove_dir_all(data.path().join("plugin-data"))?;
+
+    // Opening the plugin automatically backs up and migrates all rows into plugin-data.
+    let mut upgraded = Host::start(&data, LEGACY, true)?;
+    let found = upgraded.ok(QUERY, json!({ "query": "LEGACY-SHT40" }))?;
+    assert_eq!(found["parts"][0]["mpn"], "LEGACY-SHT40");
+    let all = upgraded.ok(QUERY, json!({}))?;
+    assert_eq!(all["preferences"][0]["statement"], "优先 0603");
+    assert!(plugin_db_path(data.path()).is_file());
+    let migrated_receipt = data
+        .path()
+        .join("plugin-data/nexteda_experience/migrated-from-legacy.json");
+    assert!(migrated_receipt.is_file());
+    let receipt: Value = serde_json::from_slice(&fs::read(&migrated_receipt)?)?;
+    assert_eq!(receipt["counts"]["parts"], 1);
+    assert_eq!(receipt["counts"]["records"], 1);
+    assert_eq!(receipt["counts"]["preferences"], 1);
+    // Out of an older host's reach: its marker is there and its library is not, so it refuses.
+    assert!(!legacy_dir.join("experience.db").exists());
+    assert!(legacy_dir.join("experience.created").exists());
+    let kept = fs::read_dir(&legacy_dir)?
+        .filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned()))
+        .filter(|name| name.starts_with("experience-pre-plugin-migration-"))
+        .count();
+    assert_eq!(kept, 1, "expected exactly one copy of the old library");
+    Ok(())
+}
+
+/// What a whole board takes is shown whole; what a person cannot be shown whole is not asked.
+#[test]
+fn experience_never_asks_about_more_than_it_shows() -> Result<()> {
+    let data = tempdir()?;
+    let mut host = Host::start(&data, LEGACY, true)?;
+    let board = |detail: usize| {
+        let parts = (0..100).map(|i| {
+            let mut entry = part(&format!("PART-{i:03}"));
+            entry["conditions"] = json!("条".repeat(detail));
+            entry
+        });
+        record(parts.collect())
+    };
+    host.ok(WRITE, board(400))?;
+    let shown = host.prompts.last().context("prompt")?;
+    for i in 0..100 {
+        assert!(shown.contains(&format!("PART-{i:03}")), "part {i} missing");
+    }
+    let asked = host.prompts.len();
+    let mut long = board(400);
+    for (i, entry) in long["parts"]
+        .as_array_mut()
+        .context("parts")?
+        .iter_mut()
+        .enumerate()
+    {
+        entry["mpn"] = json!(format!("LONG-{i:03}"));
+        entry["problem"] = json!({ "symptom": "现".repeat(400), "cause": "因".repeat(400) });
+    }
+    let why = host.refused(WRITE, long, Answer::Approve)?;
+    assert!(why.contains("ask for less at a time"), "{why}");
+    assert_eq!(host.prompts.len(), asked);
+    assert_eq!(rows(&host.dump()?, "parts"), 100);
     Ok(())
 }

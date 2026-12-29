@@ -1,5 +1,7 @@
 # 嘉立创 CLI
 
+每一条末尾写「守它的测试」，没有的写「没有测试守」和原因；`docs/PITFALLS/check.mjs` 在 CI 里核对。
+
 v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：那些代码不在了。原文在 tag `archive/v0-legacy` 的 [docs/PITFALLS/eda.md](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/PITFALLS/eda.md)。
 
 ## 快照一致不能证明引用有效
@@ -19,7 +21,7 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 | 磁盘已回滚，画布保存覆盖了它 | `race-edit` 只修改 R1.x；关闭重开后，应该恢复的 R2.y 竟从 0 回到了 60。 | 先关闭自有会话，在隔离副本上恢复，重开比对引脚、网络和哈希。其他所有者仍开着的副本交还用户。 |
 | 导出格式不同于按扩展名推测的结果 | 默认网表为 .enet；两份 CSV 都以 FF FE 开头，列间是制表符。 | 固定网表类型；解析 BOM 和坐标时检查编码、分隔符、单位与行内容。 |
 | 只读打开也会改写原工程清单 | 官方 4 层样例的 `prompt-badge-4layer.eprj3`，`open --headless true` 后换行从 CRLF 变 LF，`2633 B` 变 `2538 B`（来自 [#233 调研](../原理图审查规则包.md#23-实测)）。 | 只在宿主隔离副本上打开，不对用户原始工程开会话，哪怕只读。 |
-| 第三方工具直接按 UTF-8 解析 BOM 会静默跳过比对 | 上游审图引擎 `decodeText` 不识别 UTF-16LE，BOM 的位号列找不到，R026 记为跳过而不是报错。 | 读取导出文件前先按 BOM 魔数判断编码，缺列时报错而不是跳过。 |
+| 第三方工具直接按 UTF-8 解析 BOM 会静默跳过比对 | 上游审图引擎原来的 `decodeText` 不识别 UTF-16LE，BOM 的位号列找不到，R026 记为跳过而不是报错；仓库里的版本已打补丁。 | 读取导出文件前先按 BOM 魔数判断编码，缺列时报错而不是跳过。 |
 | 按不存在的板名 fork，会在创建副本后才发现目标无效 | 实机用例 `isolated_project` 在 `target` 动作收到 `select a unique board`。 | 确认副本窗口关闭后清理本次新建的目录。离线测试还覆盖复制中途源变动。 |
 | 批次中途报错时，先前的写入仍可能落盘 | `partial_batch_is_reconciled_and_not_replayed` 在第二次放置 R1 时失败，重开只读回第一颗 C25804，日志仅有一次编辑调用。 | 关闭自有会话后重开对账并保留副本，禁止按整批重放。 |
 | 查部分写入时重新打开副本，拿到的是另一次观察 | #202 在重复 R1 的失败用例中，`apply` 已经重开对账。 | 从错误按类型取同一 `Observation`，核对操作号；没有读数就报未知。`Neither` 只说明两张表未列此位号。内容摘要恢复也不恢复旧授权。 |
@@ -28,15 +30,41 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 | 只测少孔会漏掉钻孔数量检查失效 | 少孔还会触发逐个过孔的匹配失败。#18 用保留原孔、额外多出一个孔的 ZIP 捕捉数量检查失效。 | 对数量与坐标分别构造坏文件，断言对应的拒绝原因。 |
 | DSN 导出有业务前置条件和独立的引脚别名 | #59 的双电阻夹具无板框时返回 `undefined`。加入闭合板框后导出成功，关闭重开两份文件哈希相等。两个 DSN 引脚别名与 PCB 焊盘图元 ID 字符串不同。 | 检查导出返回的实际文件，按共同原点、焊盘坐标和精度核对网络。 [DSN 实测](../嘉立创CLI适配器.md#59-pcb-写入实测) |
 
-M0 的连线只根据双端引脚坐标生成直线或一个直角。双电阻夹具验证了写后网表，多器件时仍可能穿过其他符号或非本网引脚。M4 的正交布局需按 #32 §一.3 预检引脚和符号体。
+`jlceda_apply_changes` 的连线只根据两端引脚坐标生成直线或一个直角（`edit.js`），多器件时可能穿过其他符号或非本网引脚。画原理图用 `jlceda_apply_schematic`，它在写之前检查短路和穿过。
+
+守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `check.js returns board-wide violations without a position and refuses an incomplete DRC`（表里「检查执行成功，板仍有 7 条违规」）
+
+守它的测试：`plugins/eda-jlceda/src/project.rs` 的 `copy_detects_source_change_and_preserves_subdirectories`；`plugins/eda-jlceda/src/project.rs` 的 `changed_working_inventory_is_rejected`（「别的窗口还读到旧值」：源文件变了就停）
+
+守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_layout_edit_that_is_wrong_or_worse_is_taken_back`（「磁盘已回滚，画布保存覆盖了它」：守的是放回和回读；要先关会话这一点没有单独的测试）
+
+守它的测试：`plugins/mfg-check/tests/parsers.test.mjs` 的 `Table parser decodes UTF-16LE TSV, UTF-8 CSV, GB18030 CSV, and PADS netlist`（「导出格式不同于按扩展名推测」）
+
+守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_project_outside_a_host_workcopy_is_never_opened`（「只读打开也会改写原工程清单」）
+
+守它的测试：`plugins/review-schematic/tests/rules.test.mjs` 的 `BOM: a UTF-16LE tab-separated export is parsed instead of silently skipping the BOM check`（「按 UTF-8 解析 BOM」）
+
+守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown`（「批次中途报错」和「查部分写入时重新打开副本」）
+
+守它的测试：`plugins/eda-jlceda/src/actions.rs` 的 `place_template_receives_supplier_part`；`plugins/eda-jlceda/src/export.rs` 的 `reject_incorrect_bom_quantity_and_supplier`（「导出结果需要与新版读回字段一致」）
+
+守它的测试：`plugins/eda-jlceda/src/export.rs` 的 `export_checks_both_sides_of_each_connection`（「另一侧却多连一脚」）
+
+守它的测试：`plugins/eda-jlceda/src/export.rs` 的 `reject_incorrect_gerber_drills_and_missing_top_copper`（「只测少孔」）
+
+没有测试守：其余几行（刚开会话查不到图页、选不存在的 ID、空板列表、清单文件名变小写、按不存在的板名 fork、DSN 导出）是编辑器自己的行为，要装着嘉立创 EDA 的机器才验得了。
 
 ## 放件的输入和执行参数
 
 #145：`Change::Place` 接 `PartIdentity`，不能用 `C` 前缀猜测 MPN 或别家料号属于哪家供应商。v1 只验证一个明确的供应商编号。整批先校验，再按实际模板参数计字节；不能按包含中性料号的日志计预算，也不能静默删掉无法复核的约束。[实测与边界](../嘉立创CLI适配器.md#中性料号到模板的映射)
 
+守它的测试：`plugins/eda-jlceda/src/actions.rs` 的 `unsupported_identity_rejects_the_whole_batch_before_dispatch`；`plugins/eda-jlceda/src/actions.rs` 的 `the_code_file_cap_counts_the_bytes_of_the_whole_file`
+
 ## CLI 升级差异
 
 #77：`doc api` 有枚举值是数字，也有字符串。签名不能解成 `Map<String, String>`，也不能把文案改动或隐藏类报告成签名破坏或方法删除。只看 `catalogOnly:true` 的报告无法断言方法没变。[实测与复现](../嘉立创CLI适配器.md#cli-升级时的静态接口差异)
+
+守它的测试：`plugins/eda-jlceda/src/drift.rs` 的 `distinguish_hidden_class_method_list_and_signature_changes`
 
 ## 官方 MCP 查静态接口与按域拒绝
 
@@ -48,6 +76,12 @@ M0 的连线只根据双端引脚坐标生成直线或一个直角。双电阻�
 - 连接检查里的 `mode query` 会拉起常驻编辑器服务（`--owner` 和它的子进程），用完不会自己退出；单独跑 `doctor` 不会拉起。测试机要恢复原状，先用 `session list` 确认没有用户窗口，再用官方 `lceda-pro stop` 停掉。
 
 [实现与实测](../嘉立创CLI适配器.md#实现记录pr-1-按能力域门控与单进程静态比对247)
+
+守它的测试：`plugins/eda-jlceda/tests/api_drift.rs` 的 `newer_build_is_compared_over_one_mcp_server`；`plugins/eda-jlceda/tests/api_drift.rs` 的 `a_misbehaving_mcp_server_falls_back_to_one_process_per_query`（空行和查询失败）
+
+守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_degraded_capability_refuses_its_tools_before_opening_the_project`（按域拒绝）
+
+没有测试守：常驻编辑器服务不自己退出，要装着嘉立创 EDA 的机器。
 
 ## 会话开着时别动工作副本目录
 
@@ -61,37 +95,59 @@ M0 的连线只根据双端引脚坐标生成直线或一个直角。双电阻�
 
 [实现与实测](../嘉立创CLI适配器.md#实现记录pr-2-会话共用与租约232pr-271)
 
+守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `by_default_a_call_shares_one_session_and_closes_it`；`plugins/eda-jlceda/tests/mcp_server.rs` 的 `the_next_server_closes_sessions_left_by_a_dead_one_and_only_those`
+
+守它的测试：`plugins/eda-jlceda/src/project.rs` 的 `session_guard_covers_source_copy_and_unknown_windows`（没有 path 的会话）
+
+没有测试守：删目录后冒出 SQLite 文件、目录改不了名，要装着嘉立创 EDA 的机器。
+
 ## PCB 封装摆放
 
 同一颗 R0603 在修改返回、画布回读和贴片表中的角度分别可能为 `37.5`、`37.50000000000001` 和 `37.5`。夹具单独换面时，贴片表 `Layer` 由 `T` 变 `B`，角度和锚点一致。应以文档和落盘样本核对单位、正反面与数值精度，关窗重开后再次回读。PADS 的 `*END*` 后还能跟说明文字，按标记解析。 [#59 实测](../嘉立创CLI适配器.md#59-的封装摆放与贴片坐标)
+
+守它的测试：`plugins/eda-jlceda/src/export.rs` 的 `a_part_angle_matches_whole_turns_apart_and_nothing_else`（只守角度；PADS 的 `*END*` 后的说明文字没有专门的测试）
 
 ## 诊断原理图和 PCB 不一致
 
 #202 在独占夹具仅把原理图 R1 改为 R3，重开后原理图图元 ID、导线、PCB 放置都没变，两份网表却指向不同的位号。只看一侧的读回不知道是哪两个脚；只看两张表也不能断言是谁改了哪一边。比较同一次受检读取的两端，另用写前基线和操作记录还原历史。缺表不是空表。不要为补解释而另开一次读取拼到旧证据里。[真机对照](../嘉立创CLI适配器.md#202-位号不一致时怎么查)
 
+守它的测试：`plugins/eda-jlceda/src/observation.rs` 的 `inspect_the_two_sides_without_joining_them`；`plugins/eda-jlceda/src/observation.rs` 的 `missing_is_not_empty_and_unreadable_is_not_absent`
+
 ## 工程符号和来源库不能混用
 
 #145：画布实例给出的 16 位符号 ID 属于工程副本，旁边的 `libraryUuid` 却是来源库。要查本工程，用 `lib_Symbol.get(id, "project")` 和同库 `getGeometry`，不要改查当下目录。C25804 实测单单元符号的 `subPartNames` 是单项数组，不是空数组；必须再和实例与引脚相互核对。[实测和反例](../嘉立创CLI适配器.md#单单元符号的工程库证据)
+
+守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `a project library exception is not an empty result or an invitation to query another library`
 
 ## CLI 失败和本地错误链
 
 #77：`EXECUTION_ERROR` 在第二次放 R1 时出现，重开已有第一颗，不能按退出码 1 判定整批未写。`invoke` 的 `REQUEST_TIMEOUT` 也只是调用方不再等。不要用 `bail!("{error:#} …")` 拼两处失败，它会丢掉原错误的类型；给原错误加 `context`，外层附 `PortError`，恢复逻辑按调用阶段判断。[验证](../嘉立创CLI适配器.md#cli-错误和副作用)
 
+守它的测试：`plugins/eda-jlceda/src/process.rs` 的 `reject_by_operation_not_by_exit_status_or_error_text`；`plugins/eda-jlceda/src/actions.rs` 的 `a_write_error_survives_failed_readback_and_journal`
+
 ## PCB 走线与通孔
 
 #59 实测发现，通孔的盲埋孔规则名在 `create` 返回 `null`，`getAll` 和独立重开返回空字符串。线段端点回读有浮点尾差。探针对照 ID、网络、图层、锁定和尺寸，并以 `1e-9 mil` 容差对比创建与回读坐标。窄线违规同时出现 `ok:true`、`failedItems:0` 与 `state:"failed"`，适配时应保留 `state` 和带坐标的 `violations`。见 [#59 原生走线实测](../嘉立创CLI适配器.md#59-原生走线通孔与线宽-drc)。
+
+没有测试守：通孔规则名、浮点尾差和 DRC 信封都是编辑器的返回，这里记的是当时的探针，要装着嘉立创 EDA 的机器。
 
 ## 方法存在不代表可用
 
 #77：国内版 4.1.123 的 `virtualOpenProject` 是函数；给它有效的半离线临时工程路径仍抛 `SYS_ApiError / UNSUPPORTED`，并不返回声明里的 `NOT_IMPLEMENTED`。别拿捕获异常后的 CLI 成功信封去授予「已核」。[反例和复跑](../嘉立创CLI适配器.md#虚拟打开工程的实机反例)
 
+没有测试守：要装着嘉立创 EDA 的机器（`virtual_open.rs` 里的探针默认不跑）。
+
 ## 图元标识和连接独立核验
 
 嘉立创EDA 4.1.123 中移动原理图符号后，符号、引脚和导线的 ID 都保留，原连接却断开。写后须回读网络的引脚成员。`getState_Pads()` 返回的焊盘 ID 在不同封装下可重复，映射时同时保留所属封装 ID。[实测](../嘉立创CLI适配器.md#95-编辑后的图元-id)
 
+守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_drawing_that_cannot_be_right_is_refused_or_taken_back`（写后回读核网络成员）
+
 ## 单元号不是子部件名称后缀
 
 #145：C25804 的 Source 读出 `subPartName=0603WAF1002T5E.1`，这个库名称不等于引脚单元号，尤其不能区分共享引脚。只有同一次读回有该位号的工程符号证据才填 1；缺任一实例的证据仍保留单元字段缺口。不要从 PADS 端点字符串按点拆位号，先用实际引脚建立无歧义的对照表。[实测与覆盖边界](../嘉立创CLI适配器.md#单图页读回转-ir)
+
+守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `do not infer unit 1 from a suffix or an incomplete or conflicting record`
 
 ## 端口写入错误和能力来源
 
@@ -99,49 +155,73 @@ M0 的连线只根据双端引脚坐标生成直线或一个直角。双电阻�
 
 通用错误会丢失写入是否已经落地的信息。写入超时、回读失败且工程可能已变时，返回 `unknown_outcome` 并带 `doNotReplay: true`，由调用方先重读，不重放（[插件规范 4.1](../插件规范.md)）。
 
+守它的测试：`plugins/eda-jlceda/src/process.rs` 的 `malformed_write_response_does_not_claim_a_clean_failure`；`plugins/eda-jlceda/tests/mcp_server.rs` 的 `mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown`
+
 ## 只读打开也可能改写工程文件
 
 #232：嘉立创无头打开文件夹工程、只跑读脚本再关闭，`.eprj3` 的换行是 CRLF 时会被改写成 LF（2,633 B → 2,538 B）；原样 LF 的副本不变。所以读、检查、导出、渲染也只能在宿主工作副本上做，插件拒绝 `.nexteda/workcopy/<runId>/` 以外的清单。别拿「只读」当理由直接打开用户 `hardware/` 里的工程，测试夹具也一样（`fixtures::workcopy`）。详见 [嘉立创CLI适配器](../嘉立创CLI适配器.md#实现记录只开宿主工作副本里的工程228-缺口-1232-pr-3a)。
+
+守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_project_outside_a_host_workcopy_is_never_opened`；`plugins/eda-jlceda/src/project.rs` 的 `only_paths_below_a_host_workcopy_run_are_workcopies`
 
 ## 子进程退出时，管道先断哪头看调度
 
 #276：MCP 文档服务一起来就退出时，Linux 上写请求可能先报 `Broken pipe`，也可能写成功、读到输出结束，CI 上两种都出现过。不要按「哪根管道先断」分类原因：写失败和读到结束都先等子进程退出，再按退出状态报同一类原因（`doc_server.rs` `stopped`）。测试要把两种顺序各固定一次，不要只靠循环碰运气。
 
+守它的测试：`plugins/eda-jlceda/src/doc_server.rs` 的 `a_server_that_exits_is_reported_the_same_whichever_pipe_breaks_first`
+
 ## 改图的拒绝要在 `beginEdit` 之前
 
 #232：模板参数走 `invoke --args` 会被 Windows 约 32 KB 的命令行上限挡住，起进程时报 `ENAMETOOLONG`，没有 JSON 包络。改为写进代码文件后，CLI 对代码文件还有 1 MiB 上限（`CODE_TOO_LARGE`）。这类「CLI 一定会拒」的条件必须在记 `beginEdit` 之前自己查掉：记了以后再失败，只能当「结果未知」处理，副本要人工核对。参数用 `JSON.parse` 解析字符串字面量，不要拼成对象字面量，否则 `__proto__` 键会改原型。
+
+守它的测试：`plugins/eda-jlceda/src/actions.rs` 的 `invalid_and_unsupported_batches_are_rejected_before_dispatch`；`plugins/eda-jlceda/src/actions.rs` 的 `arguments_ride_in_the_code_file_as_ascii_json_text`
 
 ## 空闲会话先在编辑器里关掉、后删租约，测试要两样一起等（2026-12-17）
 
 #271 的 `an_idle_kept_session_is_closed_without_another_call` 在 #284 的 CI（Ubuntu）上挂过一次：等到假 CLI 里会话关了就立刻断言租约数为 0，而 `release_warm` 是先关会话、再删租约文件，中间有一小段两边对不上。本机连跑 30 次没碰上；在两步之间加 400 ms 停顿，原测试在同一行稳定失败。做法：循环里同时等「会话都关了」和「租约为 0」。
 
+没有测试守：说的是测试怎么写；那条测试已经改成两样一起等。
+
 ## 官方推荐的批量选型接口在 4.1.128 上坏了
 
-#232：`LIB_Device.batchSearchDevices` 的官方说明推荐给 CLI 做自动选型，但在 4.1.128.eafc08c8 半离线下怎么调都报 `INTERNAL_ERROR`（`"result.lists" is not an array`）。用 `LIB_Device.search` 一个词查一次（每个词约 0.3 s）。`search` 是模糊搜索：会混进社区伪编号（`C99` 开头、9 位以上数字）和前缀相近的料号，也没有库存和价格。不能把第一条结果当成选定的器件；工具只给候选和「完全相同」标记，选定前要核对手册。
+#232：`LIB_Device.batchSearchDevices` 的官方说明推荐给 CLI 做自动选型，但在 4.1.128.eafc08c8 半离线下怎么调都报 `INTERNAL_ERROR`（`"result.lists" is not an array`）。用 `LIB_Device.search` 按词查（一页 100 条约 0.3 s）：型号没出现就往后翻，最多 3 页；带空格的关键词只读一页。`search` 是模糊搜索：会混进社区伪编号（`C99` 开头、9 位以上数字）和前缀相近的料号，也没有库存和价格。不能把第一条结果当成选定的器件；工具只给候选和「完全相同」标记，选定前要核对手册。
+
+守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `search.js looks numbers up and reads a text page by page until the part number shows`；`plugins/eda-jlceda/src/search.rs` 的 `community_numbers_are_marked_and_real_ones_are_not`
 
 ## mock CLI 不执行模板，模板读错参数照样全绿（2026-12-17）
 
 #286 变基到 #281 之后，`search.js` 还在读 `__CLI__.args`，Rust 的 mock 测试全部通过：mock 只看代码文件是不是以 `__NEXTEDA_ARGS__` 参数行开头，不跑后面的模板，而 Rust 侧的 `code_file` 总会加上这一行。到真机上参数就是 `undefined`。新模板或改了模板读参数的地方，要在 `single_units.cjs` 里用 Node 真跑一遍模板（传 `__NEXTEDA_ARGS__`、不定义 `__CLI__`）。
 
+守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `search.js looks numbers up and reads a text page by page until the part number shows`（只守已经写了的模板；新模板要自己加）
+
 ## 立创料号和型号的对照不能凭印象写（2026-12-20）
 
 #290 的 `plugins/mfg-check/lib/polarity-baselines.json` 首版 15 条里有 6 条料号对应错了器件（例如 `C2875244` 写成 SHT40，实际是 16 MHz 晶振），却都标了核定日期。封装规则按这张表判断，错一条就会让正确的板子报 P0。往任何表里写立创料号之前，打开立创商城的器件页或用 `jlceda_search_parts` 查一遍型号和封装，`source` 写实际查到的出处。
+
+没有测试守：料号对不对要联网查立创商城。
 
 ## 厂方参考值要从厂方自己的工具里取（2026-12-20）
 
 #291 的阻抗插件拿 6 个「嘉立创参考线宽」校准，实际是第三方计算器的结果，配套的介质厚度也和嘉立创现在的叠层页不同；按它反推的 `JLC04161H-7628` 50 Ω 线宽是 11.66 mil，嘉立创自己的计算器给 14.12 mil。凡是写成「厂方值」的数字，都在厂方页面或工具上查一遍，记下查询条件和日期；查不到就写出处，别写成厂方的。
 
+没有测试守：数字是不是厂方的，要去厂方页面查。
+
 ## ngspice 的输入网表等于脚本，静态黑名单要按 ngspice 自己的规则想（2026-12-20）
 
 #294 的预检认得 `.control` 里的 `shell`、`!`、反引号，但漏了 ngspice 的几条规则：第一行 `*ng_script` 让整个文件变成控制脚本；任何命令加 `pre_` 前缀照样执行；`source` 能执行刚用 `echo … >` 写出来的文件；文件名里的 `$变量`、`~`、通配符会先被展开；`.controls` 也能开控制块。CI 上用真 ngspice（47 与 45.2）不经预检直接跑，除 `$变量` 只在 47 上生效外都能执行命令。判断某种写法危不危险，要在真 ngspice 上跑一次，不要只看手册里列的命令名；新增拦截时同时加一条真机测试证明它原本真能执行。
+
+守它的测试：`plugins/sim-ngspice/tests/offline_tests.rs` 的 `review_escapes_via_ng_script_source_pre_prefix_variables_and_tilde_are_blocked`；`plugins/sim-ngspice/tests/live_ngspice.rs` 的 `live_review_escapes_really_execute_in_ngspice_and_are_now_rejected`
 
 ## 画布的 -90° 就是坐标文件的 270°（2026-12-22）
 
 #232：嘉立创画布把转了 270° 的器件读成 `-90`，官方坐标文件写 `270`；任意角度还带浮点尾数（30° 读成 `29.999999999999996`）。比较角度时先折算整圈再留容差，不要直接比两个数。夹具里只放 0° 的器件发现不了这类问题。
 
+守它的测试：`plugins/eda-jlceda/src/export.rs` 的 `a_part_angle_matches_whole_turns_apart_and_nothing_else`
+
 ## 官方 ERC 为空不等于没有漏接（2026-12-22）
 
 #232 PR 4b：4.1.128 无头模式下 `SCH_Drc.check` 能跑，也查得出 `OVERLAPPIN`，但新工程的默认规则对悬空引脚、没编号的 `R?` 都报 0 条。「ERC 零错误」只能说明默认规则里没有错误。漏接要看 `jlceda_apply_schematic` 返回的 `openEnds`，或者拿回读网表和目标网表逐条比。
+
+守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_schematic_is_planned_without_writing_and_drawn_once_with_readback`（画完报 `openEnds`）
 
 ## 两根线端点重合也可能不连通（2026-12-22）
 
@@ -155,9 +235,13 @@ M0 的连线只根据双端引脚坐标生成直线或一个直角。双电阻�
 - 用画布接口 `SCH_PrimitiveWire.create` 画时没有这些问题（人在界面里手画没有单独测）：编辑器会把碰到的线并成一个图元，在接点处切开；符号直接放在引脚上时，会自动补一根长度为零的线。用 `SCH_SourcePrimitiveWire.add` 时，端点落在另一根线中间（T 形）也会并，两根线端点对端点不并。
 - 上面这些「看着连、其实没连」，`sch_Drc.check` 一条都不报。
 
+守它的测试：`plugins/eda-jlceda/src/schematic/tests.rs` 的 `connected_wires_of_a_net_become_one_object_cut_at_every_joint`；`plugins/review-schematic/tests/dangling-names.test.mjs` 的 `wires that only meet or cross are two pieces, so a name on both joins them and one on each does not`
+
 ## 网络名里的小写字母会让一个网络变成两个（2026-12-22）
 
 #232 PR 4b：编辑器把导线上的网络名转成大写，电源、地符号上的名字不转。同一个 `vcc_x`，标签得到 `VCC_X`，符号得到 `vcc_x`，两边不连。工具只收不带小写字母的网络名。
+
+守它的测试：`plugins/eda-jlceda/src/schematic/tests.rs` 的 `everything_wrong_is_reported_at_once_and_nothing_is_drawable`
 
 ## 用贝塞尔曲线建图元会卡死编辑器（2026-12-22）
 
@@ -172,17 +256,25 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 - 它卡住的是编辑器的主线程，脚本里的 `Promise.race` 超时不会触发，`invoke` 最后报 `REQUEST_TIMEOUT`，写没写进去不知道。
 - 工具不能把 `C` 传给编辑器：收到就在写之前拒绝，写明原因，让调用方改用直线和圆弧。读板遇到 `C` 也报错并给出位置，因为它的画法没法拿导出文件核对。
 
+守它的测试：`plugins/eda-jlceda/src/layout.rs` 的 `a_path_is_straight_lines_only_and_a_curve_is_refused_with_the_reason`；`plugins/eda-jlceda/src/geometry.rs` 的 `unexpected_geometry_is_refused_not_guessed`
+
 ## 铺好的铜以 10 mil 为单位，其它图元是 1 mil（2026-12-22）
 
 #232：`PCB_PrimitivePoured` 的坐标和线宽要乘 10 才和走线、焊盘对得上，官方说明没有写。读板时核对铺好的铜没有跑到铺铜框外，单位变了会报错。
+
+守它的测试：`plugins/eda-jlceda/src/geometry.rs` 的 `copper_matches_the_exported_layers`
 
 ## 封装里画的孔不在 PCB 图元列表里（2026-12-22）
 
 #232：USB-C 座的两个定位孔画在封装的多层填充里，`PCB_PrimitivePad.getAll`、`PCB_PrimitiveFill.getAll` 都没有它们，导出的钻孔文件里却有。只数焊盘和过孔会少孔。要从 `LIB_Footprint.getDocumentSource` 里读，底面器件先镜像再旋转。
 
+守它的测试：`plugins/eda-jlceda/src/geometry.rs` 的 `holes_and_cutouts_match_the_exported_drill_and_outline_files`
+
 ## 编辑器自己的撤销会漏掉网络类和铺铜（2026-12-22）
 
 #234，`4.1.128.eafc08c8`：`rollbackCommandGroup` 返回 `true`，但新建的网络类只撤了一半、改过的规则没回来、铺好的铜没了。不调 `save` 直接关窗也不保险，会话开到约 35 s 时没存的改动已经落盘。要退回写入前的状态，只能写前备份副本里的文件、关掉会话后放回，再重开回读比对（`project.rs` 的 `save_files` / `restore_files`）。会话还开着时不能放文件，编辑器会把自己的内容再写回去。
+
+守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_layout_edit_that_is_wrong_or_worse_is_taken_back`；`plugins/eda-jlceda/src/project.rs` 的 `restoring_undoes_changed_added_removed_and_swapped_entries_only`
 
 ## 走线会被切开、吃掉，不能按根数核对（2026-12-22）
 
@@ -193,17 +285,25 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 - 30 mil 走线有 15 mil 落在 60 mil 走线的圆头里，存盘后这 15 mil 没了。铜一点没少，按中心线比却报「没写进去」，整次改动被撤。
 - 走线在离端点 0.07 mil 的地方被另一根切开，剩下的 0.07 mil 重开后没了。专门画了一排量过：离端点 0.02、0.05、0.07、0.1 mil 切开的，重开后短的那段都没了；0.15 mil 起都留着。所以只在走线方向上容许差 0.1 mil，宽度和横向位置照旧按 0.01 mil 比。
 
+守它的测试：`plugins/eda-jlceda/src/layout.rs` 的 `a_wider_track_may_swallow_a_narrower_one_but_not_the_other_way_round`；`plugins/eda-jlceda/src/layout.rs` 的 `a_track_piece_that_other_copper_holds_may_be_gone`
+
 ## 改一条网络类规则等于整套规则重写（2026-12-23）
 
 #234：官方接口没有「加一条规则」，只能把整套规则读出来、加上、再用 `overwriteCurrentRuleConfiguration` 写回去。写回以后规则集改名成「自定义配置」，数值有不到 0.000001 mm 的舍入（孔到孔 0.3 读成 0.2999994），所以比较规则要留容差，也要确认别的规则没变。从原理图更新、改层数都不动规则。
+
+守它的测试：`plugins/eda-jlceda/src/layout.rs` 的 `a_plan_matches_the_board_it_makes_and_no_other`；`plugins/eda-jlceda/tests/layout_templates.cjs` 的 `layout_edit gives a net class rules of its own and leaves the defaults alone`
 
 ## PCB 接口把过孔孔径舍入到 0.1 mil（2026-12-23）
 
 #234，`4.1.128.eafc08c8`：官方布线引擎打的过孔是 0.305 mm，`getState_HoleDiameter` 返回 12 mil（0.3048 mm），导出的钻孔文件写 0.305。拿接口读数和钻孔文件比孔径，要留 0.05 mil；坐标没有这个舍入，照旧按文件精度比。
 
+守它的测试：`plugins/eda-jlceda/src/export.rs` 的 `a_via_hole_may_differ_by_the_rounding_of_the_pcb_api_and_no_more`
+
 ## `getNetlistFile("board","JLCEDA")` 要先打开原理图页（2026-12-23）
 
 #365：当前页是 PCB 时它返回 `undefined`，不报错。先 `openDocument` 原理图页并等它就绪再调。
+
+没有测试守：要装着嘉立创 EDA 的机器：当前页是 PCB 时才返回 `undefined`。
 
 ## 焊盘的「直连」设了会丢，要整块铜就建填充区（2026-12-23）
 
@@ -214,13 +314,19 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 - 建一块同网络的填充区（`PCB_PrimitiveFill.create`，直线轮廓）盖住焊盘，保存重开还在，导出的 Gerber 里是整块铜。填充区不会自动避让别的网络，轮廓要自己留够间距。
 - 拿几段粗走线叠出来也能散热，但网络类规则的最大线宽会报「Track Error」（`PWR` 是 2.54 mm），圆头还会露在外面。
 
+没有测试守：焊盘直连丢不丢是编辑器的行为，要装着嘉立创 EDA 的机器。
+
 ## 写网表会替没编号的器件编号并存盘（2026-12-23）
 
 #365，`4.1.128.eafc08c8`：图上有 `R?`、`?` 这类位号，或器件没有唯一 ID 时，`sch_ManufactureData.getNetlistFile("board","JLCEDA")` 会替它们编号、补 ID，并把原理图存盘。所以只读的检查也会报「working project changed」，再调一次又好了。`ANT`、`R1?` 不会被改。只读的工具要先查位号和 ID，有这样的器件就先说清楚，不去写网表。
 
+守它的测试：`plugins/eda-jlceda/tests/review_template.cjs` 的 `parts the editor would number stop the export before the netlist`
+
 ## 一个器件画成几个符号时，位号和唯一 ID 都相同（2026-12-23）
 
 #365：双运放 LM358 的两半都叫 `U4`，唯一 ID 都是 `gge26`，只有子部件名不同（`….1`、`….2`）。拿 ID 判重会误报，按 ID 存引脚会互相覆盖；先按 ID 合并，再看子部件名有没有重复。
+
+守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `a part drawn as several units is one part, each pin where its own unit is`；`plugins/eda-jlceda/src/review.rs` 的 `units_of_one_part_are_one_part`
 
 ## 原理图接口默认只看当前页（2026-12-23）
 
@@ -228,13 +334,19 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 
 #375：所以不能拿「这页没有器件」推出「没有网络」。在空白页上画之前读到的网络必须是整张原理图的，否则写后比对会把别页的网络都当成这次多出来的，报 `unknown_outcome`。空工程的网表文件也取得到，只有文件头。
 
+守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `a page without parts has the nets of the other pages`
+
 ## 编辑器截图里铺铜是黑的，不等于没有铜（2026-12-24）
 
 #446，`4.1.128.eafc08c8`：工程给网络设了颜色时，`getCurrentRenderedAreaImage` 的画面里，这些网络的走线变成网络的颜色，铺铜不填。用例 1 的 `HEAT_U2`（+3V3）看着是空的，几何回读和 Gerber 里都是实心的。逐层截图做对照前，先在临时副本里把网络颜色清掉（`PCB_Net.setNetColor(net, null)`），不保存。
 
+没有测试守：说的是看编辑器截图时要注意什么。
+
 ## 飞针文件里没有不带焊盘的器件（2026-12-24）
 
 #446：Gerber ZIP 里的 `FlyingProbeTesting.json` 只列带焊盘的器件。官方四层板的 `U6`（封装 `JLC-QRCODE-5x5`，印在底面的二维码）不在里面，也不在原理图里。拿它和读板快照对器件时，没有焊盘的器件不算少。
+
+守它的测试：`plugins/eda-jlceda/src/export.rs` 的 `only_a_component_without_pads_may_be_missing_from_the_schematic`
 
 ## 多单元符号的引脚接口给的是整个符号的脚（2026-12-24）
 
@@ -245,19 +357,27 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 - 属性每一半各存一份，改一半另一半不变；BOM 的料号取第一半的。`update` 的属性表里带着 `Designator` 会被当成重名拒绝，不带它位号照样保留。
 - `sch_SourcePin.setNoConnect` 按图元 ID 和引脚 ID 标，两半都能标。
 
+守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `a part drawn as several units is one part, each pin where its own unit is`；`plugins/eda-jlceda/src/schematic/tests.rs` 的 `marks_and_properties_reach_every_unit`
+
 ## 按编号查料会悄悄漏掉几颗（2026-12-25）
 
 `LIB_Device.getByLcscIds` 返回的条数不超过问的不同编号个数，但一个编号可能有几条记录，多出来的会把别的编号挤掉，不报错。问 `["C15127", "C20917"]` 回来两条都是 `C15127`，原来就会报「`C20917` 不在库里」。只问一个 `C15127`，回来的是一条没有型号的旧记录。多带一批不存在的编号，条数上限就够了；回来的比问的少，才算回全了。
 
 **2026-12-26 实测补录（4.1.128.eafc08c8，无头会话）**：`getByLcscIds` 内部按 **100 个编号**切分请求，每块各自受该块编号数上限截断。一次传 100 个真实编号加 111 个占位编号（共 211 个）时，第 1 块 100 个真实编号实际有 101 条记录（`C15127` 占 2 条），被截成 100 条悄悄丢掉 `C125795`，第 2、3 块全是占位返回 0 条，总条数 100 < 211 反而骗过检查；100 个占位后跟 5 个真实编号（共 105 个）也只回 5 条丢掉 `C20917`。因此 `library.js` 的 `partEntries` 必须分批（每批最多 40 个真实编号，单次 `getByLcscIds` 总长度不超过 100），单批仍满 100 条则折半重查，并且每批只保留本批请求的编号，避免哨兵 `C25744` 跨批重复。统一走 `library.js` 的 `partEntries`，不要直接调这个接口。
 
+守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `a number is found however many entries the others have`
+
 ## 官方 CLI 会改坏大段文字里的个别字（2026-12-25）
 
 `lceda-pro invoke` 传的文字超过 64 KB 时，正好落在 65536 字节分界上的字会变成 U+FFFD（显示成 �），不报错，退出码是 0。两个方向都坏：读回来的回答，和发进去的代码文件（会原样写进图里）。纯 ASCII 不受影响，所以参数由 `code_file`、回答由 `answer.js` 转成 `\uXXXX`，回答里再出现非 ASCII 字符就报错。直接调 CLI 写探测脚本时也要这样做。证据见 `docs/嘉立创CLI适配器.md`「官方 CLI 改坏大段文字」。
 
+守它的测试：`plugins/eda-jlceda/src/session.rs` 的 `an_answer_is_read_whole_or_refused`；`plugins/eda-jlceda/src/actions.rs` 的 `arguments_ride_in_the_code_file_as_ascii_json_text`
+
 ## 回答超过 8 MiB 会被整个拒绝（2026-12-25）
 
 `4.1.128.eafc08c8` 实测：`invoke` 的回答按 JSON 文本算超过 8,388,608 字节，就报 `RESULT_TOO_LARGE`，退出码 1，一个字都不给。引号、反斜杠转义后各占 2 字节：838.8 万个 `a` 能回来，419 万个 `a` 加 220 万个 `"` 就被拒了。官方四层参考板渲染出的三个文件共 6.5 MB，base64 后 8.65 MB，原来一次取必然失败。现在 `answer.js` 把超过 400 万字的回答留在编辑器里，`session.rs` 的 `fetch_left` 每次取 400 万字，最后一段取完才删；每段核对长度，拼起来再整份查有没有被改过的字。直接调 CLI 写探测脚本时，大回答也要这样分段。
+
+守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `parts_read_by_number_leave_the_library_file_the_selection_check_takes`；`plugins/eda-jlceda/tests/single_units.cjs` 的 `answer.js gives any answer as ASCII text that reads back the same`
 
 ## 原理图自带的删线和删件接口会多删或漏删（2026-12-25）
 
@@ -280,7 +400,17 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 4. **丝印实心圆点与未用光圈**：`Gerber_TopSilkscreenLayer.GTO` 声明了未使用的细光圈 `%ADD15C,0.0895*%`（`GBO` 也有 `%ADD11C,0.1447*%`），且 1 脚圆点用两段 `0.07501 mm` 半圆弧（`r_arc = 0.03759 mm`）拼成外径 `0.1502 mm` 的实心圆；检查丝印线宽时只查实际绘制图元，并将 `r_arc <= w/2 + 0.005` 的整圆弧按外径 `2*r_arc + w` 判限。
 5. **USB-C 屏蔽脚镀铜槽孔长宽比与近丝印**：用例 1 四个 USB-C 屏蔽脚镀铜槽孔宽 `0.8 mm`、总长 `1.2 / 1.5 mm`（L/W `1.50 / 1.875 < 2.0`），以及未压焊盘和阻焊开窗但距焊盘 `0.054–0.15 mm` 的丝印，在嘉立创实板生产中常见，应标为 `review`（`unverified`，需人工复核）而不是 `error`。
 
+守它的测试：`plugins/mfg-check/tests/dfm.test.mjs` 的 `DFM-007 outline clearance: centerline distance, V-Cut + thickness, and castellated exclusion`；`plugins/mfg-check/tests/dfm.test.mjs` 的 `DFM-010 solder mask bridge: measures copper pad edge-to-edge (not expanded mask openings) by color & oz`（第 2、3 条）
+
+守它的测试：`plugins/mfg-check/tests/dfm.test.mjs` 的 `DFM-009 silkscreen width: boundary 0.15, thin stroke fails, unused aperture & filled arc dot pass`（第 4 条）
+
+守它的测试：`plugins/mfg-check/tests/dfm.test.mjs` 的 `Real Case 1 JLCEDA board achieves 0 false-positive errors across all 10 DFM rules`（第 1、5 条）
+
 ## DFM 预检：跳过的东西要说出来（2026-12-26，#515）
 
 - **「孔被板框切到」不等于城堡孔**。按相交判的话，放歪切到板边的过孔会被当成城堡孔，板边净空和焊环两条都不查。只有焊盘孔、孔心几乎在板边上才算。
+
+  守它的测试：`plugins/mfg-check/tests/dfm.test.mjs` 的 `a hole the board edge cuts off centre is a defect, not a castellation`
 - **规则里 `continue` 掉一层，要同时记进 `skippedChecks`**。否则这条规则显示查过了，那一层其实没看。
+
+  守它的测试：`plugins/mfg-check/tests/dfm.test.mjs` 的 `a layer a rule cannot read is listed as not checked by that rule`

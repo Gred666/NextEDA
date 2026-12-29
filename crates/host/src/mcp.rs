@@ -9,7 +9,6 @@ use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::confirm::{self, HumanConfirmer, Refusal};
 use crate::datasheets::{self, DatasheetCache};
 use crate::evidence_quote::{self, Found};
-use crate::experience_tools::{self, QUERY_TOOL, WRITE_TOOL};
 use crate::object_fingerprints::PluginFingerprinter;
 
 /// How long a listing, recheck plan, bundle or record waits for plugins to answer for objects
@@ -170,21 +169,12 @@ impl HostMcpServer {
             plugins_changed: Arc::default(),
             processes: ProcessPlugins::default(),
             pin_path,
-            tools: Arc::new(
-                Self::tools_catalog()
-                    .into_iter()
-                    .chain(experience_tools::tools())
-                    .collect(),
-            ),
+            tools: Arc::new(Self::tools_catalog()),
             subscriptions: Arc::new(Mutex::new(BTreeSet::new())),
             confirmer: Arc::new(HumanConfirmer::new(review_timeout)?),
             datasheets: Arc::new(DatasheetCache::new(data_dir)),
             instruments_seen: Arc::default(),
         })
-    }
-
-    pub(crate) fn project_root(&self) -> &Path {
-        &self.project_root
     }
 
     /// Take up what was installed, switched off or removed since the last look.
@@ -540,7 +530,6 @@ impl HostMcpServer {
     fn dispatch_tool_blocking(&self, name: &str, args: Value) -> Result<(Value, bool)> {
         // Lock-free path for pure read-only metadata / file browsing / verified packs.
         match name {
-            QUERY_TOOL => return Ok((self.query_experience(args)?, false)),
             "workspace_list_files" => {
                 let prefix = optional_str(&args, "prefix")?;
                 let max_entries = optional_usize_in_range(
@@ -1392,7 +1381,6 @@ impl ServerHandler for HostMcpServer {
                 RECLAIM_TOOL => return this.call_reclaim(request, context).await,
                 PINS_TOOL => return this.call_verify_pins(request, context).await,
                 FETCH_TOOL => return this.call_fetch(request, context).await,
-                WRITE_TOOL => return this.call_experience_write(request, context).await,
                 _ => {}
             }
             let args = Value::Object(request.arguments.clone().unwrap_or_default());

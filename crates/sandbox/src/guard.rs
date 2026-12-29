@@ -7,7 +7,7 @@
 //! A restricted identity gets no credentials from the system, so Windows' own TLS fails in the
 //! command (and so does the loopback share, which is why it is kept).
 
-use crate::workspace::is_link_or_reparse;
+use crate::fs_util::is_link_or_reparse;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::ffi::c_void;
 use std::fs;
@@ -666,7 +666,7 @@ impl Guard {
 /// Keep the folders the rules protect from being renamed away, for as long as the host has the
 /// project open: a command's leftover process could otherwise move one and put its own there
 /// between two commands. Folders that do not exist are left out.
-pub(crate) fn hold_open(folders: &[&Path]) -> Vec<fs::File> {
+pub fn hold_open(folders: &[&Path]) -> Vec<fs::File> {
     folders.iter().filter_map(|dir| hold(dir).ok()).collect()
 }
 

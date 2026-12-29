@@ -6,8 +6,6 @@ import path from "node:path";
 
 const dir = import.meta.dirname;
 const root = path.join(dir, "..", "..");
-// No such lines yet. Take a file off the list when its entries have them.
-const notDone = ["desktop.md", "eda.md", "instruments.md", "testcases.md"];
 const problems = [];
 
 /** A `##` or `###` section, or each of its bullets when it begins with one. */
@@ -20,7 +18,7 @@ function entries(text) {
   });
 }
 
-for (const file of readdirSync(dir).filter((f) => f.endsWith(".md") && !notDone.includes(f))) {
+for (const file of readdirSync(dir).filter((f) => f.endsWith(".md"))) {
   for (const { title, body } of entries(readFileSync(path.join(dir, file), "utf8").replaceAll("\r\n", "\n"))) {
     const fail = (why) => problems.push(`${file}, ${title.replace(/^#+ /, "")}: ${why}`);
     const lines = body.split("\n").filter((l) => /^\s*(守它的测试|没有测试守)：\S/.test(l));

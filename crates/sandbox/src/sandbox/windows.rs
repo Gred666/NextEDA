@@ -1,6 +1,6 @@
 use super::Claim;
+use crate::fs_util::{display_path, new_run_id};
 use crate::guard::{Handle, Rules, apply, last, wide};
-use crate::workspace::display_path;
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
@@ -52,7 +52,7 @@ pub struct Container {
 
 impl Container {
     pub fn create(records: &Path) -> Result<Self> {
-        let name = format!("nexteda.{}", crate::runs::new_run_id()?);
+        let name = format!("nexteda.{}", new_run_id()?);
         let claim = Claim::take(records, &name)?;
         let label = wide(&name);
         let mut sid = null_mut();
@@ -107,7 +107,7 @@ fn delete(name: &str) -> std::io::Result<()> {
 }
 
 /// Remove the containers of hosts that were ended before they could do it themselves.
-pub(crate) fn sweep(records: &Path) -> Result<()> {
+pub fn sweep(records: &Path) -> Result<()> {
     super::abandoned(records, delete)
 }
 

@@ -3,6 +3,7 @@ members = [
     "crates/crypto-ed25519",
     "crates/cred",
     "crates/plugin-sdk",
+    "crates/sandbox",
     "crates/host",
     "crates/pkg",
     "plugins/eda-jlceda",
@@ -10,6 +11,7 @@ members = [
     "plugins/sim-ngspice",
     "plugins/dev-scpi",
     "plugins/dev-ut61eplus",
+    "plugins/experience-library",
     "plugins/supply-jlcpcb",
 ]
 resolver = "3"
