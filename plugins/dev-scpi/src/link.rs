@@ -354,6 +354,11 @@ mod tests {
             let data = link.query_block(":WAVeform:DATA?", 64).unwrap();
             let elapsed = started.elapsed();
             assert_eq!(data, b"ABCD");
+            // Firmware that omits the newline must not cost a full read timeout per batch.
+            assert!(
+                elapsed < TIMEOUT / 2,
+                "stalled for {elapsed:?} ({trailing:?})"
+            );
             if !trailing.is_empty() {
                 assert!(
                     elapsed < BLOCK_EOL_PROBE,
