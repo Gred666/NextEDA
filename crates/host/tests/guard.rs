@@ -827,13 +827,15 @@ fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
     for message in [
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#,
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"plugins_list","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"plugins_verify_tool_pins","arguments":{"pluginId":"test.probe"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"plugins_verify_tool_pins","arguments":{"pluginId":"test.inside"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"plugins_list","arguments":{}}}"#,
     ] {
         writeln!(input, "{message}")?;
     }
-    // Asked for, the host starts its plugins.
+    // Asked for, the host starts its plugins lazily on first use.
     let listed = answers
-        .find(|line| line.as_ref().is_ok_and(|l| l.contains(r#""id":2"#)))
+        .find(|line| line.as_ref().is_ok_and(|l| l.contains(r#""id":4"#)))
         .expect("plugins_list answered")?;
     // Below the host: Node, the process that made the container, and the Node in it.
     let find = format!(

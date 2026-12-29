@@ -227,7 +227,8 @@ await server.connect(new StdioServerTransport());
   return serverScript;
 }
 
-describe("StdioMcpClient host confirmations (MCP elicitation)", () => {
+// Starts an outside program. A cold start on a loaded Windows CI runner has taken more than 5 s.
+describe("StdioMcpClient host confirmations (MCP elicitation)", { timeout: 30_000 }, () => {
   it("routes the host's own confirmation text to the decision card and answers only the form", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-mcp-confirm-"));
     const cards: DecisionCardRequest[] = [];
@@ -467,7 +468,8 @@ await server.connect(new StdioServerTransport());
   return serverScript;
 }
 
-describe("StdioMcpClient resource subscriptions", () => {
+// Starts an outside program. A cold start on a loaded Windows CI runner has taken more than 5 s.
+describe("StdioMcpClient resource subscriptions", { timeout: 30_000 }, () => {
   const URI = "nexteda://workspace/state";
 
   it("reports updates only for subscribed resources, and stops after unsubscribe", async () => {

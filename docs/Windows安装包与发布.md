@@ -9,7 +9,7 @@
 ### 1.1 目标
 
 让普通 Windows 11 x64 用户无需安装 Rust、Node.js 或手动配置环境变量，下载并运行单个 NSIS 安装包即可开箱使用完整 NextEDA v2：
-1. 安装包完整内置：`nexteda-host.exe`、它用来存取服务密钥的 `nexteda-cred.exe`（#595）、全部宿主同目录原生插件可执行文件（当前 `nexteda-eda-jlceda.exe`，自动兼容后续新增的原生插件 `.exe`）、官方未修改的 **Node 26 LTS** `node.exe`（保留 OpenJS Foundation Authenticode 签名）、精简暂存且通过 `nexteda-host.exe plugins` 校验的全部内置插件目录 `resources/plugins/`、汇总第三方许可证声明 `THIRD-PARTY-NOTICES.txt`；
+1. 安装包完整内置：`nexteda-host.exe`、它用来存取服务密钥的 `nexteda-cred.exe` 和安装插件的 `nexteda-pkg.exe`（#595）、全部宿主同目录原生插件可执行文件（当前 `nexteda-eda-jlceda.exe`，自动兼容后续新增的原生插件 `.exe`）、官方未修改的 **Node 26 LTS** `node.exe`（保留 OpenJS Foundation Authenticode 签名）、精简暂存且通过 `nexteda-host.exe plugins` 校验的全部内置插件目录 `resources/plugins/`、汇总第三方许可证声明 `THIRD-PARTY-NOTICES.txt`；
 2. 建立可重复、可审计的 GitHub Actions 发布流水线（`.github/workflows/release.yml`），支持 tag `v*` 自动发布与 `workflow_dispatch` 预演，产出 NSIS 安装包、`SHA256SUMS.txt` 与变更说明，并在干净 Windows Runner 上自动跑安装后烟雾校验。
 
 ### 1.2 对照 `origin/main`（`27a4f44`）的事实核实
@@ -76,6 +76,7 @@
 │   ├── app.asar                       # Electron Main / Preload / Renderer / Agent Worker
 │   ├── nexteda-host.exe               # Rust 工程宿主（--release）
 │   ├── nexteda-cred.exe               # 存取服务密钥（#595），只由同目录的宿主启动
+│   ├── nexteda-pkg.exe                # 安装插件、插件市场、插件自检（#595），由同目录的宿主启动
 │   ├── node.exe                       # 官方 Node 26 LTS（保留 OpenJS 签名，SHA-256 钉死）
 │   ├── nexteda-eda-jlceda.exe         # 嘉立创 CLI 适配器（自动按 manifest bare entry 收集）
 │   ├── nexteda-datasheet.exe          # #252 手册参数抽取插件（纯 Rust，零 pdfium.dll，合入后自动收集）
@@ -94,10 +95,10 @@
 
 单一可测试 Node 脚本，输入 `--target-dir <cargo-release-dir> --out <apps/desktop/.stage/resources> [--node-cache <dir>]`：
 1. **锁定 Node 26 LTS**：读取 `apps/desktop/scripts/node-runtime.json`（固定 `{ version: "v26.15.1", url, sha256, minMajor: 26 }`），下载/命中缓存后强制核对 SHA-256、Windows `Get-AuthenticodeSignature`（OpenJS Foundation）以及 `node.exe --permission -e "require('net').connect(9,'127.0.0.1')"` 必报 `ERR_ACCESS_DENIED`；
-2. **复制宿主二进制**：复制 `nexteda-host.exe` 和 `nexteda-cred.exe`，并校验非空且 `--version` 退出码为 0；
+2. **复制宿主二进制**：复制 `nexteda-host.exe`、`nexteda-cred.exe` 和 `nexteda-pkg.exe`，并校验非空且 `--version` 退出码为 0；
 3. **白名单暂存插件 + 自动发现原生插件 `.exe`**：遍历仓库根 `plugins/*`，只复制 `nexteda-plugin.json` 与 `manifest.files` 声明的普通文件（拒绝符号链接与 `..`），自动识别全部裸名 `entry` 并从 `target/release/<entry>.exe` 复制到暂存根与 `nexteda-host.exe` 同目录；
 4. **宿主权威验签**：直接执行 `<staged>/nexteda-host.exe plugins <staged>/plugins`，断言退出码为 0 且输出包含所有预期插件 ID；
-5. **生成 `THIRD-PARTY-NOTICES.txt`**：汇总各插件的 `LICENSE`、`NOTICE`、Node.js MIT 许可与 Electron/Chromium 声明入口（满足 `docs/原理图审查规则包.md` §3.6 要求）。另由 `scripts/third-party.mjs` 列出打进 `app.asar` 的 npm 包（`apps/desktop/src` 运行时导入的包、它导入的工作区包的依赖，以及这些包的依赖，按 pnpm 实际装的版本）和编进 `nexteda-host`、`nexteda-cred` 与各裸名插件可执行文件的 Rust crate（`cargo metadata --filter-platform x86_64-pc-windows-msvc`，只算普通依赖；过程宏 crate 是普通依赖，生成的代码编进了程序，连同它的依赖一起列），每个包一行（名称、版本、许可），相同的许可原文只印一次。任何一个包既没写许可、也没带许可文件，暂存直接失败；`--skip-third-party` 只给开发时用，生成的声明会写明「NOT LISTED，不能发布」。
+5. **生成 `THIRD-PARTY-NOTICES.txt`**：汇总各插件的 `LICENSE`、`NOTICE`、Node.js MIT 许可与 Electron/Chromium 声明入口（满足 `docs/原理图审查规则包.md` §3.6 要求）。另由 `scripts/third-party.mjs` 列出打进 `app.asar` 的 npm 包（`apps/desktop/src` 运行时导入的包、它导入的工作区包的依赖，以及这些包的依赖，按 pnpm 实际装的版本）和编进 `nexteda-host`、`nexteda-cred`、`nexteda-pkg` 与各裸名插件可执行文件的 Rust crate（`cargo metadata --filter-platform x86_64-pc-windows-msvc`，只算普通依赖；过程宏 crate 是普通依赖，生成的代码编进了程序，连同它的依赖一起列），每个包一行（名称、版本、许可），相同的许可原文只印一次。任何一个包既没写许可、也没带许可文件，暂存直接失败；`--skip-third-party` 只给开发时用，生成的声明会写明「NOT LISTED，不能发布」。
 
 ### 3.3 `apps/desktop/electron-builder.yml` 与 `package.json` 改动范围
 
