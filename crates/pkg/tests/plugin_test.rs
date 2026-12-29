@@ -60,6 +60,33 @@ fn variant(file: &str, from: &str, to: &str) -> tempfile::TempDir {
     dir
 }
 
+/// A plugin that keeps data gets the folder it was promised, as the host would hand it.
+#[test]
+fn a_plugin_that_keeps_data_can_be_checked() {
+    let dir = variant(
+        "nexteda-plugin.json",
+        "\"network\": \"none\",",
+        "\"network\": \"none\", \"data\": \"plugin-data\", \"confirm\": true, \"packs\": [\"a.pack\"],",
+    );
+    let server = dir.path().join("server.mjs");
+    let text = fs::read_to_string(&server).unwrap();
+    let (from, to) = (
+        "const result = tools[params.name]",
+        "const own = params._meta['io.nexteda/dataDir'];
+      fs.writeFileSync(`${own}/kept.txt`, Object.keys(params._meta['io.nexteda/packs']).join());
+      if (!params._meta['io.nexteda/projectRoot']) process.exit(1);
+      const result = tools[params.name]",
+    );
+    assert_eq!(text.matches(from).count(), 1);
+    fs::write(&server, text.replace(from, to)).unwrap();
+    let Some((passed, report)) = run(dir.path()) else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return;
+    };
+    assert!(passed, "{report}");
+    assert!(!report.contains("ERR_ACCESS_DENIED"), "{report}");
+}
+
 /// What a market's CI refuses to list: a plugin whose self-check fails. Closed source, or no licence
 /// named, is no reason to refuse (#449).
 #[test]

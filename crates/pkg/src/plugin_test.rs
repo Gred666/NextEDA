@@ -4,13 +4,18 @@
 //! seen, and says for each check whether it passed and why.
 
 use anyhow::{Context, Result, anyhow, ensure};
-use nexteda_host::plugin_launch::{LaunchContext, launch_spec, node_major};
+use nexteda_host::plugin_launch::{LaunchContext, launch_spec, node_major, plugin_data_dir};
 use nexteda_host::plugin_process::{HANDSHAKE_TIMEOUT, plugin_env, tree};
-use nexteda_host::plugins::{LoadedPlugin, compute_plugin_content_sha256, compute_tool_pin_sha256};
+use nexteda_host::plugins::{
+    LoadedPlugin, compute_plugin_content_sha256, compute_tool_pin_sha256, plugin_tool_slug,
+};
 use nexteda_host::runs::allocate_run_dir;
 use nexteda_host::user_plugins::inspect_plugin;
 use nexteda_host::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
-use nexteda_plugin_sdk::{McpToolDescriptor, OutputScope, PluginKind, PluginManifest};
+use nexteda_plugin_sdk::{
+    DATA_DIR_META_KEY, DataScope, McpToolDescriptor, OutputScope, PACKS_META_KEY,
+    PROJECT_ROOT_META_KEY, PluginKind, PluginManifest,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -376,6 +381,9 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
     fs::write(&sample, "Designator,Comment\nR1,10k\nC1,100nF\n")?;
 
     let mut context = LaunchContext::from_host_env(&project, &runs)?;
+    let data = root.join("data");
+    fs::create_dir_all(&data)?;
+    context.data_dir = Some(data.clone());
     if context.node.is_none() {
         context.node = node_on_path();
         context.node_major = context.node.as_deref().and_then(node_major);
@@ -501,7 +509,16 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
         if plugin.manifest.permissions.output == OutputScope::RunDir {
             let run = allocate_run_dir(&runs, &plugin.manifest)?;
             let (key, value) = run.request_meta();
-            params["_meta"] = json!({ key: value });
+            params["_meta"][key] = value;
+        }
+        if plugin.manifest.permissions.data == DataScope::PluginData {
+            let own = plugin_data_dir(&data, &plugin_tool_slug(&plugin.manifest.id)?)?;
+            params["_meta"][DATA_DIR_META_KEY] = json!(display_path(&own));
+            params["_meta"][PROJECT_ROOT_META_KEY] = json!(display_path(&project));
+        }
+        if !plugin.manifest.permissions.packs.is_empty() {
+            // None is installed here; a plugin has to do without.
+            params["_meta"][PACKS_META_KEY] = json!({});
         }
         // A wrong argument answered with an error is fine; no answer at all is not.
         match session.request("tools/call", params, limit).await {
