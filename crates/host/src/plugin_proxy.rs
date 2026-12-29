@@ -2,7 +2,7 @@
 //! whose `tools/list` metadata matches the human-approved pin as `<plugin_slug>__<tool>`, and
 //! forward calls to them, each with a fresh run directory for `output: run-dir` plugins.
 
-use crate::credentials::{ApiKey, CREDENTIAL_META_KEY, Credential, Credentials, credential_for};
+use crate::credentials::{ApiKey, CREDENTIAL_META_KEY, Credential, credential_for};
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{LaunchContext, launch_spec};
 use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, Redactor, plugin_env};
@@ -100,8 +100,8 @@ pub(crate) struct ProcessPlugins {
     receipts: Option<Arc<ReceiptBook>>,
     kept: Option<Arc<KeptRuns>>,
     call_timeout: Duration,
-    /// `None`: the user's data directory and system store, opened for each call that needs them.
-    credentials: Option<Arc<Credentials>>,
+    /// Test seam; `None` asks `nexteda-cred` for each call that needs a credential.
+    credential: Option<Credential>,
     /// Test seam for what credentialed plugins write to stderr.
     stderr: Option<Redactor>,
 }
@@ -562,20 +562,14 @@ impl ProcessPlugins {
         .await
     }
 
-    /// The system stores block (and the Linux one runs its own executor), so not on this thread.
+    /// The credential helper is a child process we wait for, so not on this thread.
     async fn load_credential(&self, id: &'static str) -> Result<Credential> {
-        let injected = self.credentials.clone();
-        tokio::task::spawn_blocking(move || match injected {
-            Some(credentials) => credentials.load(id),
-            None => match Credentials::open_default() {
-                Ok(credentials) => credentials.load(id),
-                Err(err) => Credential::None {
-                    reason: format!("{err:#}"),
-                },
-            },
-        })
-        .await
-        .context("read the plugin's credential")
+        if let Some(given) = &self.credential {
+            return Ok(given.clone());
+        }
+        tokio::task::spawn_blocking(move || crate::credentials::load(id))
+            .await
+            .context("read the plugin's credential")
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1029,7 +1023,6 @@ fn restore_paths(result: &mut CallToolResult, inputs: &Inputs) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::credentials::tests::MemoryStore;
     use crate::credentials::{ApiKey, JLCPCB_OPENAPI};
     use crate::plugins::compute_plugin_content_sha256;
     use crate::plugins::{commit_tool_pin, load_plugins};
@@ -1077,14 +1070,16 @@ mod tests {
         for name in ["bin", "plugins/supply", "project", "data"] {
             fs::create_dir_all(at(name)).unwrap();
         }
-        fs::copy(
-            &built,
-            at("bin").join(format!(
-                "nexteda-supply-jlcpcb{}",
-                std::env::consts::EXE_SUFFIX
-            )),
-        )
-        .unwrap();
+        let plugin = at("bin").join(format!(
+            "nexteda-supply-jlcpcb{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        // A copy is still open for writing in whatever another test starts at that moment, and
+        // Linux does not run such a file ("Text file busy").
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&built, plugin).unwrap();
+        #[cfg(windows)]
+        fs::copy(&built, plugin).unwrap();
         fs::write(at("plugins/supply/README.md"), "probe").unwrap();
         let files = vec!["README.md".to_owned()];
         let manifest = json!({
@@ -1105,13 +1100,10 @@ mod tests {
         )
         .unwrap();
 
-        let store = MemoryStore::default();
-        let credentials = Credentials::new(&at("data"), Box::new(store)).unwrap();
-        credentials.set_key(JLCPCB_OPENAPI, &key()).unwrap();
         let stderr = Arc::new(Mutex::new(String::new()));
         let sink = stderr.clone();
         let seeded = ProcessPlugins {
-            credentials: Some(Arc::new(credentials)),
+            credential: Some(Credential::Live(key())),
             stderr: Some(Redactor {
                 secrets: Arc::default(),
                 sink: Arc::new(move |text| sink.lock().unwrap().push_str(text)),
