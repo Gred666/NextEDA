@@ -65,6 +65,23 @@ fn skills_become_a_pack_and_a_node_server_becomes_a_process_plugin() {
             done.notes
         );
         inspect_plugin(&out).unwrap();
+        let (from, out) = (tmp.path().join("c"), tmp.path().join("c-out"));
+        let py_server = json!({
+            "type": "stdio",
+            "command": "python3",
+            "args": ["${PLUGIN_ROOT}/server/main.py"]
+        });
+        write(&from, "plugin.json", &plugin_json(version).to_string());
+        write(&from, "mcp.json", &mcp_json(version, py_server).to_string());
+        write(&from, "server/main.py", "# python server\n");
+        let done = import_agent_plugin(&from, &out).unwrap();
+        assert_eq!(done.manifest["kind"], "process");
+        assert_eq!(done.manifest["entry"], "server/main.py");
+        assert_eq!(
+            done.manifest["permissions"]["externalBinary"],
+            json!(["python"])
+        );
+        inspect_plugin(&out).unwrap();
     }
 }
 
@@ -85,9 +102,9 @@ fn what_cannot_be_confined_is_refused_with_the_reason() {
             "stdio",
         ),
         (
-            "python",
-            server(&|s| s["command"] = json!("python")),
-            "node",
+            "ruby",
+            server(&|s| s["command"] = json!("ruby")),
+            "node 或 python",
         ),
         (
             "env",

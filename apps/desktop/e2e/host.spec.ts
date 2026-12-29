@@ -1612,6 +1612,92 @@ test("项目菜单里授权插件：没授权的插件有「授权」入口，�
   await app.close();
 });
 
+test("经验库插件：在项目菜单里授权；记下、导出、作废各有自己的标题，点了同意才做", async () => {
+  test.skip(
+    !existsSync(
+      join(HOST_BIN, "..", process.platform === "win32" ? "nexteda-experience.exe" : "nexteda-experience"),
+    ),
+    "没有经验库程序：先 cargo build -p nexteda-experience",
+  );
+  const pluginsDir = join(userData, "plugins");
+  const plugin = join(REPO, "plugins", "experience-library");
+  mkdirSync(join(pluginsDir, "experience-library"), { recursive: true });
+  for (const file of ["nexteda-plugin.json", "README.md"])
+    copyFileSync(join(plugin, file), join(pluginsDir, "experience-library", file));
+  const dataDir = join(userData, "data");
+  mkdirSync(dataDir);
+  const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_DATA_DIR: dataDir });
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  await openProjectMenu(page);
+  await plugins(page).getByRole("button", { name: "授权" }).click();
+  await asks(page).first().getByRole("button", { name: /^同意/ }).click();
+  await openProjectMenu(page);
+  await expect(plugins(page)).toContainText("已授权");
+  await projectButton(page).click();
+
+  const write = (args: object) =>
+    say(page, `工具 nexteda_experience__experience_write ${JSON.stringify(args)}`);
+  const card = (title: string) => pane(page).getByRole("region", { name: title, exact: true });
+  /** 看标题和内容，点一个按钮，等这一轮收尾 */
+  const answer = async (args: object, title: string, content: string, button: string, name: string) => {
+    await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+    const before = await resultCount(page);
+    await write(args);
+    await expect(card(title)).toContainText(content);
+    await expect(asks(page)).toHaveCount(1);
+    await shot(page, name);
+    // 上一张卡刚答完的一小会儿里点「同意」不算（防连点），所以点到卡收走为止
+    await expect(async () => {
+      await card(title).getByRole("button", { name: button, exact: true }).click({ timeout: 500 });
+      await expect(card(title)).toHaveCount(0, { timeout: 500 });
+    }).toPass();
+    await expect.poll(() => resultCount(page)).toBeGreaterThan(before);
+  };
+  const part = (mpn: string) => ({
+    action: "record",
+    parts: [
+      {
+        manufacturer: "Sensirion",
+        mpn,
+        package: "DFN-4",
+        conditions: "3.3 V，I2C 100 kHz",
+        datasheet: { document: "SHT4x v6.5", pages: "2", pinoutChecked: true, footprintChecked: true },
+      },
+    ],
+  });
+  const lastResult = async () => ((await log(page).textContent()) ?? "").split("工具结果：").at(-1) ?? "";
+  const library = join(dataDir, "plugin-data", "nexteda_experience");
+  const exports = () => {
+    const dir = join(library, "exports");
+    return existsSync(dir) ? readdirSync(dir) : [];
+  };
+
+  await answer(part("SHT41-AD1B-R2"), "记进经验库", "SHT41-AD1B-R2", "不同意", "experience-record");
+  await tool(page, `工具 nexteda_experience__experience_query {"query":"SHT41"}`);
+  expect(await lastResult()).not.toContain("SHT41-AD1B-R2");
+  await answer(part("SHT40-AD1B-R2"), "记进经验库", "SHT40-AD1B-R2", "记进去", "experience-record-2");
+
+  await tool(page, `工具 nexteda_experience__experience_query {"query":"SHT40"}`);
+  expect(await lastResult()).toContain("SHT40-AD1B-R2");
+
+  await answer({ action: "export" }, "导出经验库备份", "exports", "不同意", "experience-export");
+  expect(exports()).toEqual([]);
+  await answer({ action: "export" }, "导出经验库备份", "exports", "导出", "experience-export-2");
+  await expect.poll(() => exports().length).toBeGreaterThan(0);
+
+  await answer(
+    { action: "revoke", recordIds: [1], reason: "换料了" },
+    "作废经验库记录",
+    "SHT40-AD1B-R2",
+    "作废",
+    "experience-revoke",
+  );
+  await tool(page, `工具 nexteda_experience__experience_query {"query":"SHT40"}`);
+  expect(await lastResult()).not.toContain("SHT40-AD1B-R2");
+  await app.close();
+});
+
 test("导出交付包：用户在保存对话框选位置，才导出；结果在输入框上方写清文件数和大小", async () => {
   const { app, page } = await launch();
   const target = join(userData, "交付", "p.zip");
