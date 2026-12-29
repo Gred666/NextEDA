@@ -209,6 +209,11 @@ describe("what stops a workflow before it starts", () => {
     expect(plan).toBeUndefined();
   });
 
+  it("is not a limit on requests that is just enough", () => {
+    const text = steps("a: { role: lead, do: x }", "b: { role: reviewer, do: x, needs: a }");
+    expect(check(`${text}limits: { steps: 3 }\n`).stops).toEqual([]);
+  });
+
   it("is all said at once", () => {
     const { stops } = check(
       steps(

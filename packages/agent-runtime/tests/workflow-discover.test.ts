@@ -69,12 +69,17 @@ describe("finding workflows", () => {
     const linked = folder();
     link(outside, path.join(linked, IN_PROJECT, "release.yaml"));
     const userDataDir = folder({ "workflows/release.yaml": flow("自己的") });
-    for (const project of [root, linked]) {
-      const found = findWorkflows({ userDataDir, project: { root: project, trusted: true } });
-      const release = workflowNamed(found, "release");
-      expect(release).toMatchObject({ source: "project" });
-      expect(release?.workflow).toBeUndefined();
-      expect(release?.problems[0]).toMatchObject({ blocking: true });
+    const why = [
+      [root, /没有写 description/],
+      [linked, /^这是链接，没有读/],
+    ] as const;
+    for (const [project, message] of why) {
+      const { workflows } = findWorkflows({ userDataDir, project: { root: project, trusted: true } });
+      expect(workflows.map((w) => [w.id, w.source, w.workflow])).toEqual([["release", "project", undefined]]);
+      expect(workflows[0]?.problems[0]).toMatchObject({
+        blocking: true,
+        message: expect.stringMatching(message),
+      });
     }
   });
 
