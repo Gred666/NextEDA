@@ -86,9 +86,7 @@ fn forward_pkg(args: &[String]) -> Result<i32> {
     {
         use std::os::unix::process::CommandExt;
         let err = cmd.exec();
-        return Err(
-            anyhow::Error::new(err).context(format!("exec package helper {}", exe.display()))
-        );
+        Err(anyhow::Error::new(err).context(format!("exec package helper {}", exe.display())))
     }
     #[cfg(not(unix))]
     {
