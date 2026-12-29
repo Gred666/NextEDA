@@ -670,6 +670,12 @@ export class LeadEngineerAgent {
       allAllowedTools,
       withDisclosureWindow(this.progressiveTools, this.router, this.profile.name, this.profile.model),
     );
+    // A reopened conversation has nothing loaded yet: load what it already called.
+    for (const message of this.history) {
+      for (const block of message.blocks) {
+        if (block.type === "tool_call") disclosure.activateIfDeferred(block.name);
+      }
+    }
     const allAllowedMap = new Map(
       (disclosure.active ? [...allAllowedTools, SEARCH_TOOLS_SPEC] : allAllowedTools).map((tool) => [
         tool.name,
@@ -1261,7 +1267,7 @@ export class LeadEngineerAgent {
       };
     }
 
-    if (disclosure.active) {
+    if (disclosure.active && !script) {
       const autoActivated = disclosure.activateIfDeferred(call.name);
       if (autoActivated.length > 0) {
         onEvent({
@@ -1302,7 +1308,7 @@ export class LeadEngineerAgent {
         runToolScript({
           call,
           parentCallId: of.callId,
-          tools: disclosure.activeTools(),
+          tools: [...allowedToolMap.values()],
           invoke: (inner, inScript, innerSignal) =>
             this.executeToolCall(inner, allowedToolMap, disclosure, innerSignal, inScript),
           readsOnly: (name) => runsWithoutAsking(allowedToolMap.get(name), this.policy, this.host),
@@ -2266,7 +2272,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
             blocks: [{ type: "text", text: found.text }],
           };
         }
-        if (subDisclosure.active) {
+        if (subDisclosure.active && !script) {
           const autoActivated = subDisclosure.activateIfDeferred(call.name);
           if (autoActivated.length > 0) {
             onEvent({
@@ -2313,7 +2319,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
             runToolScript({
               call,
               parentCallId: of.callId,
-              tools: offered,
+              tools: offeredAll,
               invoke: (inner, inScript, innerSignal) => execute(inner, innerSignal, inScript),
               readsOnly: (name) => runsWithoutAsking(allowedToolMap.get(name), effectivePolicy, options.host),
               redact: redactor.text,

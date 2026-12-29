@@ -10,6 +10,7 @@ import {
   encodeOpenAiRequest,
   estimateToolsTokens,
   type HostMcpGateway,
+  JsonlSessionStore,
   LeadEngineerAgent,
   type ModelTransport,
   type ModelTurnInput,
@@ -48,6 +49,26 @@ function makeTool(
       additionalProperties: false,
     },
     annotations: { readOnlyHint, destructiveHint: !readOnlyHint, openWorldHint: false },
+  };
+}
+
+function fakeHost(calls: string[]): HostMcpGateway {
+  const tools = realisticNextEdaToolSurface();
+  return {
+    async listTools() {
+      return tools;
+    },
+    async callTool(name) {
+      calls.push(name);
+      return { isError: false, text: `ok:${name}`, structuredContent: undefined };
+    },
+    async listResources() {
+      return [];
+    },
+    async readResource() {
+      return "";
+    },
+    async close() {},
   };
 }
 
@@ -450,5 +471,93 @@ describe("LeadEngineerAgent integration: monotonic activation and prompt cache s
     expect(requests[1]?.tools.some((t) => t.name === "nexteda_dev_ut61eplus__ut61e_read")).toBe(true);
     // Disallowed write tool in readonly mode is still blocked by policy even if called directly
     expect(requests[1]?.tools.some((t) => t.name === "nonexistent_tool")).toBe(false);
+  });
+
+  it("adds a newly loaded tool after the ones already loaded, so the cached prefix holds", () => {
+    const plan = new ToolDisclosureSession().plan(realisticNextEdaToolSurface());
+    plan.search({ plugin: "nexteda_sim_ngspice" });
+    const before = plan.activeTools().map((t) => t.name);
+    // Sorts before the ngspice tools by name.
+    plan.search({ names: ["experience_query"] });
+    expect(plan.activeTools().map((t) => t.name)).toEqual([...before, "experience_query"]);
+  });
+
+  it("loads what a reopened conversation already called", async () => {
+    const projectRoot = makeTempDir();
+    const tool = "nexteda_dev_ut61eplus__ut61e_read";
+    const requests: ModelTurnInput[] = [];
+    const replies: AssistantMessage[] = [
+      {
+        role: "assistant",
+        origin: "anthropic",
+        blocks: [{ type: "tool_call", id: "c1", name: tool, arguments: { input: "vdc" } }],
+      },
+      { role: "assistant", origin: "anthropic", blocks: [{ type: "text", text: "Read." }] },
+      { role: "assistant", origin: "anthropic", blocks: [{ type: "text", text: "Again." }] },
+    ];
+    const open = (sessionStore: JsonlSessionStore) =>
+      new LeadEngineerAgent({
+        projectRoot,
+        target: { provider: "anthropic", model: "claude-sonnet-5-6" },
+        transport: {
+          async complete(input) {
+            requests.push({ ...input, tools: [...input.tools] });
+            return replies[requests.length - 1] as AssistantMessage;
+          },
+        },
+        policy: new PolicyEngine({ untrustedReadonlyMode: false }),
+        host: fakeHost([]),
+        compaction: false,
+        sessionStore,
+      });
+    const first = new JsonlSessionStore(projectRoot, "reopened");
+    await open(first).runTurn("Read multimeter");
+
+    const reopened = open(new JsonlSessionStore(projectRoot, "reopened"));
+    expect(reopened.loadSession()).toBeGreaterThan(0);
+    await reopened.runTurn("Again");
+    expect(requests[2]?.tools.some((t) => t.name === tool)).toBe(true);
+  });
+
+  it("gives a script every allowed tool, and calling one loads nothing", async () => {
+    const projectRoot = makeTempDir();
+    const hostCalls: string[] = [];
+    const requests: ModelTurnInput[] = [];
+    const replies: AssistantMessage[] = [
+      {
+        role: "assistant",
+        origin: "anthropic",
+        blocks: [
+          {
+            type: "tool_call",
+            id: "c1",
+            name: "run_tool_script",
+            arguments: {
+              purpose: "read",
+              code: "await tools.call('nexteda_dev_ut61eplus__ut61e_read', { input: 'vdc' }); return tools.list().some((t) => t.name === 'nexteda_dev_ut61eplus__ut61e_read');",
+            },
+          },
+        ],
+      },
+      { role: "assistant", origin: "anthropic", blocks: [{ type: "text", text: "Done." }] },
+    ];
+    const agent = new LeadEngineerAgent({
+      projectRoot,
+      target: { provider: "anthropic", model: "claude-sonnet-5-6" },
+      transport: {
+        async complete(input) {
+          requests.push({ ...input, tools: [...input.tools], history: [...input.history] });
+          return replies[requests.length - 1] as AssistantMessage;
+        },
+      },
+      policy: new PolicyEngine({ untrustedReadonlyMode: true }),
+      host: fakeHost(hostCalls),
+      compaction: false,
+    });
+
+    await agent.runTurn("Read by script");
+    expect(hostCalls).toEqual(["nexteda_dev_ut61eplus__ut61e_read"]);
+    expect(JSON.stringify(requests[1]?.history.at(-1))).toContain("true");
+    expect(requests[1]?.tools.map((t) => t.name)).toEqual(requests[0]?.tools.map((t) => t.name));
   });
 });

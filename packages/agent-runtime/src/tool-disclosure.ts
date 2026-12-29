@@ -528,8 +528,10 @@ export class ToolDisclosureSession {
       totalDeferred: sortedDeferred.length,
       activeTools: () => {
         const active: ToolSpec[] = [...core, SEARCH_TOOLS_SPEC];
-        for (const t of sortedDeferred) {
-          if (this.activated.has(t.name)) active.push(t);
+        // In the order they were loaded: a new one goes after the ones a provider has already cached.
+        for (const name of this.activated) {
+          const spec = deferredByName.get(name);
+          if (spec) active.push(spec);
         }
         return active;
       },
