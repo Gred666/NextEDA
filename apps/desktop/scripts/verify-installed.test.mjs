@@ -57,6 +57,10 @@ import path from "node:path";
 import readline from "node:readline";
 
 const project = process.argv[process.argv.indexOf("--project") + 1];
+if (!process.argv.includes("--eager-plugins")) {
+  process.stderr.write("verify-installed must pass --eager-plugins so every bundled plugin is smoke-tested\\n");
+  process.exit(44);
+}
 if (process.env.NEXTEDA_DATA_DIR !== path.join(path.dirname(project), "data")) {
   process.stderr.write("the user's own data folder would be used\\n");
   process.exit(43);

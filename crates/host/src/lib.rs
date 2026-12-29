@@ -45,6 +45,7 @@ pub mod receipts;
 pub mod runs;
 pub mod sandbox;
 pub(crate) mod seal;
+mod seen_tools;
 pub mod user_plugins;
 pub mod views;
 pub mod workspace;
@@ -56,7 +57,9 @@ pub use file_read::{
     read_visible_file, read_visible_file_range, search_visible_file,
 };
 pub use mcp::{HostMcpServer, serve_stdio};
-pub use plugin_proxy::DEFAULT_PLUGIN_CALL_TIMEOUT;
+pub use plugin_proxy::{
+    DEFAULT_PLUGIN_CALL_TIMEOUT, DEFAULT_PLUGIN_IDLE_TIMEOUT, PluginRuntimeOptions,
+};
 pub use plugins::{
     LoadedPlugin, McpToolDescriptor, PinnedTools, ToolPinPlan, ToolPinVerification,
     commit_tool_pin, compute_plugin_content_sha256, compute_tool_pin_sha256, load_plugins,

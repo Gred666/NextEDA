@@ -23,6 +23,10 @@ pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 /// lives. The host sets this key itself and drops any value a client sent.
 pub const RUN_DIR_META_KEY: &str = "io.nexteda/runDir";
 
+/// `initialize` capability (`experimental`, any object) of a process plugin that keeps something
+/// in memory from one call to the next: the host does not stop it for being idle.
+pub const KEEP_RUNNING_CAPABILITY: &str = "io.nexteda/keepRunning";
+
 /// Plugin classification enforced by the Rust host.
 /// Active layers in NextEDA v2: `Pack` (Layer 1) and `Process` (Layer 2 standard MCP).
 /// `Wasm` is retained as a reserved schema slot (deferred; host rejects loading it explicitly).

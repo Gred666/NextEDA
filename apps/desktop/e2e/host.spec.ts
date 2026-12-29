@@ -2027,3 +2027,45 @@ test("换到没聊过的项目：上一个项目的对话不留在屏幕上；�
     await rm(other, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("一轮正在跑时刷新窗口：那句话、做过的步骤和「在跑」都还在，发不出新的；做完了接着聊", async () => {
+  await gateway.close();
+  gateway = await startGateway((said, done) => {
+    if (!said.includes("慢活")) return undefined;
+    if (done === 0) return { say: "先看一眼。", tool: "workspace_status", input: {} };
+    // 跑得够久，刷新一定落在它跑着的时候
+    if (done === 1)
+      return { tool: "exec_project_command", input: { command: 'node -e "setTimeout(()=>{},12000)"' } };
+    return { say: "慢活做完了。" };
+  });
+  const { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+
+  await say(page, "做一件慢活");
+  const stop = page.getByRole("button", { name: "停止" });
+  // 第二步在跑，还没有结果
+  await expect(log(page)).toContainText("运行命令");
+  const before = await log(page).textContent();
+
+  await page.reload();
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+  await expect.poll(() => log(page).textContent()).toBe(before);
+  await expect(log(page)).toContainText("做一件慢活");
+  await expect(log(page)).toContainText("先看一眼。");
+  await expect(stop).toBeEnabled();
+  await expect(page.getByRole("button", { name: "发送" })).toHaveCount(0);
+  const field = page.getByRole("textbox", { name: "给 NextEDA 的话" });
+  await field.fill("插一句");
+  await field.press("Enter");
+  await expect(field).toHaveValue("插一句");
+
+  // 刷新过的窗口接着收：那一步的结果对得上，这一轮正常结束
+  await expect(log(page)).toContainText("慢活做完了。", { timeout: 30_000 });
+  await expect(stop).toHaveCount(0);
+  // 跨过刷新的那一步按它开跑时算，不从刷新时算
+  await expect(log(page)).toContainText(/用了 (1[2-9]|[2-5]\d) 秒，共 2 步/);
+  await say(page, "下一句");
+  await expect(log(page)).toContainText("收到：下一句。");
+  await app.close();
+});

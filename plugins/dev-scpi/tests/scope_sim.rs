@@ -849,6 +849,7 @@ impl HostClient {
             .arg(project)
             .arg("--plugins")
             .arg(plugins)
+            .args(["--plugin-idle-secs", "1"])
             .env("NEXTEDA_DATA_DIR", data)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -965,6 +966,16 @@ fn real_host_cites_device_capture_receipt_and_catches_tampered_waveform() {
         client.cards.is_empty(),
         "device_capture must not trigger output confirmation card"
     );
+
+    // The host stops idle plugins, but not this one: it would forget which outputs it switched on.
+    let running = |client: &mut HostClient| {
+        let listed = client.call("plugins_list", json!({}));
+        listed["structuredContent"]["plugins"][0]["process"].clone()
+    };
+    let before = running(&mut client);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert_eq!(before["state"], "running", "{before}");
+    assert_eq!(running(&mut client), before);
 
     // Host must attach resource links for both exchange.log and waveform.csv.
     let uris: Vec<String> = out["content"]

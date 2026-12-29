@@ -74,7 +74,11 @@ impl fmt::Display for NumericBound {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    expecting = "a limit is a number, or {\"min\": …, \"max\": …} and nothing else"
+)]
 enum BoundWire {
     Scalar(f64),
     Range { min: f64, max: f64 },
@@ -234,6 +238,15 @@ mod tests {
             serde_json::to_value(signed).unwrap(),
             json!({ "min": -40.0, "max": 85.0 })
         );
+        // A mistyped or unknown restriction must not vanish: the limit is refused.
+        for wrong in [
+            json!({ "min": -5, "max": 5, "maxx": 3 }),
+            json!({ "max": 5 }),
+            json!("5"),
+        ] {
+            let err = serde_json::from_value::<NumericBound>(wrong).unwrap_err();
+            assert!(err.to_string().contains("a limit is a number"), "{err}");
+        }
         assert!(signed.contains(-40.0));
         assert!(signed.contains(25.0));
         assert!(!signed.contains(-41.0));

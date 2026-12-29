@@ -17,7 +17,9 @@ use crate::object_fingerprints::PluginFingerprinter;
 const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{Contain, LaunchContext};
-use crate::plugin_proxy::{CallArguments, PLUGIN_POLL, ProcessPlugins, blocking};
+use crate::plugin_proxy::{
+    CallArguments, PLUGIN_POLL, PluginRuntimeOptions, ProcessPlugins, blocking,
+};
 use crate::plugin_set::PluginSet;
 use crate::plugins::{commit_tool_pin, plan_tool_pin};
 use crate::receipts::read_run;
@@ -1628,8 +1630,8 @@ impl ServerHandler for HostMcpServer {
     }
 }
 
-/// Notice plugin changes while nothing is being called, and tell the client when the tools it
-/// was shown are no longer the tools there are.
+/// Notice plugin changes while nothing is being called, reap idle plugin processes, and tell the
+/// client when the tools it was shown are no longer the tools there are.
 async fn watch_plugins(server: HostMcpServer, peer: Peer<RoleServer>) {
     let names = |server: &HostMcpServer| -> Vec<String> {
         let tools = server.processes.exposed_tools(&server.pin_path);
@@ -1641,6 +1643,7 @@ async fn watch_plugins(server: HostMcpServer, peer: Peer<RoleServer>) {
         if peer.is_transport_closed() {
             return;
         }
+        server.processes.reap_idle().await;
         server.follow_plugin_changes();
         let current = names(&server);
         // The names alone would miss a change that came and went between two looks, or a tool
@@ -1659,7 +1662,7 @@ pub fn serve_stdio(
     data_dir: &Path,
     readonly: bool,
     review_timeout: Duration,
-    plugin_call_timeout: Duration,
+    plugin_options: PluginRuntimeOptions,
 ) -> Result<()> {
     let mut server =
         HostMcpServer::open(project_dir, plugins_dir, data_dir, readonly, review_timeout)?;
@@ -1682,13 +1685,22 @@ pub fn serve_stdio(
             }
         });
     }
+    let data_dir = data_dir.to_path_buf();
+    let inputs_root = server.runs_root.join(".input");
+    rt.spawn_blocking(move || {
+        if let Err(err) = crate::sandbox::sweep_all_inputs(&inputs_root) {
+            eprintln!("nexteda-host warning: remove old plugin inputs: {err:#}");
+        }
+    });
     rt.block_on(async move {
         let loaded = server.plugins.get();
         server.processes = ProcessPlugins::start_all(
             &loaded.plugins,
             launch,
             server.kept.clone(),
-            plugin_call_timeout,
+            &data_dir,
+            server.pin_path.clone(),
+            plugin_options,
         )?;
         if let Some(oracle) = PluginFingerprinter::new(
             &loaded.plugins,
