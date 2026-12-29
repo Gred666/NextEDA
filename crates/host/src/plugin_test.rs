@@ -108,12 +108,22 @@ impl std::fmt::Display for Report {
 /// The manifest of the plugin in `dir`, held to the rules that apply to it: the built-in ones for
 /// `nexteda.*`, otherwise those for installing.
 fn check_manifest(dir: &Path) -> Result<PluginManifest> {
-    let raw = fs::read_to_string(dir.join(crate::user_plugins::MANIFEST_FILE))
+    let path = dir.join(crate::user_plugins::MANIFEST_FILE);
+    let raw = fs::read_to_string(&path)
         .with_context(|| format!("读不到 {}", crate::user_plugins::MANIFEST_FILE))?;
-    let manifest: PluginManifest = serde_json::from_str(&raw).context("清单不是合法的 JSON")?;
-    if !manifest.id.starts_with("nexteda.") {
+    let is_builtin = serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("id")?.as_str().map(|id| id.starts_with("nexteda.")))
+        .unwrap_or(false);
+    if !is_builtin {
         return Ok(inspect_plugin(dir).map_err(|p| anyhow!("{p}"))?.manifest);
     }
+    let manifest: PluginManifest = serde_json::from_str(&raw).map_err(|e| {
+        anyhow!(
+            "{}",
+            crate::user_plugins::parse_problem(&display_path(&path), &e)
+        )
+    })?;
     manifest.validate()?;
     let actual = compute_plugin_content_sha256(dir, &manifest.files)?;
     ensure!(
@@ -556,7 +566,12 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
     let stray = session
         .stray
         .iter()
-        .map(|line| format!("{:?}", line.chars().take(120).collect::<String>()))
+        .map(|line| {
+            format!(
+                "{:?}（打日志改用 console.error）",
+                line.chars().take(120).collect::<String>()
+            )
+        })
         .collect();
     report.judge("stdout 只有协议消息", stray, "没有多余输出");
     Ok(())

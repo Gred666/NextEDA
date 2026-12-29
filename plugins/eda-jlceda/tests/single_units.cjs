@@ -17,7 +17,7 @@ function fixture() {
     dmt_EditorControl:{openDocument:async () => 'tab', waitForDocumentReady:async () => true},
     sch_Document:{waitForAllDocsConsistent:async () => ({ok:true})},
     sch_PrimitiveComponent:{getAll:async () => ['R1','R2'].map(ref => ({
-      getState_Designator:() => ref, getState_PrimitiveId:() => ref,
+      getState_Designator:() => ref, getState_PrimitiveId:() => ref, getState_ComponentType:() => 'part',
       getState_SubPartName:() => data.canvas,
       getState_Symbol:() => ({uuid:'s', libraryUuid:'origin-not-project'}),
     }))},
@@ -101,6 +101,7 @@ function amplifier() {
   const offset = {4:0, 8:0, 1:40, 2:-40, 3:-40, 7:40, 5:-40, 6:-40};
   const half = id => data.halves.find(h => h.id === id);
   editor.sch_PrimitiveComponent.getAll = async () => data.halves.map(h => ({
+    getState_ComponentType:() => 'part',
     getState_Designator:() => data.designator, getState_PrimitiveId:() => h.id, getState_SubPartName:() => h.unit,
     getState_Symbol:() => ({uuid:data.symbol(h)}),
     getAllPins:async () => h.own.map(n => ({getState_PinNumber:() => n, getState_NoConnected:() => h.noConnect.includes(n)})),
@@ -187,7 +188,17 @@ test('pins the editor lists for a part but gives no position for stop the read',
 test('inspect takes the marks and properties of every unit', async () => {
   const inspect = new AsyncFunction('eda', '__NEXTEDA_ARGS__', readFileSync(join(__dirname, '../templates/v1/common.js'), 'utf8')
     + '\nasync function pcb() { return {}; }\n' + readFileSync(join(__dirname, '../templates/v1/inspect.js'), 'utf8'));
-  const {U4} = (await inspect(amplifier().editor, {target:{projectId:'p',page:'sheet'}})).details;
+  const {editor} = amplifier();
+  // A ground symbol and the frame: the first belongs to the drawing, the second does not.
+  const parts = editor.sch_PrimitiveComponent.getAll;
+  const at = (type, id) => ({getState_ComponentType:() => type, getState_PrimitiveId:() => id, getState_Net:() => 'GND',
+    getState_X:() => 40, getState_Y:() => 50, getState_Rotation:() => 90,
+    getAllPins:async () => [{getState_X:() => 40, getState_Y:() => 60}]});
+  editor.sch_PrimitiveComponent.getAll = async type =>
+    [...await parts(), ...(type ? [] : [at('netflag', 'f1'), at('sheet', 'frame')])];
+  const read = await inspect(editor, {target:{projectId:'p',page:'sheet'}});
+  assert.deepEqual({...read.symbols}, {f1:{type:'netflag', net:'GND', x:40, y:50, rotation:90, pins:[[40, 60]]}});
+  const {U4} = read.details;
   assert.deepEqual(U4, {rotation:0, mirror:false, properties:{'Supplier Part':'C2059153', Supplier:'LCSC'}, noConnect:['1', '7'],
     unitProperties:[{'Supplier Part':'C2059153', Supplier:'LCSC'}, {'Supplier Part':'C7950', Supplier:'LCSC'}]});
 });
