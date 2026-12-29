@@ -8,15 +8,16 @@ use crate::instrument::{self, OUTPUT_OFF, Planned, Rejected};
 use crate::plugin_process::PluginConfirmHandler;
 use crate::plugin_proxy::{CallArguments, Target};
 use anyhow::{Result, anyhow};
-use nexteda_plugin_sdk::EvidenceSource;
 use nexteda_plugin_sdk::instrument::InstrumentCall;
+use nexteda_plugin_sdk::{EvidenceSource, canonical_sha256};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, ContentBlock, ElicitRequestParams, ElicitResult,
     ElicitationAction, JsonObject,
 };
 use rmcp::{ErrorData as McpError, RoleServer, service::RequestContext};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 const OUTPUT_ACTION: &str = "instrument_output";
 const ACCESS_ACTION: &str = "instrument_access";
@@ -59,9 +60,15 @@ impl HostMcpServer {
             }
             None => None,
         };
+        if target.confirm && confirm::uses_input_required(&ctx) {
+            return self
+                .call_plugin_modern_confirm(target, request, arguments, instrument, ctx)
+                .await;
+        }
+        let missing_cap = Arc::new(AtomicBool::new(false));
         let confirm_handler = target.confirm.then(|| {
             let namespaced = request.name.to_string();
-            self.plugin_confirm_handler(&target, namespaced, ctx.clone())
+            self.plugin_confirm_handler(&target, namespaced, ctx.clone(), Arc::clone(&missing_cap))
         });
         let forwarded = self
             .processes
@@ -76,9 +83,238 @@ impl HostMcpServer {
             )
             .await;
         Ok(match forwarded {
-            Ok(result) => result.into(),
+            Ok(result) => {
+                if missing_cap.load(Ordering::SeqCst) && result.is_error == Some(true) {
+                    tool_error(confirm::missing_capability_refusal(&request.name).message)
+                } else {
+                    result.into()
+                }
+            }
             Err(err) => tool_error(format!("{err:#}")),
         })
+    }
+
+    /// Bridges a `permissions.confirm = true` plugin onto the MCP `2026-07-28` two-round
+    /// `InputRequiredResult` flow without requiring plugins to implement dual protocols:
+    /// - Round 1: forwards to the plugin while capturing its first form elicitation prompt and
+    ///   declining so nothing is written, then seals the prompt digest into `requestState`.
+    /// - Round 2: verifies `requestState` + human approval, forwards again, and accepts the
+    ///   plugin's elicitation only once and only if its prompt digest matches verbatim (TOCTOU).
+    async fn call_plugin_modern_confirm(
+        &self,
+        target: Target,
+        request: CallToolRequestParams,
+        arguments: CallArguments,
+        instrument: Option<InstrumentCall>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        enum Captured {
+            Form(String),
+            NonForm,
+        }
+
+        let namespaced = request.name.to_string();
+        let args = request.arguments.clone().unwrap_or_default();
+        if let Some(state) = request.request_state.as_deref() {
+            if !confirm::client_accepts_form(&ctx) {
+                let refusal = confirm::missing_capability_refusal(&namespaced);
+                self.audit(
+                    PLUGIN_CONFIRM_ACTION,
+                    format!("{} {namespaced}", target.id),
+                    refusal.audit_status,
+                )
+                .await
+                .ok();
+                return Ok(tool_error(refusal.message));
+            }
+            let approved_digest = match self.confirmer.resume(
+                &namespaced,
+                &args,
+                state,
+                request.input_responses.as_ref(),
+            ) {
+                Ok(digest) => digest,
+                Err(refusal) => {
+                    self.audit(
+                        PLUGIN_CONFIRM_ACTION,
+                        format!("{} {namespaced}", target.id),
+                        refusal.audit_status,
+                    )
+                    .await
+                    .ok();
+                    return Ok(tool_error(refusal.message));
+                }
+            };
+            let used = Arc::new(AtomicBool::new(false));
+            let stale = Arc::new(AtomicBool::new(false));
+            let this = self.clone();
+            let plugin_id = target.id.clone();
+            let ns = namespaced.clone();
+            let ct = ctx.ct.clone();
+            let used_cb = Arc::clone(&used);
+            let stale_cb = Arc::clone(&stale);
+            let handler: PluginConfirmHandler = Arc::new(move |req| {
+                let this = this.clone();
+                let plugin_id = plugin_id.clone();
+                let ns = ns.clone();
+                let approved_digest = approved_digest.clone();
+                let ct = ct.clone();
+                let used = Arc::clone(&used_cb);
+                let stale = Arc::clone(&stale_cb);
+                Box::pin(async move {
+                    let message = match req {
+                        ElicitRequestParams::FormElicitationParams { message, .. } => message,
+                        _ => {
+                            this.audit(
+                                PLUGIN_CONFIRM_ACTION,
+                                format!("{plugin_id} {ns}"),
+                                "refused_non_form",
+                            )
+                            .await
+                            .ok();
+                            return ElicitResult::new(ElicitationAction::Decline);
+                        }
+                    };
+                    if ct.is_cancelled() {
+                        this.audit(
+                            PLUGIN_CONFIRM_ACTION,
+                            format!("{plugin_id} {ns}"),
+                            "cancelled",
+                        )
+                        .await
+                        .ok();
+                        return ElicitResult::new(ElicitationAction::Cancel);
+                    }
+                    let current_digest = plugin_confirm_digest(&plugin_id, &ns, &message);
+                    if !used.swap(true, Ordering::SeqCst)
+                        && current_digest.ok().as_deref() == Some(approved_digest.as_str())
+                    {
+                        this.audit(
+                            PLUGIN_CONFIRM_ACTION,
+                            format!("{plugin_id} {ns}"),
+                            "approved",
+                        )
+                        .await
+                        .ok();
+                        ElicitResult::new(ElicitationAction::Accept)
+                            .with_content(json!({ confirm::APPROVE_FIELD: true }))
+                    } else {
+                        stale.store(true, Ordering::SeqCst);
+                        this.audit(PLUGIN_CONFIRM_ACTION, format!("{plugin_id} {ns}"), "stale")
+                            .await
+                            .ok();
+                        ElicitResult::new(ElicitationAction::Decline)
+                    }
+                })
+            });
+            let forwarded = self
+                .processes
+                .call(
+                    &target,
+                    arguments,
+                    instrument,
+                    Some(handler),
+                    &self.pin_path,
+                    &self.runs_root,
+                    ctx.ct.cancelled(),
+                )
+                .await;
+            return Ok(match forwarded {
+                Ok(result) => {
+                    if stale.load(Ordering::SeqCst) {
+                        tool_error(
+                            "not written: the plugin confirmation changed while waiting for approval; call again"
+                                .to_owned(),
+                        )
+                    } else {
+                        result.into()
+                    }
+                }
+                Err(err) => tool_error(format!("{err:#}")),
+            });
+        }
+
+        // Round 1: capture the plugin's confirmation prompt without letting it write.
+        let captured: Arc<Mutex<Option<Captured>>> = Arc::default();
+        let cap_cb = Arc::clone(&captured);
+        let handler: PluginConfirmHandler = Arc::new(move |req| {
+            let cap = Arc::clone(&cap_cb);
+            Box::pin(async move {
+                let mut slot = cap.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if slot.is_none() {
+                    *slot = Some(match req {
+                        ElicitRequestParams::FormElicitationParams { message, .. } => {
+                            Captured::Form(message)
+                        }
+                        _ => Captured::NonForm,
+                    });
+                }
+                ElicitResult::new(ElicitationAction::Decline)
+            })
+        });
+        let forwarded = self
+            .processes
+            .call(
+                &target,
+                arguments,
+                instrument,
+                Some(handler),
+                &self.pin_path,
+                &self.runs_root,
+                ctx.ct.cancelled(),
+            )
+            .await;
+        let seen = captured
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        match seen {
+            None => Ok(match forwarded {
+                Ok(result) => result.into(),
+                Err(err) => tool_error(format!("{err:#}")),
+            }),
+            Some(Captured::NonForm) => {
+                self.audit(
+                    PLUGIN_CONFIRM_ACTION,
+                    format!("{} {namespaced}", target.id),
+                    "refused_non_form",
+                )
+                .await
+                .ok();
+                Ok(tool_error(
+                    "not written: plugin requested unsupported non-form confirmation".to_owned(),
+                ))
+            }
+            Some(Captured::Form(message)) => {
+                if !confirm::client_accepts_form(&ctx) {
+                    let refusal = confirm::missing_capability_refusal(&namespaced);
+                    self.audit(
+                        PLUGIN_CONFIRM_ACTION,
+                        format!("{} {namespaced}", target.id),
+                        refusal.audit_status,
+                    )
+                    .await
+                    .ok();
+                    return Ok(tool_error(refusal.message));
+                }
+                let mut prompt = confirm::render_plugin_confirm_prompt(
+                    &target.id,
+                    &target.name,
+                    &namespaced,
+                    &message,
+                );
+                prompt.digest = match plugin_confirm_digest(&target.id, &namespaced, &message) {
+                    Ok(digest) => digest,
+                    Err(err) => return Ok(tool_error(format!("{err:#}"))),
+                };
+                Ok(
+                    match self.confirmer.input_required(&namespaced, &args, &prompt) {
+                        Ok(input) => input.into(),
+                        Err(err) => tool_error(format!("{err:#}")),
+                    },
+                )
+            }
+        }
     }
 
     async fn call_output(
@@ -279,6 +515,7 @@ impl HostMcpServer {
         target: &Target,
         namespaced_tool: String,
         ctx: RequestContext<RoleServer>,
+        missing_cap: Arc<AtomicBool>,
     ) -> PluginConfirmHandler {
         let this = self.clone();
         let plugin_id = target.id.clone();
@@ -289,6 +526,7 @@ impl HostMcpServer {
             let plugin_name = plugin_name.clone();
             let namespaced_tool = namespaced_tool.clone();
             let ctx = ctx.clone();
+            let missing_cap = Arc::clone(&missing_cap);
             Box::pin(async move {
                 let message = match request {
                     ElicitRequestParams::FormElicitationParams { message, .. } => message,
@@ -305,6 +543,7 @@ impl HostMcpServer {
                     }
                 };
                 if !confirm::client_accepts_form(&ctx) || confirm::uses_input_required(&ctx) {
+                    missing_cap.store(true, Ordering::SeqCst);
                     this.audit(
                         PLUGIN_CONFIRM_ACTION,
                         format!("{plugin_id} {namespaced_tool}"),
@@ -380,6 +619,15 @@ impl HostMcpServer {
                 .ok();
         }
     }
+}
+
+fn plugin_confirm_digest(plugin_id: &str, namespaced_tool: &str, message: &str) -> Result<String> {
+    canonical_sha256(&json!({
+        "operation": "plugin_confirm",
+        "pluginId": plugin_id,
+        "tool": namespaced_tool,
+        "message": message,
+    }))
 }
 
 fn join_error(err: tokio::task::JoinError) -> McpError {

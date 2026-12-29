@@ -23,7 +23,8 @@ use crate::workspace::display_path;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
 use nexteda_plugin_sdk::{
-    DATA_DIR_META_KEY, DataScope, FilesystemScope, OutputScope, PACKS_META_KEY, PluginKind,
+    DATA_DIR_META_KEY, DataScope, FilesystemScope, OutputScope, PACKS_META_KEY,
+    PROJECT_ROOT_META_KEY, PluginKind,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ContentBlock, ElicitResult, ElicitationAction,
@@ -429,10 +430,15 @@ impl ProcessPlugins {
             .collect();
         let mut tools = Vec::new();
         for (id, r) in running {
-            let outputs = self
+            let (outputs, confirm) = self
                 .lock()
                 .get(&id)
-                .map(|h| h.plugin.manifest.output_tools.clone())
+                .map(|h| {
+                    (
+                        h.plugin.manifest.output_tools.clone(),
+                        h.plugin.manifest.permissions.confirm,
+                    )
+                })
                 .unwrap_or_default();
             let descriptors: Vec<McpToolDescriptor> = r.tools.iter().map(descriptor).collect();
             let verified = plan_tool_pin(pin_path, &id, &descriptors)
@@ -446,6 +452,8 @@ impl ProcessPlugins {
                     let mut tool = exposed_tool(name, &d);
                     if outputs.contains(&d.name) {
                         tool = output_tool(tool);
+                    } else if confirm && d.annotations["readOnlyHint"] != true {
+                        tool = crate::mcp::human_confirmed(tool);
                     }
                     tools.push(tool);
                 }
@@ -741,18 +749,21 @@ impl ProcessPlugins {
             );
         }
         if plugin.manifest.permissions.data == DataScope::PluginData {
-            let root = self
-                .launch
-                .as_ref()
-                .and_then(|l| l.data_dir.as_deref())
-                .with_context(|| {
-                    format!(
-                        "plugin {id} declares data=plugin-data, but no host data directory is configured"
-                    )
-                })?;
+            let launch = self.launch.as_ref().with_context(|| {
+                format!("plugin {id} declares data=plugin-data, but no host launch context exists")
+            })?;
+            let root = launch.data_dir.as_deref().with_context(|| {
+                format!(
+                    "plugin {id} declares data=plugin-data, but no host data directory is configured"
+                )
+            })?;
             let dir = plugin_data_dir(root, &plugin_tool_slug(id)?)?;
             meta.0
                 .insert(DATA_DIR_META_KEY.to_owned(), json!(display_path(&dir)));
+            meta.0.insert(
+                PROJECT_ROOT_META_KEY.to_owned(),
+                json!(display_path(&launch.project_root)),
+            );
         }
         if !plugin.manifest.permissions.packs.is_empty() {
             let mut packs = serde_json::Map::new();

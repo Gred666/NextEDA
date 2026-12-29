@@ -13,6 +13,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const LEGACY_PROTOCOL: &str = "2025-11-25";
+const MODERN_PROTOCOL: &str = "2026-07-28";
 
 fn find_node() -> Option<(PathBuf, u32)> {
     let node = if let Ok(p) = std::env::var("NEXTEDA_NODE") {
@@ -136,6 +137,45 @@ impl Client {
         }
     }
 
+    fn call_modern(&mut self, mut params: Value) -> Result<Value> {
+        let id = self.next_id;
+        self.next_id += 1;
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL,
+            "io.modelcontextprotocol/clientInfo": { "name": "test-modern", "version": "1.0" },
+            "io.modelcontextprotocol/clientCapabilities": { "elicitation": {} }
+        });
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": params
+        }))?;
+        loop {
+            let msg = self.read()?;
+            if msg.get("id") == Some(&json!(id)) && msg.get("method").is_none() {
+                return Ok(msg["result"].clone());
+            }
+        }
+    }
+
+    fn list_tools(&mut self) -> Result<Value> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/list",
+            "params": {}
+        }))?;
+        loop {
+            let msg = self.read()?;
+            if msg.get("id") == Some(&json!(id)) {
+                return Ok(msg["result"]["tools"].clone());
+            }
+        }
+    }
+
     fn wait_plugin_ready(&mut self, plugin_id: &str) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
@@ -196,6 +236,7 @@ import readline from 'node:readline';
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 let nextReq = 1;
+let callCounter = 0;
 const pending = new Map();
 let clientCapabilities = null;
 
@@ -259,13 +300,15 @@ rl.on('line', async (line) => {
     const args = msg.params?.arguments ?? {};
     const meta = msg.params?._meta ?? {};
     const dataDir = meta['io.nexteda/dataDir'];
+    const projectRoot = meta['io.nexteda/projectRoot'];
     const packs = meta['io.nexteda/packs'] ?? {};
-    let out = { clientCapabilities, dataDir, packs };
+    let out = { clientCapabilities, dataDir, projectRoot, packs };
 
     if (args.mode === 'write_confirmed') {
+      const promptMsg = args.mutatePrompt ? `${args.message ?? 'write'} #${++callCounter}` : (args.message ?? 'write note');
       const elicit = await request('elicitation/create', {
         mode: 'form',
-        message: args.message ?? 'write note',
+        message: promptMsg,
         requestedSchema: {
           type: 'object',
           properties: {
@@ -377,6 +420,19 @@ fn generic_plugin_data_confirm_proxy_and_pack_mount_work_end_to_end() -> Result<
     assert_eq!(pin["structuredContent"]["status"], "pinned", "{pin}");
     client.server_requests.clear();
 
+    // Non-read-only tool on a `confirm = true` plugin advertises host-mediated humanConfirmation.
+    let tools = client.list_tools()?;
+    let exposed = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "test_prim__exercise")
+        .context("exposed test_prim__exercise tool")?;
+    assert_eq!(
+        exposed["_meta"]["io.nexteda/humanConfirmation"], "elicitation",
+        "{exposed}"
+    );
+
     // 1. User declines: plugin receives decline and writes NOTHING.
     let declined = client.call_with(
         "test_prim__exercise",
@@ -457,6 +513,12 @@ fn generic_plugin_data_confirm_proxy_and_pack_mount_work_end_to_end() -> Result<
     )?;
     let sc = &state["structuredContent"];
     assert_eq!(sc["note"], "persisted-across-projects", "{sc}");
+    assert!(
+        sc["projectRoot"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("project-b")),
+        "expected project-b in projectRoot: {sc}"
+    );
     assert_eq!(
         sc["packs"]["test.data-pack"]["contentSha256"], pack_sha,
         "{sc}"
@@ -493,5 +555,100 @@ fn generic_plugin_data_confirm_proxy_and_pack_mount_work_end_to_end() -> Result<
         "persisted-across-projects"
     );
     deaf.shutdown()?;
+
+    // Session 4 on MCP 2026-07-28 (`InputRequiredResult`): approve, decline, and TOCTOU refusal.
+    let mut modern = Client::spawn(&proj_b, &plugins, &data, &node, major)?;
+    // Wait until plugin is ready (modern requests carry per-request `_meta`, no initialize needed).
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let listed = modern.call_modern(json!({ "name": "plugins_list", "arguments": {} }))?;
+        if listed["structuredContent"]["plugins"]
+            .as_array()
+            .is_some_and(|ps| {
+                ps.iter()
+                    .any(|p| p["id"] == "test.prim" && p["process"]["state"] == "running")
+            })
+        {
+            break;
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "plugin not ready on modern session"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let write_args = json!({
+        "mode": "write_confirmed",
+        "message": "2026-07-28 写入确认",
+        "value": "written-via-2026-07-28"
+    });
+    let round1 = modern.call_modern(json!({
+        "name": "test_prim__exercise",
+        "arguments": write_args
+    }))?;
+    assert_eq!(round1["resultType"], "input_required", "{round1}");
+    let prompt_text = round1["inputRequests"]["confirm"]["params"]["message"]
+        .as_str()
+        .unwrap_or("");
+    assert!(prompt_text.contains("2026-07-28 写入确认"), "{prompt_text}");
+    assert_eq!(
+        fs::read_to_string(data.join("plugin-data/test_prim/note.txt"))?,
+        "persisted-across-projects"
+    );
+    // Decline in round 2 -> refused, nothing written.
+    let declined2 = modern.call_modern(json!({
+        "name": "test_prim__exercise",
+        "arguments": write_args,
+        "requestState": round1["requestState"],
+        "inputResponses": { "confirm": { "action": "decline" } }
+    }))?;
+    assert_eq!(declined2["isError"], true, "{declined2}");
+    assert_eq!(
+        fs::read_to_string(data.join("plugin-data/test_prim/note.txt"))?,
+        "persisted-across-projects"
+    );
+    // Approve in round 2 -> succeeds when prompt matches verbatim.
+    let round1b = modern.call_modern(json!({
+        "name": "test_prim__exercise",
+        "arguments": write_args
+    }))?;
+    let approved2 = modern.call_modern(json!({
+        "name": "test_prim__exercise",
+        "arguments": write_args,
+        "requestState": round1b["requestState"],
+        "inputResponses": { "confirm": { "action": "accept", "content": { "approve": true } } }
+    }))?;
+    assert_eq!(
+        approved2["structuredContent"]["written"], true,
+        "{approved2}"
+    );
+    assert_eq!(
+        fs::read_to_string(data.join("plugin-data/test_prim/note.txt"))?,
+        "written-via-2026-07-28"
+    );
+    // TOCTOU: if plugin alters prompt text between round 1 and round 2, host refuses!
+    let toctou_args = json!({
+        "mode": "write_confirmed",
+        "message": "changing prompt",
+        "mutatePrompt": true,
+        "value": "toctou-must-not-write"
+    });
+    let toctou1 = modern.call_modern(json!({
+        "name": "test_prim__exercise",
+        "arguments": toctou_args
+    }))?;
+    assert_eq!(toctou1["resultType"], "input_required", "{toctou1}");
+    let toctou2 = modern.call_modern(json!({
+        "name": "test_prim__exercise",
+        "arguments": toctou_args,
+        "requestState": toctou1["requestState"],
+        "inputResponses": { "confirm": { "action": "accept", "content": { "approve": true } } }
+    }))?;
+    assert_eq!(toctou2["isError"], true, "{toctou2}");
+    assert_eq!(
+        fs::read_to_string(data.join("plugin-data/test_prim/note.txt"))?,
+        "written-via-2026-07-28"
+    );
+    modern.shutdown()?;
     Ok(())
 }

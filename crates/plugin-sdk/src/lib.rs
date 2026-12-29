@@ -25,6 +25,10 @@ pub const RUN_DIR_META_KEY: &str = "io.nexteda/runDir";
 /// `tools/call` request `_meta` key carrying the absolute path of a `permissions.data = plugin-data`
 /// plugin's persistent cross-project directory (`<data_dir>/plugin-data/<plugin_slug>/`).
 pub const DATA_DIR_META_KEY: &str = "io.nexteda/dataDir";
+/// `tools/call` request `_meta` key carrying the display path of the active project root for
+/// `permissions.data = plugin-data` plugins that key per-project entries (metadata only; grants
+/// no filesystem access to the project).
+pub const PROJECT_ROOT_META_KEY: &str = "io.nexteda/projectRoot";
 /// `tools/call` request `_meta` key carrying the read-only mounted Layer-1 pack descriptors
 /// (`{ "<pack-id>": { "dir", "version", "contentSha256" } }`) declared in `permissions.packs`.
 pub const PACKS_META_KEY: &str = "io.nexteda/packs";

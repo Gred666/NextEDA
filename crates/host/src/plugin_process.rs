@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use rmcp::ClientHandler;
 use rmcp::model::{
     ClientCapabilities, ClientConfig, ElicitRequestParams, ElicitResult, ElicitationAction,
-    ElicitationCapability, Implementation,
+    ElicitationCapability, Implementation, ProtocolVersion,
 };
 use rmcp::service::{Peer, RequestContext, RoleClient, RunningService, ServiceExt};
 use std::ffi::OsString;
@@ -141,7 +141,14 @@ impl ClientHandler for PluginClient {
         if self.confirm.is_some() {
             caps.elicitation = Some(ElicitationCapability::default());
         }
-        ClientConfig::new(caps, Implementation::new("nexteda-host", crate::VERSION))
+        let config = ClientConfig::new(caps, Implementation::new("nexteda-host", crate::VERSION));
+        if self.confirm.is_some() {
+            // Pin 2025-11-25 on the host<->plugin leg so rmcp-based plugins can send
+            // server-to-client `elicitation/create` regardless of external client protocol.
+            config.with_protocol_version(ProtocolVersion::V_2025_11_25)
+        } else {
+            config
+        }
     }
 
     fn create_elicitation(
