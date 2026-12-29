@@ -107,6 +107,8 @@ fn check_plugin(source: &str) -> Result<()> {
 /// What a market's maintainer and its CI run: every entry must be what it says. Installs nothing.
 fn check_market(location: &str) -> Result<()> {
     use nexteda_pkg::market::Market;
+    // Its own empty directory: checking a market must not be held against what this person's
+    // program has seen of it, nor change that.
     let data_dir = tempfile::tempdir()?;
     let installer = nexteda_pkg::plugin_install::Installer {
         data_dir: data_dir.path(),
@@ -118,6 +120,7 @@ fn check_market(location: &str) -> Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     let mut failed = 0;
     for entry in &market.entries {
+        // A version can stay listed until there is a fixed one; nobody can install it.
         if let Some(taken) = market.withdrawal(entry) {
             println!(
                 "withdrawn\t{}\t{}\t{}",
@@ -143,6 +146,8 @@ fn check_market(location: &str) -> Result<()> {
     Ok(())
 }
 
+/// What listing asks beyond installing: the self-check an author runs. Returns the licence for the
+/// reviewer to see; closed-source plugins may be listed.
 fn listable(
     runtime: &tokio::runtime::Runtime,
     staged: &nexteda_pkg::plugin_install::Staged,

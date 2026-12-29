@@ -17,7 +17,7 @@ cargo test --locked
 cargo run --locked --quiet -p nexteda-host -- --version
 cargo run --locked --quiet -p nexteda-host -- plugins plugins
 # 跨进程标准 MCP stdio 服务（集成测试 mcp_stdio 会自动拉起真实二进制验证）：
-# nexteda-host mcp --project <dir> [--plugins plugins] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>]
+# nexteda-host mcp --project <dir> [--plugins plugins] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] [--plugin-idle-secs <n>] [--eager-plugins]
 # 转正、收回交接权、钉住工具的人工确认（#243）新旧两条协议路径都在 mcp_stdio 里跑：
 cargo test --locked -p nexteda-host --test mcp_stdio promote
 cargo test --locked -p nexteda-host --test mcp_stdio need_the_human
@@ -33,7 +33,7 @@ cargo test --locked -p nexteda-host --test experience_stdio -- --nocapture
 cargo test --locked -p nexteda-host --test user_plugins
 # 从文件夹、zip、git 仓库安装（拒绝项、取消、重复、同时装两个；装好的经真宿主调用要 node 22.13+）：
 cargo test --locked -p nexteda-pkg --test plugin_install
-cargo test --locked -p nexteda-host --test mcp_stdio installed_from
+cargo test --locked -p nexteda-pkg --test install_and_run
 # 确认卡：插件管理服务只在人同意后安装和更新（新旧两条 elicitation 协议）：
 cargo test --locked -p nexteda-host --test mcp_stdio plugin_manager
 # 插件市场：目录格式、钉住、旧目录和断网（#449；真管理进程里装、更新、回放见上一行）：

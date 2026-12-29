@@ -629,7 +629,7 @@ pub fn refresh(data_dir: &Path) {
         allow_local_git: false,
     };
     let locations = added(&data_dir.join("plugins")).unwrap_or_else(|problem| {
-        eprintln!("nexteda-host warning: {problem}");
+        eprintln!("nexteda-pkg warning: {problem}");
         Vec::new()
     });
     for location in locations {
@@ -638,7 +638,7 @@ pub fn refresh(data_dir: &Path) {
             Err(problem) => Some(problem),
         };
         if let Some(problem) = problem {
-            eprintln!("nexteda-host warning: plugin market: {problem}");
+            eprintln!("nexteda-pkg warning: plugin market: {problem}");
         }
     }
 }
