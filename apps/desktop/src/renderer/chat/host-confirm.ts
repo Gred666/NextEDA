@@ -1,8 +1,11 @@
-// 经验库写入的确认正文是宿主生成的原文（`crates/host/src/experience.rs` 的 `record_prompt`、`plan_revoke`）。
+// 经验库写入的确认正文由经验库插件生成、经宿主转发（`plugins/experience-library/src/store.rs`）。
 // 这里只按行排版、按开头几个字起标题，一个字不删不改：用户同意的就是这份原文。认不出的开头不猜。
 
 const HEADER = "NextEDA 宿主请求确认：";
-const TAIL = "同意后宿主会重新核对";
+const PLUGIN_HEADER = "NextEDA 宿主转达插件确认请求：";
+const PLUGIN_QUOTE = "    | ";
+const HOST_TAIL = "同意后宿主会重新核对";
+const PLUGIN_TAIL = "同意后会重新核对";
 
 export interface HostList {
   title: string;
@@ -11,7 +14,7 @@ export interface HostList {
   lead: string;
   /** 一条一项；缩进更深的行挂在它上面那一项下面 */
   items: { text: string; sub: string[] }[];
-  /** 结尾「同意后宿主会重新核对」那句：不是要记的内容，单独写 */
+  /** 结尾复核提示那句：不是要记的内容，单独写 */
   note?: string;
 }
 
@@ -30,14 +33,32 @@ function headline(rest: string, lines: string[]): { title: string; approve: stri
 
 /** 认得出才返回；返回 undefined 时界面按中性的「需要你确认」显示原文 */
 export function experienceList(action: string, summary: string): HostList | undefined {
-  if (action !== "experience_write") return undefined;
-  const [first = "", ...rest] = summary.split("\n").filter((line) => line.trim() !== "");
-  if (!first.startsWith(HEADER)) return undefined;
-  const lead = first.slice(HEADER.length);
+  if (action !== "experience_write" && action !== "nexteda_experience__experience_write") {
+    return undefined;
+  }
+  const rawLines = summary.split("\n").filter((line) => line.trim() !== "");
+  const first = rawLines[0] ?? "";
+  let lead: string;
+  let rest: string[];
+  if (first.startsWith(HEADER)) {
+    lead = first.slice(HEADER.length);
+    rest = rawLines.slice(1);
+  } else if (first.startsWith(PLUGIN_HEADER)) {
+    const quoted = rawLines
+      .filter((line) => line.startsWith(PLUGIN_QUOTE))
+      .map((line) => line.slice(PLUGIN_QUOTE.length));
+    const [qFirst = "", ...qRest] = quoted;
+    if (!qFirst) return undefined;
+    lead = qFirst;
+    rest = qRest;
+  } else {
+    return undefined;
+  }
   const head = headline(lead, rest);
   if (!head) return undefined;
   const items: HostList["items"] = [];
-  const note = rest.at(-1)?.startsWith(TAIL) ? rest.at(-1) : undefined;
+  const lastLine = rest.at(-1);
+  const note = lastLine?.startsWith(HOST_TAIL) || lastLine?.startsWith(PLUGIN_TAIL) ? lastLine : undefined;
   for (const line of note ? rest.slice(0, -1) : rest) {
     const last = items.at(-1);
     if (line.startsWith("   ") && last) last.sub.push(line.trim());

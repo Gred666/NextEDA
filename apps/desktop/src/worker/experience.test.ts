@@ -37,7 +37,7 @@ describe("按料号查经验库", () => {
         },
       ],
     });
-    expect(h.calls).toEqual([["experience_query", { query: "C2909890", limit: 50 }]]);
+    expect(h.calls).toEqual([["nexteda_experience__experience_query", { query: "C2909890", limit: 50 }]]);
   });
 
   it("没有料号时按完整型号对，不分大小写；对不上就是没有记录", async () => {

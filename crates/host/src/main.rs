@@ -100,7 +100,7 @@ fn test_plugin(dir: &std::path::Path, timeout_secs: u64) -> Result<()> {
 
 /// Fetch and check a plugin the way installing would, then throw the copy away. Installs nothing.
 fn check_plugin(source: &str) -> Result<()> {
-    let data_dir = nexteda_host::experience::default_data_dir()?;
+    let data_dir = nexteda_host::data_dir::default_data_dir()?;
     let installer = nexteda_host::plugin_install::Installer {
         data_dir: &data_dir,
         builtins: &[],

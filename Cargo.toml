@@ -9,6 +9,7 @@ members = [
     "plugins/sim-ngspice",
     "plugins/dev-scpi",
     "plugins/dev-ut61eplus",
+    "plugins/experience-library",
     "plugins/supply-jlcpcb",
 ]
 resolver = "3"

@@ -2,8 +2,9 @@
 //! what identifies the user's projects stays behind, and the person reads every entry first.
 
 use super::{ExperienceStore, MAX_ENTRIES, level_label, now_ms};
-use crate::confirm::{ConfirmationPrompt, RECHECK_NOTE, escape_for_prompt};
-use crate::plugins::compute_plugin_content_sha256;
+use crate::prompt::{
+    ConfirmationPrompt, RECHECK_NOTE, compute_pack_content_sha256, display_path, escape_for_prompt,
+};
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::canonical_sha256;
 use rusqlite::{Connection, OptionalExtension};
@@ -124,7 +125,7 @@ fn knowledge(conn: &Connection, record_ids: &[i64]) -> Result<Value> {
 
 fn prompt(knowledge: &Value, exports: &str) -> Result<ConfirmationPrompt> {
     let mut message = format!(
-        "NextEDA 宿主请求确认：把下面的记录做成经验包，写到 {}。这个包可能会分享给别人，请逐条看有没有项目名、客户名或别的不能公开的内容。\n",
+        "把下面的记录做成经验包，写到 {}。这个包可能会分享给别人，请逐条看有没有项目名、客户名或别的不能公开的内容。\n",
         escape_for_prompt(exports)
     );
     for entry in knowledge["antipatterns"].as_array().into_iter().flatten() {
@@ -143,11 +144,7 @@ fn prompt(knowledge: &Value, exports: &str) -> Result<ConfirmationPrompt> {
     message.push_str(RECHECK_NOTE);
     let digest =
         canonical_sha256(&json!({ "operation": "experience_pack", "knowledge": knowledge }))?;
-    Ok(ConfirmationPrompt {
-        digest,
-        message,
-        card: None,
-    })
+    Ok(ConfirmationPrompt { digest, message })
 }
 
 fn write(root: &Path, knowledge: &Value) -> Result<()> {
@@ -162,7 +159,7 @@ fn write(root: &Path, knowledge: &Value) -> Result<()> {
         "kind": "pack",
         "license": "LicenseRef-Proprietary",
         "files": files,
-        "contentSha256": compute_plugin_content_sha256(root, &files)?,
+        "contentSha256": compute_pack_content_sha256(root, &files)?,
         "permissions": { "filesystem": "none", "network": "none", "credentials": [], "externalBinary": [] },
         "signature": { "publisher": "local", "status": "unsigned-local" },
     });
@@ -176,7 +173,7 @@ fn write(root: &Path, knowledge: &Value) -> Result<()> {
 impl ExperienceStore {
     pub fn plan_pack(&self, record_ids: &[i64]) -> Result<ConfirmationPrompt> {
         let conn = self.open()?;
-        let exports = crate::workspace::display_path(&self.exports_dir());
+        let exports = display_path(&self.exports_dir());
         prompt(&knowledge(&conn, record_ids)?, &exports)
     }
 
@@ -189,7 +186,7 @@ impl ExperienceStore {
     ) -> Result<Value> {
         let conn = self.open()?;
         let knowledge = knowledge(&conn, record_ids)?;
-        let exports = crate::workspace::display_path(&self.exports_dir());
+        let exports = display_path(&self.exports_dir());
         ensure!(
             prompt(&knowledge, &exports)?.digest == approved,
             "not written: the library changed since the confirmation; call again"
@@ -205,7 +202,7 @@ impl ExperienceStore {
             return Err(err.context(format!("write the pack under {exports}")));
         }
         Ok(json!({
-            "packDir": crate::workspace::display_path(&root),
+            "packDir": display_path(&root),
             "packId": PACK_ID,
             "entries": record_ids.len(),
         }))

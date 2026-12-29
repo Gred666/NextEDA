@@ -1,7 +1,7 @@
 //! Search quality, normalization, condition warnings, v1->v2 migration, and 10k perf tests
 //! for the local experience library (#533).
 
-use nexteda_host::experience::{Entries, ExperienceStore, MAX_ENTRIES, PartEntry, Query};
+use nexteda_experience::{Entries, ExperienceStore, MAX_ENTRIES, PartEntry, Query};
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};

@@ -1,15 +1,15 @@
-// 物料页点开一颗料时，到宿主的经验库里查它的记录（只读工具 `experience_query`，#390）。
+// 物料页点开一颗料时，到经验库插件里查它的记录（只读工具 `nexteda_experience__experience_query`，#390 / #595）。
 // 库的搜索是关键词匹配，会带出别的料：这里只留料号或完整型号对得上的。
 import type { HostMcpGateway } from "@nexteda/agent-runtime";
 import type { ExperienceAnswer, ExperienceRecord, PartQuery } from "../shared/agent-protocol";
 
-export const EXPERIENCE_TOOL = "experience_query";
+export const EXPERIENCE_TOOL = "nexteda_experience__experience_query";
 
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
-/** 宿主的字段名 → 界面上的叫法（`crates/host/src/experience.rs` 的 `EVIDENCE_COLUMNS`） */
+/** 经验库插件的字段名 → 界面上的叫法（`plugins/experience-library/src/store.rs` 的 `EVIDENCE_COLUMNS`） */
 const DETAILS: [string, string][] = [
   ["symptom", "故障现象"],
   ["cause", "原因"],
