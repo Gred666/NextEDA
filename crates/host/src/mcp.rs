@@ -12,9 +12,6 @@ use crate::evidence_dag::EvidenceDag;
 use crate::evidence_dag::model::RtmStatus;
 use crate::evidence_quote::{self, Found};
 use crate::experience_tools::{self, QUERY_TOOL, WRITE_TOOL};
-
-/// How long a listing, recheck plan, bundle or record waits for any test-attached object oracle.
-const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{Contain, LaunchContext};
 use crate::plugin_proxy::{CallArguments, PLUGIN_POLL, ProcessPlugins, blocking};
@@ -421,7 +418,7 @@ impl HostMcpServer {
                         "dependsOn": {
                             "type": "array",
                             "maxItems": 256,
-                            "description": "Objects the conclusion rests on, as kind:name: req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256>, or unit:<prototype>:<test point>. Numbered requirements automatically link into the Requirement Traceability Matrix (workspace_requirements_matrix).",
+                            "description": "Domain-agnostic objects the conclusion rests on, as kind:name: req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256>, unit:<prototype>:<test point>, or slice:<source file>:<selector> (content-addressed deterministic slice from a plugin SliceManifest for Early Cutoff). Numbered requirements automatically link into the Requirement Traceability Matrix (workspace_requirements_matrix).",
                             "items": { "type": "string" }
                         },
                         "run": {
@@ -686,15 +683,6 @@ impl HostMcpServer {
             _ => {}
         }
 
-        // Reading a board through an EDA plugin takes seconds to minutes: queue what this call
-        // needs under the lock, wait for the plugin without it, then answer from the cache.
-        if matches!(
-            name,
-            "workspace_list_evidence" | "workspace_recheck_plan" | "workspace_export_bundle"
-        ) {
-            self.wait_for_objects(&[], optional_str(&args, "runId")?)?;
-        }
-
         // Workspace-stateful operations acquire the mutex inside `spawn_blocking`.
         let mut ws = self
             .workspace
@@ -821,7 +809,6 @@ impl HostMcpServer {
 
     /// Record conclusions nobody has to confirm.
     fn record_blocking(&self, input: EvidenceInput) -> Result<(Value, bool)> {
-        self.wait_for_objects(&attest::split(input.clone())?, None)?;
         let mut ws = self
             .workspace
             .lock()
@@ -883,29 +870,6 @@ impl HostMcpServer {
         }
     }
 
-    /// Queue the board reads these records and the existing evidence need, and wait for them
-    /// without holding the workspace.
-    fn wait_for_objects(&self, records: &[EvidenceInput], run_id: Option<&str>) -> Result<()> {
-        let mut cache = None;
-        {
-            let mut ws = self
-                .workspace
-                .lock()
-                .map_err(|_| anyhow!("host state lock poisoned"))?;
-            for record in records
-                .iter()
-                .map(Some)
-                .chain(records.is_empty().then_some(None))
-            {
-                cache = ws.queue_object_reads(record, run_id)?;
-            }
-        }
-        if let Some(cache) = cache {
-            cache.wait_idle(OBJECT_READ_WAIT);
-        }
-        Ok(())
-    }
-
     /// `measurement` and `user`: written only after the person approved the card (see `attest`).
     async fn call_attest(
         &self,
@@ -913,16 +877,6 @@ impl HostMcpServer {
         request: CallToolRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let queued = input.clone();
-        let this = self.clone();
-        let waited = tokio::task::spawn_blocking(move || {
-            this.wait_for_objects(&attest::split(queued)?, None)
-        })
-        .await
-        .map_err(|e| McpError::internal_error(format!("host worker panicked: {e}"), None))?;
-        if let Err(err) = waited {
-            return Ok(tool_error(format!("{err:#}")));
-        }
         let via = ctx.client_info().map_or_else(
             || "an unnamed client".to_owned(),
             |c| {

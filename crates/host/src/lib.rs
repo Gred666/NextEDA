@@ -22,7 +22,6 @@ pub mod evidence_run;
 pub mod experience;
 pub mod experience_tools;
 pub mod file_read;
-pub mod fingerprint_cache;
 #[cfg(windows)]
 pub mod guard;
 pub mod instrument;
@@ -31,7 +30,6 @@ pub mod market;
 pub mod mcp;
 pub mod measurement;
 mod names;
-pub(crate) mod object_fingerprints;
 pub mod plugin_import;
 pub mod plugin_install;
 pub mod plugin_launch;

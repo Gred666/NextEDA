@@ -1238,6 +1238,16 @@ impl DagIndex {
         Ok(hit)
     }
 
+    /// Return the effective `(slot -> content_sha256)` frontier map for `branch_ref`
+    /// (workcopy refs overlay `main`).
+    pub fn frontier_map(&self, branch_ref: &str) -> Result<BTreeMap<String, String>> {
+        let effective = self.effective_frontier(branch_ref)?;
+        Ok(effective
+            .into_iter()
+            .map(|(slot, (sha, _))| (slot, sha))
+            .collect())
+    }
+
     /// Resolve a frontier slot (e.g. `slice:project.md:R-3`) on `branch_ref` (overlaying `main`).
     pub fn get_frontier_node(&self, branch_ref: &str, slot: &str) -> Result<Option<String>> {
         let hit: Option<Option<String>> = self

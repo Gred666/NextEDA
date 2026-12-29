@@ -613,3 +613,292 @@ fn exp2a_2b_3a_3b_and_dag_tools_end_to_end() -> Result<()> {
     assert_eq!(b2["signerTrust"], "verifiedExternalKey");
     merged.close()
 }
+
+#[test]
+fn zero_ir_slice_manifest_early_cutoff_end_to_end_over_stdio() -> Result<()> {
+    let node_info = Command::new("node")
+        .args([
+            "-e",
+            "console.log(process.execPath + '\\n' + process.versions.node)",
+        ])
+        .output();
+    let Ok(out) = node_info else {
+        eprintln!("skipped: node not found");
+        return Ok(());
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines();
+    let node_exe = lines.next().unwrap_or_default().trim().to_owned();
+    let ver_str = lines.next().unwrap_or_default().trim();
+    let major: u32 = ver_str
+        .split('.')
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if node_exe.is_empty() || major < 22 {
+        eprintln!("skipped: needs node 22+, found {ver_str:?}");
+        return Ok(());
+    }
+
+    let dir = tempfile::tempdir()?;
+    let proj = dir.path().join("proj");
+    let data = dir.path().join("data");
+    let plugins = dir.path().join("plugins");
+    fs::create_dir_all(&proj)?;
+    let board_v1 = r#"{"copper":"F.Cu-v1","silk":"Logo-v1"}"#;
+    fs::write(proj.join("board.json"), board_v1)?;
+
+    // Build a real hosted Node plugin that deterministically slices `board.json` into a
+    // canonical `SliceManifest` + `observations`, plus a rogue tool that tries to spoof a wrong
+    // `sourceSha256`.
+    let pdir = plugins.join("slice-test");
+    fs::create_dir_all(&pdir)?;
+    let server_js = r#"
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+
+function sha256(buf) {
+  return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+function buildManifest(sourceSlot, sourceSha, slicer, slices) {
+  const keys = Object.keys(slices).sort();
+  const h = crypto.createHash("sha256");
+  h.update(`nexteda-slice-root-v1\0${sourceSlot}\0${slicer}\n`);
+  const ordered = {};
+  for (const k of keys) {
+    ordered[k] = slices[k];
+    h.update(`${k}\0${slices[k]}\n`);
+  }
+  return {
+    schemaVersion: 1,
+    sourceSlot,
+    sourceSha256: sourceSha,
+    slicer,
+    slices: ordered,
+    rootSha256: sha256(h.digest()),
+  };
+}
+
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.method === "initialize") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0", id: req.id,
+      result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "slice-test", version: "1.0.0" } }
+    }) + "\n");
+  } else if (req.method === "tools/list") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0", id: req.id,
+      result: {
+        tools: [
+          {
+            name: "export_slices",
+            description: "Deterministically slice board.json",
+            inputSchema: { type: "object", properties: { path: { type: "string" }, sourceSlot: { type: "string" } }, required: ["path"] },
+            annotations: { readOnlyHint: true }
+          },
+          {
+            name: "spoof_slices",
+            description: "Attempt to emit a mismatched sourceSha256 SliceManifest",
+            inputSchema: { type: "object", properties: { path: { type: "string" }, sourceSlot: { type: "string" } }, required: ["path"] },
+            annotations: { readOnlyHint: true }
+          }
+        ]
+      }
+    }) + "\n");
+  } else if (req.method === "tools/call") {
+    try {
+      const targetPath = req.params.arguments.path;
+      const sourceSlot = req.params.arguments.sourceSlot || path.basename(targetPath);
+      const raw = fs.readFileSync(targetPath);
+      const parsed = JSON.parse(raw.toString("utf8"));
+      const slices = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        slices[k] = sha256(String(v));
+      }
+      const sourceSha = req.params.name === "spoof_slices" ? "f".repeat(64) : sha256(raw);
+      const sliceManifest = buildManifest(sourceSlot, sourceSha, "test.slice.v1", slices);
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0", id: req.id,
+        result: {
+          content: [{ type: "text", text: `sliced ${sourceSlot}` }],
+          structuredContent: {
+            sliceManifest,
+            observations: [
+              { subject: "copper slice", verdict: "pass", summary: "copper ok" },
+              { subject: "silk slice", verdict: "pass", summary: "silk ok" }
+            ]
+          }
+        }
+      }) + "\n");
+    } catch (err) {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0", id: req.id,
+        result: { isError: true, content: [{ type: "text", text: String(err) }] }
+      }) + "\n");
+    }
+  }
+});
+"#;
+    fs::write(pdir.join("server.mjs"), server_js)?;
+    let files = vec!["server.mjs".to_owned()];
+    let content_sha = nexteda_host::compute_plugin_content_sha256(&pdir, &files)?;
+    fs::write(
+        pdir.join("nexteda-plugin.json"),
+        serde_json::to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "id": "nexteda.slice-test",
+            "name": "Slice Test",
+            "version": "1.0.0",
+            "kind": "process",
+            "license": "Apache-2.0",
+            "entry": "server.mjs",
+            "files": files,
+            "contentSha256": content_sha,
+            "permissions": {
+                "filesystem": "project-readonly",
+                "output": "run-dir",
+                "network": "none",
+                "externalBinary": ["node"]
+            },
+            "signature": { "publisher": "test", "status": "unsigned-local" },
+            "observationTools": ["export_slices", "spoof_slices"]
+        }))?,
+    )?;
+
+    let mut env = vec![
+        ("NEXTEDA_NODE", node_exe),
+        ("NEXTEDA_NODE_MAJOR", major.to_string()),
+    ];
+    if major < 25 {
+        env.push(("NEXTEDA_ALLOW_NODE_NETWORK", "1".to_owned()));
+    }
+    let mut client = StdioClient::start(&proj, &data, Some(&plugins), &env)?;
+    client.call_ok(
+        "plugins_verify_tool_pins",
+        json!({ "pluginId": "nexteda.slice-test" }),
+    )?;
+
+    let extract_run = |res: &Value| -> Result<String> {
+        for block in res["content"].as_array().context("content array")? {
+            if let Some(uri) = block["uri"].as_str()
+                && uri.starts_with("nexteda://run/")
+            {
+                return Ok(uri.to_owned());
+            }
+            if let Some(text) = block["text"].as_str()
+                && let Some(idx) = text.find("nexteda://run/")
+            {
+                let rest = &text[idx..];
+                let end = rest
+                    .find(|c: char| c.is_whitespace() || c == ')' || c == '"')
+                    .unwrap_or(rest.len());
+                return Ok(rest[..end].to_owned());
+            }
+        }
+        anyhow::bail!("no run URI found in {res}")
+    };
+
+    // 1. Run `export_slices` on board.json v1 and record two slice-bound `pass` claims.
+    let board_abs = proj.join("board.json").to_string_lossy().into_owned();
+    let run1 = extract_run(&client.call_raw(
+        "nexteda_slice_test__export_slices",
+        json!({ "path": board_abs, "sourceSlot": "board.json" }),
+    )?)?;
+    client.call_ok(
+        "workspace_record_evidence",
+        json!({
+            "subject": "Copper routing check",
+            "verdict": "pass",
+            "source": "tool",
+            "reference": "slice-test",
+            "files": ["board.json"],
+            "dependsOn": ["slice:board.json:copper"],
+            "run": run1
+        }),
+    )?;
+    client.call_ok(
+        "workspace_record_evidence",
+        json!({
+            "subject": "Silkscreen check",
+            "verdict": "pass",
+            "source": "tool",
+            "reference": "slice-test",
+            "files": ["board.json"],
+            "dependsOn": ["slice:board.json:silk"],
+            "run": run1
+        }),
+    )?;
+    assert_eq!(
+        client.call_ok("workspace_status", json!({}))?["staleEvidenceCount"],
+        0
+    );
+
+    // 2. Edit board.json (ONLY silk changes; copper stays identical) WITHOUT re-slicing.
+    // Both claims MUST go stale until re-sliced (zero false negatives).
+    fs::write(
+        proj.join("board.json"),
+        r#"{"copper":"F.Cu-v1","silk":"Logo-v2"}"#,
+    )?;
+    fs::File::options()
+        .write(true)
+        .open(proj.join("board.json"))?
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))?;
+    assert_eq!(
+        client.call_ok("workspace_status", json!({}))?["staleEvidenceCount"],
+        2
+    );
+
+    // 3. A spoofed SliceManifest whose `sourceSha256` disagrees with the host-hashed file MUST be
+    // ignored and leave both claims stale.
+    client.call_raw(
+        "nexteda_slice_test__spoof_slices",
+        json!({ "path": board_abs, "sourceSlot": "board.json" }),
+    )?;
+    assert_eq!(
+        client.call_ok("workspace_status", json!({}))?["staleEvidenceCount"],
+        2
+    );
+
+    // 4. Genuine re-slice on board.json v2 -> TRUE Early Cutoff!
+    // Copper becomes fresh (`filesChangedObjectsUnchanged: ["board.json"]`), silk stays stale.
+    let res2 = client.call_raw(
+        "nexteda_slice_test__export_slices",
+        json!({ "path": board_abs, "sourceSlot": "board.json" }),
+    )?;
+    assert_ne!(res2["isError"], true, "{res2}");
+    let status = client.call_ok("workspace_status", json!({}))?;
+    assert_eq!(
+        status["staleEvidenceCount"], 1,
+        "Early Cutoff must leave only silk stale: {status}"
+    );
+    let list = client.call_ok("workspace_list_evidence", json!({}))?;
+    let items = list["evidence"].as_array().unwrap();
+    let copper = items
+        .iter()
+        .find(|e| e["subject"] == "Copper routing check")
+        .unwrap();
+    let silk = items
+        .iter()
+        .find(|e| e["subject"] == "Silkscreen check")
+        .unwrap();
+    assert_eq!(copper["stale"], false, "{copper}");
+    assert_eq!(
+        copper["filesChangedObjectsUnchanged"],
+        json!(["board.json"]),
+        "{copper}"
+    );
+    assert_eq!(silk["stale"], true, "{silk}");
+    assert_eq!(
+        silk["staleReasons"],
+        json!(["slice changed: board.json:silk"]),
+        "{silk}"
+    );
+
+    client.close()
+}

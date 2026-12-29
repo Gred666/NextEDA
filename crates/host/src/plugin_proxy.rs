@@ -455,12 +455,10 @@ impl ProcessPlugins {
         .await
     }
 
-    /// Call a plugin's own (not namespaced) read-only tool for the host itself, as for
-    /// `objectFingerprints`: the same pin check and run directory as a client's call, and the tool
-    /// must be marked `readOnlyHint: true` in what the plugin reported.
-    /// `arguments` gets this call's run directory (the plugin must declare `output: run-dir`), so
-    /// the caller can put files there for the plugin to read before the call goes out.
-    /// It leaves no receipt: the host's own question, not a check anyone can cite.
+    /// Call a plugin's own (not namespaced) read-only tool for the host itself (used in tests):
+    /// the same pin check and run directory as a client's call, and the tool must be marked
+    /// `readOnlyHint: true` in what the plugin reported.
+    #[cfg(test)]
     pub(crate) async fn call_read_only(
         &self,
         id: &str,

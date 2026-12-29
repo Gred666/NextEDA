@@ -840,7 +840,7 @@
             "type": "array"
           },
           "dependsOn": {
-            "description": "Objects the conclusion rests on, as kind:name: req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256>, or unit:<prototype>:<test point>. Numbered requirements automatically link into the Requirement Traceability Matrix (workspace_requirements_matrix).",
+            "description": "Domain-agnostic objects the conclusion rests on, as kind:name: req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256>, unit:<prototype>:<test point>, or slice:<source file>:<selector> (content-addressed deterministic slice from a plugin SliceManifest for Early Cutoff). Numbered requirements automatically link into the Requirement Traceability Matrix (workspace_requirements_matrix).",
             "items": {
               "type": "string"
             },

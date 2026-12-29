@@ -438,6 +438,10 @@ fn edited_or_missing_results_carry_no_pass() -> Result<()> {
 #[test]
 fn a_tool_that_found_problems_passes_only_what_they_do_not_touch() -> Result<()> {
     let mut lab = Lab::new()?;
+    fs::write(
+        lab.root.join("project.md"),
+        "- [R-1] Power rail 5V\n- [R-9] Debug header\n",
+    )?;
     let run_with = |lab: &Lab, evidence: Value| -> Result<String> {
         let call = lab.start(true, json!({ "project": "hw/a.sch" }))?;
         lab.answer(
@@ -448,25 +452,25 @@ fn a_tool_that_found_problems_passes_only_what_they_do_not_touch() -> Result<()>
     let on_r1 = run_with(
         &lab,
         json!([
-            { "subject": "R1 too low", "verdict": "fail", "dependsOn": ["part:R1"] },
+            { "subject": "R-1 too low", "verdict": "fail", "dependsOn": ["req:R-1"] },
             { "reference": "check" },
         ]),
     )?;
     let somewhere = run_with(&lab, json!([{ "subject": "DRC", "verdict": "fail" }]))?;
-    refused(lab.pass(&on_r1, &["hw/a.sch"], &[]), "R1 too low");
+    refused(lab.pass(&on_r1, &["hw/a.sch"], &[]), "R-1 too low");
     refused(
-        lab.pass(&on_r1, &["hw/a.sch"], &["part:R1", "part:R9"]),
-        "R1 too low",
+        lab.pass(&on_r1, &["hw/a.sch"], &["req:R-1", "req:R-9"]),
+        "R-1 too low",
     );
-    lab.pass(&on_r1, &["hw/a.sch"], &["part:R9"])?;
-    refused(lab.pass(&somewhere, &["hw/a.sch"], &["part:R9"]), "DRC");
+    lab.pass(&on_r1, &["hw/a.sch"], &["req:R-9"])?;
+    refused(lab.pass(&somewhere, &["hw/a.sch"], &["req:R-9"]), "DRC");
     // A check that was left out concerns no object, only the claim that everything passed.
     let left_out = run_with(
         &lab,
         json!([{ "subject": "stackup", "verdict": "unverified", "dependsOn": [] }]),
     )?;
     refused(lab.pass(&left_out, &["hw/a.sch"], &[]), "stackup");
-    lab.pass(&left_out, &["hw/a.sch"], &["part:R9"])?;
+    lab.pass(&left_out, &["hw/a.sch"], &["req:R-9"])?;
     let unsure = run_with(
         &lab,
         json!([{ "subject": "loop gain", "verdict": "unverified" }]),
@@ -475,7 +479,7 @@ fn a_tool_that_found_problems_passes_only_what_they_do_not_touch() -> Result<()>
         lab.pass(&unsure, &["hw/a.sch"], &[]),
         "loop gain (unverified)",
     );
-    lab.record("fail", Some(&on_r1), &["hw/a.sch"], &["part:R1"])?;
+    lab.record("fail", Some(&on_r1), &["hw/a.sch"], &["req:R-1"])?;
     Ok(())
 }
 

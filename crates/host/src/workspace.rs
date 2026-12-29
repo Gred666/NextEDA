@@ -431,9 +431,6 @@ pub struct EvidenceView {
     /// prototype, but it does not show that the current design behaves the same.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_earlier_design: bool,
-    /// Judged by whole files only because a plugin has not answered for its objects yet.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub objects_pending: bool,
     /// Says a tool found this, but the host saw no such plugin call; or says a datasheet has it,
     /// but the host was given nothing to look up there (also every such record before #452).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -496,10 +493,6 @@ pub struct WorkspaceStatus {
     pub file_count: usize,
     pub project_digest: String,
     pub stale_evidence_count: usize,
-    /// Evidence judged by whole files for now because a plugin has not answered for its objects
-    /// yet; it may turn out not stale once the plugin answers.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub objects_pending_count: usize,
     /// Active DAG claims currently challenged by an unresolved `Defeats` edge (#588).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub open_defeaters_count: usize,
@@ -545,7 +538,6 @@ pub struct ReadonlyWorkspace {
     root: PathBuf,
     cache_dir: PathBuf,
     fingerprint_index: FingerprintIndex,
-    fingerprinter: evidence_deps::FingerprinterSlot,
     vault: Vault,
     kept: Arc<KeptRuns>,
     dag: Arc<Mutex<EvidenceDag>>,
@@ -589,7 +581,6 @@ impl ReadonlyWorkspace {
         let mut ws = Self {
             root,
             fingerprint_index,
-            fingerprinter: Default::default(),
             kept: Arc::new(KeptRuns::new(
                 cache_dir.join("runs"),
                 logs::evidence_file(&cache_dir, &vault),
@@ -716,28 +707,23 @@ impl ReadonlyWorkspace {
             &input.depends_on,
             &quotes,
         ))?;
-        let bound_objects = with_object_oracle(
-            &self.fingerprinter,
-            &current_fp,
-            ObjectReads::Wait,
-            |oracle| {
-                evidence_deps::bind_objects(
-                    &|_| self.root.as_path(),
-                    &depends_on,
-                    &current_fp,
-                    &bound_files,
-                    &input.found.cached,
-                    oracle,
-                )
-            },
-        )?;
-        let (supersedes, waives, dag_supports, dag_defeats, dag_observation_id) = {
-            let dag = self
+        let (slice_frontier, (supersedes, waives, dag_supports, dag_defeats, dag_observation_id)) = {
+            let mut dag = self
                 .dag
                 .lock()
                 .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
-            resolve_dag_links(&dag, "main", &input)?
+            let _ = dag.sync_from_disk()?;
+            let frontier = dag.frontier_map("main")?;
+            let links = resolve_dag_links(&dag, "main", &input)?;
+            (frontier, links)
         };
+        let bound_objects = evidence_deps::bind_objects(
+            &|_| self.root.as_path(),
+            &depends_on,
+            &current_fp,
+            &input.found.cached,
+            &slice_frontier,
+        )?;
         if input.source == EvidenceSource::Measurement {
             for file in bound_files.keys() {
                 attest::refuse_simulated(&self.root.join(file), file)?;
@@ -804,7 +790,7 @@ impl ReadonlyWorkspace {
 
     pub fn evidence_list(&mut self) -> Result<EvidenceList> {
         let current_fp = self.fingerprints()?;
-        let mut list = self.list_evidence_with_fingerprints(&current_fp, ObjectReads::Wait)?;
+        let mut list = self.list_evidence_with_fingerprints(&current_fp)?;
         list.originals_bytes = Some(self.kept.look_at_originals(&mut list.evidence, false));
         Ok(list)
     }
@@ -812,7 +798,6 @@ impl ReadonlyWorkspace {
     pub(crate) fn list_evidence_with_fingerprints(
         &self,
         current_fp: &BTreeMap<String, String>,
-        reads: ObjectReads,
     ) -> Result<EvidenceList> {
         self.sync_dag_main(current_fp)?;
         let log = logs::evidence_file(&self.cache_dir, &self.vault).read()?;
@@ -821,16 +806,7 @@ impl ReadonlyWorkspace {
             .lock()
             .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
         let _ = dag.sync_from_disk()?;
-        with_object_oracle(&self.fingerprinter, current_fp, reads, |oracle| {
-            evaluate_evidence_staleness(
-                &log,
-                &|_| self.root.as_path(),
-                current_fp,
-                oracle,
-                &dag,
-                "main",
-            )
-        })
+        evaluate_evidence_staleness(&log, &|_| self.root.as_path(), current_fp, &dag, "main")
     }
 
     pub fn read_audit_log(&self) -> Result<Vec<AuditRecord>> {
@@ -908,7 +884,6 @@ pub struct ManagedWorkspace {
     logs: Logs,
     state: WorkspaceState,
     fingerprint_index: FingerprintIndex,
-    fingerprinter: evidence_deps::FingerprinterSlot,
     dag: Arc<Mutex<EvidenceDag>>,
     last_dag_fp: Arc<Mutex<BTreeMap<String, String>>>,
 }
@@ -991,7 +966,6 @@ impl ManagedWorkspace {
             logs,
             state,
             fingerprint_index: loaded_idx,
-            fingerprinter: Default::default(),
             dag: Arc::new(Mutex::new(dag)),
             last_dag_fp: Arc::new(Mutex::new(BTreeMap::new())),
         };
@@ -1708,28 +1682,23 @@ impl ManagedWorkspace {
             &input.depends_on,
             &quotes,
         ))?;
-        let bound_objects = with_object_oracle(
-            &self.fingerprinter,
-            current_fp,
-            ObjectReads::Wait,
-            |oracle| {
-                evidence_deps::bind_objects(
-                    &|file| tree.root_of(file),
-                    &depends_on,
-                    current_fp,
-                    &bound_files,
-                    &input.found.cached,
-                    oracle,
-                )
-            },
-        )?;
-        let (supersedes, waives, dag_supports, dag_defeats, dag_observation_id) = {
-            let dag = self
+        let (slice_frontier, (supersedes, waives, dag_supports, dag_defeats, dag_observation_id)) = {
+            let mut dag = self
                 .dag
                 .lock()
                 .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
-            resolve_dag_links(&dag, &branch_ref, &input)?
+            let _ = dag.sync_from_disk()?;
+            let frontier = dag.frontier_map(&branch_ref)?;
+            let links = resolve_dag_links(&dag, &branch_ref, &input)?;
+            (frontier, links)
         };
+        let bound_objects = evidence_deps::bind_objects(
+            &|file| tree.root_of(file),
+            &depends_on,
+            current_fp,
+            &input.found.cached,
+            &slice_frontier,
+        )?;
         if input.source == EvidenceSource::Measurement {
             for file in bound_files.keys() {
                 attest::refuse_simulated(&tree.root_of(file).join(file), file)?;
@@ -1789,25 +1758,14 @@ impl ManagedWorkspace {
 
     pub fn evidence_list(&mut self) -> Result<EvidenceList> {
         let current_fp = self.fingerprints()?;
-        let reads = self.object_reads(ObjectReads::Wait);
-        let mut list = self.list_evidence_with_fingerprints(&current_fp, reads)?;
+        let mut list = self.list_evidence_with_fingerprints(&current_fp)?;
         list.originals_bytes = Some(self.kept.look_at_originals(&mut list.evidence, false));
         Ok(list)
-    }
-
-    /// No plugin reads while the user holds the board: it changes with every save, and each save
-    /// would queue another read through the editor. Objects are checked after the hand-back.
-    pub(crate) fn object_reads(&self, wanted: ObjectReads) -> ObjectReads {
-        match self.state.handover {
-            HandoverState::HostControlled => wanted,
-            HandoverState::UserEditing { .. } => ObjectReads::Off,
-        }
     }
 
     pub(crate) fn list_evidence_with_fingerprints(
         &self,
         current_fp: &BTreeMap<String, String>,
-        reads: ObjectReads,
     ) -> Result<EvidenceList> {
         self.sync_dag_main(current_fp)?;
         let log = self.read_evidence()?;
@@ -1816,16 +1774,7 @@ impl ManagedWorkspace {
             .lock()
             .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
         let _ = dag.sync_from_disk()?;
-        with_object_oracle(&self.fingerprinter, current_fp, reads, |oracle| {
-            evaluate_evidence_staleness(
-                &log,
-                &|_| self.root.as_path(),
-                current_fp,
-                oracle,
-                &dag,
-                "main",
-            )
-        })
+        evaluate_evidence_staleness(&log, &|_| self.root.as_path(), current_fp, &dag, "main")
     }
 
     fn read_evidence(&self) -> Result<Reading<EvidenceRecord>> {
@@ -1834,10 +1783,9 @@ impl ManagedWorkspace {
 
     /// Staleness as it would be once work copy `run_id` were promoted: its files stand in for the
     /// project's, so what was checked on the copy holds and what the copy changes does not.
-    fn evidence_list_on(&mut self, run_id: &str, reads: ObjectReads) -> Result<EvidenceList> {
+    fn evidence_list_on(&mut self, run_id: &str) -> Result<EvidenceList> {
         let live = self.fingerprints()?;
         let tree = self.checked_tree(Some(run_id), live)?;
-        let reads = self.object_reads(reads);
         let branch_ref = format!("workcopy/{run_id}");
         let log = self.read_evidence()?;
         let mut dag = self
@@ -1846,16 +1794,13 @@ impl ManagedWorkspace {
             .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
         let _ = dag.sync_from_disk()?;
         sync_dag_branch_frontier(&mut dag, &branch_ref, &|f| tree.root_of(f), &tree.fp, None)?;
-        let mut list = with_object_oracle(&self.fingerprinter, &tree.fp, reads, |oracle| {
-            evaluate_evidence_staleness(
-                &log,
-                &|file| tree.root_of(file),
-                &tree.fp,
-                oracle,
-                &dag,
-                &branch_ref,
-            )
-        })?;
+        let mut list = evaluate_evidence_staleness(
+            &log,
+            &|file| tree.root_of(file),
+            &tree.fp,
+            &dag,
+            &branch_ref,
+        )?;
         list.originals_bytes = Some(self.kept.look_at_originals(&mut list.evidence, false));
         Ok(list)
     }
@@ -2075,8 +2020,7 @@ impl WorkspaceSession {
         match self {
             Self::Readonly(ws) => {
                 let fp = ws.fingerprints()?;
-                // Never waits for a plugin: answers already cached, the rest queued.
-                let list = ws.list_evidence_with_fingerprints(&fp, ObjectReads::NoWait)?;
+                let list = ws.list_evidence_with_fingerprints(&fp)?;
                 let dag_status = ws
                     .dag
                     .lock()
@@ -2084,7 +2028,6 @@ impl WorkspaceSession {
                     .status("main")?;
                 let evidence = list.evidence;
                 let stale_evidence_count = evidence.iter().filter(|e| e.stale).count();
-                let objects_pending_count = evidence.iter().filter(|e| e.objects_pending).count();
                 Ok(WorkspaceStatus {
                     mode: "readonly".to_owned(),
                     root: display_path(ws.root()),
@@ -2094,7 +2037,6 @@ impl WorkspaceSession {
                     file_count: fp.len(),
                     project_digest: canonical_sha256(&fp)?,
                     stale_evidence_count,
-                    objects_pending_count,
                     open_defeaters_count: dag_status.open_defeaters,
                     unverified_requirements_count: dag_status.unverified_requirements,
                     tampered_nodes_count: dag_status.tampered_nodes,
@@ -2105,8 +2047,7 @@ impl WorkspaceSession {
             }
             Self::Managed(ws) => {
                 let fp = ws.fingerprints()?;
-                let reads = ws.object_reads(ObjectReads::NoWait);
-                let list = ws.list_evidence_with_fingerprints(&fp, reads)?;
+                let list = ws.list_evidence_with_fingerprints(&fp)?;
                 let dag_status = ws
                     .dag
                     .lock()
@@ -2114,7 +2055,6 @@ impl WorkspaceSession {
                     .status("main")?;
                 let evidence = list.evidence;
                 let stale_evidence_count = evidence.iter().filter(|e| e.stale).count();
-                let objects_pending_count = evidence.iter().filter(|e| e.objects_pending).count();
                 let handover_mode = match ws.state().handover {
                     HandoverState::HostControlled => "host_controlled",
                     HandoverState::UserEditing { .. } => "user_editing",
@@ -2128,7 +2068,6 @@ impl WorkspaceSession {
                     file_count: fp.len(),
                     project_digest: canonical_sha256(&fp)?,
                     stale_evidence_count,
-                    objects_pending_count,
                     open_defeaters_count: dag_status.open_defeaters,
                     unverified_requirements_count: dag_status.unverified_requirements,
                     tampered_nodes_count: dag_status.tampered_nodes,
@@ -2260,23 +2199,7 @@ impl WorkspaceSession {
         };
         match self {
             Self::Readonly(_) => bail!("a readonly project has no work copies; omit runId"),
-            Self::Managed(ws) => ws.evidence_list_on(run_id, ObjectReads::Wait),
-        }
-    }
-
-    /// Let plugins that declare `objectFingerprints` vouch for circuit objects (#357).
-    pub fn set_object_fingerprinter(
-        &mut self,
-        oracle: std::sync::Arc<dyn evidence_deps::ObjectFingerprinter>,
-    ) {
-        // The MCP server waits for the plugin outside the workspace lock, so calls here never do.
-        let slot = evidence_deps::FingerprinterSlot::from_cache(
-            crate::fingerprint_cache::FingerprintCache::new(oracle),
-            std::time::Duration::ZERO,
-        );
-        match self {
-            Self::Readonly(ws) => ws.fingerprinter = slot,
-            Self::Managed(ws) => ws.fingerprinter = slot,
+            Self::Managed(ws) => ws.evidence_list_on(run_id),
         }
     }
 
@@ -2319,74 +2242,8 @@ impl WorkspaceSession {
         current_fp: &BTreeMap<String, String>,
     ) -> Result<EvidenceList> {
         match self {
-            Self::Readonly(ws) => ws.list_evidence_with_fingerprints(current_fp, ObjectReads::Wait),
-            Self::Managed(ws) => {
-                ws.list_evidence_with_fingerprints(current_fp, ws.object_reads(ObjectReads::Wait))
-            }
-        }
-    }
-
-    /// Queue the plugin reads a listing, recheck plan, bundle or record (of objects `depends_on`
-    /// living in `files`) will need, without waiting. Returns the cache to wait on, outside the
-    /// workspace lock; `None` when nothing can be read now.
-    pub(crate) fn queue_object_reads(
-        &mut self,
-        record: Option<&EvidenceInput>,
-        run_id: Option<&str>,
-    ) -> Result<Option<std::sync::Arc<crate::fingerprint_cache::FingerprintCache>>> {
-        let (slot, reads) = match self {
-            Self::Readonly(ws) => (ws.fingerprinter.clone(), ObjectReads::NoWait),
-            Self::Managed(ws) => (
-                ws.fingerprinter.clone(),
-                ws.object_reads(ObjectReads::NoWait),
-            ),
-        };
-        let Some(cache) = slot.cache().cloned() else {
-            return Ok(None);
-        };
-        if reads == ObjectReads::Off {
-            return Ok(None);
-        }
-        let fp = self.fingerprints_only()?;
-        self.list_evidence_with_fingerprints_reads(&fp, reads)?;
-        // Errors are the listing's to report; this only queues.
-        if let (Some(run_id), Self::Managed(ws)) = (run_id, &mut *self) {
-            let _ = ws.evidence_list_on(run_id, reads);
-        }
-        // Errors are the record's to report; this only queues.
-        if let Some(input) = record
-            && let Ok(depends_on) = evidence_deps::normalize_depends_on(&input.depends_on)
-        {
-            let tree = match self {
-                Self::Managed(ws) => ws.checked_tree(input.run_id.as_deref(), fp),
-                Self::Readonly(ws) => Ok(carry::CheckedTree::project(ws.root.clone(), fp)),
-            };
-            if let Ok(tree) = tree
-                && let Ok(bound_files) = bind_evidence_files(&input.files, &tree.fp)
-            {
-                let _ = with_object_oracle(&slot, &tree.fp, reads, |oracle| {
-                    evidence_deps::bind_objects(
-                        &|file| tree.root_of(file),
-                        &depends_on,
-                        &tree.fp,
-                        &bound_files,
-                        &input.found.cached,
-                        oracle,
-                    )
-                });
-            }
-        }
-        Ok(Some(cache))
-    }
-
-    fn list_evidence_with_fingerprints_reads(
-        &self,
-        current_fp: &BTreeMap<String, String>,
-        reads: ObjectReads,
-    ) -> Result<EvidenceList> {
-        match self {
-            Self::Readonly(ws) => ws.list_evidence_with_fingerprints(current_fp, reads),
-            Self::Managed(ws) => ws.list_evidence_with_fingerprints(current_fp, reads),
+            Self::Readonly(ws) => ws.list_evidence_with_fingerprints(current_fp),
+            Self::Managed(ws) => ws.list_evidence_with_fingerprints(current_fp),
         }
     }
 }
@@ -3135,42 +2992,8 @@ fn bind_evidence_files(
     Ok(bound_files)
 }
 
-/// How a listing or record may use the object fingerprint cache.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ObjectReads {
-    /// Queue what is missing and wait for it up to the slot's wait.
-    Wait,
-    /// Queue what is missing; judge what has no answer yet by whole files.
-    NoWait,
-    /// Start no plugin read (the user holds the board); cached answers still count.
-    Off,
-}
-
 pub(crate) fn is_zero(n: &usize) -> bool {
     *n == 0
-}
-
-/// Run `f` with the cache as its fingerprinter, under `reads`. With `Wait`, `f` runs once to queue
-/// what it needs, then again after the plugin answered (or the wait ran out).
-fn with_object_oracle<T>(
-    slot: &evidence_deps::FingerprinterSlot,
-    hashes: &BTreeMap<String, String>,
-    reads: ObjectReads,
-    mut f: impl FnMut(Option<&dyn evidence_deps::ObjectFingerprinter>) -> T,
-) -> T {
-    let Some(cache) = slot.cache() else {
-        return f(None);
-    };
-    let view = crate::fingerprint_cache::CacheView {
-        cache,
-        hashes,
-        enqueue: reads != ObjectReads::Off,
-    };
-    if reads == ObjectReads::Wait && !slot.wait().is_zero() {
-        let _ = f(Some(&view));
-        cache.wait_idle(slot.wait());
-    }
-    f(Some(&view))
 }
 
 /// Synchronize a branch frontier (`main` or `workcopy/<id>`) in [`EvidenceDag`].
@@ -3331,27 +3154,16 @@ fn persist_drafted_to_dag(
             .unwrap_or_else(|| "main".to_owned());
 
         let mut edges = BTreeSet::new();
-        for (rel_path, sha) in &rec.bound_files {
-            let art_id = dag.get_or_record_artifact(
-                ArtifactBody {
-                    slot: format!("file:{rel_path}"),
-                    content_sha256: sha.clone(),
-                    size_bytes: 0,
-                    media_type: None,
-                    run_uri: None,
-                },
-                Vec::new(),
-            )?;
-            edges.insert(DagEdge {
-                rel: EdgeRel::Used,
-                target: art_id,
-            });
-        }
+        // Track bound files already vouched for by finer-grained DAG dependency nodes (requirements,
+        // decisions, content-addressed slices, or prototype test points) so Early Cutoff works
+        // identically in both `workspace_list_evidence` and `dag.list_claims` / RTM / recheck plans.
+        let mut vouched_by_dag_deps = BTreeSet::new();
         for dep in &rec.depends_on {
             if let Some(req_id) = dep.strip_prefix("req:")
                 && let Some(req_nid) =
                     dag.get_frontier_node(&branch_ref, &format!("slice:project.md:{req_id}"))?
             {
+                vouched_by_dag_deps.insert("project.md".to_owned());
                 edges.insert(DagEdge {
                     rel: EdgeRel::Used,
                     target: req_nid.clone(),
@@ -3371,11 +3183,42 @@ fn persist_drafted_to_dag(
                 && let Some(dec_nid) =
                     dag.get_frontier_node(&branch_ref, &format!("slice:decisions.md:{dec_id}"))?
             {
+                vouched_by_dag_deps.insert("decisions.md".to_owned());
                 edges.insert(DagEdge {
                     rel: EdgeRel::Used,
                     target: dec_nid,
                 });
+            } else if let Some(slice_name) = dep.strip_prefix("slice:")
+                && let Ok((source_slot, _)) = evidence_deps::parse_slice_name(dep, slice_name)
+                && let Some(slice_nid) = dag.get_frontier_node(&branch_ref, dep)?
+            {
+                vouched_by_dag_deps.insert(source_slot.to_owned());
+                edges.insert(DagEdge {
+                    rel: EdgeRel::Used,
+                    target: slice_nid,
+                });
+            } else if dep.starts_with("unit:") {
+                vouched_by_dag_deps.extend(rec.bound_files.keys().cloned());
             }
+        }
+        for (rel_path, sha) in &rec.bound_files {
+            if vouched_by_dag_deps.contains(rel_path) {
+                continue;
+            }
+            let art_id = dag.get_or_record_artifact(
+                ArtifactBody {
+                    slot: format!("file:{rel_path}"),
+                    content_sha256: sha.clone(),
+                    size_bytes: 0,
+                    media_type: None,
+                    run_uri: None,
+                },
+                Vec::new(),
+            )?;
+            edges.insert(DagEdge {
+                rel: EdgeRel::Used,
+                target: art_id,
+            });
         }
         if let Some(act_id) = rec.run.as_ref().and_then(|r| r.activity_node_id.clone()) {
             edges.insert(DagEdge {
@@ -3442,7 +3285,6 @@ fn evaluate_evidence_staleness<'r>(
     log: &Reading<EvidenceRecord>,
     root_of: &evidence_deps::RootOf<'_, 'r>,
     current_fp: &BTreeMap<String, String>,
-    oracle: Option<&dyn evidence_deps::ObjectFingerprinter>,
     dag: &EvidenceDag,
     branch_ref: &str,
 ) -> Result<EvidenceList> {
@@ -3452,6 +3294,7 @@ fn evaluate_evidence_staleness<'r>(
         .map(|c| (c.node_id.clone(), c))
         .collect();
     let dag_status = dag.status(branch_ref)?;
+    let slice_frontier = dag.frontier_map(branch_ref)?;
 
     let mut views = Vec::with_capacity(log.entries.len());
     let mut log_problems = log.problems.clone();
@@ -3460,13 +3303,6 @@ fn evaluate_evidence_staleness<'r>(
     let mut total_other_key_lines = 0usize;
 
     let current_digest = canonical_sha256(current_fp)?;
-    let memo = oracle.map(|o| {
-        let named = log.entries.iter().map(|(r, _)| r.depends_on.as_slice());
-        evidence_deps::FingerprintMemo::new(o, named)
-    });
-    let oracle = memo
-        .as_ref()
-        .map(|m| m as &dyn evidence_deps::ObjectFingerprinter);
     let mut doc_cache = evidence_deps::DocCache::default();
 
     for (record, raw_integrity) in &log.entries {
@@ -3549,7 +3385,6 @@ fn evaluate_evidence_staleness<'r>(
             fallback_reason: None,
             files_changed_objects_unchanged: Vec::new(),
             from_earlier_design: false,
-            objects_pending: false,
             source_unverified: match record.source {
                 EvidenceSource::Tool => record.run.is_none(),
                 EvidenceSource::Datasheet => record.quotes.is_empty(),
@@ -3571,28 +3406,28 @@ fn evaluate_evidence_staleness<'r>(
                 root_of,
                 &view.record.depends_on,
                 &view.record.bound_objects,
-                &view.record.bound_files,
                 current_fp,
-                oracle,
+                &slice_frontier,
                 &mut doc_cache,
             );
             let mut fallback = check.fallback;
             fallback.extend(removed.iter().map(|p| format!("bound file removed: {p}")));
             view.stale_reasons = check.stale_reasons;
             if fallback.is_empty() {
-                // A changed bound file is excused only when objects living in it were compared;
-                // a change in any other bound file still expires the evidence.
+                // A changed bound file is excused only when objects/slices living in it were
+                // compared against the current file hash; any other changed bound file expires.
                 let mut vouched = evidence_deps::files_vouched_for(
                     &view.record.depends_on,
                     &view.record.bound_files,
                 );
-                // A board a plugin compared object by object is vouched for too.
-                vouched.extend(check.plugin_files);
+                vouched.extend(check.vouched_slice_files);
                 for (path, hash) in &view.record.bound_files {
                     if current_fp.get(path).is_some_and(|now| now != hash) {
                         if vouched.contains(path) {
-                            view.files_changed_objects_unchanged.push(path.clone());
-                        } else {
+                            if !check.changed_slice_files.contains(path) {
+                                view.files_changed_objects_unchanged.push(path.clone());
+                            }
+                        } else if !check.changed_slice_files.contains(path) {
                             view.stale_reasons
                                 .push(format!("bound file modified: {path}"));
                         }
@@ -3600,9 +3435,6 @@ fn evaluate_evidence_staleness<'r>(
                 }
             } else {
                 // Some object could not be compared: never miss a change, judge by whole files.
-                view.objects_pending = fallback
-                    .iter()
-                    .any(|f| f.contains(crate::fingerprint_cache::PENDING));
                 view.fallback_reason = Some(fallback.join("; "));
                 for reason in file_reasons {
                     if !view.stale_reasons.contains(&reason) {
@@ -3736,7 +3568,6 @@ fn evaluate_evidence_staleness<'r>(
             fallback_reason: None,
             files_changed_objects_unchanged: Vec::new(),
             from_earlier_design: false,
-            objects_pending: false,
             source_unverified: false,
             integrity,
             originals: None,
@@ -4570,25 +4401,41 @@ mod tests {
     }
 
     #[test]
-    fn circuit_objects_fall_back_to_whole_files_until_a_plugin_fingerprints_them() -> Result<()> {
+    fn legacy_pseudo_ir_entries_in_existing_log_fall_back_to_whole_files() -> Result<()> {
         let dir = tempdir()?;
         fs::create_dir_all(dir.path().join("pcb"))?;
         fs::write(dir.path().join("project.md"), REQS)?;
         fs::write(dir.path().join("pcb/PCB1.epcb2"), "board v1")?;
         fs::write(dir.path().join("pcb/notes.txt"), "n1")?;
         let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
-        ws.record_evidence(depends(
-            "r5 power",
-            &["pcb/PCB1.epcb2"],
-            &["part:R5", "req:R-3"],
-        ))?;
-        ws.record_evidence(depends("no files", &[], &["net:3V3"]))?;
+        let fp = ws.fingerprints()?;
+        let digest = canonical_sha256(&fp)?;
+        let path = ws.runtime_dir.join("evidence.jsonl");
+        drop(ws);
+
+        // Simulate pre-#588 JSONL records carrying legacy `part:` / `net:` pseudo-IR keys.
+        let line1 = json!({
+            "id": 1, "subject": "r5 power", "verdict": "fail", "source": "tool",
+            "reference": "legacy", "boundFiles": { "pcb/PCB1.epcb2": fp["pcb/PCB1.epcb2"] },
+            "projectDigest": digest, "approvalEpoch": 0,
+            "dependsOn": ["part:R5"], "boundObjects": {}
+        });
+        let line2 = json!({
+            "id": 2, "subject": "no files", "verdict": "fail", "source": "tool",
+            "reference": "legacy", "boundFiles": {},
+            "projectDigest": digest, "approvalEpoch": 0,
+            "dependsOn": ["net:3V3"], "boundObjects": {}
+        });
+        fs::write(&path, format!("{line1}\n{line2}\n"))?;
+        fs::remove_dir_all(path.with_file_name("user-data"))?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+
         let views = ws.list_evidence()?;
         let r5 = view(&views, "r5 power");
         assert!(!r5.stale);
         assert_eq!(
             r5.fallback_reason.as_deref(),
-            Some("part:R5: no plugin fingerprints part objects in this session")
+            Some("part:R5: not a valid key")
         );
 
         // An unrelated file: the evidence bound to the board stays; the unbound one is judged by
@@ -4858,441 +4705,233 @@ mod tests {
         Ok(())
     }
 
-    /// Stands in for a plugin: a `*.board` file is JSON `{ "R5": "..." }`; the fingerprint of
-    /// `part:R5` is the SHA-256 of its value. Counts calls; `fail` makes every call an error.
-    struct FakeBoardPlugin {
-        calls: std::sync::atomic::AtomicUsize,
-        fail: std::sync::atomic::AtomicBool,
-        /// How long each call takes, like a board read through an EDA plugin.
-        delay_ms: std::sync::atomic::AtomicU64,
-    }
-
-    impl evidence_deps::ObjectFingerprinter for FakeBoardPlugin {
-        fn handles(&self, file: &str) -> bool {
-            file.ends_with(".board")
-        }
-
-        fn fingerprint(
-            &self,
-            root: &Path,
-            file: &str,
-            objects: &[String],
-        ) -> Result<nexteda_plugin_sdk::ObjectFingerprintResponse> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(
-                self.delay_ms.load(Ordering::SeqCst),
-            ));
-            ensure!(!self.fail.load(Ordering::SeqCst), "plugin crashed");
-            let board: BTreeMap<String, String> =
-                serde_json::from_slice(&fs::read(root.join(file))?)?;
-            let mut resp = nexteda_plugin_sdk::ObjectFingerprintResponse::default();
-            for key in objects {
-                let name = key.split_once(':').map_or("", |(_, n)| n);
-                match board.get(name) {
-                    Some(v) if v == "bad" => {
-                        resp.objects.insert(key.clone(), "not-a-hash".into());
-                    }
-                    Some(v) => {
-                        resp.objects.insert(key.clone(), hex_sha256(v.as_bytes()));
-                    }
-                    None => {
-                        resp.unknown.insert(key.clone(), "not on this board".into());
-                    }
-                }
-            }
-            Ok(resp)
-        }
-    }
-
-    fn with_fake_plugin(ws: &mut ManagedWorkspace) -> std::sync::Arc<FakeBoardPlugin> {
-        let fake = std::sync::Arc::new(FakeBoardPlugin {
-            calls: Default::default(),
-            fail: Default::default(),
-            delay_ms: Default::default(),
-        });
-        ws.fingerprinter = evidence_deps::FingerprinterSlot::new(fake.clone());
-        fake
-    }
-
-    fn cache_of(
+    /// Helper: publish a verified `SliceManifest` into the workspace's Evidence DAG frontier
+    /// (mimicking what `receipts.rs` does when an exporter/slicer plugin emits `sliceManifest`).
+    fn publish_slice_manifest(
         ws: &ManagedWorkspace,
-    ) -> std::sync::Arc<crate::fingerprint_cache::FingerprintCache> {
-        ws.fingerprinter.cache().cloned().expect("a fingerprinter")
+        branch_ref: &str,
+        source_slot: &str,
+        source_bytes: &[u8],
+        slices: &[(&str, &str)],
+    ) -> Result<()> {
+        let source_sha = hex_sha256(source_bytes);
+        let slice_map: BTreeMap<String, String> = slices
+            .iter()
+            .map(|(sel, content)| ((*sel).to_owned(), hex_sha256(content.as_bytes())))
+            .collect();
+        let manifest = nexteda_plugin_sdk::SliceManifest::build(
+            source_slot.to_owned(),
+            source_sha.clone(),
+            "test.slicer.v1",
+            slice_map,
+        )?;
+        let mut dag = ws
+            .dag
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+        let source_art = dag.get_or_record_artifact(
+            ArtifactBody {
+                slot: format!("file:{source_slot}"),
+                content_sha256: source_sha.clone(),
+                size_bytes: source_bytes.len() as u64,
+                media_type: None,
+                run_uri: None,
+            },
+            Vec::new(),
+        )?;
+        let manifest_id = dag.record_slice_manifest(manifest.clone(), Some(source_art.clone()))?;
+        let mut updates = BTreeMap::new();
+        updates.insert(
+            format!("slice-source:{source_slot}"),
+            (source_sha, Some(manifest_id.clone())),
+        );
+        updates.insert(
+            format!("slice-root:{source_slot}"),
+            (manifest.root_sha256, Some(manifest_id)),
+        );
+        for (selector, sha) in &manifest.slices {
+            let slot = format!("slice:{source_slot}:{selector}");
+            let art_id = dag.record_artifact(
+                ArtifactBody {
+                    slot: slot.clone(),
+                    content_sha256: sha.clone(),
+                    size_bytes: 0,
+                    media_type: None,
+                    run_uri: None,
+                },
+                vec![source_art.clone()],
+            )?;
+            updates.insert(slot, (sha.clone(), Some(art_id)));
+        }
+        let prefix = format!("slice:{source_slot}:");
+        dag.update_frontier(branch_ref, updates, Some(&prefix))
     }
 
-    /// The review of #396: a board that changed is read once, however often the status is polled,
-    /// and the status never waits for the plugin.
-    /// As the MCP server runs a record: queue the reads, wait outside the lock, then record with no
-    /// wait of its own. A key asked for while the board is already being read for other keys must be
-    /// read too, or the evidence is recorded without it and never judged by objects.
+    /// Zero-IR Early Cutoff (#588): editing a source board without re-slicing marks all slice
+    /// conclusions stale (zero false negatives); re-slicing with an unchanged copper slice and a
+    /// modified silkscreen slice restores copper via Early Cutoff while keeping silkscreen stale.
     #[test]
-    fn a_key_asked_while_the_board_is_being_read_is_read_before_the_wait_ends() -> Result<()> {
+    fn zero_ir_slice_manifest_early_cutoff_expires_only_changed_slices() -> Result<()> {
         let dir = tempdir()?;
-        fs::write(dir.path().join("main.board"), r#"{"R5":"10k","R6":"5k1"}"#)?;
+        let v1 = br#"{"copper":"F.Cu-v1","silk":"Logo-v1","bom":"R5=10k,R6=5k1"}"#;
+        fs::write(dir.path().join("main.board"), v1)?;
         let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
-        let fake = with_fake_plugin(&mut ws);
-        let cache = cache_of(&ws);
-        ws.record_evidence(depends("r5", &["main.board"], &["part:R5"]))?;
-        // From here on as under the MCP server: the workspace itself never waits for the plugin.
-        ws.fingerprinter =
-            evidence_deps::FingerprinterSlot::from_cache(cache.clone(), std::time::Duration::ZERO);
-        rewrite(dir.path(), "main.board", r#"{"R5":"10k","R6":"4k7"}"#)?;
-        fake.delay_ms.store(300, Ordering::SeqCst);
-        let mut session = WorkspaceSession::Managed(Box::new(ws));
-        // The status poll starts reading the new board for part:R5 and does not wait.
-        let status = session.status()?;
-        assert_eq!(status.objects_pending_count, 1);
-        // Wait until the plugin is reading (it counts the call before it sleeps).
-        let started = std::time::Instant::now();
-        while fake.calls.load(Ordering::SeqCst) < 2 {
-            assert!(
-                started.elapsed() < std::time::Duration::from_secs(5),
-                "the read never started"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        let input = depends("r6", &["main.board"], &["part:R6"]);
-        session.queue_object_reads(Some(&input), None)?;
-        assert!(cache.wait_idle(std::time::Duration::from_secs(10)));
-        let record = session.record_evidence(input)?;
-        assert!(
-            record.bound_objects.contains_key("part:R6"),
-            "part:R6 was asked for during the read and not read: {record:?}"
-        );
-        Ok(())
-    }
+        publish_slice_manifest(
+            &ws,
+            "main",
+            "main.board",
+            v1,
+            &[
+                ("gerber:F.Cu", "F.Cu-v1"),
+                ("gerber:F.SilkS", "Logo-v1"),
+                ("bom", "R5=10k,R6=5k1"),
+            ],
+        )?;
 
-    #[test]
-    fn polling_a_changed_board_reads_it_once_and_status_never_waits() -> Result<()> {
-        let dir = tempdir()?;
-        fs::write(dir.path().join("main.board"), r#"{"R5":"10k","R6":"5k1"}"#)?;
-        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
-        let fake = with_fake_plugin(&mut ws);
-        let cache = cache_of(&ws);
-        ws.record_evidence(depends("r5", &["main.board"], &["part:R5"]))?;
-        assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+        ws.record_evidence(EvidenceInput {
+            reference: "impedance-check".into(),
+            ..depends(
+                "Copper impedance",
+                &["main.board"],
+                &["slice:main.board:gerber:F.Cu"],
+            )
+        })?;
+        ws.record_evidence(EvidenceInput {
+            reference: "mfg-check silk".into(),
+            ..depends(
+                "Silkscreen clearance",
+                &["main.board"],
+                &["slice:main.board:gerber:F.SilkS"],
+            )
+        })?;
+        ws.record_evidence(EvidenceInput {
+            reference: "mfg-check BOM".into(),
+            ..depends("BOM crosscheck", &["main.board"], &["slice:main.board:bom"])
+        })?;
+        assert!(ws.list_evidence()?.iter().all(|v| !v.stale));
 
-        // R6 changes; the plugin now takes 300 ms per read.
-        rewrite(dir.path(), "main.board", r#"{"R5":"10k","R6":"4k7"}"#)?;
-        fake.delay_ms.store(3000, Ordering::SeqCst);
-        let mut session = WorkspaceSession::Managed(Box::new(ws));
-        let started = std::time::Instant::now();
-        let status = session.status()?;
+        // 1. Modify the source board WITHOUT re-exporting slices -> ALL 3 MUST go stale!
+        let v2 = br#"{"copper":"F.Cu-v1","silk":"Logo-v2","bom":"R5=10k,R6=5k1"}"#;
+        rewrite(dir.path(), "main.board", std::str::from_utf8(v2)?)?;
+        let before_reslice = ws.list_evidence()?;
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(1500),
-            "status waited for the plugin: {:?}",
-            started.elapsed()
+            before_reslice.iter().all(|v| v.stale),
+            "modifying source without re-slicing must invalidate every slice claim: {before_reslice:?}"
         );
-        // Not answered yet: judged by the whole file, and said so.
-        assert_eq!(status.stale_evidence_count, 1);
-        assert_eq!(status.objects_pending_count, 1);
-        for _ in 0..4 {
-            session.status()?;
-        }
-        assert!(cache.wait_idle(std::time::Duration::from_secs(5)));
-        let status = session.status()?;
-        assert_eq!(status.objects_pending_count, 0);
-        assert_eq!(status.stale_evidence_count, 0, "R5 itself did not change");
+        assert!(
+            before_reslice
+                .iter()
+                .all(|v| v.stale_reasons == ["slice source changed; re-export needed: main.board"])
+        );
+
+        // 2. Re-slice v2: F.Cu and BOM hashes are byte-identical, only F.SilkS changed!
+        publish_slice_manifest(
+            &ws,
+            "main",
+            "main.board",
+            v2,
+            &[
+                ("gerber:F.Cu", "F.Cu-v1"),
+                ("gerber:F.SilkS", "Logo-v2"),
+                ("bom", "R5=10k,R6=5k1"),
+            ],
+        )?;
+
+        let after_reslice = ws.list_evidence()?;
+        let copper = view(&after_reslice, "Copper impedance");
+        let bom = view(&after_reslice, "BOM crosscheck");
+        let silk = view(&after_reslice, "Silkscreen clearance");
+        assert!(
+            !copper.stale,
+            "Early Cutoff must keep F.Cu fresh: {copper:?}"
+        );
+        assert_eq!(copper.files_changed_objects_unchanged, ["main.board"]);
+        assert!(!bom.stale, "Early Cutoff must keep BOM fresh: {bom:?}");
+        assert_eq!(bom.files_changed_objects_unchanged, ["main.board"]);
+        assert!(
+            silk.stale,
+            "Changed F.SilkS slice must stay stale: {silk:?}"
+        );
         assert_eq!(
-            fake.calls.load(Ordering::SeqCst),
-            2,
-            "five polls and one more read the changed board once"
+            silk.stale_reasons,
+            ["slice changed: main.board:gerber:F.SilkS"]
         );
-        for _ in 0..5 {
-            assert_eq!(session.status()?.stale_evidence_count, 0);
-        }
-        assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
+        assert!(silk.files_changed_objects_unchanged.is_empty());
 
-        // The board changes again: read again, once.
-        fake.delay_ms.store(0, Ordering::SeqCst);
-        rewrite(dir.path(), "main.board", r#"{"R5":"22k","R6":"4k7"}"#)?;
-        session.status()?;
-        assert!(cache.wait_idle(std::time::Duration::from_secs(5)));
-        let status = session.status()?;
-        assert_eq!(status.stale_evidence_count, 1, "R5 changed now");
-        assert_eq!(status.objects_pending_count, 0);
-        assert_eq!(fake.calls.load(Ordering::SeqCst), 3);
-        Ok(())
-    }
+        // Verify the underlying Evidence DAG agrees 100% (Early Cutoff in SQLite index too!).
+        let dag_claims = ws.dag.lock().unwrap().list_claims("main", false)?;
+        let dag_stale: Vec<&str> = dag_claims
+            .iter()
+            .filter(|c| c.stale)
+            .map(|c| c.subject.as_str())
+            .collect();
+        assert_eq!(dag_stale, ["Silkscreen clearance"], "{dag_claims:?}");
 
-    /// #357's acceptance, host side: a new part number on R5 expires only the conclusions that use
-    /// R5 (the schematic review of its pull-up and its BOM line), and the recheck plan names those
-    /// two checks; the review of R6 and the stack-up result stay.
-    #[test]
-    fn a_new_part_number_on_r5_expires_only_what_uses_r5() -> Result<()> {
-        let dir = tempdir()?;
-        let board = |r5: &str| {
-            format!(r#"{{"R5":"{r5} 0603 VCC/EN","R6":"5k1 0402 CC1/GND","board":"4 layers"}}"#)
-        };
-        fs::write(dir.path().join("main.board"), board("0603WAF1002T5E"))?;
-        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
-        let fake = with_fake_plugin(&mut ws);
-        let check = |subject: &str, reference: &str, keys: &[&str]| EvidenceInput {
-            reference: reference.to_owned(),
-            ..depends(subject, &["main.board"], keys)
-        };
-        ws.record_evidence(check(
-            "EN pull-up",
-            "review-schematic R048",
-            &["part:R5", "part:R6"],
-        ))?;
-        ws.record_evidence(check("CC pull-down", "review-schematic R051", &["part:R6"]))?;
-        ws.record_evidence(check("BOM line R5", "mfg-check BOM", &["part:R5"]))?;
-        ws.record_evidence(check("BOM line R6", "mfg-check BOM", &["part:R6"]))?;
-        ws.record_evidence(check("90 ohm pair", "impedance-check", &["stackup:board"]))?;
-        let calls = fake.calls.load(Ordering::SeqCst);
+        // 3. Re-slice dropping the `bom` slice -> BOM claim expires with `slice removed`.
+        let v3 = br#"{"copper":"F.Cu-v1","silk":"Logo-v2"}"#;
+        rewrite(dir.path(), "main.board", std::str::from_utf8(v3)?)?;
+        publish_slice_manifest(
+            &ws,
+            "main",
+            "main.board",
+            v3,
+            &[("gerber:F.Cu", "F.Cu-v1"), ("gerber:F.SilkS", "Logo-v2")],
+        )?;
+        let after_drop = ws.list_evidence()?;
+        assert!(!view(&after_drop, "Copper impedance").stale);
+        assert_eq!(
+            view(&after_drop, "BOM crosscheck").stale_reasons,
+            ["slice removed: main.board:bom"]
+        );
 
-        rewrite(dir.path(), "main.board", &board("0603WAF1001T5E"))?;
         let mut session = WorkspaceSession::Managed(Box::new(ws));
         let plan = session.recheck_plan()?;
-        assert_eq!(
-            fake.calls.load(Ordering::SeqCst),
-            calls + 1,
-            "the board is read once"
-        );
-        let fp = session.fingerprints_only()?;
-        let views = session.list_evidence_with_fingerprints(&fp)?.evidence;
-        let stale: Vec<&str> = views
-            .iter()
-            .filter(|v| v.stale)
-            .map(|v| v.record.subject.as_str())
-            .collect();
-        assert_eq!(stale, ["EN pull-up", "BOM line R5"], "{views:?}");
-        assert!(
-            views.iter().all(|v| v.fallback_reason.is_none()),
-            "{views:?}"
-        );
         let refs: Vec<&str> = plan.items.iter().map(|i| i.reference.as_str()).collect();
-        assert_eq!(refs, ["mfg-check BOM", "review-schematic R048"], "{plan:?}");
-        assert!(
-            plan.items
-                .iter()
-                .all(|i| i.reasons == ["object changed: part:R5"])
-        );
-        assert_eq!(
-            fake.calls.load(Ordering::SeqCst),
-            calls + 1,
-            "and not again"
-        );
+        assert_eq!(refs, ["mfg-check BOM", "mfg-check silk"], "{plan:?}");
         Ok(())
     }
 
-    /// The read-only session's status does not wait either.
+    /// Zero-IR enforcement: legacy hardcoded circuit-object pseudo-IR keys (`part:R5`, `net:3V3`)
+    /// are rejected on new records, outdated/missing slices are rejected at record time, and old
+    /// pre-#588 JSONL entries with legacy keys degrade safely to whole-file checks.
     #[test]
-    fn readonly_status_does_not_wait_for_the_plugin() -> Result<()> {
+    fn legacy_pseudo_ir_keys_are_refused_on_write_and_missing_slices_fail_fast() -> Result<()> {
         let dir = tempdir()?;
-        let cache_dir = tempdir()?;
-        fs::write(dir.path().join("main.board"), r#"{"R5":"10k","R6":"5k1"}"#)?;
-        let mut ro = ReadonlyWorkspace::open_with_cache_dir(dir.path(), cache_dir.path())?;
-        let fake = std::sync::Arc::new(FakeBoardPlugin {
-            calls: Default::default(),
-            fail: Default::default(),
-            delay_ms: Default::default(),
-        });
-        ro.fingerprinter = evidence_deps::FingerprinterSlot::new(fake.clone());
-        let cache = ro.fingerprinter.cache().cloned().unwrap();
-        ro.record_evidence(depends("r5", &["main.board"], &["part:R5"]))?;
-        rewrite(dir.path(), "main.board", r#"{"R5":"10k","R6":"4k7"}"#)?;
-        fake.delay_ms.store(3000, Ordering::SeqCst);
-        let mut session = WorkspaceSession::Readonly(ro);
-        let started = std::time::Instant::now();
-        assert_eq!(session.status()?.objects_pending_count, 1);
-        assert!(started.elapsed() < std::time::Duration::from_millis(1500));
-        assert!(cache.wait_idle(std::time::Duration::from_secs(5)));
-        let status = session.status()?;
-        assert_eq!(
-            (status.objects_pending_count, status.stale_evidence_count),
-            (0, 0)
-        );
-        assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
-        Ok(())
-    }
-
-    /// While the user holds the board nothing reads it; after the hand-back the next status does.
-    #[test]
-    fn no_plugin_reads_while_the_user_holds_the_board() -> Result<()> {
-        let dir = tempdir()?;
-        fs::write(dir.path().join("main.board"), r#"{"R5":"10k","R6":"5k1"}"#)?;
+        fs::write(dir.path().join("main.board"), "v1\n")?;
         let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
-        let fake = with_fake_plugin(&mut ws);
-        let cache = cache_of(&ws);
-        ws.record_evidence(depends("r5", &["main.board"], &["part:R5"]))?;
-        ws.handover_to_user("route the USB pair")?;
-        rewrite(dir.path(), "main.board", r#"{"R5":"10k","R6":"4k7"}"#)?;
-        let views = ws.list_evidence()?;
-        assert!(views[0].objects_pending && views[0].stale, "{views:?}");
-        let mut session = WorkspaceSession::Managed(Box::new(ws));
-        assert_eq!(session.status()?.objects_pending_count, 1);
-        assert!(cache.wait_idle(std::time::Duration::from_secs(5)));
-        assert_eq!(
-            fake.calls.load(Ordering::SeqCst),
-            1,
-            "no read while editing"
-        );
 
-        let WorkspaceSession::Managed(ws) = &mut session else {
-            unreachable!()
-        };
-        let plan = ws.plan_reclaim()?;
-        ws.reclaim_from_user(&plan.digest, &|| false)?;
-        session.status()?;
-        assert!(cache.wait_idle(std::time::Duration::from_secs(5)));
-        let status = session.status()?;
-        assert_eq!(status.objects_pending_count, 0);
-        assert_eq!(status.stale_evidence_count, 0);
-        assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
-        Ok(())
-    }
-
-    /// A plugin error is not retried on every poll, and the cache recovers once it answers again.
-    #[test]
-    fn a_failing_plugin_is_retried_after_a_pause_not_on_every_poll() -> Result<()> {
-        let dir = tempdir()?;
-        fs::write(dir.path().join("main.board"), r#"{"R5":"10k","R6":"5k1"}"#)?;
-        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
-        let fake = with_fake_plugin(&mut ws);
-        let pause = std::time::Duration::from_secs(30);
-        let (cache, pass) =
-            crate::fingerprint_cache::with_test_clock(fake.clone(), pause, pause * 4);
-        ws.fingerprinter =
-            evidence_deps::FingerprinterSlot::from_cache(cache.clone(), std::time::Duration::ZERO);
-        // Record, waiting outside as the MCP server does.
-        let mut session = WorkspaceSession::Managed(Box::new(ws));
-        let input = depends("r5", &["main.board"], &["part:R5"]);
-        session.queue_object_reads(Some(&input), None)?;
-        assert!(cache.wait_idle(std::time::Duration::from_secs(5)));
-        let WorkspaceSession::Managed(ws) = &mut session else {
-            unreachable!()
-        };
-        assert!(
-            ws.record_evidence(input)?
-                .bound_objects
-                .contains_key("part:R5")
-        );
-
-        fake.fail.store(true, Ordering::SeqCst);
-        rewrite(dir.path(), "main.board", r#"{"R5":"10k","R6":"4k7"}"#)?;
-        session.status()?;
-        assert!(cache.wait_idle(std::time::Duration::from_secs(5)));
-        for _ in 0..5 {
-            let status = session.status()?;
-            assert_eq!(status.stale_evidence_count, 1, "judged by the whole file");
-            assert_eq!(status.objects_pending_count, 0, "an error, not pending");
+        // Legacy pseudo-IR keys are rejected on new records.
+        for bad in ["part:R5", "net:3V3", "stackup:board", "tracks:net:USB"] {
+            let err = ws
+                .record_evidence(depends("legacy", &["main.board"], &[bad]))
+                .unwrap_err();
+            assert!(
+                format!("{err:#}").contains("unknown kind"),
+                "{bad} should be rejected as unknown kind: {err:#}"
+            );
         }
-        assert!(cache.wait_idle(std::time::Duration::from_secs(5)));
-        assert_eq!(
-            fake.calls.load(Ordering::SeqCst),
-            2,
-            "no retry within the pause"
-        );
 
-        fake.fail.store(false, Ordering::SeqCst);
-        pass(pause);
-        session.status()?;
-        assert!(cache.wait_idle(std::time::Duration::from_secs(5)));
-        let status = session.status()?;
-        assert_eq!(
-            status.stale_evidence_count, 0,
-            "recovered: R5 did not change"
-        );
-        assert_eq!(fake.calls.load(Ordering::SeqCst), 3);
-        Ok(())
-    }
+        // Unexported slice fails fast at record time.
+        let err = ws
+            .record_evidence(depends(
+                "missing slice",
+                &["main.board"],
+                &["slice:main.board:gerber:F.Cu"],
+            ))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("SliceManifest"), "{err:#}");
 
-    #[test]
-    fn a_plugin_fingerprint_expires_only_the_part_that_changed() -> Result<()> {
-        let dir = tempdir()?;
-        fs::write(dir.path().join("project.md"), REQS)?;
-        fs::write(
-            dir.path().join("main.board"),
-            r#"{"R5":"10k 0603 VCC/EN","R6":"5.1k CC1/GND"}"#,
-        )?;
-        fs::write(dir.path().join("other.txt"), "x")?;
-        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
-        let fake = with_fake_plugin(&mut ws);
-        let r5 = ws.record_evidence(depends("r5", &["main.board"], &["part:R5"]))?;
-        assert!(r5.bound_objects.contains_key("part:R5"));
-        ws.record_evidence(depends("r6", &["main.board"], &["part:R6"]))?;
-        assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
-
-        // Nothing the plugin reads changed: no call, nothing stale.
-        rewrite(dir.path(), "other.txt", "y")?;
-        let views = ws.list_evidence()?;
-        assert!(views.iter().all(|v| !v.stale), "{views:?}");
-        assert_eq!(
-            fake.calls.load(Ordering::SeqCst),
-            2,
-            "an unchanged board needs no plugin call"
-        );
-
-        // R5 moves to another net: only its conclusion expires.
-        rewrite(
-            dir.path(),
-            "main.board",
-            r#"{"R5":"10k 0603 VCC/RST","R6":"5.1k CC1/GND"}"#,
-        )?;
-        let views = ws.list_evidence()?;
-        assert_eq!(
-            fake.calls.load(Ordering::SeqCst),
-            3,
-            "one plugin call answers every record bound to the changed board"
-        );
-        let r5 = view(&views, "r5");
-        assert_eq!(r5.stale_reasons, ["object changed: part:R5"]);
-        assert_eq!(r5.fallback_reason, None);
-        let r6 = view(&views, "r6");
-        assert!(!r6.stale, "{r6:?}");
-        assert_eq!(r6.files_changed_objects_unchanged, ["main.board"]);
-        Ok(())
-    }
-
-    #[test]
-    fn what_a_plugin_cannot_vouch_for_is_judged_by_whole_files() -> Result<()> {
-        let dir = tempdir()?;
-        fs::write(dir.path().join("project.md"), REQS)?;
-        fs::write(dir.path().join("main.board"), r#"{"R5":"a","R7":"bad"}"#)?;
-        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
-        let fake = with_fake_plugin(&mut ws);
-        ws.record_evidence(depends("r5", &["main.board"], &["part:R5"]))?;
-        ws.record_evidence(depends("ghost", &["main.board"], &["part:R9"]))?;
-        ws.record_evidence(depends("bad hash", &["main.board"], &["part:R7"]))?;
-        ws.record_evidence(depends("unread", &["project.md"], &["net:3V3"]))?;
-        let views = ws.list_evidence()?;
-        assert_eq!(
-            view(&views, "ghost").fallback_reason.as_deref(),
-            Some("part:R9: was not fingerprinted when recorded")
-        );
-        assert_eq!(
-            view(&views, "bad hash").fallback_reason.as_deref(),
-            Some("part:R7: was not fingerprinted when recorded")
-        );
-        assert_eq!(
-            view(&views, "unread").fallback_reason.as_deref(),
-            Some("net:3V3: no bound file is read by a plugin that fingerprints objects")
-        );
-        assert!(views.iter().all(|v| !v.stale), "{views:?}");
-
-        // The board changes and the plugin fails: the change is not missed.
-        fake.fail.store(true, Ordering::SeqCst);
-        rewrite(
-            dir.path(),
-            "main.board",
-            r#"{"R5":"a","R7":"bad","R8":"new"}"#,
-        )?;
-        let views = ws.list_evidence()?;
-        let r5 = view(&views, "r5");
-        assert!(
-            r5.fallback_reason
-                .as_deref()
-                .unwrap()
-                .starts_with("part:R5: main.board: plugin crashed"),
-            "{r5:?}"
-        );
-        assert_eq!(r5.stale_reasons, ["bound file modified: main.board"]);
-        for v in views.iter().filter(|v| v.record.subject != "unread") {
-            assert!(v.stale, "{v:?}");
-        }
-        assert!(!view(&views, "unread").stale, "project.md did not change");
+        // Outdated slice manifest (source file modified after slice) fails fast at record time.
+        publish_slice_manifest(&ws, "main", "main.board", b"v1\n", &[("gerber:F.Cu", "cu")])?;
+        rewrite(dir.path(), "main.board", "v2\n")?;
+        let err = ws
+            .record_evidence(depends(
+                "outdated slice",
+                &["main.board"],
+                &["slice:main.board:gerber:F.Cu"],
+            ))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("outdated"), "{err:#}");
         Ok(())
     }
 }

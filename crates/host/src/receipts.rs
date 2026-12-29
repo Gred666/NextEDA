@@ -318,7 +318,7 @@ impl ReceiptBook {
         let uri = parse_run_uri(&receipt.run)?;
         let dir = plugin_runs_dir(&receipts_root(&self.runs_root), &uri.slug)?;
         let mut extracted_obs = Vec::new();
-        let mut extracted_slice_manifest = None;
+        let mut extracted_slice_manifests = Vec::new();
         match end {
             CallEnd::Unanswered { outcome, error } => {
                 receipt.outcome = outcome;
@@ -341,8 +341,8 @@ impl ReceiptBook {
                 }
                 receipt.reported_failures = reported_failures(result.structured_content.as_ref());
                 extracted_obs = extract_observations(result.structured_content.as_ref());
-                extracted_slice_manifest =
-                    extract_slice_manifest(result.structured_content.as_ref());
+                extracted_slice_manifests =
+                    extract_slice_manifests(result.structured_content.as_ref());
                 receipt.produces_observations =
                     declared_observation_tool || !extracted_obs.is_empty();
                 receipt.outputs = files.map_or_else(Vec::new, |index| {
@@ -370,7 +370,7 @@ impl ReceiptBook {
                 dag_arc,
                 &receipt,
                 &extracted_obs,
-                extracted_slice_manifest,
+                &extracted_slice_manifests,
             )?;
             receipt.activity_node_id = Some(act_id);
         }
@@ -383,7 +383,7 @@ impl ReceiptBook {
         dag_arc: &Arc<Mutex<EvidenceDag>>,
         receipt: &Receipt,
         observations: &[ToolObservation],
-        slice_manifest: Option<SliceManifest>,
+        slice_manifests: &[SliceManifest],
     ) -> Result<String> {
         let mut dag = dag_arc
             .lock()
@@ -468,31 +468,92 @@ impl ReceiptBook {
             dag.update_frontier("main", derived_frontier_updates, None)?;
         }
 
-        if let Some(manifest) = slice_manifest
-            && receipt.outcome == Outcome::Ok
-        {
-            let source_art = used_artifact_nodes.first().cloned();
-            if let Ok(manifest_id) = dag.record_slice_manifest(manifest.clone(), source_art) {
-                let mut slice_updates = BTreeMap::new();
-                slice_updates.insert(
-                    format!("slice-root:{}", manifest.source_slot),
-                    (manifest.root_sha256.clone(), Some(manifest_id.clone())),
-                );
-                for (selector, sha) in &manifest.slices {
-                    let slot = format!("slice:{}:{selector}", manifest.source_slot);
-                    let art_id = dag.record_artifact(
-                        ArtifactBody {
-                            slot: slot.clone(),
-                            content_sha256: sha.clone(),
-                            size_bytes: 0,
-                            media_type: None,
-                            run_uri: Some(receipt.run.clone()),
-                        },
-                        used_artifact_nodes.clone(),
-                    )?;
-                    slice_updates.insert(slot, (sha.clone(), Some(art_id)));
+        if receipt.outcome == Outcome::Ok {
+            for raw_manifest in slice_manifests {
+                let source_slot = raw_manifest
+                    .source_slot
+                    .strip_prefix("file:")
+                    .unwrap_or(&raw_manifest.source_slot)
+                    .to_owned();
+                if source_slot.is_empty() {
+                    continue;
                 }
-                dag.update_frontier("main", slice_updates, None)?;
+                // Ground the manifest against the host-hashed call inputs/outputs so no plugin
+                // can spoof a SliceManifest for a file it never read or for stale file content.
+                let matched_input = receipt
+                    .inputs
+                    .iter()
+                    .find(|inp| inp.run.is_none() && inp.path == source_slot);
+                let matched_output = receipt.outputs.iter().find(|out| out.path == source_slot);
+                let grounded = if let Some(inp) = matched_input {
+                    let effective_sha = match (&inp.sha256_after, receipt.read_only) {
+                        (Some(after), false) => after.as_str(),
+                        _ => inp.sha256.as_str(),
+                    };
+                    effective_sha == raw_manifest.source_sha256
+                } else if let Some(out) = matched_output {
+                    out.sha256 == raw_manifest.source_sha256
+                } else {
+                    // Directory-level slice manifest (e.g. gerbers folder) grounded in read files under it.
+                    let folder_prefix = format!("{source_slot}/");
+                    receipt
+                        .inputs
+                        .iter()
+                        .any(|inp| inp.run.is_none() && inp.path.starts_with(&folder_prefix))
+                };
+                if !grounded {
+                    continue;
+                }
+
+                let branch_ref = matched_input
+                    .and_then(|inp| inp.workcopy.as_deref())
+                    .map(|wc| format!("workcopy/{wc}"))
+                    .unwrap_or_else(|| "main".to_owned());
+
+                let mut normalized = raw_manifest.clone();
+                normalized.source_slot = source_slot.clone();
+                // Ensure the canonical `file:<source_slot>` Artifact exists as the DerivedFrom
+                // parent so DAG `check_artifact_fresh` evaluates Early Cutoff against the live
+                // branch frontier (both on `main` and across workcopy promote).
+                let source_file_art = dag.get_or_record_artifact(
+                    ArtifactBody {
+                        slot: format!("file:{source_slot}"),
+                        content_sha256: normalized.source_sha256.clone(),
+                        size_bytes: 0,
+                        media_type: None,
+                        run_uri: None,
+                    },
+                    Vec::new(),
+                )?;
+                if let Ok(manifest_id) =
+                    dag.record_slice_manifest(normalized.clone(), Some(source_file_art.clone()))
+                {
+                    let mut slice_updates = BTreeMap::new();
+                    slice_updates.insert(
+                        format!("slice-source:{source_slot}"),
+                        (normalized.source_sha256.clone(), Some(manifest_id.clone())),
+                    );
+                    slice_updates.insert(
+                        format!("slice-root:{source_slot}"),
+                        (normalized.root_sha256.clone(), Some(manifest_id.clone())),
+                    );
+                    for (selector, sha) in &normalized.slices {
+                        let slot = format!("slice:{source_slot}:{selector}");
+                        let art_id = dag.record_artifact(
+                            ArtifactBody {
+                                slot: slot.clone(),
+                                content_sha256: sha.clone(),
+                                size_bytes: 0,
+                                media_type: None,
+                                run_uri: Some(receipt.run.clone()),
+                            },
+                            vec![source_file_art.clone()],
+                        )?;
+                        slice_updates.insert(slot, (sha.clone(), Some(art_id)));
+                    }
+                    let slice_prefix = format!("slice:{source_slot}:");
+                    dag.update_frontier(&branch_ref, slice_updates, Some(&slice_prefix))?;
+                }
             }
         }
 
@@ -864,11 +925,27 @@ fn extract_observations(structured: Option<&Value>) -> Vec<ToolObservation> {
     out
 }
 
-fn extract_slice_manifest(structured: Option<&Value>) -> Option<SliceManifest> {
-    let value = structured?.get("sliceManifest")?;
-    let manifest: SliceManifest = serde_json::from_value(value.clone()).ok()?;
-    manifest.validate().ok()?;
-    Some(manifest)
+fn extract_slice_manifests(structured: Option<&Value>) -> Vec<SliceManifest> {
+    let Some(result) = structured else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(value) = result.get("sliceManifest")
+        && let Ok(manifest) = serde_json::from_value::<SliceManifest>(value.clone())
+        && manifest.validate().is_ok()
+    {
+        out.push(manifest);
+    }
+    if let Some(arr) = result.get("sliceManifests").and_then(Value::as_array) {
+        for value in arr.iter().take(32) {
+            if let Ok(manifest) = serde_json::from_value::<SliceManifest>(value.clone())
+                && manifest.validate().is_ok()
+            {
+                out.push(manifest);
+            }
+        }
+    }
+    out
 }
 
 fn collect_strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {

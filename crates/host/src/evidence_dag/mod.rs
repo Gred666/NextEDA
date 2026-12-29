@@ -1,10 +1,9 @@
 //! Zero-IR Content-Addressed Merkle DAG Evidence Engine (#588).
 //!
 //! Replaces the single-file linear HMAC chain (`chain.rs` / `seal.rs`), unsealed receipts
-//! (`receipts.rs`), and hardcoded `CIRCUIT_KINDS` pseudo-IR (`evidence_deps.rs` /
-//! `object_fingerprints.rs`) with:
+//! (`receipts.rs`), and legacy hardcoded circuit-object pseudo-IR with:
 //! - Immutable DSSE v1 + Ed25519 signed **in-toto Statement v1** nodes stored by content hash.
-//! - Asymmetric per-device Ed25519 keys (`aws-lc-rs`) + project public-key [`TrustBook`],
+//! - Asymmetric per-device Ed25519 keys (`nexteda-crypto-ed25519`) + project public-key [`TrustBook`],
 //!   enabling offline verification across laptops, teammates, CI, and factory delivery bundles.
 //! - Collision-free Git multi-branch merges (set union of content-addressed objects).
 //! - Rebuildable SQLite WAL materialized index (`rusqlite`) with sub-millisecond status,
@@ -604,6 +603,12 @@ impl EvidenceDag {
 
     pub fn get_frontier_node(&self, branch_ref: &str, slot: &str) -> Result<Option<String>> {
         self.index.get_frontier_node(branch_ref, slot)
+    }
+
+    /// Return the effective `(slot -> content_sha256)` frontier map for `branch_ref`
+    /// (workcopy refs overlay `main`).
+    pub fn frontier_map(&self, branch_ref: &str) -> Result<BTreeMap<String, String>> {
+        self.index.frontier_map(branch_ref)
     }
 
     pub fn find_claim_by_legacy_id(&self, legacy_id: u64) -> Result<Option<String>> {

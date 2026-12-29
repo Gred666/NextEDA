@@ -1,45 +1,33 @@
-//! Object-level evidence dependencies (#357).
+//! Zero-IR fine-grained evidence dependencies (#357, #588).
 //!
-//! A piece of evidence can name the objects it rests on (`dependsOn`), next to or instead of whole
-//! files. At record time the host stores what each object looked like; at list time it compares
-//! again and expires only the evidence whose objects changed. Whenever an object cannot be
-//! resolved, the evidence falls back to the whole-file check, so a change is never missed for want
-//! of a fingerprint.
+//! A piece of evidence can name the domain-agnostic objects it rests on (`dependsOn`), next to or
+//! instead of whole files. At record time the host stores what each object looked like; at list
+//! time it compares again and expires only the evidence whose objects changed. Whenever an object
+//! cannot be resolved, the evidence falls back to the whole-file check, so a change is never
+//! missed.
 //!
-//! The host resolves four kinds itself: numbered requirement and decision paragraphs in
-//! `project.md` / `decisions.md`, datasheets by content hash, and prototype test points (which a
-//! design change never expires). Circuit objects (parts, nets, tracks …) need the EDA adapter that
-//! reads the board: a plugin that declares `objectFingerprints` fingerprints them in the bound files
-//! it understands. Without such a plugin, or for a file no plugin reads, they fall back.
+//! The host supports five strictly domain-agnostic kinds (zero hardcoded EDA pseudo-IR):
+//! - `req:R-N` / `decision:D-N`: numbered paragraphs in `project.md` / `decisions.md`.
+//! - `datasheet:<sha256>`: immutable datasheet PDF identified by content SHA-256.
+//! - `unit:<prototype>:<test point>`: physical prototype test point (a design edit marks
+//!   `fromEarlierDesign` instead of expiring the measurement).
+//! - `slice:<source file>:<selector>`: content-addressed deterministic slice recorded in the
+//!   Evidence DAG frontier from a plugin's verified [`SliceManifest`] (true Early Cutoff).
 
 use anyhow::{Result, bail, ensure};
-use nexteda_plugin_sdk::{ObjectFingerprintResponse, hex_sha256};
+use nexteda_plugin_sdk::hex_sha256;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-/// Kinds the host resolves itself.
+/// Domain-agnostic dependency kinds resolved by the host.
 const REQUIREMENT: &str = "req";
 const DECISION: &str = "decision";
 const DATASHEET: &str = "datasheet";
 const UNIT: &str = "unit";
+const SLICE: &str = "slice";
 /// Stands in a record for a datasheet that was in the cache, not in the project.
 const CACHED: &str = "cache";
-
-/// Circuit-object kinds. Only an EDA adapter can fingerprint them; until one does, evidence naming
-/// them is judged by whole files.
-pub const CIRCUIT_KINDS: &[&str] = &[
-    "part",
-    "placement",
-    "net",
-    "via",
-    "vias",
-    "tracks",
-    "pour",
-    "silk",
-    "rule",
-    "stackup",
-];
 
 /// The largest requirement or decision document the host reads for paragraphs.
 const MAX_DOC_BYTES: u64 = 4 * 1024 * 1024;
@@ -110,7 +98,9 @@ pub fn parse_object_key(key: &str) -> Result<(&str, &str)> {
         "dependsOn key contains a control character: {key:?}"
     );
     let Some((kind, name)) = key.split_once(':') else {
-        bail!("dependsOn key {key:?} must look like kind:name, for example req:R-3 or part:R5");
+        bail!(
+            "dependsOn key {key:?} must look like kind:name, for example req:R-3 or slice:hardware/board.eprj3:gerber:F.Cu"
+        );
     };
     ensure!(
         !name.trim().is_empty() && name.trim() == name,
@@ -138,13 +128,33 @@ pub fn parse_object_key(key: &str) -> Result<(&str, &str)> {
                 .is_some_and(|(unit, point)| !unit.is_empty() && !point.is_empty()),
             "dependsOn key {key:?}: a test point looks like unit:<prototype>:<test point>"
         ),
-        other if CIRCUIT_KINDS.contains(&other) => {}
+        SLICE => {
+            parse_slice_name(key, name)?;
+        }
         other => bail!(
-            "dependsOn key {key:?}: unknown kind {other:?} (known: req, decision, datasheet, unit, {})",
-            CIRCUIT_KINDS.join(", ")
+            "dependsOn key {key:?}: unknown kind {other:?} (known: req, decision, datasheet, unit, slice)"
         ),
     }
     Ok((kind, name))
+}
+
+/// Split `<source file>:<selector>` of a `slice:` key and validate the project-relative path.
+pub(crate) fn parse_slice_name<'a>(key: &str, name: &'a str) -> Result<(&'a str, &'a str)> {
+    let Some((source_slot, selector)) = name.split_once(':') else {
+        bail!("dependsOn key {key:?}: a slice looks like slice:<source file>:<selector>");
+    };
+    ensure!(
+        !source_slot.is_empty()
+            && !selector.is_empty()
+            && source_slot.trim() == source_slot
+            && selector.trim() == selector
+            && !source_slot.contains('\\')
+            && !source_slot
+                .split('/')
+                .any(|seg| seg.is_empty() || seg == "." || seg == ".."),
+        "dependsOn key {key:?}: slice source must be a clean project-relative path and selector must be non-empty"
+    );
+    Ok((source_slot, selector))
 }
 
 fn is_number(name: &str, prefix: char) -> bool {
@@ -305,259 +315,21 @@ fn read_doc(root: &Path, file: &str) -> Result<Option<String>> {
     ))
 }
 
-/// Fingerprints circuit objects in project files: the host's view of the plugins that declare
-/// `objectFingerprints`. Called from blocking code (workspace operations run on the blocking pool).
-pub trait ObjectFingerprinter: Send + Sync {
-    /// Whether some plugin reads this project-relative file.
-    fn handles(&self, file: &str) -> bool;
-    /// Which build of the plugin that reads `file` answers: a new build may fingerprint the same
-    /// content differently, so cached answers are kept per version.
-    fn version(&self, _file: &str) -> String {
-        String::new()
-    }
-    /// The plugin's answer for `objects` in `file`.
-    fn fingerprint(
-        &self,
-        root: &Path,
-        file: &str,
-        objects: &[String],
-    ) -> Result<ObjectFingerprintResponse>;
-}
-
-/// The session's fingerprinter, if any, behind the cache that keeps its answers across calls; a
-/// slot so workspaces stay `Debug` and `Clone`.
-#[derive(Clone, Default)]
-pub struct FingerprinterSlot {
-    cache: Option<std::sync::Arc<crate::fingerprint_cache::FingerprintCache>>,
-    /// How long a listing or a record called directly waits for the plugin before judging by whole
-    /// files. The MCP server waits outside the workspace lock itself and sets zero.
-    wait: std::time::Duration,
-}
-
-impl FingerprinterSlot {
-    /// Long enough for one board read through an EDA plugin.
-    pub const DEFAULT_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
-
-    pub fn new(oracle: std::sync::Arc<dyn ObjectFingerprinter>) -> Self {
-        Self::from_cache(
-            crate::fingerprint_cache::FingerprintCache::new(oracle),
-            Self::DEFAULT_WAIT,
-        )
-    }
-
-    pub fn from_cache(
-        cache: std::sync::Arc<crate::fingerprint_cache::FingerprintCache>,
-        wait: std::time::Duration,
-    ) -> Self {
-        Self {
-            cache: Some(cache),
-            wait,
-        }
-    }
-
-    pub fn cache(&self) -> Option<&std::sync::Arc<crate::fingerprint_cache::FingerprintCache>> {
-        self.cache.as_ref()
-    }
-
-    pub fn wait(&self) -> std::time::Duration {
-        self.wait
-    }
-}
-
-impl std::fmt::Debug for FingerprinterSlot {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.cache.is_some() {
-            "FingerprinterSlot(set)"
-        } else {
-            "FingerprinterSlot(none)"
-        })
-    }
-}
-
-/// Serves every record of one evidence listing from one plugin call per file. Without it a listing
-/// asks the plugin once for every record bound to a changed board, and the board stays changed
-/// until the evidence is recorded again, so each listing repeats them all. The first request for a
-/// file asks for every circuit key any record of the listing names; later requests are answered
-/// from that reply, failures included.
-pub struct FingerprintMemo<'a> {
-    inner: &'a dyn ObjectFingerprinter,
-    keys: Vec<String>,
-    answers: std::sync::Mutex<BTreeMap<String, Result<ObjectFingerprintResponse, String>>>,
-}
-
-impl<'a> FingerprintMemo<'a> {
-    pub fn new<'k>(
-        inner: &'a dyn ObjectFingerprinter,
-        depends_on: impl IntoIterator<Item = &'k [String]>,
-    ) -> Self {
-        let keys: BTreeSet<String> = depends_on
-            .into_iter()
-            .flatten()
-            .filter(|k| is_circuit_key(k))
-            .cloned()
-            .collect();
-        Self {
-            inner,
-            keys: keys.into_iter().collect(),
-            answers: Default::default(),
-        }
-    }
-}
-
-impl ObjectFingerprinter for FingerprintMemo<'_> {
-    fn handles(&self, file: &str) -> bool {
-        self.inner.handles(file)
-    }
-
-    fn fingerprint(
-        &self,
-        root: &Path,
-        file: &str,
-        objects: &[String],
-    ) -> Result<ObjectFingerprintResponse> {
-        let mut answers = self
-            .answers
-            .lock()
-            .map_err(|_| anyhow::anyhow!("fingerprint memo poisoned"))?;
-        if !answers.contains_key(file) {
-            let mut wanted: BTreeSet<String> = self.keys.iter().cloned().collect();
-            wanted.extend(objects.iter().cloned());
-            let wanted: Vec<String> = wanted.into_iter().collect();
-            let answer = self
-                .inner
-                .fingerprint(root, file, &wanted)
-                .map_err(|err| format!("{err:#}"));
-            answers.insert(file.to_owned(), answer);
-        }
-        match &answers[file] {
-            Err(err) => Err(anyhow::anyhow!("{err}")),
-            Ok(all) => Ok(ObjectFingerprintResponse {
-                objects: all
-                    .objects
-                    .iter()
-                    .filter(|(k, _)| objects.contains(k))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
-                unknown: all
-                    .unknown
-                    .iter()
-                    .filter(|(k, _)| objects.contains(k))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
-            }),
-        }
-    }
-}
-
-fn is_circuit_key(key: &str) -> bool {
-    parse_object_key(key).is_ok_and(|(kind, _)| CIRCUIT_KINDS.contains(&kind))
-}
-
-/// The files of `bound_files` a plugin reads, sorted.
-fn plugin_files<'a>(
-    bound_files: &'a BTreeMap<String, String>,
-    oracle: &dyn ObjectFingerprinter,
-) -> Vec<&'a str> {
-    bound_files
-        .keys()
-        .map(String::as_str)
-        .filter(|f| oracle.handles(f))
-        .collect()
-}
-
-/// Ask the plugin once per file for every circuit key; key → combined fingerprint over all the
-/// files, or the reason one file could not give it.
 /// Where each project file's content is read from: the project, or a work copy laid over it.
 pub(crate) type RootOf<'a, 'r> = dyn Fn(&str) -> &'r Path + 'a;
 
-fn circuit_fingerprints<'r>(
-    root_of: &RootOf<'_, 'r>,
-    files: &[&str],
-    keys: &[&str],
-    oracle: &dyn ObjectFingerprinter,
-) -> BTreeMap<String, Result<String, String>> {
-    let owned: Vec<String> = keys.iter().map(|k| (*k).to_owned()).collect();
-    let answers: Vec<(&str, Result<ObjectFingerprintResponse, String>)> = files
-        .iter()
-        .map(|f| {
-            (
-                *f,
-                oracle
-                    .fingerprint(root_of(f), f, &owned)
-                    .map_err(|err| format!("{err:#}")),
-            )
-        })
-        .collect();
-    let mut out = BTreeMap::new();
-    for key in keys {
-        let mut lines = String::new();
-        let mut failure = None;
-        for (file, answer) in &answers {
-            let part = match answer {
-                Err(err) => Err(format!("{file}: {err}")),
-                Ok(resp) => match (resp.objects.get(*key), resp.unknown.get(*key)) {
-                    (Some(fp), None) if is_hex_sha256(fp) => Ok(fp.clone()),
-                    (Some(_), None) => Err(format!("{file}: not a SHA-256 fingerprint")),
-                    (_, Some(reason)) => Err(format!("{file}: {reason}")),
-                    (None, None) => Err(format!("{file}: the plugin did not answer")),
-                },
-            };
-            match part {
-                Ok(fp) => lines.push_str(&format!("{file}\0{fp}\n")),
-                Err(err) => {
-                    failure = Some(err);
-                    break;
-                }
-            }
-        }
-        out.insert(
-            (*key).to_owned(),
-            match failure {
-                Some(err) => Err(err),
-                None => Ok(hex_sha256(lines.as_bytes())),
-            },
-        );
-    }
-    out
-}
-
-fn is_hex_sha256(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-
-/// What the evidence's host-resolved objects look like now: key → fingerprint. Circuit objects are
-/// left out (the caller falls back for them). `cached` are the datasheets in the cache. Fails when an object the caller named cannot be
-/// found, so a typo is caught at record time instead of being silently judged by whole files.
+/// What the evidence's objects look like now: key → fingerprint. `cached` are the datasheets in
+/// the cache; `slice_frontier` is the branch's verified DAG frontier (`slot -> content_sha256`).
+/// Fails when an object the caller named cannot be found or when a `slice:` manifest is outdated
+/// relative to the current source file, so typos and stale slices are caught at record time.
 pub(crate) fn bind_objects<'r>(
     root_of: &RootOf<'_, 'r>,
     depends_on: &[String],
     current_fp: &BTreeMap<String, String>,
-    bound_files: &BTreeMap<String, String>,
     cached: &BTreeSet<String>,
-    oracle: Option<&dyn ObjectFingerprinter>,
+    slice_frontier: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
     let mut bound = BTreeMap::new();
-    // Circuit objects: whatever the plugins can fingerprint now. One they cannot is left unbound
-    // and judged by whole files later; recording never fails for it.
-    let circuit: Vec<&str> = depends_on
-        .iter()
-        .map(String::as_str)
-        .filter(|k| is_circuit_key(k))
-        .collect();
-    if let Some(oracle) = oracle
-        && !circuit.is_empty()
-    {
-        let files = plugin_files(bound_files, oracle);
-        if !files.is_empty() {
-            for (key, fp) in circuit_fingerprints(root_of, &files, &circuit, oracle) {
-                if let Ok(fp) = fp {
-                    bound.insert(key, fp);
-                }
-            }
-        }
-    }
     let mut docs: BTreeMap<&str, Paragraphs> = BTreeMap::new();
     for key in depends_on {
         let (kind, name) = parse_object_key(key)?;
@@ -596,6 +368,22 @@ pub(crate) fn bind_objects<'r>(
             bound.insert(key.clone(), place.to_owned());
         } else if kind == UNIT {
             bound.insert(key.clone(), String::new());
+        } else if kind == SLICE {
+            let (source_slot, _selector) = parse_slice_name(key, name)?;
+            let Some(slice_sha) = slice_frontier.get(key) else {
+                bail!(
+                    "dependsOn {key}: no verified SliceManifest entry exists for this slice on the current branch; run the exporter/slicer tool on {source_slot:?} first"
+                );
+            };
+            if let Some(live_file_sha) = current_fp.get(source_slot) {
+                let source_key = format!("slice-source:{source_slot}");
+                ensure!(
+                    slice_frontier.get(&source_key).map(String::as_str)
+                        == Some(live_file_sha.as_str()),
+                    "dependsOn {key}: slice manifest for {source_slot:?} is outdated relative to the current file; re-run the exporter/slicer tool first"
+                );
+            }
+            bound.insert(key.clone(), slice_sha.clone());
         }
     }
     Ok(bound)
@@ -610,29 +398,23 @@ pub struct ObjectCheck {
     pub fallback: Vec<String>,
     /// Whether the evidence names a prototype test point.
     pub names_unit: bool,
-    /// Bound files whose circuit objects a plugin compared (only meaningful without fallback).
-    pub plugin_files: BTreeSet<String>,
+    /// Source files whose slices were freshly compared against the live file hash (excuses the
+    /// coarse file-modified warning when Early Cutoff applies).
+    pub vouched_slice_files: BTreeSet<String>,
+    /// Source files that had at least one slice change or disappear (so we do not also list the
+    /// file in `files_changed_objects_unchanged`).
+    pub changed_slice_files: BTreeSet<String>,
 }
 
 pub(crate) fn check_objects<'r>(
     root_of: &RootOf<'_, 'r>,
     depends_on: &[String],
     bound: &BTreeMap<String, String>,
-    bound_files: &BTreeMap<String, String>,
     current_fp: &BTreeMap<String, String>,
-    oracle: Option<&dyn ObjectFingerprinter>,
+    slice_frontier: &BTreeMap<String, String>,
     doc_cache: &mut DocCache,
 ) -> ObjectCheck {
     let mut check = ObjectCheck::default();
-    check_circuit(
-        &mut check,
-        root_of,
-        depends_on,
-        bound,
-        bound_files,
-        current_fp,
-        oracle,
-    );
     for key in depends_on {
         let Ok((kind, name)) = parse_object_key(key) else {
             check.fallback.push(format!("{key}: not a valid key"));
@@ -685,75 +467,45 @@ pub(crate) fn check_objects<'r>(
             }
         } else if kind == UNIT {
             check.names_unit = true;
-        }
-    }
-    check
-}
-
-fn check_circuit<'r>(
-    check: &mut ObjectCheck,
-    root_of: &RootOf<'_, 'r>,
-    depends_on: &[String],
-    bound: &BTreeMap<String, String>,
-    bound_files: &BTreeMap<String, String>,
-    current_fp: &BTreeMap<String, String>,
-    oracle: Option<&dyn ObjectFingerprinter>,
-) {
-    let circuit: Vec<&str> = depends_on
-        .iter()
-        .map(String::as_str)
-        .filter(|k| is_circuit_key(k))
-        .collect();
-    if circuit.is_empty() {
-        return;
-    }
-    let Some(oracle) = oracle else {
-        for key in circuit {
-            let kind = key.split(':').next().unwrap_or_default();
-            check.fallback.push(format!(
-                "{key}: no plugin fingerprints {kind} objects in this session"
-            ));
-        }
-        return;
-    };
-    let files = plugin_files(bound_files, oracle);
-    if files.is_empty() {
-        for key in circuit {
-            check.fallback.push(format!(
-                "{key}: no bound file is read by a plugin that fingerprints objects"
-            ));
-        }
-        return;
-    }
-    let (recorded, unrecorded): (Vec<&str>, Vec<&str>) =
-        circuit.into_iter().partition(|k| bound.contains_key(*k));
-    for key in unrecorded {
-        check
-            .fallback
-            .push(format!("{key}: was not fingerprinted when recorded"));
-    }
-    if recorded.is_empty() {
-        return;
-    }
-    check
-        .plugin_files
-        .extend(files.iter().map(|f| (*f).to_owned()));
-    // Same file content, same objects: only ask the plugin when a file it reads changed.
-    let changed = files
-        .iter()
-        .any(|f| current_fp.get(*f) != bound_files.get(*f));
-    if !changed {
-        return;
-    }
-    for (key, now) in circuit_fingerprints(root_of, &files, &recorded, oracle) {
-        match now {
-            Err(err) => check.fallback.push(format!("{key}: {err}")),
-            Ok(now) if Some(&now) != bound.get(&key) => {
-                check.stale_reasons.push(format!("object changed: {key}"));
+        } else if kind == SLICE {
+            let Ok((source_slot, _selector)) = parse_slice_name(key, name) else {
+                check.fallback.push(format!("{key}: invalid slice key"));
+                continue;
+            };
+            let Some(then) = bound.get(key) else {
+                check
+                    .fallback
+                    .push(format!("{key}: no slice fingerprint was recorded"));
+                continue;
+            };
+            if let Some(live_file_sha) = current_fp.get(source_slot) {
+                let source_key = format!("slice-source:{source_slot}");
+                if slice_frontier.get(&source_key) != Some(live_file_sha) {
+                    // The source file changed (or has no matching SliceManifest for this content):
+                    // MUST expire until re-sliced to prevent false negatives.
+                    let reason = format!("slice source changed; re-export needed: {source_slot}");
+                    if !check.stale_reasons.contains(&reason) {
+                        check.stale_reasons.push(reason);
+                    }
+                    check.changed_slice_files.insert(source_slot.to_owned());
+                    continue;
+                }
+                check.vouched_slice_files.insert(source_slot.to_owned());
             }
-            Ok(_) => {}
+            match slice_frontier.get(key) {
+                None => {
+                    check.stale_reasons.push(format!("slice removed: {name}"));
+                    check.changed_slice_files.insert(source_slot.to_owned());
+                }
+                Some(now) if now != then => {
+                    check.stale_reasons.push(format!("slice changed: {name}"));
+                    check.changed_slice_files.insert(source_slot.to_owned());
+                }
+                Some(_) => {}
+            }
         }
     }
+    check
 }
 
 /// Which bound files the named objects vouch for: a file change is excused only when objects that
@@ -902,10 +654,8 @@ mod tests {
         for good in [
             "req:R-3",
             "decision:D-12",
-            "part:R5",
-            "net:3V3",
-            "rule:clearance",
-            "stackup:board",
+            "slice:hardware/board.eprj3:gerber:F.Cu",
+            "slice:hw/main.board:bom",
             "unit:P1:TP3",
             &format!("datasheet:{}", "a".repeat(64)),
         ] {
@@ -919,15 +669,29 @@ mod tests {
             "datasheet:ABC",
             "unit:P1",
             "colour:red",
-            "part:",
-            "part: R5",
-            "part:R\n5",
+            // Legacy hardcoded EDA pseudo-IR kinds are strictly rejected (#588).
+            "part:R5",
+            "net:3V3",
+            "rule:clearance",
+            "stackup:board",
+            "slice:",
+            "slice:hw/main.board",
+            "slice:hw/main.board:",
+            "slice:../escape.board:bom",
+            "slice:hw\\main.board:bom",
+            "slice:hw/main.board:a\nb",
         ] {
             assert!(parse_object_key(bad).is_err(), "{bad:?} must be refused");
         }
-        let doubled = normalize_depends_on(&["part:R5".into(), "part:R5".into()]).unwrap();
-        assert_eq!(doubled, ["part:R5"]);
-        let many: Vec<String> = (0..=MAX_DEPENDS_ON).map(|i| format!("part:R{i}")).collect();
+        let doubled = normalize_depends_on(&[
+            "slice:hw/main.board:bom".into(),
+            "slice:hw/main.board:bom".into(),
+        ])
+        .unwrap();
+        assert_eq!(doubled, ["slice:hw/main.board:bom"]);
+        let many: Vec<String> = (0..=MAX_DEPENDS_ON)
+            .map(|i| format!("slice:hw/main.board:s{i}"))
+            .collect();
         assert!(normalize_depends_on(&many).is_err());
     }
 }
