@@ -2,16 +2,16 @@
 //! the model, so the model has no tool that installs anything. Installing and updating ask the
 //! person through MCP elicitation, with the card's fields in `_meta` (`docs/用户插件.md`).
 
-use crate::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
 use crate::market::{self, Market};
-use crate::names::mentioned_vendors;
 use crate::plugin_install::{Installer, Staged};
-use crate::plugins::{LoadedPlugin, load_plugins};
-use crate::user_plugins::{
+use crate::vendors::mentioned_vendors;
+use anyhow::{Result, anyhow};
+use nexteda_host::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
+use nexteda_host::plugins::{LoadedPlugin, load_plugins};
+use nexteda_host::user_plugins::{
     Installed, PluginProblem, Source, inspect_plugin, load_user_plugins, read_state,
 };
-use crate::workspace::display_path;
-use anyhow::{Result, anyhow};
+use nexteda_host::workspace::display_path;
 use nexteda_plugin_sdk::{FilesystemScope, OutputScope, PluginKind, PluginManifest};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
@@ -56,6 +56,18 @@ fn not_added(market: &str) -> Refused {
         fix: "先添加它，再装里面的插件".to_owned(),
         ..Default::default()
     })
+}
+
+/// Normalize a local market folder/file path to the same canonical string across `market_add`,
+/// `market_remove`, and `plugin_install` (e.g. Windows backslashes and `.` segments), while
+/// leaving repository URLs untouched.
+fn normalize_market_location(given: &str) -> String {
+    if given.contains("://") || given.starts_with("git@") {
+        return given.to_owned();
+    }
+    let abs = std::path::absolute(given).unwrap_or_else(|_| PathBuf::from(given));
+    let clean: PathBuf = abs.components().collect();
+    display_path(&clean)
 }
 
 fn refused(problem: &PluginProblem) -> Value {
@@ -228,7 +240,10 @@ impl PluginManager {
         };
         match want {
             Want::Source(source) => installer.stage(source),
-            Want::Listed { market, id } => from_market(market, id, false),
+            Want::Listed { market, id } => {
+                let normalized = normalize_market_location(market);
+                from_market(&normalized, id, false)
+            }
             Want::Update { id, accept_new } => {
                 // A plugin chosen from a market follows what that market lists now.
                 if let Some(market) = self.installed(id)?.and_then(|r| r.market) {
@@ -321,12 +336,7 @@ impl PluginManager {
             ));
         };
         // A folder is kept by its full path; an address as written.
-        let location = match given.contains("://") || given.starts_with("git@") {
-            true => given.to_owned(),
-            false => {
-                std::path::absolute(given).map_or_else(|_| given.to_owned(), |p| display_path(&p))
-            }
-        };
+        let location = normalize_market_location(given);
         let adding = tool == MARKET_ADD;
         if adding {
             if !confirm::client_accepts_form(&ctx) {

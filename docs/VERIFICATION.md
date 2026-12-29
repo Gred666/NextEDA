@@ -17,7 +17,7 @@ cargo test --locked
 cargo run --locked --quiet -p nexteda-host -- --version
 cargo run --locked --quiet -p nexteda-host -- plugins plugins
 # 跨进程标准 MCP stdio 服务（集成测试 mcp_stdio 会自动拉起真实二进制验证）：
-# nexteda-host mcp --project <dir> [--plugins plugins] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>]
+# nexteda-host mcp --project <dir> [--plugins plugins] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] [--plugin-idle-secs <n>] [--eager-plugins]
 # 转正、收回交接权、钉住工具的人工确认（#243）新旧两条协议路径都在 mcp_stdio 里跑：
 cargo test --locked -p nexteda-host --test mcp_stdio promote
 cargo test --locked -p nexteda-host --test mcp_stdio need_the_human
@@ -32,23 +32,26 @@ cargo test --locked -p nexteda-host --test experience_stdio -- --nocapture
 # 用户装的插件：两个来源、坏一个只停它自己、限制规则（#447，跑真宿主）：
 cargo test --locked -p nexteda-host --test user_plugins
 # 从文件夹、zip、git 仓库安装（拒绝项、取消、重复、同时装两个；装好的经真宿主调用要 node 22.13+）：
-cargo test --locked -p nexteda-host --test plugin_install
-cargo test --locked -p nexteda-host --test mcp_stdio installed_from
+cargo test --locked -p nexteda-pkg --test plugin_install
+cargo test --locked -p nexteda-pkg --test install_and_run
 # 确认卡：插件管理服务只在人同意后安装和更新（新旧两条 elicitation 协议）：
 cargo test --locked -p nexteda-host --test mcp_stdio plugin_manager
 # 插件市场：目录格式、钉住、旧目录和断网（#449；真管理进程里装、更新、回放见上一行）：
-cargo test --locked -p nexteda-host --test market
+cargo test --locked -p nexteda-pkg --test market
 # 撤下清单经真宿主：已开的会话撤掉工具、旧文件放回仍停用、启动时自己读目录：
 cargo test --locked -p nexteda-host --test mcp_stdio withdrawn
 # 上架检查：`market-check` 不收自检没过的，闭源的照收（要 Node 22.13+）：
-cargo test --locked -p nexteda-host --test plugin_test a_market
-# 命令护栏（仅 Windows，真进程、真权限；`--ignored` 那条要联网，CI 单独跑）：
+cargo test --locked -p nexteda-pkg --test plugin_test a_market
+# 共用签名库（RFC 8032、DSSE 测试向量，弱公钥）和凭据程序；`--ignored` 那条会在真的系统凭据库里存一把假密钥再删掉：
+cargo test --locked -p nexteda-crypto-ed25519 -p nexteda-cred
+cargo test --locked -p nexteda-host --test credentials_cli
+# 命令护栏（仅 Windows，真进程、真权限；`--ignored` 的两条要联网、要写系统凭据库，CI 单独跑）：
 cargo test --locked -p nexteda-host --test guard
 cargo test --locked -p nexteda-host --lib guard::
 # 刚发布的版本：默认不替换已装的，点了才装：
 cargo test --locked -p nexteda-host --test mcp_stdio first_day
 # 插件合规命令与样例插件（#236）；给任意插件目录单独跑：nexteda-host plugin test <目录>
-cargo test --locked -p nexteda-host --test plugin_test
+cargo test --locked -p nexteda-pkg --test plugin_test
 # 工具钉扎：摘要算法固定，输入格式放宽后要人重新同意：
 cargo test --locked -p nexteda-host --test pin_digest_golden
 # 装上的插件越权（联网部分要 PATH 上是 Node 25+，设 NEXTEDA_REQUIRE_NETWORK_BLOCK=1 强制）：
@@ -63,7 +66,10 @@ cargo test --locked -p nexteda-host --test mcp_stdio an_open_project
 cargo run --locked -q -p nexteda-host -- plugin-check <文件夹|zip|https 地址>
 # 插件运行目录与 nexteda://run/... 资源（#233 第 2 步）：
 cargo test --locked -p nexteda-host --lib runs
-cargo test --locked -p nexteda-host --lib datasheets      # 手册下载：本机假服务器，不访问外网
+cargo test --locked -p nexteda-host --lib datasheets      # 宿主本地手册缓存、并发锁、子进程流式与取消清理（零网络依赖）
+cargo test --locked -p nexteda-pkg --lib net_fetch        # SSRF/重定向/超时/大小上限（本机假服务器，不访问外网）
+cargo test --locked -p nexteda-pkg --test fetch_cli       # nexteda-pkg fetch-check / fetch-https 真实 CLI
+cargo test --locked -p nexteda-host --test architecture_guard # 宿主内核依赖白名单与源码架构红线（#595）
 cargo test --locked -p nexteda-host --test mcp_stdio datasheet
 cargo test --locked -p nexteda-host --test mcp_stdio run_files
 # 工作副本上的结论随转正生效（#357）

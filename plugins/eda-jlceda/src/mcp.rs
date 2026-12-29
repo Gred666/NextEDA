@@ -22,7 +22,7 @@ use crate::{
     Observation, Project, SchematicEdit,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use nexteda_plugin_sdk::{EvidenceSource, RUN_DIR_META_KEY};
+use nexteda_plugin_sdk::{EvidenceSource, KEEP_RUNNING_CAPABILITY, RUN_DIR_META_KEY};
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
@@ -1014,7 +1014,12 @@ impl JlcedaMcpServer {
 
 impl ServerHandler for JlcedaMcpServer {
     fn get_info(&self) -> ServerConfig {
-        let capabilities = ServerCapabilities::builder().enable_tools().build();
+        // `Shared` lives in this process; comparing a newer CLI again takes about a minute.
+        let keep = [(KEEP_RUNNING_CAPABILITY.to_owned(), object!({}))].into();
+        let capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_experimental_with(keep)
+            .build();
         ServerConfig::new(capabilities)
             .with_server_info(Implementation::new(
                 "nexteda-eda-jlceda",

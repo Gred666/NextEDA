@@ -70,8 +70,27 @@ impl McpClient {
         Self::start(cmd)
     }
 
+    /// Ensure `nexteda-pkg` is built beside `nexteda-host` before calling package subcommands.
+    fn ensure_pkg_built() {
+        static BUILT: std::sync::Once = std::sync::Once::new();
+        BUILT.call_once(|| {
+            let mut cargo = Command::new(env!("CARGO"));
+            cargo
+                .args(["build", "--locked", "--workspace", "--bin", "nexteda-pkg"])
+                .current_dir(env!("CARGO_MANIFEST_DIR"));
+            if !cfg!(debug_assertions) {
+                cargo.arg("--release");
+            }
+            assert!(
+                cargo.status().unwrap().success(),
+                "cannot build nexteda-pkg"
+            );
+        });
+    }
+
     /// The server the application installs plugins through.
     fn spawn_manager(data: &Path, builtins: &Path) -> Result<Self> {
+        Self::ensure_pkg_built();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
         cmd.arg("plugin-manager")
             .arg("--plugins")
@@ -283,7 +302,7 @@ fn mcp_stdio_lists_tools_while_a_plugin_is_still_starting() -> Result<()> {
         plugins.path(),
         false,
         None,
-        &[],
+        &["--eager-plugins"],
         &node_env(&node, major),
     )?;
     client.initialize()?;
@@ -1487,6 +1506,8 @@ fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
     );
     let refused = client.call_tool("test_probe__probe", json!({}))?;
     assert_eq!(refused["isError"], true, "{refused}");
+    let uncovered = client.call_tool("test_uncovered__probe", json!({}))?;
+    assert_eq!(uncovered["isError"], true, "{uncovered}");
     let list = client.call_tool("plugins_list", json!({}))?;
     let states: Vec<Value> = list["structuredContent"]["plugins"]
         .as_array()
@@ -1588,24 +1609,17 @@ fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
 
     client.shutdown()?;
 
-    // Next session: the pin is on disk, so once the plugin is up the host says to list again.
+    // Next session: the v2 pin is on disk, so the tools are listed immediately while the plugin
+    // stays idle (no process spawned until first use).
     let mut client =
         McpClient::spawn_with_env(project.path(), plugins.path(), false, None, &[], &envs)?;
     client.initialize()?;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !client
-        .notifications
-        .iter()
-        .any(|n| n["method"] == "notifications/tools/list_changed")
-    {
-        assert!(
-            Instant::now() < deadline,
-            "no tools/list_changed after startup"
-        );
-        client.request("ping", json!({}))?;
-        std::thread::sleep(Duration::from_millis(50));
-    }
     assert!(tool_names(&mut client)?.contains(&"test_probe__probe".to_owned()));
+    let listed = client.call_tool("plugins_list", json!({}))?;
+    assert_eq!(
+        listed["structuredContent"]["plugins"][0]["process"]["state"], "idle",
+        "{listed}"
+    );
 
     // Rug pull: once the pin no longer matches, the tools disappear and calls are refused.
     let pins = project.path().join(".nexteda/mcp-pins.json");
@@ -2159,6 +2173,10 @@ fn mcp_stdio_refuses_network_none_node_plugins_on_node_before_25() -> Result<()>
         let mut client =
             McpClient::spawn_with_env(project.path(), plugins.path(), false, None, &[], envs)?;
         client.initialize()?;
+        let _ = client.call_tool(
+            "plugins_verify_tool_pins",
+            json!({ "pluginId": "test.probe" }),
+        )?;
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let list = client.call_tool("plugins_list", json!({}))?;
@@ -2399,116 +2417,11 @@ fn mcp_stdio_plugin_fingerprints_expire_only_the_changed_part() -> Result<()> {
     client.shutdown()
 }
 
-/// Install the probe script from a folder, a zip and a git repository, then pin and call each one
-/// through the real host, in a data directory with Chinese and spaces in its path (#447).
-#[test]
-fn mcp_stdio_runs_plugins_installed_from_folder_zip_and_git() -> Result<()> {
-    use nexteda_host::plugin_install::Installer;
-    let Some((node, major)) = node_with_permission() else {
-        eprintln!("skipped: needs node 22.13+ on PATH");
-        return Ok(());
-    };
-    let (builtins, project, scratch) = (tempdir()?, tempdir()?, tempdir()?);
-    let data = scratch.path().join("应用 数据");
-    let probe = fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe-plugin/probe.mjs"),
-    )?;
-    let files = |id: &str| {
-        let manifest = json!({
-            "schemaVersion": 1, "id": id, "name": id, "description": "探针", "version": "1.0.0",
-            "kind": "process", "license": "MIT", "entry": "脚本 目录/probe.mjs",
-            "files": ["脚本 目录/probe.mjs"],
-            "permissions": { "filesystem": "none", "network": "none", "externalBinary": ["node"] },
-            "signature": { "publisher": "test", "status": "unsigned" }
-        });
-        [
-            ("nexteda-plugin.json", manifest.to_string().into_bytes()),
-            ("脚本 目录/probe.mjs", probe.clone()),
-        ]
-    };
-
-    let folder = scratch.path().join("源 文件夹");
-    for (name, bytes) in files("c.folder") {
-        fs::create_dir_all(folder.join("脚本 目录"))?;
-        fs::write(folder.join(name), bytes)?;
-    }
-    let archive = scratch.path().join("插件.zip");
-    let mut zip = zip::ZipWriter::new(fs::File::create(&archive)?);
-    for (name, bytes) in files("c.zip") {
-        zip.start_file(name, zip::write::SimpleFileOptions::default())?;
-        zip.write_all(&bytes)?;
-    }
-    zip.finish()?;
-    let repo = git2::Repository::init(scratch.path().join("repo"))?;
-    let mut index = repo.index()?;
-    for (name, bytes) in files("c.git") {
-        fs::create_dir_all(scratch.path().join("repo/脚本 目录"))?;
-        fs::write(scratch.path().join("repo").join(name), bytes)?;
-        index.add_path(Path::new(name))?;
-    }
-    let who = git2::Signature::now("t", "t@example.invalid")?;
-    let tree = repo.find_tree(index.write_tree()?)?;
-    repo.commit(Some("HEAD"), &who, &who, "c", &tree, &[])?;
-    let repo_path = scratch
-        .path()
-        .join("repo")
-        .to_string_lossy()
-        .replace('\\', "/");
-    let url = format!("file:///{}", repo_path.trim_start_matches('/'));
-
-    let installer = Installer {
-        data_dir: &data,
-        builtins: &[],
-        cancelled: &|| false,
-        allow_local_git: true,
-    };
-    for source in [
-        folder.to_str().context("folder")?,
-        archive.to_str().context("zip")?,
-        &url,
-    ] {
-        let staged = installer
-            .stage(source)
-            .map_err(|p| anyhow::anyhow!("{p}"))?;
-        let digest = staged.inspected.digest.clone();
-        installer
-            .commit(staged, &digest)
-            .map_err(|p| anyhow::anyhow!("{p}"))?;
-    }
-    // What was installed from can go away.
-    fs::remove_dir_all(&folder)?;
-    fs::remove_file(&archive)?;
-
-    let mut envs = node_env(&node, major);
-    envs.push(("NEXTEDA_DATA_DIR", data.to_str().context("data dir")?));
-    let mut client =
-        McpClient::spawn_with_env(project.path(), builtins.path(), false, None, &[], &envs)?;
-    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
-    wait_for_plugins_to_settle(&mut client)?;
-    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
-    for (id, tool) in [
-        ("c.folder", "c_folder__probe"),
-        ("c.zip", "c_zip__probe"),
-        ("c.git", "c_git__probe"),
-    ] {
-        let pinned = client.call_tool("plugins_verify_tool_pins", json!({ "pluginId": id }))?;
-        assert_eq!(pinned["structuredContent"]["status"], "pinned", "{pinned}");
-        let call = client.call_tool(tool, json!({}))?;
-        assert_ne!(call["isError"], true, "{call}");
-        let flags = call["structuredContent"]["execArgv"]
-            .as_array()
-            .context("flags")?;
-        assert!(flags.contains(&json!("--permission")), "{call}");
-        let cwd = call["structuredContent"]["cwd"].as_str().context("cwd")?;
-        assert!(cwd.contains("应用 数据"), "{cwd}");
-    }
-    client.shutdown()
-}
-
 /// Nothing is fetched without a person, and nothing at all from a private address. `.invalid`
 /// never resolves, so an approved call gets as far as the network and no further.
 #[test]
 fn mcp_stdio_datasheet_download_asks_first_and_import_takes_a_project_file() -> Result<()> {
+    McpClient::ensure_pkg_built();
     let dir = tempdir()?;
     let data = tempdir()?;
     fs::write(dir.path().join("mine.pdf"), b"%PDF-1.7\n%%EOF\n")?;
@@ -3330,19 +3243,15 @@ fn mcp_stdio_a_contained_plugin_leaves_nothing_behind() -> Result<()> {
     edited["description"] = json!("探针");
     edited["permissions"]["filesystem"] = json!("project-readonly");
     fs::write(&manifest, edited.to_string())?;
-    let installer = nexteda_host::plugin_install::Installer {
-        data_dir: &data,
-        builtins: &[],
-        cancelled: &|| false,
-        allow_local_git: false,
-    };
-    let staged = installer
-        .stage(source.to_str().context("source")?)
-        .map_err(|p| anyhow::anyhow!("{p}"))?;
-    let digest = staged.inspected.digest.clone();
-    installer
-        .commit(staged, &digest)
-        .map_err(|p| anyhow::anyhow!("{p}"))?;
+    let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+    manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    let installed = manager.call_tool("plugin_install", json!({ "source": source }))?;
+    assert_eq!(
+        installed["structuredContent"]["status"], "installed",
+        "{installed}"
+    );
+    manager.shutdown()?;
 
     let mut envs = node_env(&node, major);
     envs.push(("NEXTEDA_DATA_DIR", data.to_str().context("data dir")?));
@@ -3459,6 +3368,10 @@ fn mcp_stdio_a_contained_plugin_leaves_nothing_behind() -> Result<()> {
     wait_until("left by the killed host", &|| {
         names(&inputs).is_empty() && profiles(&left) == 0
     })?;
+    // Idle plugin creates no container until actually invoked.
+    assert_eq!(names(&records), [""; 0]);
+    let resumed = client.call_tool("test_probe__probe", json!({}))?;
+    assert_ne!(resumed["isError"], true, "{resumed}");
     let now = names(&records);
     assert_eq!((now.len(), profiles(&now)), (1, 1), "{now:?}");
     client.shutdown()?;
@@ -3586,6 +3499,7 @@ fn a_view_declaration_is_checked() {
 }
 
 fn list_in_market(market: &Path, version: &str) -> Result<()> {
+    McpClient::ensure_pkg_built();
     let plugin = market.join("parts");
     pack_source(&plugin, version, json!({}))?;
     let checked = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
@@ -3743,9 +3657,29 @@ fn plugin_manager_holds_back_a_version_on_its_first_day() -> Result<()> {
         list_in_market(&market, version)?;
         let path = market.join("marketplace.json");
         let mut index: Value = serde_json::from_slice(&fs::read(&path)?)?;
-        let at = nexteda_host::market::now_ms() - hours_ago * 3_600_000;
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let at_secs = now_secs - hours_ago * 3_600;
+        let days = at_secs.div_euclid(86_400);
+        let tod = at_secs.rem_euclid(86_400);
+        let (h, m, s) = (tod / 3600, (tod % 3600) / 60, tod % 60);
+        // Howard Hinnant's civil_from_days algorithm (UTC, zero external date crates).
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let mut y = yoe as i64 + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+        if mo <= 2 {
+            y += 1;
+        }
         index["plugins"][0]["published"] =
-            json!(jiff::Timestamp::from_millisecond(at)?.to_string());
+            json!(format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z"));
         fs::write(path, index.to_string())?;
         Ok(())
     };
@@ -3964,6 +3898,7 @@ fn mcp_stdio_a_withdrawn_version_leaves_the_project() -> Result<()> {
         "signature": { "publisher": "test", "status": "unsigned" }
     });
     fs::write(source.join("nexteda-plugin.json"), manifest.to_string())?;
+    McpClient::ensure_pkg_built();
     let checked = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
         .arg("plugin-check")
         .arg(&source)
@@ -4183,4 +4118,203 @@ fn a_line_from_before_marks_does_not_pass_for_a_review() -> Result<()> {
 fn call_list(client: &mut McpClient) -> Result<Value> {
     let listed = client.call_tool("workspace_list_evidence", json!({}))?;
     Ok(listed["structuredContent"]["evidence"].clone())
+}
+
+/// Process plugins that ran here before stay idle at startup (zero child processes) with their
+/// pinned tools listed, wake only the invoked plugin on demand, return to `idle` after
+/// `--plugin-idle-secs`, and restart transparently on the next call (#595).
+#[test]
+fn mcp_stdio_lazy_spawns_on_first_use_and_reaps_idle_plugins() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let (project, plugins) = (tempdir()?, tempdir()?);
+    write_probe_plugin(plugins.path(), "test.alpha", &["probe.mjs"])?;
+    write_probe_plugin(plugins.path(), "test.beta", &["probe.mjs"])?;
+    let envs = node_env(&node, major);
+
+    // Session 1: pin both plugins so project/.nexteda/mcp-pins.json holds v2 descriptors.
+    {
+        let mut client =
+            McpClient::spawn_with_env(project.path(), plugins.path(), false, None, &[], &envs)?;
+        client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+        client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+        for id in ["test.alpha", "test.beta"] {
+            let pinned = client.call_tool("plugins_verify_tool_pins", json!({ "pluginId": id }))?;
+            assert_eq!(pinned["structuredContent"]["status"], "pinned", "{pinned}");
+        }
+        client.shutdown()?;
+    }
+
+    // Session 2: lazy mode with 1-second idle eviction.
+    let mut client = McpClient::spawn_with_env(
+        project.path(),
+        plugins.path(),
+        false,
+        None,
+        &["--plugin-idle-secs", "1"],
+        &envs,
+    )?;
+    client.initialize()?;
+
+    // Both plugins start idle (no child process), yet pinned tools are immediately listed.
+    let listed = client.call_tool("plugins_list", json!({}))?;
+    let states = |list: &Value| -> Vec<(String, String)> {
+        list["structuredContent"]["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    p["id"].as_str().unwrap().to_owned(),
+                    p["process"]["state"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        states(&listed),
+        vec![
+            ("test.alpha".to_owned(), "idle".to_owned()),
+            ("test.beta".to_owned(), "idle".to_owned()),
+        ]
+    );
+    let names = tool_names(&mut client)?;
+    assert!(names.contains(&"test_alpha__probe".to_owned()), "{names:?}");
+    assert!(names.contains(&"test_beta__probe".to_owned()), "{names:?}");
+
+    // Calling alpha wakes ONLY alpha; beta stays idle.
+    let first = client.call_tool("test_alpha__probe", json!({}))?;
+    assert_ne!(first["isError"], true, "{first}");
+    let pid1 = first["structuredContent"]["pid"]
+        .as_u64()
+        .context("alpha pid1")?;
+    let listed = client.call_tool("plugins_list", json!({}))?;
+    assert_eq!(
+        states(&listed),
+        vec![
+            ("test.alpha".to_owned(), "running".to_owned()),
+            ("test.beta".to_owned(), "idle".to_owned()),
+        ]
+    );
+
+    // A call longer than the idle time is not cut off, and the process is not replaced under it.
+    let long = client.call_tool("test_alpha__slow", json!({ "ms": 3000 }))?;
+    assert_eq!(long["structuredContent"]["pid"], pid1, "{long}");
+
+    // After idle timeout (>1 s + poll tick), alpha returns cleanly to idle while keeping its tools.
+    let wait_until_idle = |client: &mut McpClient| -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let listed = client.call_tool("plugins_list", json!({}))?;
+            if states(&listed).iter().all(|(_, state)| state == "idle") {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "alpha was never reaped: {listed}"
+            );
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    };
+    wait_until_idle(&mut client)?;
+    let names_after_sleep = tool_names(&mut client)?;
+    assert!(
+        names_after_sleep.contains(&"test_alpha__probe".to_owned()),
+        "{names_after_sleep:?}"
+    );
+
+    // Next call transparently boots a fresh process (new PID).
+    let second = client.call_tool("test_alpha__probe", json!({}))?;
+    assert_ne!(second["isError"], true, "{second}");
+    let pid2 = second["structuredContent"]["pid"]
+        .as_u64()
+        .context("alpha pid2")?;
+    assert_ne!(
+        pid1, pid2,
+        "idle plugin should have been stopped and restarted"
+    );
+
+    // Its files are checked again at every start, not only at the first: one changed while the
+    // plugin was stopped does not run.
+    wait_until_idle(&mut client)?;
+    let script = plugins.path().join("test.alpha/probe.mjs");
+    let original = fs::read(&script)?;
+    fs::write(&script, [original.as_slice(), b"// changed\n"].concat())?;
+    let refused = client.call_tool("test_alpha__probe", json!({}))?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(
+        refused.to_string().contains("contentSha256 mismatch"),
+        "{refused}"
+    );
+    fs::write(&script, original)?;
+    let restored = client.call_tool("test_alpha__probe", json!({}))?;
+    assert_ne!(restored["isError"], true, "{restored}");
+    client.shutdown()?;
+
+    // Session 3: --eager-plugins boots every process plugin at startup (used by install smoke test).
+    let mut eager = McpClient::spawn_with_env(
+        project.path(),
+        plugins.path(),
+        false,
+        None,
+        &["--eager-plugins"],
+        &envs,
+    )?;
+    eager.initialize()?;
+    wait_for_plugins_to_settle(&mut eager)?;
+    let listed = eager.call_tool("plugins_list", json!({}))?;
+    assert_eq!(
+        states(&listed),
+        vec![
+            ("test.alpha".to_owned(), "running".to_owned()),
+            ("test.beta".to_owned(), "running".to_owned()),
+        ]
+    );
+    eager.shutdown()
+}
+
+/// #559: `plugin_install { market, id }` normalizes local market paths the same way `market_add`
+/// does, so passing OS-native Windows backslashes or `.` segments matches the added market.
+#[test]
+fn plugin_manager_installs_from_unnormalized_market_path() -> Result<()> {
+    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (data, market) = (
+        scratch.path().join("data"),
+        scratch.path().join("公司 目录"),
+    );
+    fs::create_dir_all(&market)?;
+    list_in_market(&market, "1.0.0")?;
+    let at = json!({ "location": market });
+
+    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    let added = client.call_tool("market_add", at.clone())?;
+    assert_eq!(added["structuredContent"]["status"], "added", "{added}");
+    let listed = client.call_tool("market_list", json!({}))?;
+    let canonical = listed["structuredContent"]["markets"][0]["location"].clone();
+
+    let raw_native = market.to_string_lossy().into_owned();
+    let with_dot = market.join(".").to_string_lossy().into_owned();
+    for raw_market in [raw_native, with_dot] {
+        let _ = client.call_tool("plugin_uninstall", json!({ "id": "liwei.parts" }))?;
+        let done = client.call_tool(
+            "plugin_install",
+            json!({ "market": raw_market, "id": "liwei.parts" }),
+        )?;
+        assert_eq!(
+            done["structuredContent"]["status"], "installed",
+            "install with unnormalized market path failed: {done}"
+        );
+        let asked = &client.server_requests.last().context("prompt")?["params"];
+        assert_eq!(asked["_meta"]["io.nexteda/card"]["market"], canonical);
+    }
+    let removed = client.call_tool("market_remove", at)?;
+    assert_eq!(
+        removed["structuredContent"]["status"], "removed",
+        "{removed}"
+    );
+    client.shutdown()
 }

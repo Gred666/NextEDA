@@ -157,7 +157,10 @@ describe("createRedactor", () => {
     expect(redact(kept)).toBe(kept);
   });
 
-  it("hides only key-shaped test values in the repository's own engineering files", () => {
+  // Starts an outside program. A cold start on a loaded Windows CI runner has taken more than 5 s.
+  it("hides only key-shaped test values in the repository's own engineering files", {
+    timeout: 30_000,
+  }, () => {
     const repo = path.resolve(import.meta.dirname, "../../..");
     // `-z` returns raw NUL-separated paths even when `core.quotePath` is true (CI default for Chinese filenames).
     const files = execFileSync(
@@ -297,7 +300,8 @@ describe("keys never reach the model or the session file", () => {
     expectHidden(ZHIPU, requests[1] as string, sessionFile(root));
   });
 
-  it("cleans command output, and hides the app's own key by exact text", async () => {
+  // Starts an outside program. A cold start on a loaded Windows CI runner has taken more than 5 s.
+  it("cleans command output, and hides the app's own key by exact text", { timeout: 30_000 }, async () => {
     vi.stubEnv("SOME_API_KEY", OWN);
     const root = tempDir();
     writeFileSync(path.join(root, "config.txt"), `value ${OWN}`);

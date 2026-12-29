@@ -88,7 +88,7 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 
 ## 宿主的 `tools/list` 不能等插件启动
 
-#228 代理初版让 `tools/list` 先等进程插件启动完（最多 15 s）再返回。已有的 `mcp_stdio_pipelined_read_requests_do_not_stall_behind_large_workcopy` 立刻失败：48 MiB 工作副本并发时，`tools/list` 要在 50 ms 内返回。做法：`tools/list` 只列此刻已在运行、且钉住相符的插件工具；插件起来后若有可暴露的工具，宿主发一次 `notifications/tools/list_changed`，客户端再列一次。调用插件工具和钉住时才等该插件启动。那条并发测试后来改为先等插件启动完再计时，测不到这一条了。
+#228 代理初版让 `tools/list` 先等进程插件启动完（最多 15 s）再返回。已有的 `mcp_stdio_pipelined_read_requests_do_not_stall_behind_large_workcopy` 立刻失败：48 MiB 工作副本并发时，`tools/list` 要在 50 ms 内返回。做法：`tools/list` 只列此刻已经知道、且钉住相符的插件工具（没在运行的插件，列这个版本上次在本机答的，#595）；正在启动的插件起来后若有可暴露的工具，宿主发一次 `notifications/tools/list_changed`，客户端再列一次。调用插件工具和钉住时才等该插件启动。那条并发测试后来改为先等插件启动完再计时，测不到这一条了。
 
 守它的测试：`crates/host/tests/mcp_stdio.rs` 的 `mcp_stdio_lists_tools_while_a_plugin_is_still_starting`
 
@@ -135,15 +135,15 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 ## 装插件时的压缩包和仓库（#447）
 
 - Windows PowerShell 5.1 的 `Compress-Archive` 用 `\` 作压缩包里的分隔符；中文 Windows 上一些工具写 GBK 文件名且不置 UTF-8 标志。解压要两样都认，再做路径检查。\
-  守它的测试：`crates/host/tests/plugin_install.rs` 的 `folder_zip_and_repository_install_a_copy`
+  守它的测试：`crates/pkg/tests/plugin_install.rs` 的 `folder_zip_and_repository_install_a_copy`
 - libgit2 的 WinHTTP 传输没有凭据回调时，会对内网和受信任站点自动用 Windows 登录身份。取用户给的地址必须装一个总是拒绝的回调。\
   没有测试守：要一台不叫 `localhost`、又要 Windows 登录的服务器。2026-12-26 手工测过：装了回调，机器名、本机的局域网 IP、带点的域名都没有登录；不装，内网机器名会登录。
 - **那个回调管不到本机**：地址是 `localhost`、`loopback`、`127.0.0.1` 或 `[::1]` 时，WinHTTP 自己就完成 NTLM 登录，不问回调；libgit2 设的「不用默认凭据」也不起作用（微软文档写明它对 `localhost` 无效）。`%6cocalhost` 和全角的 `ｌocalhost` 到了 Windows 那里也是 `localhost`。所以取仓库前先看主机名，本机的一律拒绝。\
-  守它的测试：`crates/host/tests/plugin_install.rs` 的 `repository_addresses_and_contents_that_are_refused`
+  守它的测试：`crates/pkg/tests/plugin_install.rs` 的 `repository_addresses_and_contents_that_are_refused`
 - libgit2 默认永远等；要设 `set_server_connect_timeout_in_milliseconds` 和 `set_server_timeout_in_milliseconds`。\
   没有测试守：要一台连上后不回话的 https 服务器，等满超时要一分钟。
 - libgit2 的本地传输不支持浅抓取（`depth`）；抓不存在的提交号或分支时可能不报错，只是没有 `FETCH_HEAD`。\
-  守它的测试：`crates/host/tests/plugin_install.rs` 的 `repository_addresses_and_contents_that_are_refused`；`crates/host/tests/plugin_install.rs` 的 `folder_zip_and_repository_install_a_copy`
+  守它的测试：`crates/pkg/tests/plugin_install.rs` 的 `repository_addresses_and_contents_that_are_refused`；`crates/pkg/tests/plugin_install.rs` 的 `folder_zip_and_repository_install_a_copy`
 
 ## 拿原文去 PDF 里找，按子串比会放过错的数（2026-12-25）
 

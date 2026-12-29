@@ -5,14 +5,16 @@
 //! (anything else would be outside the digest), nothing from the source is ever run, and a
 //! staging directory is removed however the install ends.
 
-use crate::data_dir::rename_failed;
-use crate::plugins::LoadedPlugin;
-use crate::user_plugins::{
+use nexteda_host::data_dir::rename_failed;
+use nexteda_host::plugins::LoadedPlugin;
+use nexteda_host::user_plugins::{
     Inspected, Installed, MANIFEST_FILE, MAX_ENTRIES, MAX_FILE_BYTES, MAX_MANIFEST_BYTES,
     MAX_TOTAL_BYTES, PluginProblem, Source, StateFile, bad_path, conflict, inspect_plugin,
     load_user_plugins, read_state,
 };
-use crate::workspace::{display_path, hash_file_streaming, is_link_or_reparse, write_json_atomic};
+use nexteda_host::workspace::{
+    display_path, hash_file_streaming, is_link_or_reparse, write_json_atomic,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -813,13 +815,18 @@ fn host_of(rest: &str) -> &str {
 /// WinHTTP signs in to this computer with the Windows login by itself, before any callback is
 /// asked.
 fn is_this_computer(host: &str) -> bool {
-    let name = host.trim_end_matches('.');
-    ["localhost", "loopback"]
-        .iter()
-        .any(|own| name.eq_ignore_ascii_case(own))
-        || name
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
+    // `x.localhost` and the short forms of an address (`127.1`, `0x7f000001`) name it too. No
+    // public host name ends in a number, so those are all refused.
+    let last = name.rsplit('.').next().unwrap_or(&name);
+    match name.parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(ip) => ip.is_loopback() || ip.is_unspecified(),
+        Err(_) => {
+            matches!(last, "localhost" | "loopback")
+                || last.starts_with("0x")
+                || last.bytes().all(|b| b.is_ascii_digit())
+        }
+    }
 }
 
 /// libgit2 waits for ever by default.

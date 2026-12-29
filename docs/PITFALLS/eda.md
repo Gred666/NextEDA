@@ -141,7 +141,7 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 
 嘉立创EDA 4.1.123 中移动原理图符号后，符号、引脚和导线的 ID 都保留，原连接却断开。写后须回读网络的引脚成员。`getState_Pads()` 返回的焊盘 ID 在不同封装下可重复，映射时同时保留所属封装 ID。[实测](../嘉立创CLI适配器.md#95-编辑后的图元-id)
 
-守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_drawing_that_cannot_be_right_is_refused_and_an_unproven_one_is_unknown`（写后回读核网络成员）
+守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_drawing_that_cannot_be_right_is_refused_or_taken_back`（写后回读核网络成员）
 
 ## 单元号不是子部件名称后缀
 

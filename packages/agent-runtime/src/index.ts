@@ -220,6 +220,18 @@ export {
   type TranscriptEntry,
 } from "./session.js";
 export {
+  CORE_HOST_TOOLS,
+  estimateToolsTokens,
+  type ProgressiveToolsOptions,
+  SEARCH_TOOLS_SPEC,
+  SEARCH_TOOLS_TOOL_NAME,
+  type ToolDisclosurePlan,
+  ToolDisclosureSession,
+  type ToolSearchOutcome,
+  tokenizeForSearch,
+  toolGroupOf,
+} from "./tool-disclosure.js";
+export {
   DEFAULT_TOOL_OUTPUT_THRESHOLD_BYTES,
   type GatedToolOutput,
   READ_TOOL_OUTPUT_SPEC,
@@ -239,3 +251,37 @@ export {
   type TurnEndReason,
   type TurnSummary,
 } from "./turn-ledger.js";
+export {
+  type FindWorkflowsOptions,
+  type FoundWorkflows,
+  findWorkflows,
+  type WorkflowFile,
+  type WorkflowSource,
+  workflowNamed,
+} from "./workflow/discover.js";
+export {
+  describeWorkflowProblem,
+  fillInputs,
+  type ParsedWorkflow,
+  parseWorkflow,
+  REVIEW_CHECK,
+  stepsBefore,
+  WORKFLOW_DEFAULT_LIMITS,
+  type Workflow,
+  type WorkflowConfirmStep,
+  type WorkflowInput,
+  type WorkflowLimits,
+  type WorkflowProblem,
+  type WorkflowRedo,
+  type WorkflowRoleStep,
+  type WorkflowStep,
+} from "./workflow/format.js";
+export {
+  type CheckedWorkflow,
+  type CheckWorkflowOptions,
+  checkWorkflow,
+  type PlannedStep,
+  tokenPrice,
+  type WorkflowPlan,
+} from "./workflow/preflight.js";
+export { writeWorkflow } from "./workflow/write.js";

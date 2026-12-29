@@ -418,6 +418,18 @@ fn a_user_script_plugin_starts_and_a_broken_script_does_not_affect_it() {
     install(root, &["a.probe", "b.crash"]);
 
     let mut host = Host::start_with_node(root, &node);
+    // Process plugins stay idle at startup until first use.
+    let initial = host.call("plugins_list", json!({})).unwrap();
+    let initial_states: Vec<Value> = initial["structuredContent"]["plugins"].as_array().unwrap()
+        [1..]
+        .iter()
+        .map(|p| p["process"]["state"].clone())
+        .collect();
+    assert_eq!(initial_states, [json!("idle"), json!("idle")]);
+    // Trigger lazy startup on both plugins.
+    for id in ["a.probe", "b.crash"] {
+        let _ = host.call("plugins_verify_tool_pins", json!({ "pluginId": id }));
+    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let states = loop {
         let listed = host.call("plugins_list", json!({})).unwrap();
@@ -483,4 +495,37 @@ fn the_record_is_not_trusted_blindly() {
         problems[0]["message"].as_str().unwrap().contains("版本 2"),
         "{problems:?}"
     );
+}
+
+#[test]
+fn external_binary_and_utf8_bom_errors_say_how_to_fix() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("p");
+    let mut m = manifest("a.script", "脚本插件");
+    m["kind"] = json!("process");
+    m["entry"] = json!("server.mjs");
+    m["files"] = json!(["server.mjs"]);
+    m["permissions"]["externalBinary"] = json!([]);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("server.mjs"), "// ok\n").unwrap();
+    fs::write(dir.join("nexteda-plugin.json"), m.to_string()).unwrap();
+
+    let err = inspect_plugin(&dir).unwrap_err();
+    assert!(
+        err.message.contains("permissions.externalBinary"),
+        "expected field name in message: {err}"
+    );
+    assert!(
+        err.fix.contains("\"externalBinary\": [\"node\"]"),
+        "expected concrete fix: {err}"
+    );
+
+    // UTF-8 BOM (default output of Windows PowerShell 5.1 Set-Content -Encoding UTF8).
+    m["permissions"]["externalBinary"] = json!(["node"]);
+    let with_bom = format!("\u{feff}{}", serde_json::to_string_pretty(&m).unwrap());
+    fs::write(dir.join("nexteda-plugin.json"), with_bom).unwrap();
+    let err = inspect_plugin(&dir).unwrap_err();
+    assert_eq!(err.line, Some(1), "{err}");
+    assert!(err.message.contains("UTF-8 BOM"), "{err}");
+    assert!(err.fix.contains("无 BOM"), "{err}");
 }

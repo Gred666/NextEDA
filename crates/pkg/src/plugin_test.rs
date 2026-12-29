@@ -3,13 +3,13 @@
 //! process tree) on a throwaway project, speaks plain JSON-RPC to it so that every stray line is
 //! seen, and says for each check whether it passed and why.
 
-use crate::plugin_launch::{LaunchContext, launch_spec, node_major};
-use crate::plugin_process::{HANDSHAKE_TIMEOUT, plugin_env, tree};
-use crate::plugins::{LoadedPlugin, compute_plugin_content_sha256, compute_tool_pin_sha256};
-use crate::runs::allocate_run_dir;
-use crate::user_plugins::inspect_plugin;
-use crate::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
 use anyhow::{Context, Result, anyhow, ensure};
+use nexteda_host::plugin_launch::{LaunchContext, launch_spec, node_major};
+use nexteda_host::plugin_process::{HANDSHAKE_TIMEOUT, plugin_env, tree};
+use nexteda_host::plugins::{LoadedPlugin, compute_plugin_content_sha256, compute_tool_pin_sha256};
+use nexteda_host::runs::allocate_run_dir;
+use nexteda_host::user_plugins::inspect_plugin;
+use nexteda_host::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
 use nexteda_plugin_sdk::{McpToolDescriptor, OutputScope, PluginKind, PluginManifest};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -108,12 +108,22 @@ impl std::fmt::Display for Report {
 /// The manifest of the plugin in `dir`, held to the rules that apply to it: the built-in ones for
 /// `nexteda.*`, otherwise those for installing.
 fn check_manifest(dir: &Path) -> Result<PluginManifest> {
-    let raw = fs::read_to_string(dir.join(crate::user_plugins::MANIFEST_FILE))
-        .with_context(|| format!("读不到 {}", crate::user_plugins::MANIFEST_FILE))?;
-    let manifest: PluginManifest = serde_json::from_str(&raw).context("清单不是合法的 JSON")?;
-    if !manifest.id.starts_with("nexteda.") {
+    let path = dir.join(nexteda_host::user_plugins::MANIFEST_FILE);
+    let raw = fs::read_to_string(&path)
+        .with_context(|| format!("读不到 {}", nexteda_host::user_plugins::MANIFEST_FILE))?;
+    let is_builtin = serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("id")?.as_str().map(|id| id.starts_with("nexteda.")))
+        .unwrap_or(false);
+    if !is_builtin {
         return Ok(inspect_plugin(dir).map_err(|p| anyhow!("{p}"))?.manifest);
     }
+    let manifest: PluginManifest = serde_json::from_str(&raw).map_err(|e| {
+        anyhow!(
+            "{}",
+            nexteda_host::user_plugins::parse_problem(&display_path(&path), &e)
+        )
+    })?;
     manifest.validate()?;
     let actual = compute_plugin_content_sha256(dir, &manifest.files)?;
     ensure!(
@@ -556,7 +566,12 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
     let stray = session
         .stray
         .iter()
-        .map(|line| format!("{:?}", line.chars().take(120).collect::<String>()))
+        .map(|line| {
+            format!(
+                "{:?}（打日志改用 console.error）",
+                line.chars().take(120).collect::<String>()
+            )
+        })
         .collect();
     report.judge("stdout 只有协议消息", stray, "没有多余输出");
     Ok(())

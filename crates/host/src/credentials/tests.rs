@@ -1,47 +1,4 @@
 use super::*;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-
-/// An in-memory store; `broken` makes every access fail, like a machine without a keyring.
-#[derive(Clone, Default)]
-pub(crate) struct MemoryStore {
-    pub entries: Arc<Mutex<BTreeMap<String, String>>>,
-    pub broken: bool,
-}
-
-impl SecretStore for MemoryStore {
-    fn get(&self, account: &str) -> Result<Option<String>> {
-        ensure!(!self.broken, "no credential store on this machine");
-        Ok(self.entries.lock().unwrap().get(account).cloned())
-    }
-    fn set(&self, account: &str, secret: &str) -> Result<()> {
-        ensure!(!self.broken, "no credential store on this machine");
-        self.entries
-            .lock()
-            .unwrap()
-            .insert(account.into(), secret.into());
-        Ok(())
-    }
-    fn delete(&self, account: &str) -> Result<bool> {
-        ensure!(!self.broken, "no credential store on this machine");
-        Ok(self.entries.lock().unwrap().remove(account).is_some())
-    }
-}
-
-fn key() -> ApiKey {
-    ApiKey {
-        app_id: "test-app".into(),
-        access_key: "test-access".into(),
-        secret_key: "test-secret".into(),
-    }
-}
-
-fn mode(credentials: &Credentials) -> String {
-    credentials.load(JLCPCB_OPENAPI).meta()["mode"]
-        .as_str()
-        .unwrap()
-        .to_owned()
-}
 
 fn manifest(id: &str, entry: &str, wanted: &[&str]) -> PluginManifest {
     serde_json::from_value(json!({
@@ -72,119 +29,68 @@ fn only_the_known_plugin_and_executable_get_the_key() {
     assert!(ours(id, entry, &[JLCPCB_OPENAPI, JLCPCB_OPENAPI]).is_err());
 }
 
+/// Only the program in the host's own directory will do, and it runs there, for the host's data
+/// directory.
 #[test]
-fn keys_live_in_the_store_and_sample_mode_in_the_data_directory() {
+fn the_helper_is_the_program_next_to_the_host() {
     let dir = tempfile::tempdir().unwrap();
-    let store = MemoryStore::default();
-    let credentials = Credentials::new(dir.path(), Box::new(store.clone())).unwrap();
-    assert_eq!(mode(&credentials), "none");
-    assert!(!credentials.remove(JLCPCB_OPENAPI).unwrap());
+    let (bin, data) = (dir.path().join("bin"), dir.path().join("data"));
+    std::fs::create_dir(&bin).unwrap();
+    let error = helper_in(&bin, &data).unwrap_err().to_string();
+    assert!(error.contains("is missing"), "{error}");
 
-    credentials.set_key(JLCPCB_OPENAPI, &key()).unwrap();
-    assert_eq!(mode(&credentials), "live");
-    assert!(
-        fs::read_dir(dir.path()).unwrap().next().is_none(),
-        "the key must not be written to a file"
-    );
-    // Another data directory (a test, another user profile) does not see the key.
-    let other = tempfile::tempdir().unwrap();
-    let elsewhere = Credentials::new(other.path(), Box::new(store.clone())).unwrap();
-    assert_eq!(mode(&elsewhere), "none");
-
-    credentials.use_sample(JLCPCB_OPENAPI).unwrap();
+    let exe = bin.join(format!("nexteda-cred{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&exe, "").unwrap();
+    let command = helper_in(&bin, &data).unwrap();
+    assert_eq!(command.get_program(), exe.as_os_str());
+    assert_eq!(command.get_current_dir(), Some(bin.as_path()));
     assert_eq!(
-        credentials.load(JLCPCB_OPENAPI).meta(),
-        json!({ "mode": "sample" }),
-        "sample mode carries no key"
+        command.get_envs().collect::<Vec<_>>(),
+        [(
+            std::ffi::OsStr::new("NEXTEDA_DATA_DIR"),
+            Some(data.as_os_str())
+        )]
     );
-    assert_eq!(store.entries.lock().unwrap().len(), 1);
-    credentials.set_key(JLCPCB_OPENAPI, &key()).unwrap();
-    assert_eq!(mode(&credentials), "live");
-
-    credentials.use_sample(JLCPCB_OPENAPI).unwrap();
-    assert!(credentials.remove(JLCPCB_OPENAPI).unwrap());
-    assert_eq!(mode(&credentials), "none");
-    assert!(store.entries.lock().unwrap().is_empty());
 }
 
 #[test]
-fn bad_keys_unknown_names_and_broken_stores_are_refused_without_quoting_secrets() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = MemoryStore::default();
-    let credentials = Credentials::new(dir.path(), Box::new(store.clone())).unwrap();
-    for bad in ["", "has space", "quote\"d", "line\nbreak", &"k".repeat(257)] {
-        let error = credentials
-            .set_key(
-                JLCPCB_OPENAPI,
-                &ApiKey {
-                    secret_key: bad.into(),
-                    ..key()
-                },
-            )
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("SecretKey"), "{error}");
-    }
-    assert!(credentials.set_key("other", &key()).is_err());
-    assert!(credentials.use_sample("../escape").is_err());
-    assert!(store.entries.lock().unwrap().is_empty());
-
-    store.entries.lock().unwrap().insert(
-        credentials.account(JLCPCB_OPENAPI),
-        "{\"secretKey\":\"leaky-value\"}".into(),
-    );
-    let meta = credentials.load(JLCPCB_OPENAPI).meta();
-    assert_eq!(meta["mode"], "none");
-    assert!(!meta.to_string().contains("leaky-value"), "{meta}");
-
-    let broken = MemoryStore {
-        broken: true,
-        ..Default::default()
+fn an_answer_is_read_and_never_quoted_when_it_is_bad() {
+    let ok = std::process::ExitStatus::default();
+    let answer = |status, stdout: &str| {
+        read_answer(&Output {
+            status,
+            stdout: stdout.into(),
+            stderr: b"no store here".into(),
+        })
     };
-    let credentials = Credentials::new(dir.path(), Box::new(broken)).unwrap();
-    let meta = credentials.load(JLCPCB_OPENAPI).meta();
-    assert_eq!(meta["mode"], "none");
-    assert!(
-        meta["reason"]
-            .as_str()
-            .unwrap()
-            .contains("credential store"),
-        "{meta}"
-    );
-    assert!(credentials.set_key(JLCPCB_OPENAPI, &key()).is_err());
-    // Sample mode needs no store at all.
-    credentials.use_sample(JLCPCB_OPENAPI).unwrap();
-    assert_eq!(mode(&credentials), "sample");
-
-    assert!(Credentials::new(Path::new("relative"), Box::new(MemoryStore::default())).is_err());
-}
-
-/// Writes to the real system store under an account named after a temporary directory, and
-/// removes it. Not run on CI, where Linux has no Secret Service.
-#[test]
-#[ignore = "touches the system credential store"]
-fn the_system_store_round_trips_a_key() {
-    let dir = tempfile::tempdir().unwrap();
-    let credentials = Credentials::new(dir.path(), Box::new(OsStore)).unwrap();
-    assert_eq!(mode(&credentials), "none");
-    credentials.set_key(JLCPCB_OPENAPI, &key()).unwrap();
-    let meta = credentials.load(JLCPCB_OPENAPI).meta();
-    assert!(credentials.remove(JLCPCB_OPENAPI).unwrap());
-    assert_eq!(meta["secretKey"], "test-secret");
-    assert_eq!(mode(&credentials), "none");
-}
-
-#[test]
-fn a_store_error_never_prints_the_stored_bytes() {
-    let platform = || Box::new(std::io::Error::other("leaky-bytes"));
-    for err in [
-        keyring_core::Error::BadEncoding(b"leaky-bytes".to_vec()),
-        keyring_core::Error::BadDataFormat(b"leaky-bytes".to_vec(), platform()),
+    let live = |secret: &str| {
+        json!({ "mode": "live", "appId": "a", "accessKey": "b", "secretKey": secret }).to_string()
+    };
+    for (stdout, mode) in [
+        (live("leaky-value"), "live"),
+        (json!({ "mode": "sample" }).to_string(), "sample"),
+        (
+            json!({ "mode": "none", "reason": "no key" }).to_string(),
+            "none",
+        ),
     ] {
-        let printed = format!("{:?}", store_error(err));
-        assert!(
-            !printed.contains("leaky") && !printed.contains("108, 101"),
-            "{printed}"
-        );
+        let meta = answer(ok, &stdout).ok().unwrap().meta();
+        assert_eq!(meta, serde_json::from_str::<Value>(&stdout).unwrap());
+        assert_eq!(meta["mode"], mode);
+    }
+
+    #[cfg(windows)]
+    let failed: std::process::ExitStatus = std::os::windows::process::ExitStatusExt::from_raw(1);
+    #[cfg(unix)]
+    let failed: std::process::ExitStatus = std::os::unix::process::ExitStatusExt::from_raw(1 << 8);
+    for (status, stdout) in [
+        (failed, live("leaky-value")),
+        (ok, live("leaky-value has a space")),
+        (ok, live("leaky-value").replace("\"}", "")),
+        (ok, String::new()),
+    ] {
+        let error = format!("{:#}", answer(status, &stdout).err().unwrap());
+        assert!(!error.contains("leaky"), "{error}");
+        assert_eq!(error.contains("no store here"), !status.success());
     }
 }

@@ -5,8 +5,8 @@
 //! a market listed can still be seen when it cannot be reached. See `docs/插件市场.md`.
 
 use crate::plugin_install::{Installer, Staged};
-use crate::user_plugins::{PluginProblem, Withdrawal, bad_path, inspect_plugin, read_state};
-use crate::workspace::{display_path, write_json_atomic};
+use nexteda_host::user_plugins::{PluginProblem, Withdrawal, bad_path, inspect_plugin, read_state};
+use nexteda_host::workspace::{display_path, write_json_atomic};
 use nexteda_plugin_sdk::PluginPermissions;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -531,6 +531,15 @@ fn parse(location: &str, value: &Value) -> Result<Index> {
 /// Check `raw` against what was accepted from `location` before, and keep it.
 fn accept(installer: &Installer, location: &str, raw: &[u8]) -> Result<Index> {
     let shown = shown(location);
+    if raw.starts_with(b"\xEF\xBB\xBF") {
+        let mut p = problem(
+            &shown,
+            "文件开头带了 UTF-8 BOM",
+            "改存为无 BOM 的 UTF-8（Windows PowerShell 5.1 的 Set-Content -Encoding UTF8 会写入 BOM）",
+        );
+        p.line = Some(1);
+        return Err(p);
+    }
     let value: Value = serde_json::from_slice(raw).map_err(|e| {
         let mut p = problem(&shown, format!("读不懂：{e}"), "照 docs/插件市场.md 改");
         p.line = Some(e.line());
@@ -576,7 +585,7 @@ fn plain(text: &str, max: usize) -> bool {
     text.chars().count() <= max
         && !text
             .chars()
-            .any(|c| c.is_control() || crate::confirm::is_invisible_format_char(c))
+            .any(|c| c.is_control() || nexteda_host::confirm::is_invisible_format_char(c))
 }
 
 fn is_digest(text: &str) -> bool {
@@ -620,7 +629,7 @@ pub fn refresh(data_dir: &Path) {
         allow_local_git: false,
     };
     let locations = added(&data_dir.join("plugins")).unwrap_or_else(|problem| {
-        eprintln!("nexteda-host warning: {problem}");
+        eprintln!("nexteda-pkg warning: {problem}");
         Vec::new()
     });
     for location in locations {
@@ -629,7 +638,7 @@ pub fn refresh(data_dir: &Path) {
             Err(problem) => Some(problem),
         };
         if let Some(problem) = problem {
-            eprintln!("nexteda-host warning: plugin market: {problem}");
+            eprintln!("nexteda-pkg warning: plugin market: {problem}");
         }
     }
 }

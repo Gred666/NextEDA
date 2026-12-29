@@ -391,25 +391,56 @@ impl Plan {
         let (old, new) = (&before["snapshot"], &after["snapshot"]);
         let mut found = Vec::new();
         let actual = net_table(&new["nets"])?;
-        let names: BTreeSet<&String> = self.nets.keys().chain(actual.keys()).collect();
-        for net in names {
-            let empty = BTreeSet::new();
-            let want = self.nets.get(net).unwrap_or(&empty);
-            let got = actual.get(net).unwrap_or(&empty);
+        // The editor numbers unnamed nets as it likes, so those are matched by their pins.
+        let list = |a: &BTreeSet<String>, b: &BTreeSet<String>| {
+            a.difference(b).cloned().collect::<Vec<_>>().join(" ")
+        };
+        let unnamed = |net: &str| net.starts_with('$');
+        let pins_of_unnamed = |nets: &BTreeMap<String, BTreeSet<String>>| -> BTreeSet<_> {
+            nets.iter()
+                .filter(|(net, _)| unnamed(net))
+                .map(|(_, pins)| pins.clone())
+                .collect()
+        };
+        let (planned, saved) = (pins_of_unnamed(&self.nets), pins_of_unnamed(&actual));
+        let empty = BTreeSet::new();
+        let mut differ = |net: &str, want: &BTreeSet<String>, got: &BTreeSet<String>| {
             if want != got {
-                let list = |a: &BTreeSet<String>, b: &BTreeSet<String>| {
-                    a.difference(b).cloned().collect::<Vec<_>>().join(" ")
-                };
                 found.push(format!(
                     "net {net}: missing [{}], unexpected [{}]",
                     list(want, got),
                     list(got, want)
                 ));
             }
+        };
+        let names: BTreeSet<&String> = self.nets.keys().chain(actual.keys()).collect();
+        for net in names.into_iter().filter(|net| !unnamed(net)) {
+            let want = self.nets.get(net).unwrap_or(&empty);
+            differ(net, want, actual.get(net).unwrap_or(&empty));
+        }
+        for (net, pins) in actual.iter().filter(|(net, _)| unnamed(net)) {
+            if !planned.contains(pins) {
+                differ(net, &empty, pins);
+            }
+        }
+        for (net, pins) in self.nets.iter().filter(|(net, _)| unnamed(net)) {
+            if !saved.contains(pins) {
+                differ(net, pins, &empty);
+            }
         }
         for (name, part) in object(&old["parts"])? {
             if new["parts"][name] != *part {
                 found.push(format!("existing part {name} changed"));
+            }
+            let asked = self.properties.contains_key(name)
+                || self.no_connect.iter().any(|(part, _)| part == name);
+            if !asked && before["details"][name] != after["details"][name] {
+                found.push(format!("existing part {name} was turned or relabelled"));
+            } else if asked {
+                let (old_d, new_d) = (&before["details"][name], &after["details"][name]);
+                if old_d["rotation"] != new_d["rotation"] || old_d["mirror"] != new_d["mirror"] {
+                    found.push(format!("existing part {name} was turned or mirrored"));
+                }
             }
         }
         for name in object(&new["parts"])?.keys() {

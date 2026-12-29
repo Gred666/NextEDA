@@ -1,8 +1,8 @@
 //! Installing from a folder, a zip and a git repository: what is refused, and that nothing is
-//! left half done. The installed result is run by the real host in `mcp_stdio.rs`.
+//! left half done. The installed result is run by the real host in `install_and_run.rs`.
 
-use nexteda_host::plugin_install::{Installer, Staged};
 use nexteda_host::user_plugins::{PluginProblem, Source, load_user_plugins, read_state};
+use nexteda_pkg::plugin_install::{Installer, Staged};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::fs::{self, File};
@@ -395,6 +395,12 @@ fn repository_addresses_and_contents_that_are_refused() {
         "127.0.0.1:8443",
         "[::1]",
         "[0:0:0:0:0:0:0:1]:8443",
+        "[::ffff:127.0.0.1]",
+        "0.0.0.0",
+        "127.1",
+        "2130706433",
+        "0x7f.0.0.1",
+        "plugins.localhost",
     ] {
         for rest in ["/r.git", "?r", ""] {
             let problem = strict
