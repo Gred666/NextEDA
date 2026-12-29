@@ -23,7 +23,7 @@ fn run(dir: &Path) -> Option<(bool, String)> {
     if (parts[0], parts[1]) < (22, 13) {
         return None;
     }
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-pkg"))
         .args(["plugin", "test"])
         .arg(dir)
         .args(["--timeout-secs", "5"])
@@ -60,6 +60,33 @@ fn variant(file: &str, from: &str, to: &str) -> tempfile::TempDir {
     dir
 }
 
+/// A plugin that keeps data gets the folder it was promised, as the host would hand it.
+#[test]
+fn a_plugin_that_keeps_data_can_be_checked() {
+    let dir = variant(
+        "nexteda-plugin.json",
+        "\"network\": \"none\",",
+        "\"network\": \"none\", \"data\": \"plugin-data\", \"confirm\": true, \"packs\": [\"a.pack\"],",
+    );
+    let server = dir.path().join("server.mjs");
+    let text = fs::read_to_string(&server).unwrap();
+    let (from, to) = (
+        "const result = tools[params.name]",
+        "const own = params._meta['io.nexteda/dataDir'];
+      fs.writeFileSync(`${own}/kept.txt`, Object.keys(params._meta['io.nexteda/packs']).join());
+      if (!params._meta['io.nexteda/projectRoot']) process.exit(1);
+      const result = tools[params.name]",
+    );
+    assert_eq!(text.matches(from).count(), 1);
+    fs::write(&server, text.replace(from, to)).unwrap();
+    let Some((passed, report)) = run(dir.path()) else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return;
+    };
+    assert!(passed, "{report}");
+    assert!(!report.contains("ERR_ACCESS_DENIED"), "{report}");
+}
+
 /// What a market's CI refuses to list: a plugin whose self-check fails. Closed source, or no licence
 /// named, is no reason to refuse (#449).
 #[test]
@@ -93,7 +120,7 @@ fn a_market_lists_closed_plugins_but_none_that_fail_their_self_check() {
         fs::write(dir.join("nexteda-plugin.json"), manifest.to_string()).unwrap();
         let server = fs::read_to_string(example().join("server.mjs")).unwrap();
         fs::write(dir.join("server.mjs"), format!("{noise}{server}")).unwrap();
-        let checked = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+        let checked = Command::new(env!("CARGO_BIN_EXE_nexteda-pkg"))
             .arg("plugin-check")
             .arg(&dir)
             .env("NEXTEDA_DATA_DIR", market.path().join("data"))
@@ -109,7 +136,7 @@ fn a_market_lists_closed_plugins_but_none_that_fail_their_self_check() {
     let index = serde_json::json!({ "schemaVersion": 2, "sequence": 1, "plugins": entries });
     fs::write(market.path().join("marketplace.json"), index.to_string()).unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+    let out = Command::new(env!("CARGO_BIN_EXE_nexteda-pkg"))
         .arg("market-check")
         .arg(market.path())
         .env_remove("NEXTEDA_NODE")
@@ -243,4 +270,46 @@ fn each_fault_fails_its_own_check() {
             assert!(report.contains("要声明 permissions.filesystem"), "{report}");
         }
     }
+}
+
+#[test]
+fn plugin_test_reports_missing_fields_bom_and_stdout_fix() {
+    // Missing required field in valid JSON should NOT claim invalid JSON syntax, and should give fix hint.
+    let missing = variant("nexteda-plugin.json", "\"schemaVersion\": 1,\n", "");
+    let Some((passed, report)) = run(missing.path()) else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return;
+    };
+    assert!(!passed, "{report}");
+    assert!(
+        !report.contains("清单不是合法的 JSON"),
+        "valid JSON missing field should not be called invalid JSON:\n{report}"
+    );
+    assert!(report.contains("清单读不懂"), "{report}");
+    assert!(
+        report.contains("在清单里补上 \"schemaVersion\""),
+        "{report}"
+    );
+
+    // UTF-8 BOM should give an explicit BOM error instead of "expected value at line 1 column 1".
+    let bom_dir = variant(
+        "nexteda-plugin.json",
+        "{\n  \"schemaVersion\"",
+        "\u{feff}{\n  \"schemaVersion\"",
+    );
+    let (passed, report) = run(bom_dir.path()).unwrap();
+    assert!(!passed, "{report}");
+    assert!(report.contains("UTF-8 BOM"), "{report}");
+    assert!(report.contains("无 BOM"), "{report}");
+
+    // Stray stdout output should advise using console.error.
+    let noisy = variant(
+        "server.mjs",
+        "const send = ",
+        "console.log('banner');\nconst send = ",
+    );
+    let (passed, report) = run(noisy.path()).unwrap();
+    assert!(!passed, "{report}");
+    assert!(report.contains("失败  stdout 只有协议消息"), "{report}");
+    assert!(report.contains("console.error"), "{report}");
 }

@@ -1727,8 +1727,10 @@ M30
 #### 做法
 
 - `jlceda_plan_schematic` / `jlceda_apply_schematic` 加两个字段：`remove`（位号）、`disconnect`（引脚，如 `J1.B5`）。先删后画，同一次调用里可以删掉 `R2`、再放一个新的 `R2` 接到别的网络。
-- 不用 `removePinWires` 和 `withWires`，它们会连累别的引脚。由规划器（`src/schematic/removal.rs`）算：从要断开的引脚沿导线往外走，走到别的引脚、接点或符号为止，只删这一段；整段没有任何引脚要保留时，连同符号一起删。一个导线对象只删掉一部分时，整个对象删掉、把剩下的段原样画回去；若某未删导线对象失去邻接符号带来的网名，则按原几何加网名重画，不叠画额外短线（避免误报短路）；切断无名网络（`$1N…`）中间引脚导致剩余引脚裂成多段时，按连通分量拆分预期网表。
-- 没点名的引脚不掉网：它只靠被删的那段接在某个网络上时，给它补一个同名网络标签。
+- 不用 `removePinWires` 和 `withWires`，它们会连累别的引脚。由规划器（`src/schematic/removal.rs`）算：从要断开的引脚沿导线往外走，走到别的引脚、接点或符号为止，只删这一段；整段没有任何引脚要保留时，连同符号一起删。一个导线对象只删掉一部分时，整个对象删掉、把剩下的段原样画回去；若某未删导线对象失去邻接符号带来的网名，则按原几何加网名重画，不叠画额外短线（避免误报短路）。
+- 没点名的引脚不掉网：它只靠被删的那段接在某个有名字的网络上时，给它补一个同名网络标签。
+- **没有网名的线不能从中间剪**：留下的引脚只靠这根线连着（`$1N…`），剪开就悄悄断成两半。规划直接报出会分开哪几组、什么都不写，并说明怎么做：把它们都写进 `disconnect`，再在 `nets` 里给要留的一个新网名。
+- **名字只写在符号上、导线带不了的网络**（如 `Vin`：编辑器会把导线的网名改成大写）同样在规划时拒绝，不等画到一半再撤回。
 - **副作用明报**（不在删后悄悄留下）：
   - `warnings`（规划与执行阶段均返回，在所有新增连线结算后生成，避免同次替换误报）：列出删/断后只剩单脚的命名网络（`<pin> is left alone on net <net>`）、断开后未接的保留引脚（`<pin> is left unconnected`）、删掉重放的器件（`<part> is removed and placed anew: the PCB sees a different part`）、以及重画中残留的无名悬空线端点（`dangling wire left at (x, y)`）。
   - `openEnds`（重开回读后统计）：返回 `unconnectedPins`、`singlePinNets`、`danglingWires`（不碰任何引脚的浮空线，或无名线的自由悬空端）。
@@ -1741,7 +1743,7 @@ M30
 - **离线与变异对照**：
   - 模板测试（`node --test plugins/eda-jlceda/tests/*.cjs`）：**41/41 通过**（覆盖先删线/网络符号（`removeNetFlag`）/非网络符号与器件（`remove`）并 `persist` 再画、任意删除失败立即中止、`inspect.js` 读回 `symbols`）。
   - 桌面决定卡单测（`apps/desktop/src/worker/diff-card.test.ts`）：**370/370 桌面单测通过**，`biome check` 0 错，3/3 变异对照全部击杀（PR #561）。
-  - Rust 规划与撤回测试（`cargo test --locked -p nexteda-eda-jlceda`）：**123 项库单测 + 29 项 `mcp_server` 跨进程测试 + `self_test` + `tool_surface` 全过**，覆盖删件清专属线与符号、同位号替换不误报单脚网、L 型 T 接三脚断一脚保两脚、双脚命名线断一脚补标、未删线失符号名重画不误报短路、无名网中段切断拆分成两个无名网、无名双脚线断后明报未接、悬空线检出与告警、多单元器件全单元删除、直接顶脚拒绝、未点名器件/导线/符号逐项不变，以及三条独立撤回测试（写到一半失败 `partial_draw`、编辑器异常退出 `crash_draw`、重开回读对不上）。
+  - Rust 规划与撤回测试（`cargo test --locked -p nexteda-eda-jlceda`）：（审查前）**123 项库单测 + 29 项 `mcp_server` 跨进程测试 + `self_test` + `tool_surface` 全过**，覆盖删件清专属线与符号、同位号替换不误报单脚网、L 型 T 接三脚断一脚保两脚、双脚命名线断一脚补标、未删线失符号名重画不误报短路、无名双脚线断后明报未接、悬空线检出与告警、多单元器件全单元删除、直接顶脚拒绝、未点名器件/导线/符号逐项不变，以及三条独立撤回测试（写到一半失败 `partial_draw`、编辑器异常退出 `crash_draw`、重开回读对不上）。
   - 变异对照：撤回 4/4（PR #574）+ 删断规划与告警 10/10 全部击杀（首轮 `M2` 沿线行走提前停步因测试支路只有 1 段漏网，补 L 型两段支路断言后 10/10 全杀）。
   - 静态 API 基线（`api.json` 新增 3 条删除签名）：经真机 `4.1.128.eafc08c8` 核对 `changedSignatures: []`、`degraded: []`。
 - **真机用例 5 原地修复**（`live_mcp_fixes_case_5_shared_cc_resistor`，空单页模板只读复制到临时宿主工作副本，源工程逐字节不变，总耗时 `405.15 s`）：
@@ -1751,6 +1753,8 @@ M30
   4. 写后回读：网表与 `testcases/01-mcu-sht40-board/schematic.json` 逐项一致，未动的 **24 颗器件**与 **11 条网络**逐项完全不变；`semanticDiff` 仅含 `partsAdded: ["R2"]`、`schematicNetsAdded: ["CC2"]`、`schematicNetsModified`（`CC1` 去 `D1.5`/`J1.B5`，`GND` 加 `R2.2`）。
   5. 再导出并跑 `review.mjs`：`25.2 s`，23 条发现，**`R061` = 0、`R048` = 0**。
   6. 追加删除与断开（`remove: ["R2"]`、`disconnect: ["D1.5"]`）：`78.5 s`，`verified`，`warnings` 返回 `["J1.B5 is left alone on net CC2", "D1.5 is left unconnected"]`，`openEnds` 返回 `singlePinNets: {"CC2": ["J1.B5"]}`、`unconnectedPins: ["D1.5 (D2-)"]`、`danglingWires: []`。
+
+**没有在真机上验过的**：用例 5 里每个引脚都是自己的网标短线，删的都是整个导线对象。引脚之间直接用线连着、只剪掉一段再把剩下的画回去、T 形接点、线中间的引脚、带电源符号的网络、网络端口，只在测试自带的模拟里过了。画回去对不上时会整张撤回，不会留下半张图。
 
 ### 方案：移动已有器件（#375 PR 2，待用户确认）
 
@@ -2097,3 +2101,11 @@ NEXTEDA_EDA_PROJECT=<工程目录> cargo test -p nexteda-host --test mcp_stdio l
 - **名单里的接口有没有参数能间接碰文件**，例如导出路径，要逐个核对。
 
 在这之前，批量修改继续用已有的、逐项核对过的工具。#358 的四条验收都还没有做到。
+
+## 3D OBJ+MTL 导出（#448，2026-12-27）
+
+- 新增 MCP 工具 `jlceda_export_3d`（能力域 `export_3d` 独立门控，调用官方 BETA 接口 `PCB_ManufactureData.get3DFile("board", "obj", ["Component Model", "Via", "Silkscreen", "Wire In Signal Layer"], "Outfit", true)`）；仅支持 `format: "obj"`（STEP 等格式在开会话前即拒绝），超 4 MB 载荷走现有 `answer.js` 分段回传，落盘前校验 ZIP 防穿越、64 MiB 解压上限与 OBJ/MTL 结构，输出 `board.obj` 与可选 `board.mtl` 到宿主 `runDir` 下的 `nexteda-3d-*` 目录。OBJ 里的 `mtllib` 行统一写成 `mtllib board.mtl`（没有材质文件时去掉），其余字节不动，这样用别的软件打开也找得到材质。
+- Windows 国内版 `4.1.128.eafc08c8`（半离线）无头实测（隔离临时工作副本，跑后 `OPEN_SESSIONS=0`）：
+  - 双电阻夹具 `nexteda-6Cao3R6GWP3hr1Zy`：耗时 11.6 s，`board.obj` 321,233 B（3,207 面）、`board.mtl` 585 B（7 种材质）。
+  - 25 器件用例 1 完整板（空白种子副本套用 `schematic.json` + `case1-layout.json`）：耗时 20.1 s，`board.obj` 3,479,857 B（36,191 面）、`board.mtl` 2,527 B（31 种材质）；坐标系为 mm（X 0.01..51.96、Y 0.01..30.47、Z -1.75..3.25，`+Z` 为顶面高度），含 `mtllib board.mtl`。
+  - 实板在 `plugins/view-3d`（#563 沙箱 CSP iframe，Intel UHD Graphics 集显 ANGLE D3D11）首帧渲染 114.2 ms、60 帧轨道均帧 5.96 ms（167.7 FPS）、外网请求 0，点击准确拾取 `U1`、`J1`。BETA 接口行为随编辑器版本变化风险以独立 `export_3d` 能力域隔离。

@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "id": "nexteda.impedance-check",
   "name": "受控阻抗 2D FVM 求解与多层回流路径检查插件",
+  "description": "基于 2D FVM 求解受控阻抗并检查多层参考平面回流路径",
   "version": "0.1.0",
   "kind": "process",
   "license": "Apache-2.0",

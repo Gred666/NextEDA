@@ -17,6 +17,7 @@ import type {
   TokenCounts,
   TranscriptEntry,
   TurnEvent,
+  TurnReplay,
   TurnSignal,
   UnfinishedTurn,
 } from "../shared/agent-protocol";
@@ -27,7 +28,7 @@ const LEAD_ROLE = "lead";
 
 export interface SessionAgent {
   runTurn(text: string, images: [], options: { signal: AbortSignal }): Promise<unknown>;
-  transcript(): TranscriptEntry[];
+  transcript(): readonly TranscriptEntry[];
   /** 会话累计用量和主程上下文：恢复的会话一接上就能画圆环。什么都没用过时没有 `usage` */
   stats?(): { usage?: SessionUsage; context?: ContextUsage };
   /** 运行记录里的最后一轮；不保存对话时没有 */
@@ -52,7 +53,16 @@ export interface SessionActions {
 
 export class AgentSession {
   private readonly agent: SessionAgent;
-  private turn: { id: string; abort: AbortController } | null = null;
+  private turn: {
+    id: string;
+    input: string;
+    abort: AbortController;
+    /** 开跑前对话记录有几条：之后记下的属于这一轮 */
+    said: number;
+    /** 开跑前重载会看到的「上一轮没做完」；开跑后账本的最后一轮就是这一轮了 */
+    unfinished: UnfinishedTurn | undefined;
+    replay: TurnReplay[];
+  } | null = null;
   private readonly decisions = new Map<
     string,
     { request: DecisionRequest; resolve: (a: DecisionAnswer) => void }
@@ -83,13 +93,25 @@ export class AgentSession {
   }
 
   hello(): ServerMessage {
-    // 正在跑的一轮在记录里还没有结尾，不能说成没做完
-    const unfinished = this.turn ? undefined : this.unfinished();
+    const turn = this.turn;
+    const unfinished = turn ? turn.unfinished : this.unfinished();
+    const transcript = this.agent.transcript();
     return {
       type: "hello",
-      transcript: this.agent.transcript(),
+      // 在跑的一轮不从记录里摆：记录里只有话，没有步骤，也还没说完
+      transcript: turn ? transcript.slice(0, turn.said) : transcript,
       ...this.agent.stats?.(),
       ...(unfinished ? { unfinished } : {}),
+      ...(turn
+        ? {
+            running: {
+              turnId: turn.id,
+              input: this.redact(turn.input),
+              stopping: turn.abort.signal.aborted,
+              replay: [...turn.replay],
+            },
+          }
+        : {}),
     };
   }
 
@@ -131,6 +153,12 @@ export class AgentSession {
     return [...this.decisions.values()].map(({ request }) => ({ type: "decision/request", ...request }));
   }
 
+  /** 发给窗口；在跑的一轮另记一份，重载的窗口靠它摆回原样 */
+  private sendInTurn(message: Exclude<TurnReplay, { type: "decision/answered" }>): void {
+    this.send(message);
+    if (this.turn) record(this.turn.replay, message);
+  }
+
   /**
    * 要用户拿主意：发一张决策卡，等他回答。运行时的副作用审批和宿主的 elicitation 确认都走这里。
    * 一轮结束、被停止或 Worker 重启时没人回答的卡会被当作拒绝，卡片标成失效。
@@ -142,14 +170,14 @@ export class AgentSession {
     const full: DecisionRequest = { ...request, id: `d${++this.decisionSeq}`, turnId: this.turn?.id ?? null };
     return new Promise((resolve) => {
       this.decisions.set(full.id, { request: full, resolve });
-      this.send({ type: "decision/request", ...full });
+      this.sendInTurn({ type: "decision/request", ...full });
       // 宿主撤回了这个问题（它等人的时间到了）：没人在等回答，卡标失效
       options.signal?.addEventListener(
         "abort",
         () => {
           if (!this.decisions.delete(full.id)) return;
           resolve({ approved: false, reason: "宿主撤回了这个问题" });
-          this.send({ type: "decision/closed", id: full.id });
+          this.sendInTurn({ type: "decision/closed", id: full.id });
         },
         { once: true },
       );
@@ -160,7 +188,7 @@ export class AgentSession {
   private closeDecisions(reason: string): void {
     for (const [id, { resolve }] of this.decisions) {
       resolve({ approved: false, reason });
-      this.send({ type: "decision/closed", id });
+      this.sendInTurn({ type: "decision/closed", id });
     }
     this.decisions.clear();
   }
@@ -188,6 +216,7 @@ export class AgentSession {
       const pending = this.decisions.get(message.id);
       if (!pending) return;
       this.decisions.delete(message.id);
+      if (this.turn) record(this.turn.replay, { ...message, type: "decision/answered" });
       pending.resolve(message.approved ? { approved: true } : { approved: false, reason: "用户拒绝了" });
     } else {
       void this.runTurn(message.turnId, message.input);
@@ -200,7 +229,8 @@ export class AgentSession {
       return;
     }
     const abort = new AbortController();
-    this.turn = { id: turnId, abort };
+    const said = this.agent.transcript().length;
+    this.turn = { id: turnId, input, abort, said, unfinished: this.unfinished(), replay: [] };
     this.calls.clear();
     this.helpers.clear();
     try {
@@ -238,7 +268,7 @@ export class AgentSession {
       const redacted = this.redact(input);
       // 参数里出现了密钥：文字抹掉，对象不发（对象不能原样抹），界面退回只写动作名
       const sendable = input.length <= MAX_TOOL_TEXT_CHARS && redacted === input;
-      this.send({
+      this.sendInTurn({
         type: "turn/event",
         turnId,
         event: {
@@ -256,7 +286,7 @@ export class AgentSession {
       const callId = this.calls.get(event.callId);
       // 上一轮的、或卡片上单独发起的复核的调用：界面上没有这一步
       if (callId === undefined) return;
-      this.send({
+      this.sendInTurn({
         type: "turn/event",
         turnId,
         event:
@@ -267,9 +297,31 @@ export class AgentSession {
       return;
     }
     const signal = toTurnSignal(event);
-    if (signal) this.send({ type: "turn/signal", turnId, signal });
+    if (signal) this.sendInTurn({ type: "turn/signal", turnId, signal });
     const mapped = toTurnEvent(event);
-    if (mapped) this.send({ type: "turn/event", turnId, event: mapped });
+    if (mapped) this.sendInTurn({ type: "turn/event", turnId, event: mapped });
+  }
+}
+
+/**
+ * 记进重放的一份。挨着的正文拼成一条，挨着的思考只记一次（界面不显示思考的字），所以条数跟步数走，不跟字数走。
+ * 这一轮结束整份丢掉
+ */
+function record(replay: TurnReplay[], message: TurnReplay): void {
+  if (message.type !== "turn/event") {
+    replay.push(message);
+    return;
+  }
+  const { event } = message;
+  const last = replay.at(-1);
+  const before = last?.type === "turn/event" ? last.event : undefined;
+  if (event.kind === "thinking") {
+    if (before?.kind !== "thinking") replay.push({ ...message, event: { kind: "thinking", text: "" } });
+  } else if (event.kind === "text" && before?.kind === "text") {
+    // 换一条新的：上一条可能正被别处拿着
+    replay[replay.length - 1] = { ...message, event: { kind: "text", text: before.text + event.text } };
+  } else {
+    replay.push({ ...message, at: Date.now() });
   }
 }
 
@@ -374,20 +426,4 @@ export function toTurnSignal(event: AgentEvent): TurnSignal | undefined {
 export function secretRedactor(env: Readonly<Record<string, string | undefined>>): (text: string) => string {
   const secrets = secretValues(env).sort((a, b) => b.length - a.length);
   return (text) => secrets.reduce((out, secret) => out.split(secret).join("[已隐藏]"), text);
-}
-
-/** 运行时历史里的可读对话：只取文字，跳过工具往返 */
-export function transcriptOf(
-  history: readonly { role: "user" | "assistant"; blocks: readonly { type: string; text?: string }[] }[],
-): TranscriptEntry[] {
-  const entries: TranscriptEntry[] = [];
-  for (const message of history) {
-    const text = message.blocks
-      .filter((b) => b.type === "text" && typeof b.text === "string")
-      .map((b) => b.text)
-      .join("\n")
-      .trim();
-    if (text) entries.push({ role: message.role, text });
-  }
-  return entries;
 }

@@ -94,8 +94,16 @@ function About() {
   );
 }
 
-export function SettingsDialog({ onClose }: { onClose: () => void }) {
+export function SettingsDialog({
+  beforeSave,
+  onClose,
+}: {
+  /** 保存会换掉助手进程；返回假就什么都不做，框里填的留着 */
+  beforeSave: () => Promise<boolean>;
+  onClose: () => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const busy = useRef(false);
   const [view, setView] = useState<SettingsView | null>(null);
   const [form, setForm] = useState<Form | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -125,16 +133,19 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const canStoreKeys = view?.encryption.available === true;
 
   async function save() {
-    if (!form || saving) return;
-    setSaving(true);
-    setError(null);
+    if (!form || saving || busy.current) return;
+    busy.current = true;
     try {
+      if (!(await beforeSave())) return;
+      setSaving(true);
+      setError(null);
       const result = await window.nexteda.settings.save(updateOf(form));
       if (result.ok) onClose();
       else setError(result.reason);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      busy.current = false;
       setSaving(false);
     }
   }

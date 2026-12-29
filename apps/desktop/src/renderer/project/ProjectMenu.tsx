@@ -1,13 +1,14 @@
 import type { BoardPlugin, BoardSnapshot, ChatBoard } from "../../shared/agent-protocol";
 import { explainProblem } from "../../shared/problem";
+import type { ProjectView } from "../../shared/project";
 import { type HostView, handoverLabel, kindLabel, modeLabel, signatureLabel } from "../board/labels";
 import { chevronRight } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
+import type { Leaving } from "../shell/StopGate";
 import { Technical } from "../Technical";
 import styles from "./Project.module.css";
 import { baseName } from "./ProjectDialogs";
-import type { useProject } from "./useProject";
 import type { ProjectActions } from "./useProjectActions";
 
 export const PROJECT_MENU_ID = "project-menu";
@@ -40,7 +41,7 @@ export function ProjectButton({ dir, trusted }: { dir: string; trusted: boolean 
 export function ProjectMenu({
   dir,
   trusted,
-  run,
+  change,
   actions,
   host,
   board,
@@ -48,15 +49,18 @@ export function ProjectMenu({
 }: {
   dir: string;
   trusted: boolean;
-  run: ReturnType<typeof useProject>["run"];
+  change: (leaving: Leaving, action: () => Promise<ProjectView | null>) => void;
   actions: ProjectActions;
   host: HostView;
   board: ChatBoard | null;
   onAuthorize: (pluginId: string) => void;
 }) {
   const snapshot = board?.snapshot ?? null;
-  // 点了菜单里的动作就收起菜单
-  const close = { popoverTarget: PROJECT_MENU_ID, popoverTargetAction: "hide" } as const;
+  // 先收起菜单再做事：焦点回到顶栏的项目按钮，接着弹的对话框关掉时才有地方回（docs/PITFALLS/desktop.md）
+  const closing = (act: () => void) => () => {
+    document.getElementById(PROJECT_MENU_ID)?.hidePopover();
+    act();
+  };
   return (
     <section id={PROJECT_MENU_ID} popover="auto" className={styles.menu} aria-label="项目">
       <header className={styles.menuHead}>
@@ -70,48 +74,39 @@ export function ProjectMenu({
       <div className={styles.menuActions}>
         {trusted ? (
           <button
-            {...close}
             type="button"
             className={styles.item}
-            onClick={() => run(() => window.nexteda.project.setTrusted(false))}
+            onClick={closing(() => change("readonly", () => window.nexteda.project.setTrusted(false)))}
           >
             改为只读
           </button>
         ) : (
-          <button
-            {...close}
-            type="button"
-            className={styles.item}
-            onClick={() => actions.setTrustAsked(true)}
-          >
+          <button type="button" className={styles.item} onClick={closing(() => actions.setTrustAsked(true))}>
             信任此项目
           </button>
         )}
-        <button {...close} type="button" className={styles.item} onClick={() => actions.setOpenInEda(true)}>
+        <button type="button" className={styles.item} onClick={closing(() => actions.setOpenInEda(true))}>
           在嘉立创打开
         </button>
         <button
-          {...close}
           type="button"
           className={styles.item}
           disabled={actions.exportBusy}
-          onClick={actions.exportBundle}
+          onClick={closing(actions.exportBundle)}
         >
           导出交付包
         </button>
         <button
-          {...close}
           type="button"
           className={styles.item}
-          onClick={() => run(() => window.nexteda.project.open())}
+          onClick={closing(() => change("switch", () => window.nexteda.project.open()))}
         >
           换一个项目文件夹
         </button>
         <button
-          {...close}
           type="button"
           className={styles.item}
-          onClick={() => run(() => window.nexteda.project.close())}
+          onClick={closing(() => change("close", () => window.nexteda.project.close()))}
         >
           关闭这个项目（文件保留）
         </button>
@@ -129,7 +124,7 @@ export function ProjectMenu({
           <h3 className={styles.groupTitle}>
             插件 <span className={styles.quiet}>{snapshot.plugins.length} 个</span>
           </h3>
-          <Plugins plugins={snapshot.plugins} onAuthorize={onAuthorize} close={close} />
+          <Plugins plugins={snapshot.plugins} onAuthorize={(id) => closing(() => onAuthorize(id))()} />
         </section>
       )}
       <p className={styles.quiet}>助手的改动先在副本里做，你同意后才写进工程。</p>
@@ -187,11 +182,9 @@ function Status({ snapshot, error }: { snapshot: BoardSnapshot; error: string | 
 function Plugins({
   plugins,
   onAuthorize,
-  close,
 }: {
   plugins: BoardPlugin[];
   onAuthorize: (pluginId: string) => void;
-  close: { popoverTarget: string; popoverTargetAction: "hide" };
 }) {
   if (plugins.length === 0) return <p className={styles.quiet}>没有加载插件。</p>;
   return (
@@ -209,7 +202,7 @@ function Plugins({
             {p.authorized === false && <p className={styles.quiet}>还没有授权：授权后助手才能用它的工具。</p>}
           </div>
           {p.authorized === false && (
-            <button {...close} type="button" className={styles.outlined} onClick={() => onAuthorize(p.id)}>
+            <button type="button" className={styles.outlined} onClick={() => onAuthorize(p.id)}>
               授权
             </button>
           )}

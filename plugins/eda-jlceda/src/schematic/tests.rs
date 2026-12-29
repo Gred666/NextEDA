@@ -877,7 +877,7 @@ fn untouched_wire_losing_adjacent_symbol_is_redrawn_named_without_false_short() 
 }
 
 #[test]
-fn cutting_middle_of_unnamed_net_splits_it_into_two_unnamed_nets() {
+fn pins_joined_only_by_an_unnamed_wire_are_not_parted_unasked() {
     // R1.2=(120,100), R2.2=(120,200) on left; R3.1=(180,150) cut in middle;
     // R4.1=(240,100), R5.1=(240,200) on right; all joined by one unnamed wire `$1N1`.
     let parts = json!({
@@ -910,7 +910,29 @@ fn cutting_middle_of_unnamed_net_splits_it_into_two_unnamed_nets() {
     });
     before["snapshot"]["nets"] = json!({"$1N1": ["R1.2", "R2.2", "R3.1", "R4.1", "R5.1"]});
 
-    let request = json!({"disconnect": ["R3.1"]});
+    let plan = plan_on(&before, json!({"disconnect": ["R3.1"]}));
+    assert_eq!(plan.problems.len(), 1, "{:?}", plan.problems);
+    assert!(
+        plan.problems[0].contains("[R1.2 R2.2] from [R4.1 R5.1]"),
+        "{:?}",
+        plan.problems
+    );
+    // The part that sits in the middle, instead of its pin.
+    let gone = plan_on(&before, json!({"remove": ["R3"]}));
+    assert!(
+        gone.problems[0].contains("would also part"),
+        "{:?}",
+        gone.problems
+    );
+    // At the end of the wire nobody else is parted.
+    let end = plan_on(&before, json!({"disconnect": ["R1.2"]}));
+    assert_eq!(end.problems, Vec::<String>::new());
+
+    // As the refusal says: name them all, and those that stay get a name.
+    let request = json!({
+        "disconnect": ["R1.2", "R2.2", "R3.1", "R4.1", "R5.1"],
+        "nets": [{"net": "SENSE", "pins": ["R1.2", "R2.2", "R4.1", "R5.1"]}]
+    });
     let plan = plan_on(&before, request.clone());
     assert_eq!(plan.problems, Vec::<String>::new());
     let after = saved(&before, &request, &plan);
@@ -918,17 +940,64 @@ fn cutting_middle_of_unnamed_net_splits_it_into_two_unnamed_nets() {
         plan.differences(&before, &after).unwrap(),
         Vec::<String>::new()
     );
-    let unnamed: BTreeSet<BTreeSet<String>> = net_table(&after["snapshot"]["nets"])
-        .unwrap()
-        .into_values()
-        .collect();
     assert_eq!(
-        unnamed,
-        BTreeSet::from([
-            BTreeSet::from(["R1.2".into(), "R2.2".into()]),
-            BTreeSet::from(["R4.1".into(), "R5.1".into()]),
-        ])
+        after["snapshot"]["nets"],
+        json!({"SENSE": ["R1.2", "R2.2", "R4.1", "R5.1"]})
     );
+}
+
+#[test]
+fn a_pin_in_the_middle_of_a_star_does_not_take_the_others_along() {
+    // Two unnamed wires meet only at the pin that goes.
+    let parts = json!({"parts": [
+        {"designator": "R1", "lcsc": "C25804", "x": 100, "y": 100},
+        {"designator": "R2", "lcsc": "C25804", "x": 200, "y": 100},
+        {"designator": "R3", "lcsc": "C25804", "x": 100, "y": 200}
+    ]});
+    let blank = empty_page();
+    let mut before = saved(&blank, &parts, &plan_on(&blank, parts.clone()));
+    before["snapshot"]["wires"] = json!({"w1": {"line": [
+        120, 100, 180, 100, 180, 100, 180, 200, 180, 200, 120, 200], "net": ""}});
+    before["snapshot"]["nets"] =
+        json!({"$1N1": ["R1.2", "R2.1", "R3.2"], "$2N1": ["U9.1", "U9.2"]});
+    let plan = plan_on(&before, json!({"disconnect": ["R2.1"]}));
+    assert_eq!(plan.problems.len(), 1, "{:?}", plan.problems);
+    assert!(
+        plan.problems[0].contains("[R1.2] from [R3.2]"),
+        "{:?}",
+        plan.problems
+    );
+}
+
+#[test]
+fn a_name_only_a_symbol_can_carry_is_refused_before_anything_is_deleted() {
+    let base = json!({"parts": [
+        {"designator": "R1", "lcsc": "C25804", "x": 100, "y": 100},
+        {"designator": "R2", "lcsc": "C25804", "x": 200, "y": 100}
+    ]});
+    let blank = empty_page();
+    let mut before = saved(&blank, &base, &plan_on(&blank, base.clone()));
+    before["snapshot"]["wires"] = json!({"w1": {"line": [120, 100, 180, 100], "net": ""}});
+    before["symbols"] = json!({
+        "s1": {"type": "netflag", "net": "Vin", "x": 180, "y": 100, "rotation": 0, "pins": [[180, 100]]}
+    });
+    before["snapshot"]["nets"] = json!({"Vin": ["R1.2", "R2.1"]});
+    let plan = plan_on(&before, json!({"disconnect": ["R2.1"]}));
+    assert_eq!(plan.problems.len(), 1, "{:?}", plan.problems);
+    assert!(
+        plan.problems[0].contains("name from a symbol"),
+        "{:?}",
+        plan.problems
+    );
+
+    let request = json!({
+        "disconnect": ["R1.2", "R2.1"],
+        "nets": [{"net": "VIN", "pins": ["R1.2"]}]
+    });
+    let plan = plan_on(&before, request.clone());
+    assert_eq!(plan.problems, Vec::<String>::new());
+    let after = saved(&before, &request, &plan);
+    assert_eq!(after["snapshot"]["nets"], json!({"VIN": ["R1.2"]}));
 }
 
 #[test]

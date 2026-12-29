@@ -1,9 +1,9 @@
 //! The plugin market index (#449): what it lists is what gets installed, or nothing is.
 
 use anyhow::{Context, Result};
-use nexteda_host::market::{self, Market};
-use nexteda_host::plugin_install::Installer;
 use nexteda_host::user_plugins::{load_user_plugins, read_state};
+use nexteda_pkg::market::{self, Market};
+use nexteda_pkg::plugin_install::Installer;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -508,7 +508,7 @@ fn withdrawn_content_is_stopped_wherever_it_came_from() -> Result<()> {
             .map_err(|p| anyhow::anyhow!("{p}"))
     };
     let stage = || installer.stage(&source.display().to_string());
-    let commit = |staged: nexteda_host::plugin_install::Staged| {
+    let commit = |staged: nexteda_pkg::plugin_install::Staged| {
         let digest = staged.inspected.digest.clone();
         installer.commit(staged, &digest).map(|_| ())
     };
@@ -584,5 +584,22 @@ fn withdrawn_content_is_stopped_wherever_it_came_from() -> Result<()> {
         got.stale
             .is_some_and(|s| s.problem.to_string().contains("digests"))
     );
+    Ok(())
+}
+
+#[test]
+fn market_index_with_utf8_bom_reports_bom_fix() -> Result<()> {
+    let scratch = tempdir()?;
+    let (data, market) = (scratch.path().join("data"), scratch.path().join("m"));
+    fs::create_dir_all(&market)?;
+    let installer = installer(&data);
+    let raw = format!(
+        "\u{feff}{}",
+        json!({ "schemaVersion": 2, "sequence": 1, "plugins": [] })
+    );
+    fs::write(market.join("marketplace.json"), raw)?;
+    let said = refusal(Market::load(&installer, &market.display().to_string()));
+    assert!(said.contains("UTF-8 BOM"), "{said}");
+    assert!(said.contains("无 BOM"), "{said}");
     Ok(())
 }

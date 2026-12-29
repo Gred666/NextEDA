@@ -5,7 +5,7 @@
 //! connections, and leave power symbols hanging. So the pieces to take away are worked out here:
 //! from each pin along the wire up to the next pin, joint or symbol. A wire object that loses
 //! pieces is deleted and what is left of it drawn again.
-use super::{NetMark, NetPins, Point, same};
+use super::{NET_RULE, NetMark, NetPins, Point, same, valid_net};
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,6 +39,8 @@ pub(super) struct Removal {
     pub(super) redrawn: Vec<(Pieces, Option<String>)>,
     /// Pins that stay on a net but lose the wire that put them there: label them again.
     pub(super) labels: Vec<NetPins>,
+    /// Pins that shared a net without a name and no longer hang together: the net and its pieces.
+    pub(super) parted: Vec<(String, Vec<BTreeSet<String>>)>,
 }
 
 struct Piece {
@@ -187,6 +189,14 @@ impl Removal {
             }
         }
 
+        let unnamed_before: Vec<(String, BTreeSet<String>)> = nets
+            .iter()
+            .filter(|(net, pins)| net.starts_with('$') && pins.iter().any(|p| cut.contains_key(p)))
+            .map(|(net, pins)| {
+                let stay = pins.iter().filter(|p| !cut.contains_key(*p));
+                (net.clone(), stay.cloned().collect())
+            })
+            .collect();
         for pin in cut.keys() {
             for pins in nets.values_mut() {
                 pins.remove(pin);
@@ -246,6 +256,15 @@ impl Removal {
                 .unwrap_or(pieces[group[0]].wire);
             name_for.insert(wire, net);
         }
+        // A symbol may carry a name that no wire can, so nothing drawn here would join it again.
+        let given = name_for.values().chain(relabel.iter().map(|(net, _)| net));
+        let refused: BTreeSet<String> = given.filter(|net| !valid_net(net)).cloned().collect();
+        for net in &refused {
+            problems.push(format!(
+                "net {net:?} has its name from a symbol and a wire cannot carry it ({NET_RULE}), so it cannot be cut in part: name all its pins on this page in disconnect, and put those that stay on a new name in nets"
+            ));
+        }
+        relabel.retain(|(net, _)| !refused.contains(net));
 
         for (index, wire) in wires.iter().enumerate() {
             let of_wire = (0..pieces.len()).filter(|&i| pieces[i].wire == index);
@@ -274,42 +293,35 @@ impl Removal {
                 mark: NetMark::Label,
             });
         }
-        // Cutting through an unnamed wire can split its surviving pins into separate unnamed nets.
+        // Without a name only the wire held these pins together, so a cut can part them.
         let surviving = alive(&pieces);
-        let kept_at: BTreeMap<&str, Point> =
-            kept.iter().map(|(pin, at)| (pin.as_str(), *at)).collect();
-        let mut split_unnamed: Vec<(String, Vec<BTreeSet<String>>)> = Vec::new();
-        for (net, pins) in nets.iter() {
-            if !net.starts_with('$') || pins.len() < 2 {
+        let drawing_at = |pin: &String| {
+            let (_, at) = kept.iter().find(|(id, _)| id == pin)?;
+            surviving
+                .iter()
+                .position(|group| group.iter().any(|&i| pieces[i].ends_at(*at)))
+        };
+        for (net, pins) in unnamed_before {
+            let mut together: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+            let mut alone = Vec::new();
+            for pin in pins {
+                match drawing_at(&pin) {
+                    Some(drawing) => {
+                        together.entry(drawing).or_default().insert(pin);
+                    }
+                    None => alone.push(BTreeSet::from([pin])),
+                }
+            }
+            let groups: Vec<_> = together.into_values().chain(alone).collect();
+            if groups.len() < 2 {
                 continue;
             }
-            let mut by_group: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
-            let mut ungrouped: Vec<String> = Vec::new();
-            for pin in pins {
-                if let Some(&at) = kept_at.get(pin.as_str()) {
-                    if let Some(gid) = surviving
-                        .iter()
-                        .position(|g| g.iter().any(|&i| pieces[i].ends_at(at)))
-                    {
-                        by_group.entry(gid).or_default().insert(pin.clone());
-                    } else {
-                        ungrouped.push(pin.clone());
-                    }
-                }
+            let left = nets.remove(&net).unwrap_or_default();
+            for (n, pins) in groups.iter().enumerate() {
+                let pins: BTreeSet<String> = pins.intersection(&left).cloned().collect();
+                nets.insert(format!("{net}_{n}"), pins);
             }
-            if by_group.len() > 1 || (!by_group.is_empty() && !ungrouped.is_empty()) {
-                let mut parts: Vec<BTreeSet<String>> = by_group.into_values().collect();
-                for pin in ungrouped {
-                    parts.push(BTreeSet::from([pin]));
-                }
-                split_unnamed.push((net.clone(), parts));
-            }
-        }
-        for (old_net, groups) in split_unnamed {
-            nets.remove(&old_net);
-            for (idx, pins) in groups.into_iter().enumerate() {
-                nets.insert(format!("{old_net}_{idx}"), pins);
-            }
+            found.parted.push((net, groups));
         }
         nets.retain(|_, pins| !pins.is_empty());
         Ok(found)

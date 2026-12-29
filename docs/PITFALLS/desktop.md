@@ -222,3 +222,21 @@ Claude Sonnet 5.6 起，思考块之前的 `system`、`tools`、消息变过就�
 2026-12-26 在 `546-agent-roles` 这个工作区里跑 `playwright test roles`，本来只想跑 3 条，结果 8 个文件 52 条全跑了：每个文件的路径里都有「roles」。其中没有自己带 `--user-data-dir` 的几个（`agent-worker`、`chat-ui`、`host-failure`、`shell`）读的是本机真实设置，11 条因此失败（设置里选的厂商没有密钥）。
 
 写到文件名：`playwright test e2e/roles.spec.ts`。拿不准时先加 `--list`，它只列不跑。
+
+## 从 popover 菜单里弹模态框，关掉后焦点掉到页面开头（2026-12-26）
+
+项目菜单的按钮原来带 `popoverTargetAction="hide"`，点击处理里又开了模态框。React 在点击事件里同步跑完副作用，`showModal()` 早于菜单收起，记下的「原来的焦点」是菜单里那一项；框关掉时它已经藏起来了，焦点落到 `body`（真窗口实测）。做法：菜单里的动作一律先 `hidePopover()` 再做事，焦点回到点开菜单的按钮（`ProjectMenu.tsx` 的 `closing`，`e2e/host.spec.ts` 有断言）；不用 `popoverTargetAction="hide"`。另外，对话框要在还挂着时 `close()` 再卸载，直接卸载不还焦点。
+
+## 导出图里认网络和引脚号
+
+嘉立创导出图里：阻容的引脚号不画，地符号不写名字，引脚线 `M x y h n` 的起点才是接线的那头，网络名是一段自由 `<text>`，锚点在导线上，在文件里紧跟自己那根导线。`noconnect` 属性会被净化删掉，看引脚组里 `c_partid="noconnect"` 的叉。
+
+## 内联 SVG 的宽高别写百分比
+
+宽高是百分比的内联 SVG，页面上任何地方的排版一变，浏览器就把它整张重排一遍：1000 个器件的图（约 5 万个节点）里，输入框多一行字要 78–179 ms，写死像素后 1–2 ms。`contain: strict` 加在哪一层都不管用（本机实测）。画布改大小时在 `ResizeObserver` 里改 `width`、`height` 属性（`SheetCanvas.tsx`，`e2e/host.spec.ts` 有断言）；不用 `style`，图里不许有 `style=`（恶意 SVG 那条测试查这个）。
+
+## 一轮里发给窗口的新消息要进重放，不然刷新就丢（2026-12-29）
+
+Worker 比页面活得久。刷新后的窗口只靠 `hello.running.replay` 摆回在跑的一轮，所以 `AgentSession` 里凡是改变这一轮画面的消息都走 `sendInTurn`，直接 `send` 的刷新后就没了。只在窗口本地改状态的操作（比如答决定卡）也要记一条。`agent-session.test.ts`「窗口重载时一轮还在跑」直接比刷新前后两份状态，新加消息时往里添一步。
+
+守它的测试：`apps/desktop/src/worker/agent-session.test.ts` 的 `并行的工具、子助手、整理、说明：步骤、耗时和调用编号都一样，之后的结果接得上`、`开着的卡、答过的卡、宿主撤回的卡：在这一轮里各出现一次，右边的图一样`

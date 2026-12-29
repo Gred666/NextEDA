@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ServerMessage } from "../../shared/agent-protocol";
+import { chatStatus } from "../home/recent-text";
 import { type ChatAction, type ChatState, canSend, chatReducer, initialChatState } from "./chat-state";
 
 const run = (actions: ChatAction[], from: ChatState = initialChatState) => actions.reduce(chatReducer, from);
 const ready = { type: "worker", state: { phase: "ready", host: { state: "none" } } } as const;
+/** Worker 接上时先发的那一条；收到它才能发 */
+const greeting: ChatAction = { type: "server", messages: [{ type: "hello", transcript: [] }] };
 const event = (turnId: string, e: Extract<ServerMessage, { type: "turn/event" }>["event"]): ChatAction => ({
   type: "server",
   messages: [{ type: "turn/event", turnId, event: e }],
@@ -27,6 +30,7 @@ describe("chatReducer", () => {
   it("一轮：发送、流式文字拼成一段、工具另起一条、结束", () => {
     const s = run([
       ready,
+      greeting,
       { type: "send", turnId: "t1", text: "你好" },
       event("t1", { kind: "text", text: "你" }),
       event("t1", { kind: "text", text: "好" }),
@@ -97,6 +101,7 @@ describe("chatReducer", () => {
   it("思考只是等待，正文一来就清掉；停止先标 cancelling，aborted 回来才结束，已有文字保留", () => {
     let s = run([
       ready,
+      greeting,
       { type: "send", turnId: "t1", text: "a" },
       event("t1", { kind: "thinking", text: "…" }),
     ]);
@@ -161,7 +166,7 @@ describe("chatReducer", () => {
     });
     expect(s.activeTurnId).toBeNull();
     expect(canSend(s)).toBe(false);
-    expect(canSend(run([ready], s))).toBe(true);
+    expect(canSend(run([ready, greeting], s))).toBe(true);
   });
 
   it("没有在跑的一轮时换 Worker：界面不动", () => {
@@ -294,7 +299,10 @@ describe("chatReducer", () => {
       // 还在问的那一张：改动写没写进去要看工程
       expect(run([crash], shown).figure).toMatchObject({ state: "expired", interrupted: true });
       // 换项目清掉
-      expect(run([{ type: "forget-stage" }], crashed)).toMatchObject({ figure: null, board: null });
+      expect(run([{ type: "forget-project", chat: true }], crashed)).toMatchObject({
+        figure: null,
+        board: null,
+      });
     });
 
     it("回答后变成同意或拒绝；之后的失效通知不覆盖用户的回答", () => {
@@ -413,6 +421,37 @@ describe("chatReducer", () => {
     expect(run([hello], s).items).toHaveLength(s.items.length);
   });
 
+  it("没崩溃、只是换了进程（打开项目、改信任、改设置）：没保存的对话助手也不记得了，照样说，连换几次只说一句", () => {
+    const talked = run([
+      ready,
+      { type: "send", turnId: "t1", text: "a" },
+      { type: "server", messages: [{ type: "turn/end", turnId: "t1", outcome: "done" }] },
+    ]);
+    const next: ChatAction[] = [
+      { type: "worker", state: { phase: "starting" } },
+      ready,
+      { type: "server", messages: [{ type: "hello", transcript: [] }] },
+    ];
+    const s = run(next, talked);
+    expect(s.items.map((i) => i.kind)).toEqual(["user", "agent", "note"]);
+    expect(run(next, s).items).toEqual(s.items);
+  });
+
+  it("换到另一个项目：上一个项目的对话不留；原来没打开项目时聊的留着", () => {
+    const talked = run([ready, { type: "send", turnId: "t1", text: "a" }, { type: "cancel" }]);
+    const cleared = run([{ type: "forget-project", chat: true }], talked);
+    expect(cleared.items).toEqual([]);
+    expect(cleared.activeTurnId).toBeNull();
+    expect(cleared.cancelling).toBe(false);
+    // 清掉旧项目的进行中一轮后，新项目的 hello 能正常恢复对话
+    const restored = run(
+      [{ type: "server", messages: [{ type: "hello", transcript: [{ role: "user", text: "新项目旧话" }] }] }],
+      cleared,
+    );
+    expect(restored.items).toMatchObject([{ kind: "user", text: "新项目旧话" }]);
+    expect(run([{ type: "forget-project", chat: false }], talked).items).toEqual(talked.items);
+  });
+
   it("上一轮没做完的那句话放在恢复的对话下面，重复的 hello 不会叠两句", () => {
     const unfinished = { mark: "fail" as const, text: "上一轮出错了。" };
     const hello: ChatAction = {
@@ -524,7 +563,7 @@ describe("右边的图跟着卡在问的那一张", () => {
       { type: "worker", state: { phase: "starting" } },
     ]);
     expect(crashed.facts).toMatchObject({ parts: facts.parts, stale: true });
-    expect(chatReducer(crashed, { type: "forget-stage" }).facts).toBeNull();
+    expect(chatReducer(crashed, { type: "forget-project", chat: true }).facts).toBeNull();
     const fresh = chatReducer(crashed, { type: "server", messages: [facts] });
     expect(fresh.facts?.stale).toBeUndefined();
   });
@@ -538,6 +577,98 @@ describe("右边的图跟着卡在问的那一张", () => {
       messages: [{ type: "turn/end", turnId: "t", outcome: "done" }],
     });
     expect(ended.experience).toEqual({});
-    expect(chatReducer(known, { type: "forget-stage" }).experience).toEqual({});
+    expect(chatReducer(known, { type: "forget-project", chat: true }).experience).toEqual({});
+  });
+});
+
+describe("整理过历史的对话", () => {
+  const line = { type: "notice", text: "更早的对话已整理成要点，原话都还在上面" } as const;
+  const compacted = (role: string): ChatAction => ({
+    type: "server",
+    messages: [
+      {
+        type: "turn/signal",
+        turnId: "t1",
+        signal: { kind: "context_compacted", role, beforeTokens: 9, afterTokens: 3 },
+      },
+    ],
+  });
+  const tool = { kind: "tool", callId: 0, name: "workspace_status", input: "{}" } as const;
+  const parts = (s: ChatState) => s.items.flatMap((i) => (i.kind === "agent" ? i.parts : []));
+
+  it("接上时两句用户话之间的回复归成一轮，整理过的地方有一行", () => {
+    const s = run([
+      {
+        type: "server",
+        messages: [
+          {
+            type: "hello",
+            transcript: [
+              { role: "user", text: "问一" },
+              { role: "fold" },
+              { role: "assistant", text: "先读一下" },
+              { role: "assistant", text: "读完了" },
+              { role: "user", text: "问二" },
+              { role: "assistant", text: "答二" },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(s.items.map((i) => i.kind)).toEqual(["user", "agent", "user", "agent"]);
+    expect(s.items[1]).toMatchObject({
+      status: "done",
+      parts: [line, { type: "text", text: "先读一下" }, { type: "text", text: "读完了" }],
+    });
+    expect(chatStatus(s)).toBe("answered");
+  });
+
+  it("进行中整理时，那一行在这一步的回复前面，和重开后一样", () => {
+    const s = run([
+      ready,
+      { type: "send", turnId: "t1", text: "问" },
+      event("t1", { kind: "text", text: "先读一下" }),
+      event("t1", tool),
+      event("t1", { kind: "text", text: "读完了" }),
+      compacted("lead"),
+    ]);
+    expect(parts(s).map((p) => p.type)).toEqual(["text", "tool", "notice", "text"]);
+    expect(parts(s)[2]).toEqual(line);
+  });
+
+  it("那一步还没说话时接在后面；子助手整理自己的历史不写", () => {
+    const before = run([ready, { type: "send", turnId: "t1", text: "问" }, event("t1", tool)]);
+    expect(parts(run([compacted("reviewer")], before))).toEqual(parts(before));
+    expect(parts(run([compacted("lead")], before)).at(-1)).toEqual(line);
+  });
+});
+
+describe("接上 Worker 之前（hello 还没到）", () => {
+  const hello = (running?: Extract<ServerMessage, { type: "hello" }>["running"]): ChatAction => ({
+    type: "server",
+    messages: [{ type: "hello", transcript: [], ...(running ? { running } : {}) }],
+  });
+
+  it("就绪了还不能发，hello 到了才能；换进程后重新等", () => {
+    const connected = run([ready]);
+    expect(canSend(connected)).toBe(false);
+    const s = run([hello()], connected);
+    expect(canSend(s)).toBe(true);
+    const restarting = run([{ type: "worker", state: { phase: "starting" } }, ready], s);
+    expect(canSend(restarting)).toBe(false);
+    const crashed = run([{ type: "worker", state: { phase: "crashed", reason: "x" } }, ready], s);
+    expect(canSend(crashed)).toBe(false);
+    expect(canSend(run([hello()], crashed))).toBe(true);
+  });
+
+  it("有一轮在跑：不能发，结束后能发，滞后的事件不让它复活", () => {
+    const running = { turnId: "t1", input: "问", stopping: false, replay: [] };
+    const s = run([ready, hello(running)]);
+    expect(s.activeTurnId).toBe("t1");
+    expect(canSend(s)).toBe(false);
+    const done = run([end("t1", "done")], s);
+    expect(canSend(done)).toBe(true);
+    const late = run([event("t1", { kind: "text", text: "晚到" })], done);
+    expect(late).toEqual(done);
   });
 });

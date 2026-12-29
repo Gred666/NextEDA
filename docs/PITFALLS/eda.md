@@ -268,6 +268,8 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 - `SCH_SourcePrimitiveComponent.update` 改坐标移动器件时，连着的导线留在原地不跟着走，引脚全部脱网。
 - 因此不要用 `removePinWires` 和 `withWires`：在规划器（`schematic/removal.rs`）里逐段算要剪的支路和悬空符号，按图元 ID 删除（`netflag` 用 `removeNetFlag`，其余用 `remove`），再把剩余线段重画回去，并在结果里列出遗留的单脚网络、未接引脚和悬空线。
 
+守它的测试：`plugins/eda-jlceda/src/schematic/tests.rs` 的 `disconnecting_one_pin_from_a_t_junction_keeps_the_other_two_joined`；`plugins/eda-jlceda/src/schematic/tests.rs` 的 `pins_joined_only_by_an_unnamed_wire_are_not_parted_unasked`
+
 ## 嘉立创导出 Gerber / Excellon 做本地 DFM 预检的 5 类误报陷阱（#515，2026-12-25）
 
 在用例 1 真实导出（`testcases/01-mcu-sht40-board/fixtures/export/mfg/`，`4.1.128`）上实测 `mfg_dfm_check` 发现：

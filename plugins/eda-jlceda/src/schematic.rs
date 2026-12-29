@@ -372,6 +372,7 @@ impl Plan {
         planner.existing = planner.segments.len();
         planner.place(edit, snapshot, found)?;
         planner.connect(edit, &removal.labels);
+        planner.check_parted(&removal.parted);
         planner.leave_open(edit);
         planner.set_properties(edit);
         planner.check_wires();
@@ -983,6 +984,33 @@ impl Planner {
                     .insert(pin.to_owned());
                 true
             }
+        }
+    }
+
+    /// Pins nobody named must not lose each other: refuse unless the edit joins them again.
+    fn check_parted(&mut self, parted: &[(String, Vec<BTreeSet<String>>)]) {
+        for (_, groups) in parted {
+            let nets: BTreeSet<Option<&str>> = groups
+                .iter()
+                .flatten()
+                .map(|pin| self.net_of(pin))
+                .collect();
+            if nets.len() == 1 && !nets.contains(&None) {
+                continue;
+            }
+            let groups: Vec<String> = groups
+                .iter()
+                .map(|pins| {
+                    pins.iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+            self.problems.push(format!(
+                "this would also part [{}]: only this wire, which has no net name, joins them. Name all of them in disconnect too and put them on one new net name in nets",
+                groups.join("] from [")
+            ));
         }
     }
 

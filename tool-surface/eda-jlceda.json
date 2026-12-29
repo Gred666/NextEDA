@@ -348,7 +348,7 @@
     },
     {
       "name": "jlceda_apply_schematic",
-      "description": "Draw on one schematic page of a host-isolated .eprj3 workcopy in one edit: delete parts and disconnect pins (first), then place library parts by LCSC number at coordinates, put pins on nets, draw wires, mark unused pins no-connect, set part properties. Use it for any real schematic, after jlceda_search_parts for the LCSC numbers and jlceda_plan_schematic for the layout (coordinates are explained there). A pin is \"U1.3\" or \"U1.VDD\": a pin number wins over a name, and a name takes every pin with that name. `nets` gives each pin a short wire carrying the net name (as: label) or a power/ground symbol; pins with the same net name are connected wherever they are. `wires` draws visible wires through pins and [x, y] points, adding corners where needed. Net names have no spaces or lower-case letters. To change what is there: `disconnect` takes a pin off its wire up to the next pin, joint or symbol, so other pins stay connected (those that only hung on that wire get a net label); `remove` deletes parts with the wires only they used. To move a pin to another net, name it in `disconnect` and in `nets`. status verified: the copy was closed, reopened and read back with exactly the requested result, and nothing else changed. status failed or unsupported: the copy is as it was, correct the request and call again. status unknown_outcome: the copy may hold part of the drawing and `detail` lists the differences; do not call again on that copy. Check `openEnds` for unconnected pins, nets with a single pin and dangling wires, because the official check does not report them. The PCB is not updated. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
+      "description": "Draw on one schematic page of a host-isolated .eprj3 workcopy in one edit: delete parts and disconnect pins (first), then place library parts by LCSC number at coordinates, put pins on nets, draw wires, mark unused pins no-connect, set part properties. Use it for any real schematic, after jlceda_search_parts for the LCSC numbers and jlceda_plan_schematic for the layout (coordinates are explained there). A pin is \"U1.3\" or \"U1.VDD\": a pin number wins over a name, and a name takes every pin with that name. `nets` gives each pin a short wire carrying the net name (as: label) or a power/ground symbol; pins with the same net name are connected wherever they are. `wires` draws visible wires through pins and [x, y] points, adding corners where needed. Net names have no spaces or lower-case letters. To change what is there: `disconnect` takes a pin off its wire up to the next pin, joint or symbol, and `remove` deletes parts with the wires only they used. Other pins stay on their named net (those that only hung on that wire get a net label). A wire without a net name cannot be cut between pins that stay: the edit is refused and says which pins to name. To move a pin to another net, name it in `disconnect` and in `nets`. status verified: the copy was closed, reopened and read back with exactly the requested result, and nothing else changed. status failed or unsupported: the copy is as it was, correct the request and call again. status unknown_outcome: the copy may hold part of the drawing and `detail` lists the differences; do not call again on that copy. Check `openEnds` for unconnected pins, nets with a single pin and dangling wires, because the official check does not report them. The PCB is not updated. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
       "annotations": {
         "destructiveHint": true,
         "openWorldHint": false,
@@ -568,6 +568,39 @@
         "required": [
           "before",
           "after"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "jlceda_export_3d",
+      "description": "Export a PCB 3D model (Wavefront OBJ + optional MTL) from a host-isolated .eprj3 workcopy via the official JLCEDA BETA API `PCB_ManufactureData.get3DFile` (with Component Model, Via, Silkscreen, and Wire In Signal Layer). Only `format: \"obj\"` is supported (STEP is rejected). Fails clearly when the project has no PCB, the board is empty, or the BETA API returns no usable geometry. Reports `elapsedMs`, `faceCount`, `materialCount`, and extracted `board.obj`/`board.mtl`. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "obj"
+            ],
+            "type": "string"
+          },
+          "outputDir": {
+            "type": "string"
+          },
+          "workcopyManifest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workcopyManifest"
         ],
         "type": "object"
       }

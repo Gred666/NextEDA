@@ -22,7 +22,7 @@ use crate::{
     Observation, Project, SchematicEdit,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use nexteda_plugin_sdk::{EvidenceSource, RUN_DIR_META_KEY};
+use nexteda_plugin_sdk::{EvidenceSource, KEEP_RUNNING_CAPABILITY, RUN_DIR_META_KEY};
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
@@ -296,7 +296,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_apply_schematic",
-                "Draw on one schematic page of a host-isolated .eprj3 workcopy in one edit: delete parts and disconnect pins (first), then place library parts by LCSC number at coordinates, put pins on nets, draw wires, mark unused pins no-connect, set part properties. Use it for any real schematic, after jlceda_search_parts for the LCSC numbers and jlceda_plan_schematic for the layout (coordinates are explained there). A pin is \"U1.3\" or \"U1.VDD\": a pin number wins over a name, and a name takes every pin with that name. `nets` gives each pin a short wire carrying the net name (as: label) or a power/ground symbol; pins with the same net name are connected wherever they are. `wires` draws visible wires through pins and [x, y] points, adding corners where needed. Net names have no spaces or lower-case letters. To change what is there: `disconnect` takes a pin off its wire up to the next pin, joint or symbol, so other pins stay connected (those that only hung on that wire get a net label); `remove` deletes parts with the wires only they used. To move a pin to another net, name it in `disconnect` and in `nets`. status verified: the copy was closed, reopened and read back with exactly the requested result, and nothing else changed. status failed or unsupported: the copy is as it was, correct the request and call again. status unknown_outcome: the copy may hold part of the drawing and `detail` lists the differences; do not call again on that copy. Check `openEnds` for unconnected pins, nets with a single pin and dangling wires, because the official check does not report them. The PCB is not updated. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
+                "Draw on one schematic page of a host-isolated .eprj3 workcopy in one edit: delete parts and disconnect pins (first), then place library parts by LCSC number at coordinates, put pins on nets, draw wires, mark unused pins no-connect, set part properties. Use it for any real schematic, after jlceda_search_parts for the LCSC numbers and jlceda_plan_schematic for the layout (coordinates are explained there). A pin is \"U1.3\" or \"U1.VDD\": a pin number wins over a name, and a name takes every pin with that name. `nets` gives each pin a short wire carrying the net name (as: label) or a power/ground symbol; pins with the same net name are connected wherever they are. `wires` draws visible wires through pins and [x, y] points, adding corners where needed. Net names have no spaces or lower-case letters. To change what is there: `disconnect` takes a pin off its wire up to the next pin, joint or symbol, and `remove` deletes parts with the wires only they used. Other pins stay on their named net (those that only hung on that wire get a net label). A wire without a net name cannot be cut between pins that stay: the edit is refused and says which pins to name. To move a pin to another net, name it in `disconnect` and in `nets`. status verified: the copy was closed, reopened and read back with exactly the requested result, and nothing else changed. status failed or unsupported: the copy is as it was, correct the request and call again. status unknown_outcome: the copy may hold part of the drawing and `detail` lists the differences; do not call again on that copy. Check `openEnds` for unconnected pins, nets with a single pin and dangling wires, because the official check does not report them. The PCB is not updated. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
                 schematic_schema(true),
                 false,
                 true,
@@ -349,6 +349,23 @@ impl JlcedaMcpServer {
                     "properties": {
                         "workcopyManifest": { "type": "string" },
                         "board": { "type": "string" },
+                        "outputDir": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }),
+                false,
+                false,
+            ),
+            tool_def(
+                "jlceda_export_3d",
+                "Export a PCB 3D model (Wavefront OBJ + optional MTL) from a host-isolated .eprj3 workcopy via the official JLCEDA BETA API `PCB_ManufactureData.get3DFile` (with Component Model, Via, Silkscreen, and Wire In Signal Layer). Only `format: \"obj\"` is supported (STEP is rejected). Fails clearly when the project has no PCB, the board is empty, or the BETA API returns no usable geometry. Reports `elapsedMs`, `faceCount`, `materialCount`, and extracted `board.obj`/`board.mtl`. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+                object!({
+                    "type": "object",
+                    "required": ["workcopyManifest"],
+                    "properties": {
+                        "workcopyManifest": { "type": "string" },
+                        "board": { "type": "string" },
+                        "format": { "type": "string", "enum": ["obj"] },
                         "outputDir": { "type": "string" }
                     },
                     "additionalProperties": false
@@ -982,6 +999,45 @@ impl JlcedaMcpServer {
                 }
                 Ok(payload)
             }
+            "jlceda_export_3d" => {
+                reject_unknown_keys(&args, &["workcopyManifest", "board", "format", "outputDir"])?;
+                let manifest = required_str(&args, "workcopyManifest")?;
+                let board = optional_str(&args, "board")?;
+                let format = optional_str(&args, "format")?.unwrap_or("obj");
+                ensure!(
+                    format == "obj",
+                    "unsupported 3D export format {format:?}: only \"obj\" (OBJ+MTL) is supported (STEP is not supported)"
+                );
+                let out = Output::resolve(
+                    run_dir.as_ref(),
+                    optional_str(&args, "outputDir")?,
+                    "outputDir",
+                )?;
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
+                cli.require(&[Capability::Export3d])?;
+                let project = cli.open_workcopy(Path::new(manifest), board)?;
+                let exported = cli.export_3d(&project, &out.dir, format)?;
+                let mut payload = json!({
+                    "source": EvidenceSource::Tool,
+                    "build": cli.build(),
+                    "compatibility": compatibility_summary(cli.compatibility()),
+                    "board": project.board(),
+                    "format": exported.format,
+                    "betaApi": exported.beta_api,
+                    "outputDir": out.show(&exported.output_dir)?,
+                    "objFile": out.show(&exported.obj_file)?,
+                    "mtlFile": exported.mtl_file.as_deref().map(|p| out.show(p)).transpose()?,
+                    "objBytes": exported.obj_bytes,
+                    "mtlBytes": exported.mtl_bytes,
+                    "faceCount": exported.face_count,
+                    "materialCount": exported.material_count,
+                    "elapsedMs": exported.elapsed_ms,
+                });
+                if out.in_run_dir() {
+                    payload["pathsRelativeToRunDir"] = json!(true);
+                }
+                Ok(payload)
+            }
             "jlceda_render_visuals" => {
                 reject_unknown_keys(&args, &["workcopyManifest", "board", "outputDir"])?;
                 let manifest = required_str(&args, "workcopyManifest")?;
@@ -1014,7 +1070,12 @@ impl JlcedaMcpServer {
 
 impl ServerHandler for JlcedaMcpServer {
     fn get_info(&self) -> ServerConfig {
-        let capabilities = ServerCapabilities::builder().enable_tools().build();
+        // `Shared` lives in this process; comparing a newer CLI again takes about a minute.
+        let keep = [(KEEP_RUNNING_CAPABILITY.to_owned(), object!({}))].into();
+        let capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_experimental_with(keep)
+            .build();
         ServerConfig::new(capabilities)
             .with_server_info(Implementation::new(
                 "nexteda-eda-jlceda",

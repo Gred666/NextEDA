@@ -1688,6 +1688,39 @@
         }
       ]
     },
+    "PCB_ManufactureData.get3DFile": {
+      "isAsync": true,
+      "returns": {
+        "type": "File | undefined"
+      },
+      "params": [
+        {
+          "name": "fileName",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "fileType",
+          "type": "\"step\" | \"obj\"",
+          "required": false
+        },
+        {
+          "name": "element",
+          "type": "Array<\"Via\" | \"Component Model\" | \"Silkscreen\" | \"Wire In Signal Layer\">",
+          "required": false
+        },
+        {
+          "name": "modelMode",
+          "type": "\"Outfit\" | \"Parts\"",
+          "required": false
+        },
+        {
+          "name": "autoGenerateModels",
+          "type": "boolean",
+          "required": false
+        }
+      ]
+    },
     "PCB_ManufactureData.getGerberFile": {
       "isAsync": true,
       "returns": {

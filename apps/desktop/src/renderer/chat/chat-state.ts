@@ -8,6 +8,7 @@ import type {
   ExperienceAnswer,
   ExportStatus,
   PartFact,
+  RunningTurn,
   SelectionFact,
   ServerMessage,
   TranscriptEntry,
@@ -80,6 +81,8 @@ export interface ChatState {
   items: ChatItem[];
   figure: Figure | null;
   worker: WorkerState;
+  /** 现在这个助手进程的 `hello` 到了：到之前不知道有没有在跑的一轮 */
+  synced: boolean;
   /** 正在跑的一轮；同一时间只有一轮 */
   activeTurnId: string | null;
   /** 已点停止、等 Worker 回 aborted */
@@ -106,6 +109,9 @@ export interface ChatState {
   exportStatus: ExportStatus | null;
 }
 
+/** 整理历史的地方：进行中和重开后写同一句 */
+const FOLD_LINE: AgentPart = { type: "notice", text: "更早的对话已整理成要点，原话都还在上面" };
+
 export type ChatAction =
   | { type: "worker"; state: WorkerState }
   /** `at`：这批消息到的时间，用来算每一步花了多久 */
@@ -113,14 +119,15 @@ export type ChatAction =
   | { type: "send"; turnId: string; text: string }
   | { type: "cancel" }
   | { type: "authorize" }
-  /** 打开的项目换了：上一个项目的图和结论不能留着 */
-  | { type: "forget-stage" }
+  /** 打开的项目换了：上一个项目的图、结论和对话不能留着。`chat` 为假时对话留下：原来没打开项目 */
+  | { type: "forget-project"; chat: boolean }
   | { type: "decide"; id: string; approved: boolean };
 
 export const initialChatState: ChatState = {
   items: [],
   figure: null,
   worker: { phase: "starting" },
+  synced: false,
   activeTurnId: null,
   cancelling: false,
   restarted: false,
@@ -152,8 +159,19 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       };
     case "authorize":
       return { ...state, authorizeError: null };
-    case "forget-stage":
-      return { ...state, board: null, facts: null, experience: {}, figure: null };
+    case "forget-project": {
+      if (!action.chat) return { ...state, board: null, facts: null, experience: {}, figure: null };
+      return {
+        ...state,
+        items: [],
+        activeTurnId: null,
+        cancelling: false,
+        board: null,
+        facts: null,
+        experience: {},
+        figure: null,
+      };
+    }
     case "cancel":
       return state.activeTurnId ? { ...state, cancelling: true } : state;
     case "decide": {
@@ -164,8 +182,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   }
 }
 
-/** 可以发新的一轮：Worker 就绪且没有正在跑的 */
-export const canSend = (state: ChatState) => state.worker.phase === "ready" && state.activeTurnId === null;
+/** 界面上写的助手状态：进程就绪了但 `hello` 还没到，仍算正在启动 */
+export const shownPhase = (state: ChatState): WorkerState["phase"] =>
+  state.worker.phase === "ready" && !state.synced ? "starting" : state.worker.phase;
+
+/** 可以发新的一轮：接上了就绪的 Worker 且没有正在跑的 */
+export const canSend = (state: ChatState) => shownPhase(state) === "ready" && state.activeTurnId === null;
 
 /** 导出进行中时助手进程没了，结果再也不会来：不能一直写「正在导出」。宿主是整份写好再改名的，不会留下半个文件 */
 function exportLost(status: ExportStatus | null): ExportStatus | null {
@@ -185,12 +207,13 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
     (i) => i.kind === "agent" && i.parts.some((p) => p.type === "decision" && p.state === "pending"),
   );
   // 正在启动、手里没有在跑的一轮：打开项目、信任、改设置或手动重启。崩溃后的重启留着最后的图和结论（换项目另有
-  // `forget-stage`），别的情况换进程可能换了项目，清掉
+  // `forget-project`），别的情况换进程可能换了项目，清掉
   if (worker.phase === "starting" && !state.activeTurnId && !hasPending) {
     const keep = state.restarted;
     return {
       ...state,
       worker,
+      synced: false,
       board: keep ? state.board : null,
       facts: keep ? state.facts : null,
       eda: null,
@@ -218,6 +241,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
   return {
     ...state,
     worker,
+    synced: false,
     items,
     activeTurnId: null,
     cancelling: false,
@@ -233,7 +257,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
 }
 
 function onServer(state: ChatState, message: ServerMessage, at?: number): ChatState {
-  if (message.type === "hello") return onHello(state, message.transcript, message.unfinished);
+  if (message.type === "hello") return onHello(state, message);
   if (message.type === "board") {
     // 重启后第一次还没读到东西时，别把留下的那一份换成空的
     if (message.snapshot === null && state.board?.stale) return state;
@@ -277,12 +301,17 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
       experience: {},
     };
   }
+  // 子助手整理的是自己的历史，和这场对话无关
+  const folded =
+    message.type === "turn/signal" &&
+    message.signal.kind === "context_compacted" &&
+    message.signal.role === "lead";
   // 界面还没用到的消息只忽略，别当成对话事件处理
-  if (message.type !== "turn/event") return state;
+  if (message.type !== "turn/event" && !folded) return state;
   const current = state.items.find((i) => i.kind === "agent" && i.id === message.turnId);
   // 这一轮已经有结局（比如 Worker 崩溃把它标成了失败）：按帧合并的队列里滞后的事件不能让它复活
   if (current && current.kind === "agent" && current.status !== "streaming") return state;
-  // 页面重载时 Worker 的一轮可能还在跑：见到不认识的 turnId 就当场建一条
+  // 不是这个窗口发起的一轮（同一个 Worker 上的另一个窗口）：见到不认识的 turnId 就当场建一条
   const known = current !== undefined;
   const items = known
     ? state.items
@@ -299,10 +328,36 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
   return {
     ...state,
     items: items.map((i) =>
-      i.kind === "agent" && i.id === message.turnId ? applyEvent(i, message.event, at) : i,
+      i.kind === "agent" && i.id === message.turnId
+        ? message.type === "turn/event"
+          ? applyEvent(i, message.event, message.at ?? at)
+          : addFoldLine(i)
+        : i,
     ),
     activeTurnId: state.activeTurnId ?? message.turnId,
   };
+}
+
+/** 整理发生在请求这一步之前，信号却在回复之后才到：放到这一步的话前面，和重开后的顺序一样 */
+function addFoldLine(item: Extract<ChatItem, { kind: "agent" }>): ChatItem {
+  const end = item.parts.at(-1)?.type === "text" ? item.parts.length - 1 : item.parts.length;
+  return { ...item, parts: [...item.parts.slice(0, end), FOLD_LINE, ...item.parts.slice(end)] };
+}
+
+/** 保存的对话摆回原样：两句用户话之间的回复算一轮，和进行中看到的一样 */
+function restored(transcript: readonly TranscriptEntry[]): ChatItem[] {
+  const items: ChatItem[] = [];
+  for (const [n, entry] of transcript.entries()) {
+    if (entry.role === "user") {
+      items.push({ kind: "user", id: `h-u${n}`, text: entry.text });
+      continue;
+    }
+    const part: AgentPart = entry.role === "fold" ? FOLD_LINE : { type: "text", text: entry.text };
+    const last = items.at(-1);
+    if (last?.kind === "agent") last.parts.push(part);
+    else items.push({ kind: "agent", id: `h-a${n}`, parts: [part], status: "done", thinking: false });
+  }
+  return items;
 }
 
 function interrupted(figure: Figure): Figure {
@@ -383,40 +438,36 @@ function setDecision(items: ChatItem[], id: string, next: DecisionState, force: 
   );
 }
 
-function onHello(state: ChatState, transcript: TranscriptEntry[], unfinished?: UnfinishedTurn): ChatState {
-  if (state.activeTurnId) return { ...state, restarted: false };
+const FORGOTTEN = "助手重新启动了。上面的对话没有保存，它已经不记得，要用到的请再说一遍。";
+
+/** 在跑的一轮照原样走一遍：先是发出那句话，再把这一轮的消息按顺序过一遍 */
+function replayed(state: ChatState, { turnId, input, stopping, replay }: RunningTurn): ChatState {
+  const sent = chatReducer(state, { type: "send", turnId, text: input });
+  return replay.reduce(
+    (s, m) =>
+      m.type === "decision/answered"
+        ? chatReducer(s, { type: "decide", id: m.id, approved: m.approved })
+        : onServer(s, m),
+    { ...sent, cancelling: stopping },
+  );
+}
+
+function onHello(state: ChatState, hello: ServerMessage & { type: "hello" }): ChatState {
+  const { transcript, unfinished, running } = hello;
+  const synced = { ...state, synced: true, restarted: false };
+  if (state.activeTurnId) return synced;
   const note: ChatItem[] = unfinished ? [{ kind: "note", id: "h-unfinished", ...unfinished }] : [];
-  if (transcript.length > 0) {
-    const items = transcript.map(
-      (e, n): ChatItem =>
-        e.role === "user"
-          ? { kind: "user", id: `h-u${n}`, text: e.text }
-          : {
-              kind: "agent",
-              id: `h-a${n}`,
-              parts: [{ type: "text", text: e.text }],
-              status: "done",
-              thinking: false,
-            },
-    );
-    return { ...state, items: [...items, ...note], restarted: false };
+  const past = [...restored(transcript), ...note];
+  if (running) return replayed({ ...synced, items: past }, running);
+  if (transcript.length > 0) return { ...synced, items: past };
+  // 对话是空的，界面上却有说过的话：换了进程，那些话没保存，新的助手不知道
+  if (state.items.some((i) => i.kind !== "note")) {
+    const last = state.items.at(-1);
+    const told = last?.kind === "note" && last.text === FORGOTTEN;
+    const line: ChatItem[] = told ? [] : [{ kind: "note", id: `n${state.noteSeq}`, text: FORGOTTEN }];
+    return { ...synced, items: [...state.items, ...line], noteSeq: state.noteSeq + line.length };
   }
-  if (state.restarted && state.items.length > 0) {
-    const text = "助手进程已重新启动。这次对话没有保存，之前的上下文已清空。";
-    return {
-      ...state,
-      items: [...state.items, { kind: "note", id: `n${state.noteSeq}`, text }],
-      restarted: false,
-      noteSeq: state.noteSeq + 1,
-    };
-  }
-  const onlyUnfinished = state.items.length === 1 && state.items[0]?.id === "h-unfinished";
-  // 对话是空的：界面上已有真实对话时，上一轮怎么结束的还看得见；只有上一条恢复提示时按新的 hello 更新
-  return {
-    ...state,
-    items: state.items.length > 0 && !onlyUnfinished ? state.items : note,
-    restarted: false,
-  };
+  return { ...synced, items: note };
 }
 
 function applyEvent(
