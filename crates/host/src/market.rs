@@ -1175,3 +1175,45 @@ fn check(entries: &[Entry]) -> std::result::Result<(), String> {
     }
     Ok(())
 }
+
+/// Parse a `marketplace.json` string with the exact strict `Index`/`Entry` schema and verify its
+/// `SignedTrustRoots`, index signature, expiry, and every entry's `SignedEndorsement`.
+pub fn verify_index_json_with_roots(
+    location: &str,
+    index_json: &str,
+    roots_json: &str,
+    pinned_roots: &[&str],
+    now: i64,
+) -> Result<(usize, BTreeMap<String, VerifiedEndorsement>)> {
+    let value: Value = serde_json::from_str(index_json).map_err(|e| {
+        let mut p = problem(location, format!("读不懂：{e}"), "照 docs/插件市场.md 改");
+        p.line = Some(e.line());
+        p
+    })?;
+    let index = parse(location, &value)?;
+    check_not_expired(location, &index, now)?;
+    let signed_roots: SignedTrustRoots = serde_json::from_str(roots_json).map_err(|e| {
+        problem(
+            TRUST_ROOTS_FILE,
+            format!("信任根读不懂：{e}"),
+            "确认 trust-roots.json 格式正确",
+        )
+    })?;
+    let (index_signed, endorsements, _) = verify_index_and_endorsements(
+        location,
+        &index,
+        &value,
+        &signed_roots,
+        pinned_roots,
+        1,
+        now,
+    )?;
+    if !index_signed {
+        return Err(problem(
+            location,
+            "v3 目录缺少 pubkey 或 sig 签名",
+            "使用 nexteda-host plugin sign-index 签名目录",
+        ));
+    }
+    Ok((index.plugins.len(), endorsements))
+}

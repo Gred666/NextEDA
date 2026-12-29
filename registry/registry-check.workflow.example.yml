@@ -1,0 +1,57 @@
+# Example GitHub Actions workflow for a zero-server NextEDA plugin registry ($0 hosting).
+# Copy this file to `.github/workflows/registry-publish.yml` inside your dedicated
+# `nexteda-registry` repository (do NOT place private keys in git).
+name: registry-check-and-publish
+
+on:
+  pull_request:
+    paths:
+      - "marketplace.json"
+      - "trust-roots.json"
+  push:
+    branches: [main]
+    paths:
+      - "marketplace.json"
+      - "trust-roots.json"
+  schedule:
+    # Weekly anti-freeze refresh so `expires` stays fresh across mirrors.
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify every plugin entry and trust-roots signature
+        run: |
+          echo "Fetch pinned nexteda-host release binary and verify its SHA-256 first."
+          # nexteda-host market-check . --root-pubkey "$NEXTEDA_ROOT_PUBKEY_HEX"
+
+  sign-and-deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: verify
+    runs-on: ubuntu-latest
+    environment:
+      name: registry-signing
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sign marketplace.json with Ed25519 index key (from Environment Secret)
+        env:
+          INDEX_SIGNING_KEY_HEX: ${{ secrets.NEXTEDA_INDEX_SIGNING_KEY }}
+        run: |
+          echo "Write 64-hex seed to tmpfs (chmod 600), run nexteda-host plugin sign-index, then delete key."
+          # umask 077
+          # printf '%s\n' "$INDEX_SIGNING_KEY_HEX" > /dev/shm/index.key
+          # nexteda-host plugin sign-index ./marketplace.json --key /dev/shm/index.key --out ./marketplace.json
+          # rm -f /dev/shm/index.key
+      - name: Publish static site artifact to GitHub Pages (mirrored via jsDelivr / R2)
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "."
+      - uses: actions/deploy-pages@v4

@@ -1,0 +1,51 @@
+{
+  "body": {
+    "schemaVersion": 1,
+    "version": 1,
+    "expires": "2028-01-01T00:00:00Z",
+    "indexPubkeys": [
+      "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0"
+    ],
+    "revokedPubkeys": [],
+    "delegations": [
+      {
+        "role": "nexteda-official",
+        "badge": "NextEDA 官方",
+        "tier": "official",
+        "idPrefixes": [
+          "nexteda."
+        ],
+        "countersignOnly": false,
+        "pubkeys": [
+          "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"
+        ]
+      },
+      {
+        "role": "jlceda-official",
+        "badge": "嘉立创官方",
+        "tier": "verified-vendor",
+        "idPrefixes": [
+          "jlceda.",
+          "lcsc."
+        ],
+        "countersignOnly": false,
+        "pubkeys": [
+          "d759793bbc13a2819a827c76adb6fba8a49aee007f49f2d0992d99b825ad2c48"
+        ]
+      },
+      {
+        "role": "community-audit",
+        "badge": "社区已审",
+        "tier": "audited",
+        "idPrefixes": [
+          "*"
+        ],
+        "countersignOnly": true,
+        "pubkeys": [
+          "c6822637c7d310ec57627be00ba259d253749f4aaf644470cffbe53a35f73242"
+        ]
+      }
+    ]
+  },
+  "sig": "gl6HTE23Qv2tahhnoUsPeBoxiXUIRgx0xuYlF5UjoskEXg3ngWwA4Z28iLCMqhqgD70r9F7XGbMLObS9iyneDw=="
+}
