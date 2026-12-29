@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "id": "nexteda.bringup",
   "name": "首次上电清单与实测回填",
+  "description": "按电路与引脚清单生成首次上电检查项并回填实测数据",
   "version": "0.1.0",
   "kind": "process",
   "license": "Apache-2.0",
