@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "id": "nexteda.review-schematic",
   "name": "原理图审查引擎（嘉立创官方规则，离线网表）",
+  "description": "离线解析网表与嘉立创官方规则，生成可追溯原理图审查报告",
   "version": "0.1.0",
   "kind": "process",
   "license": "Apache-2.0",
