@@ -1,13 +1,11 @@
 //! PADS ASCII (`.asc`) and SPICE (`.cir`) netlist component/model availability inventory.
 
-use crate::security::{
-    SecurityError, SecurityErrorKind, check_encrypted_content, read_safe_text_file,
-};
+use crate::security::{check_encrypted_content, read_text};
 use anyhow::Result;
 use nexteda_plugin_sdk::EvidenceSource;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,9 +40,9 @@ pub struct NetlistModelReport {
 
 pub fn check_netlist_models(
     netlist_path: &Path,
-    model_library_paths: &[&Path],
+    model_library_paths: &[PathBuf],
 ) -> Result<NetlistModelReport> {
-    let (_, netlist_text) = read_safe_text_file(netlist_path)?;
+    let netlist_text = read_text(netlist_path)?;
     let netlist_encrypted = check_encrypted_content(&netlist_text, "netlist").is_err();
 
     let mut defined_models = BTreeSet::new();
@@ -52,21 +50,14 @@ pub fn check_netlist_models(
     let mut encrypted_libraries = Vec::new();
 
     for lib_path in model_library_paths {
-        let (canon, content) = read_safe_text_file(lib_path)?;
-        match check_encrypted_content(&content, &canon.to_string_lossy()) {
-            Ok(()) => collect_spice_definitions(&content, &mut defined_models),
-            Err(err) => {
-                if err
-                    .downcast_ref::<SecurityError>()
-                    .is_some_and(|e| e.kind == SecurityErrorKind::EncryptedVendorModel)
-                {
-                    encrypted_libraries.push(canon.to_string_lossy().replace('\\', "/"));
-                    // Record any visible subckt/model names before encryption block as encrypted only
-                    collect_spice_definitions(&content, &mut encrypted_model_names);
-                } else {
-                    return Err(err);
-                }
-            }
+        let content = read_text(lib_path)?;
+        let path = lib_path.to_string_lossy();
+        if check_encrypted_content(&content, &path).is_ok() {
+            collect_spice_definitions(&content, &mut defined_models);
+        } else {
+            encrypted_libraries.push(path.replace('\\', "/"));
+            // Record any visible subckt/model names before encryption block as encrypted only
+            collect_spice_definitions(&content, &mut encrypted_model_names);
         }
     }
 
@@ -158,7 +149,7 @@ pub fn check_netlist_models(
 
 fn collect_spice_definitions(text: &str, out: &mut BTreeSet<String>) {
     for line in text.lines() {
-        let trimmed = strip_spice_inline_comment(line.trim());
+        let trimmed = without_comment(line.trim());
         let mut toks = trimmed.split_whitespace();
         let Some(directive) = toks.next() else {
             continue;
@@ -171,7 +162,8 @@ fn collect_spice_definitions(text: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-fn strip_spice_inline_comment(line: &str) -> &str {
+/// A line outside a control block, without the comment at its end.
+pub(crate) fn without_comment(line: &str) -> &str {
     let mut in_single = false;
     let mut in_double = false;
     let bytes = line.as_bytes();
@@ -221,14 +213,14 @@ fn join_spice_logical_lines(text: &str) -> Vec<String> {
         if !in_control && let Some(cont) = trimmed.strip_prefix('+') {
             if let Some(last) = logical.last_mut() {
                 last.push(' ');
-                last.push_str(strip_spice_inline_comment(cont.trim()));
+                last.push_str(without_comment(cont.trim()));
             }
             continue;
         }
         let cleaned = if in_control {
             trimmed
         } else {
-            strip_spice_inline_comment(trimmed)
+            without_comment(trimmed)
         };
         if !cleaned.is_empty() {
             logical.push(cleaned.to_owned());

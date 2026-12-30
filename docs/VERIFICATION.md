@@ -158,7 +158,7 @@ cargo test --locked -p nexteda-supply-jlcpcb
 ### 验收测试用例运行器（#255，`ci-core` 的 `testcases` 任务）
 
 ```bash
-cargo build --locked -p nexteda-host -p nexteda-wasm -p nexteda-sim-ngspice  # 运行器经真实宿主调用插件（含用例 2 的原生仿真插件）
+cargo build --locked -p nexteda-host -p nexteda-wasm -p nexteda-run  # 运行器经真实宿主调用插件
 node --test "testcases/lib/*.test.mjs"                       # 运行器自身：判定口径、退出码、宿主确认只放行点名的插件
 node --test "testcases/*/*.test.mjs"                         # 各用例自带的判定逻辑与回归/变异测试
 # 用例 1 审仓库里那份真实导出的双层板（#234）：10 PASS + 3 FAIL + 6 UNVERIFIED，退出码 1；没过的 3 项和原因见用例 1 的 README；case.test.mjs 在上一行里就会核对这个结果
@@ -346,13 +346,13 @@ cargo run --locked --quiet -p nexteda-host -- plugins target/plugins
 ## 九、ngspice 电路仿真插件（`ci-core` 的 `sim-ngspice` 任务）
 
 ```powershell
-# 离线单测与跨进程 MCP stdio 协议/安全测试（无需本机安装 ngspice）：
+# 离线单测：宿主由测试扮演（无需本机安装 ngspice）：
 cargo test --locked -p nexteda-sim-ngspice --test offline_tests
-# 真机 ngspice 集成测试（需要 ngspice 在 bundled/标准安装目录/安全绝对 PATH；CI 通过 NEXTEDA_REQUIRE_LIVE_NGSPICE=1 强制要求不得跳过）：
+# 真机 ngspice 集成测试（需要 ngspice 在 PATH 上；CI 通过 NEXTEDA_REQUIRE_LIVE_NGSPICE=1 强制要求不得跳过）：
 $env:NEXTEDA_REQUIRE_LIVE_NGSPICE = "1"
 cargo test --locked -p nexteda-sim-ngspice --test live_ngspice -- --nocapture
 ```
 
 - 清单 `plugins/sim-ngspice/nexteda-plugin.json` 由 `cargo run --locked --quiet -p nexteda-host -- plugins target/plugins` 统一校验 SHA-256。
-- 离线 9 项 + 真机 6 项覆盖：SPICE 安全静态预检（含 `.control\t`/`;`、`\shell`/引号命令、反引号替换、`alias`、`$var`、`set rawfile`、`.inc`、引号绕过重定向、`filesource` 与已审批 `modelPaths` 递归扫描）、Linux `ngspice revision` 解析与非零探活拒载、Latin-1 非 UTF-8 日志/管道恢复、PADS/SPICE 网表盘点、一阶 RC 低通 `-3.0103 dB / -45.000°`（守死 `set units=degrees` + 直接 `cph()`）、用例 2 12V→5V/2A Buck 瞬态 + Middlebrook AC + 4 角点（行为模型强制 `verdict: "unverified"` 且全部 15 项落盘产物纳入 `report.files`）、真实 `ngspice-47` 失败 `.meas` 捕获、超时强杀与 Windows 运行目录立即解锁（无 `WinError 32`）、双理想电压源短路不收敛（`convergence_failed` / `unverified`）、跨进程 MCP stdio `_meta["io.nexteda/runDir"]` 真机往返。
+- 离线和真机测试覆盖：网表和模型重写后只剩认得的语句、模型类型和命令，用到的文件换成运行目录里的副本、Linux `ngspice revision` 解析与坏掉的 ngspice 不算找到、Latin-1 非 UTF-8 日志、PADS/SPICE 网表盘点、一阶 RC 低通 `-3.0103 dB / -45.000°`（守死 `set units=degrees` + 直接 `cph()`）、用例 2 12V→5V/2A Buck 瞬态 + Middlebrook AC + 4 角点（行为模型强制 `verdict: "unverified"` 且全部 15 项落盘产物纳入 `report.files`）、真实 `ngspice-47` 失败 `.meas` 捕获、超时强杀与 Windows 运行目录立即解锁（无 `WinError 32`）、双理想电压源短路不收敛（`convergence_failed` / `unverified`）。经真宿主的整条路（WASM 插件 → 宿主 → `nexteda-run` → ngspice）由用例 2 走。
 - 变异对照：初版 7 处 + Verifier 5 轮打磨新增 8 处（共 15 处）全部被对应测试捕获，详查 [docs/ngspice仿真插件.md](ngspice仿真插件.md) 与 [docs/REVIEWS/2026-12-20-sim-ngspice.md](REVIEWS/2026-12-20-sim-ngspice.md)。

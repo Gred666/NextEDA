@@ -1,27 +1,35 @@
 {
   "schemaVersion": 1,
   "id": "nexteda.sim-ngspice",
-  "name": "ngspice 受控电路仿真进程插件",
-  "version": "0.1.0",
-  "kind": "process",
+  "name": "电路仿真",
+  "description": "用你电脑上的 ngspice 仿真电路：先检查网表，再算纹波、效率、环路稳定性",
+  "version": "0.2.0",
+  "kind": "wasm",
   "license": "Apache-2.0",
-  "entry": "nexteda-ngspice",
+  "entry": "nexteda-sim-ngspice.wasm",
   "files": [
-    "README.md"
+    "README.md",
+    "THIRD-PARTY-NOTICES.txt",
+    "nexteda-sim-ngspice.wasm"
   ],
-  "contentSha256": "1ea5c36034795eb6955bd9663476e7505c67b5e56c1c3c7344d1c028d63d8c5d",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",
     "network": "none",
-    "externalBinary": [
-      "ngspice"
-    ]
+    "programs": {
+      "ngspice": [
+        "ngspice_con",
+        "ngspice"
+      ]
+    }
   },
   "observationTools": [
     "ngspice_run",
     "ngspice_buck_analyze",
     "ngspice_check_netlist_models"
+  ],
+  "scriptTools": [
+    "ngspice_run"
   ],
   "signature": {
     "publisher": "official",

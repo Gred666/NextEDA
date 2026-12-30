@@ -1,149 +1,283 @@
 use anyhow::Result;
 use nexteda_plugin_sdk::EvidenceSource;
+use nexteda_plugin_sdk::programs::{ProgramEnd, ProgramWant};
+use nexteda_plugin_sdk::server::Call;
 use nexteda_sim_ngspice::buck::{
     BuckAnalyzeParams, BuckThresholds, evaluate_buck_verdict, generate_buck_ac_netlist,
     generate_buck_transient_netlist,
 };
-use nexteda_sim_ngspice::discover::{DiscoverySource, discover_ngspice_with_env};
-use nexteda_sim_ngspice::mcp::NgspiceMcpServer;
 use nexteda_sim_ngspice::netlist::{ModelAvailability, check_netlist_models};
-use nexteda_sim_ngspice::runner::{execute_child_with_timeout, parse_sim_log};
-use nexteda_sim_ngspice::security::{
-    SecurityError, SecurityErrorKind, check_encrypted_content, check_spice_security,
-    validate_run_dir,
-};
+use nexteda_sim_ngspice::runner::parse_sim_log;
+use nexteda_sim_ngspice::security::{Models, check_encrypted_content};
+use nexteda_sim_ngspice::sim::{Sim, parse_ngspice_version, probe};
+use nexteda_sim_ngspice::tools::call;
 use nexteda_sim_ngspice::waveform::{WaveformSeries, downsample_min_max, parse_wrdata, render_svg};
+use nexteda_sim_ngspice::{SecurityError, SecurityErrorKind, analyze_buck};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::path::Path;
 
+/// What ngspice gets of a netlist without its title and end.
+fn body(models: &Models, netlist: &str) -> Result<String> {
+    let given = models.prepare(&format!("* t\n{netlist}\n"))?.netlist;
+    let body = given.strip_prefix("* t\n").unwrap();
+    Ok(body.strip_suffix(".end\n").unwrap().to_owned())
+}
+
+/// None of these reaches ngspice, and the refusal says what it is about.
+fn none_of(models: &Models, kind: SecurityErrorKind, cases: &[(&str, &str)]) {
+    for (netlist, says) in cases {
+        let refused = body(models, netlist).expect_err(netlist);
+        let why = format!("{refused:#}");
+        assert!(
+            why.contains(says) && why.contains(", line "),
+            "{netlist:?}: {why}"
+        );
+        let refused = refused.downcast_ref::<SecurityError>().expect(&why);
+        assert_eq!(refused.kind, kind, "{netlist:?}: {why}");
+    }
+}
+
+/// One tool call with a host that runs programs as `ran` says.
+fn tool(
+    name: &str,
+    arguments: Value,
+    run_dir: &Path,
+    ran: &mut dyn FnMut(&ProgramWant) -> Result<ProgramEnd, String>,
+) -> Result<Value, Value> {
+    let meta = json!({ "io.nexteda/runDir": run_dir, "io.nexteda/programs": { "call": "t" } });
+    let mut host = |method: &str, mut params: Value| {
+        assert_eq!(method, "io.nexteda/run");
+        assert_eq!(params["call"].take(), "t");
+        params.as_object_mut().unwrap().remove("call");
+        ran(&serde_json::from_value(params).unwrap()).map(|end| json!(end))
+    };
+    call(name, arguments, &mut Call::new(meta, &mut host))
+}
+
+fn nothing_runs(want: &ProgramWant) -> Result<ProgramEnd, String> {
+    panic!("nothing is to run: {want:?}")
+}
+
+fn ended(exit_code: i32, stdout: &str) -> Result<ProgramEnd, String> {
+    Ok(ProgramEnd {
+        exit_code: Some(exit_code),
+        stdout: stdout.to_owned(),
+        path: "/opt/ngspice".to_owned(),
+        ..Default::default()
+    })
+}
+
+fn listed(dir: &Path) -> Vec<String> {
+    let names = fs::read_dir(dir).unwrap();
+    let mut names: Vec<String> = names
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn buck() -> BuckAnalyzeParams {
+    serde_json::from_value(json!({
+        "vinV": 12.0, "voutTargetV": 5.0, "ioutNominalA": 2.0, "fswHz": 580_000.0, "lUh": 4.7,
+        "lDcrOhm": 0.03, "coutUf": 44.0, "coutEsrOhm": 0.008
+    }))
+    .unwrap()
+}
+
+/// ngspice looks for a word it does not know as a script file, so a netlist that may write files
+/// needs no `shell`. What is not on the list is refused, whatever it would do.
 #[test]
-fn spice_security_blocks_command_injection_path_traversal_and_encrypted_models() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let run_dir = tmp.path().join("run");
-    fs::create_dir(&run_dir)?;
-
-    let injections = [
-        "* bad\n.control\nshell calc.exe\n.endc\n.end\n",
-        "* bad\n.control\n! cmd /c echo pwn\n.endc\n.end\n",
-        "* bad\n.control\nrun; system whoami\n.endc\n.end\n",
-        "* bad\n.control\nsysinfo\n.endc\n.end\n",
-        "* bad\n.control\ncd ..\n.endc\n.end\n",
-        "* bad\n.control\nrusage all\n.endc\n.end\n",
-        "* bad\n.control\ncodeload evil.cm\n.endc\n.end\n",
-        "* bad\n.control\nsource /tmp/evil.sp\n.endc\n.end\n",
-    ];
-    for cir in injections {
-        let err = check_spice_security(cir, &[], &run_dir)
-            .expect_err("command injection must be blocked");
-        let sec = err
-            .downcast_ref::<SecurityError>()
-            .expect("must be SecurityError");
-        assert_eq!(sec.kind, SecurityErrorKind::CommandInjection, "for: {cir}");
-    }
-
-    let traversals = [
-        "* bad\n.include ../../../secret.txt\n.end\n",
-        "* bad\n.lib /etc/passwd\n.end\n",
-        "* bad\n.control\nwrdata ../escape.csv v(1)\n.endc\n.end\n",
-        "* bad\n.control\nwrite C:\\Windows\\Temp\\evil.raw\n.endc\n.end\n",
-    ];
-    for cir in traversals {
-        let err =
-            check_spice_security(cir, &[], &run_dir).expect_err("path traversal must be blocked");
-        let sec = err
-            .downcast_ref::<SecurityError>()
-            .expect("must be SecurityError");
-        assert_eq!(sec.kind, SecurityErrorKind::PathTraversal, "for: {cir}");
-    }
-
-    // Approved model path inside modelPaths is allowed
-    let model_file = tmp.path().join("ok.lib");
-    fs::write(&model_file, ".model D1 D(Is=1e-12)\n")?;
-    let ok_cir = format!(
-        "* ok\n.include \"{}\"\n.control\nrun\nwrdata raw_wave.txt v(1)\nquit\n.endc\n.end\n",
-        model_file.to_string_lossy().replace('\\', "/")
-    );
-    check_spice_security(&ok_cir, &[model_file], &run_dir)?;
-
-    // Encrypted vendor model markers blocked
-    for enc in [
-        "* TI PSpice\n*BEGIN_ENCRYPT\nabc123\n",
-        ".prot FREELIB\nencrypted bytes\n.unprot\n",
-        "$CDNENCSTART\nabc\n",
+fn only_commands_that_compute_reach_ngspice() {
+    let models = Models::default();
+    let block = |line: &str| format!(".control\n{line}\n.endc");
+    for line in [
+        "shell calc.exe",
+        "'shell' calc.exe",
+        "\"shell\" calc.exe",
+        "pre_shell mkdir pwn",
+        "run; system whoami",
+        "foo",
+        "$c calc.exe",
+        "source /tmp/evil.sp",
+        "alias run shell",
+        "codeload evil.cm",
+        "load ../secret.raw",
+        "snsave state.snp",
+        "cd ..",
+        "+ shell x",
+        ".controls",
     ] {
-        let err = check_encrypted_content(enc, "ti.lib")
-            .expect_err("encrypted vendor model must be blocked");
-        let sec = err
-            .downcast_ref::<SecurityError>()
-            .expect("must be SecurityError");
-        assert_eq!(sec.kind, SecurityErrorKind::EncryptedVendorModel);
+        let refused = body(&models, &block(line)).expect_err(line);
+        let why = format!("{refused:#}");
+        assert!(why.contains("not allowed; use only: ac "), "{line}: {why}");
+        assert!(why.contains("netlist, line 3"), "{line}: {why}");
     }
+    let refused = |line: &str, says: &str| {
+        let refused = body(&models, &block(line)).expect_err(line);
+        let why = format!("{refused:#}");
+        assert!(why.contains(says), "{line}: {why}");
+    };
+    for line in [
+        "!calc.exe",
+        "echo `whoami`",
+        "\\shell calc.exe",
+        "^echo^shell",
+        "echo hi > foo",
+        "echo '*ng_script' >> foo",
+        "print v(1)>foo",
+        "echo {a",
+        "echo a}",
+        "echo ~",
+        "let x = 1 < 2",
+        "echo 纹波",
+    ] {
+        refused(line, "in a command");
+    }
+    refused("echo \"a", "a quote");
+    refused("echo 'a", "a quote");
+    refused("foreach a/b 1", "plain word");
+    for line in ["echo $HOME", "echo $x y", "echo $$", "echo $&", "echo $?x"] {
+        refused(line, "only the variable");
+    }
+    refused("foreach v 1 > ; echo $v", "in a command");
+    refused("foreach v \"a b\" 2", "plain word");
+    refused("foreach v $x", "only the variable");
+    refused("set sourcepath=x", "setting sourcepath");
+    refused("set numdgt=5 rawfile = x", "setting rawfile");
+    refused("pre_set units=/tmp", "plain word");
+    none_of(
+        &models,
+        SecurityErrorKind::PathTraversal,
+        &[
+            (&block("wrdata ../escape.csv v(1)"), "run directory"),
+            (&block("wrdata sub/x.csv v(1)"), "run directory"),
+            (&block("write C:/evil.raw"), "run directory"),
+            (&block("wrdata \"x y\" v(1)"), "run directory"),
+            (&block("wrdata .. v(1)"), "run directory"),
+            (&block("write"), "run directory"),
+            (&block("altermod m1 file = m.mod"), "altermod"),
+            (&block("alter @a1[input_file] = 'x'"), "alter"),
+        ],
+    );
+}
+
+/// ngspice gets a text of our own making, one thing to a line, so nothing hides in how it is
+/// written.
+#[test]
+fn what_ngspice_gets_is_written_anew() -> Result<()> {
+    let models = Models::default();
+    let given = models.prepare(
+        "Buck: 5 V /tmp `x`\r\n\
+         * a comment\n\
+         *#shell touch pwn\n\
+         # and another\n\
+         V1 in 0\u{b}DC 5 ; the input\n\
+         .MODEL sw1 SW(vt=0.5\n\
+         * between\n\
+         \t+ vh=0.02) $ the switch\n\
+         .param a = 1 \\\\\n\
+         b = 2\n\
+         .option reltol=1e-3, method=gear\n\
+         .Control ; op\n\
+         * again\n\
+         // and\n\
+         foreach r 1k 2.2k -3\n\
+         \talter r1 = $r ; print v(1) $ now\n\
+         END\n\
+         let ok = v(in) gt 2.5 ? 1 : 0\n\
+         echo \"r is $r, $&ok\"\n\
+         pre_set ngbehavior=ps numdgt = 7 noaskquit\n\
+         wrdata raw_wave.txt v(in)\n\
+         altermod m1 is=1e-14\n\
+         .ENDC\n\
+         .end\n\
+         R1 in 0 1k\n",
+    )?;
+    let wanted = [
+        "* Buck 5 V tmp x",
+        "V1 in 0 DC 5",
+        ".model sw1 SW(vt=0.5 vh=0.02)",
+        ".param a = 1 b = 2",
+        ".options reltol=1e-3  method=gear",
+        ".control",
+        "foreach r 1k 2.2k -3",
+        "alter r1 = $r",
+        "print v(1)",
+        "end",
+        "let ok = v(in) gt 2.5 ? 1 : 0",
+        "echo \"r is $r, $&ok\"",
+        "pre_set ngbehavior=ps numdgt = 7 noaskquit",
+        "wrdata raw_wave.txt v(in)",
+        "altermod m1 is=1e-14",
+        ".endc",
+        "R1 in 0 1k",
+        ".end",
+    ];
+    assert_eq!(given.netlist.lines().collect::<Vec<_>>(), wanted);
+    assert!(given.files.is_empty());
+
+    let script = models.prepare("*NG_SCRIPT\nshell x\n").unwrap_err();
+    assert!(script.to_string().contains("line 1"), "{script}");
+    // Kept from being the marker by its blank.
+    assert!(
+        models
+            .prepare("**ng_script\n")?
+            .netlist
+            .starts_with("* ng_script\n")
+    );
+    assert!(
+        body(&models, ".control\nop\n")
+            .unwrap_err()
+            .to_string()
+            .contains(".endc")
+    );
     Ok(())
 }
 
 #[test]
-fn discovery_prioritizes_bundled_and_excludes_relative_cwd_and_project_paths() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let exe_dir = tmp.path().join("host");
-    let proj_dir = tmp.path().join("untrusted_repo");
-    let sys_dir = tmp.path().join("sys_bin");
-    fs::create_dir_all(exe_dir.join("ngspice").join("bin"))?;
-    fs::create_dir_all(&proj_dir)?;
-    fs::create_dir_all(&sys_dir)?;
-
-    let bin_name = if cfg!(windows) {
-        "ngspice_con.exe"
-    } else {
-        "ngspice"
-    };
-
-    let make_exec = |p: &std::path::Path| -> Result<()> {
-        fs::write(p, b"fake")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(p, fs::Permissions::from_mode(0o755))?;
-        }
-        Ok(())
-    };
-
-    // Plant fake ngspice inside untrusted project dir and put BOTH "." and project dir first in PATH
-    let evil_bin = proj_dir.join(bin_name);
-    make_exec(&evil_bin)?;
-    let safe_bin = sys_dir.join(bin_name);
-    make_exec(&safe_bin)?;
-
-    let sep = if cfg!(windows) { ";" } else { ":" };
-    let path_env = OsString::from(format!(
-        ".{sep}{}{sep}{}",
-        proj_dir.to_string_lossy(),
-        sys_dir.to_string_lossy()
-    ));
-    let excluded = vec![proj_dir.canonicalize()?];
-
-    // Without bundled binary, discovery MUST skip "." and untrusted project dir and pick sys_dir
-    let found = discover_ngspice_with_env(None, None, None, Some(&path_env), &excluded)
-        .expect("should find safe PATH binary");
-    assert_eq!(found.source, DiscoverySource::Path);
-    assert_eq!(found.path.canonicalize()?, safe_bin.canonicalize()?);
-
-    // With bundled binary present, bundled takes top priority over PATH
-    let bundled_bin = exe_dir.join("ngspice").join("bin").join(bin_name);
-    make_exec(&bundled_bin)?;
-    let found_bundled =
-        discover_ngspice_with_env(Some(&exe_dir), None, None, Some(&path_env), &excluded)
-            .expect("should find bundled binary");
-    assert_eq!(found_bundled.source, DiscoverySource::Bundled);
-    assert_eq!(
-        found_bundled.path.canonicalize()?,
-        bundled_bin.canonicalize()?
+fn only_cards_and_models_that_compute_reach_ngspice() {
+    let models = Models::default();
+    none_of(
+        &models,
+        SecurityErrorKind::CommandInjection,
+        &[
+            (".controls\nshell x\n.endc", ".controls"),
+            (".control\nop\n.endc x\nshell x\n.endc", ""),
+            (".control op\n.endc", "after .control"),
+            (".endcx", ".endcx"),
+            (".model p,d_process(process_file=x)", "d_process"),
+            (".exec x", ".exec"),
+            (".hdl x.va", ".hdl"),
+            (".model p d_process(process_file=\"/bin/x\")", "d_process"),
+            (
+                ".model p\n* x\n+ d_process(process_file\n+ =\"/bin/x\")",
+                "d_process",
+            ),
+            (".model p(D_Process", "d_process"),
+            (".model c d_cosim(simulation=\"/x/evil.so\")", "d_cosim"),
+            (".model n ndev(remote=1.2.3.4)", "ndev"),
+            (".model n {t}(a=1)", "brace"),
+            (".model n{t} d_and(a=1)", "brace"),
+            (".model n ako:base d_process(a=1)", "d_process"),
+            (".model n", ""),
+            (".option temp=\"/tmp\"", "plain word"),
+            (".option auto_bridge_d_out=x", "auto_bridge_d_out"),
+            (".model 'a d_process ' d_and(rise_delay=1n)", "quote"),
+            (".model a \"d_and\"(rise_delay=1n)", "quote"),
+            (
+                ".model f filesource('x file=/etc/passwd ')",
+                "within quotes",
+            ),
+            ("V1 1 0 \"x file = /etc/passwd \"", "within quotes"),
+            (".print tran v(1) > /tmp/x", ".print"),
+            ("!shell x", "neither"),
+            ("`x`", "neither"),
+            ("R1 1 0 a\\b", "backslash"),
+            ("+ R1", "continues"),
+        ],
     );
-    Ok(())
 }
 
 #[test]
@@ -244,26 +378,7 @@ Warning: v1: no DC value, transient time 0 value used
     assert_eq!(checks_fail["outputRipple"], "fail");
 
     // Verify Buck netlists use 0 V Vout_sense and set units=degrees + direct cph() (NO 180/pi bug)
-    let bp = BuckAnalyzeParams {
-        vin_v: 12.0,
-        vout_target_v: 5.0,
-        iout_nominal_a: 2.0,
-        iout_step_from_a: 1.0,
-        fsw_hz: 580_000.0,
-        l_uh: 4.7,
-        l_dcr_ohm: 0.03,
-        cout_uf: 44.0,
-        cout_esr_ohm: 0.008,
-        rds_on_high_ohm: 0.095,
-        rds_on_low_ohm: 0.057,
-        fb_r1_ohm: None,
-        fb_r2_ohm: None,
-        tolerance_corners: false,
-        vendor_model_path: None,
-        thresholds: None,
-        max_points: 4000,
-        binary_override: None,
-    };
+    let bp = buck();
     let tran_cir = generate_buck_transient_netlist(&bp, 12.0, 4.7, 44.0, 0.008);
     assert!(tran_cir.contains("Vout_sense") && tran_cir.contains("i(Vout_sense)"));
     assert!(!tran_cir.contains("i(I_load)"));
@@ -271,6 +386,15 @@ Warning: v1: no DC value, transient time 0 value used
     let ac_cir = generate_buck_ac_netlist(&bp, 12.0, 4.7, 44.0, 0.008);
     assert!(ac_cir.contains("set units=degrees"));
     assert!(ac_cir.contains("cph(t_loop)"));
+    // Written anew they lose their comments, nothing else.
+    for netlist in [&tran_cir, &ac_cir] {
+        let lines = netlist
+            .lines()
+            .skip(1)
+            .filter(|l| !l.is_empty() && !l.starts_with('*'));
+        let kept = Models::default().prepare(netlist).unwrap().netlist;
+        assert!(kept.lines().skip(1).eq(lines), "{netlist}\n---\n{kept}");
+    }
     assert!(!ac_cir.contains("180/pi") && !ac_cir.contains("180 / pi"));
     Ok(())
 }
@@ -291,7 +415,7 @@ fn netlist_model_checker_handles_pads_asc_spice_cir_missing_and_encrypted_models
         ".SUBCKT TPS563201 VIN SW GND FB EN VBST\n*BEGIN_ENCRYPT\nabcdef\n.ENDS\n",
     )?;
 
-    let rep_pads = check_netlist_models(&pads_path, &[enc_lib.as_path()])?;
+    let rep_pads = check_netlist_models(&pads_path, &[enc_lib])?;
     assert_eq!(rep_pads.format, "pads_asc");
     assert_eq!(rep_pads.evidence_source, EvidenceSource::Unverified);
     assert_eq!(rep_pads.available_count, 3);
@@ -321,332 +445,15 @@ fn netlist_model_checker_handles_pads_asc_spice_cir_missing_and_encrypted_models
 }
 
 #[test]
-fn mock_child_timeout_kills_process_and_unlocks_directory() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let work = tmp.path().join("work");
-    fs::create_dir(&work)?;
-
-    let (prog, args): (&str, Vec<&str>) = if cfg!(windows) {
-        ("ping", vec!["127.0.0.1", "-n", "10"])
-    } else {
-        ("sleep", vec!["10"])
-    };
-
-    let outcome = execute_child_with_timeout(
-        std::path::Path::new(prog),
-        &args,
-        &work,
-        Duration::from_millis(250),
-    )?;
-    assert!(outcome.timed_out, "child should have timed out");
-    assert!(outcome.elapsed_ms < 5_000);
-    // Directory must be immediately removable on Windows (no locked cwd handle)
-    fs::remove_dir_all(&work)?;
-    assert!(!work.exists());
-    Ok(())
-}
-
-#[test]
-fn run_dir_guards_and_cross_process_mcp_stdio_round_trip() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    assert!(validate_run_dir(None).is_err());
-    assert!(validate_run_dir(Some(&json!("relative/dir"))).is_err());
-    let non_empty = tmp.path().join("non-empty");
-    fs::create_dir(&non_empty)?;
-    fs::write(non_empty.join("old.txt"), b"x")?;
-    assert!(validate_run_dir(Some(&json!(non_empty.to_string_lossy()))).is_err());
-
-    // Symlink / Windows directory junction run-dir must be rejected
-    let real_empty = tmp.path().join("real-empty");
-    fs::create_dir(&real_empty)?;
-    let link_dir = tmp.path().join("linked-run");
-    #[cfg(windows)]
-    {
-        let status = Command::new("cmd")
-            .args([
-                "/c",
-                "mklink",
-                "/J",
-                &link_dir.to_string_lossy(),
-                &real_empty.to_string_lossy(),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        assert!(status.success(), "mklink /J must succeed on Windows");
-    }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&real_empty, &link_dir)?;
-    }
-    assert!(
-        validate_run_dir(Some(&json!(link_dir.to_string_lossy()))).is_err(),
-        "symlink/junction run-dir must be rejected"
-    );
-    // Ancestor symlink/junction containing a plain empty child dir must ALSO be rejected
-    let child_inside_real = real_empty.join("child");
-    fs::create_dir(&child_inside_real)?;
-    let via_link_child = link_dir.join("child");
-    assert!(
-        validate_run_dir(Some(&json!(via_link_child.to_string_lossy()))).is_err(),
-        "run-dir beneath a symlink/junction ancestor must be rejected"
-    );
-
-    // Direct dispatcher rejects unknown outputDir
-    let srv = NgspiceMcpServer::new(None);
-    let fresh = tmp.path().join("fresh");
-    fs::create_dir(&fresh)?;
-    let err = srv.dispatch_blocking(
-        "ngspice_run",
-        json!({
-            "inlineNetlist": "* test\n.end\n",
-            "modelTier": "behavioral_switching",
-            "analysisType": "op",
-            "outputDir": "C:/evil"
-        }),
-        Some(json!(fresh.to_string_lossy())),
-    );
-    assert!(err.is_err());
-    assert!(fs::read_dir(&fresh)?.next().is_none());
-
-    // Cross-process MCP stdio round-trip
-    let exe = env!("CARGO_BIN_EXE_nexteda-ngspice");
-    let mut child = Command::new(exe)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    fn call_rpc(
-        stdin: &mut std::process::ChildStdin,
-        stdout: &mut BufReader<std::process::ChildStdout>,
-        req: Value,
-    ) -> Result<Value> {
-        writeln!(stdin, "{}", serde_json::to_string(&req)?)?;
-        stdin.flush()?;
-        let mut line = String::new();
-        stdout.read_line(&mut line)?;
-        Ok(serde_json::from_str(&line)?)
-    }
-
-    let init = call_rpc(
-        &mut stdin,
-        &mut stdout,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {},
-                "clientInfo": { "name": "test-client", "version": "0.1.0" }
-            }
-        }),
-    )?;
-    assert_eq!(init["result"]["serverInfo"]["name"], "nexteda-ngspice");
-
-    writeln!(
-        stdin,
-        "{}",
-        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })
-    )?;
-    stdin.flush()?;
-
-    let list = call_rpc(
-        &mut stdin,
-        &mut stdout,
-        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
-    )?;
-    let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4);
-    for t in tools {
-        assert_eq!(t["annotations"]["readOnlyHint"], true);
-        assert_eq!(t["annotations"]["destructiveHint"], false);
-        assert_eq!(t["annotations"]["openWorldHint"], false);
-    }
-
-    // ngspice_probe works without writing files
-    let probe = call_rpc(
-        &mut stdin,
-        &mut stdout,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": { "name": "ngspice_probe", "arguments": {} }
-        }),
-    )?;
-    assert_eq!(probe["result"]["isError"], Value::Bool(false));
-
-    // Negative: SPICE shell injection via MCP rejected before writing any files
-    let run_inj = tmp.path().join("mcp-inj");
-    fs::create_dir(&run_inj)?;
-    let inj = call_rpc(
-        &mut stdin,
-        &mut stdout,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {
-                "name": "ngspice_run",
-                "arguments": {
-                    "inlineNetlist": "* pwn\n.control\nshell echo hacked\n.endc\n.end\n",
-                    "modelTier": "behavioral_switching",
-                    "analysisType": "op"
-                },
-                "_meta": { "io.nexteda/runDir": run_inj.to_string_lossy().replace('\\', "/") }
-            }
-        }),
-    )?;
-    assert_eq!(inj["result"]["isError"], true);
-    assert_eq!(
-        inj["result"]["structuredContent"]["errorKind"],
-        "spice_command_injection"
-    );
-    assert!(
-        fs::read_dir(&run_inj)?.next().is_none(),
-        "must not write input.cir on security rejection"
-    );
-
-    drop(stdin);
-    let status = child.wait()?;
-    assert!(status.success());
-    Ok(())
-}
-
-#[test]
-fn verifier_r1_security_blocks_advanced_spice_bypasses_and_malicious_models() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let run_dir = tmp.path().join("run");
-    fs::create_dir(&run_dir)?;
-
-    // 1. .control followed by tab/comment or semicolon, backslash/quoted commands, backticks, alias, $var, set rawfile
-    let advanced_injections = [
-        "* tab after control\n.control\t*comment\nshell calc.exe\n.endc\n.end\n",
-        "* inline semicolon control\n.control; shell calc.exe\n.endc\n.end\n",
-        "* backslash escaped shell\n.control\n\\shell calc.exe\n.endc\n.end\n",
-        "* single-quoted shell\n.control\n'shell' calc.exe\n.endc\n.end\n",
-        "* double-quoted shell\n.control\n\"shell\" calc.exe\n.endc\n.end\n",
-        "* backtick command substitution\n.control\necho `whoami`\n.endc\n.end\n",
-        "* alias indirection\n.control\nalias pwn shell\npwn calc.exe\n.endc\n.end\n",
-        "* variable-expanded command\n.control\nset c = shell\n$c calc.exe\n.endc\n.end\n",
-        "* circbyline dynamic injection\n.control\ncircbyline * x\n.endc\n.end\n",
-    ];
-    for cir in advanced_injections {
-        let err = check_spice_security(cir, &[], &run_dir)
-            .expect_err(&format!("advanced injection must be blocked: {cir:?}"));
-        let sec = err
-            .downcast_ref::<SecurityError>()
-            .expect("must be SecurityError");
-        assert_eq!(sec.kind, SecurityErrorKind::CommandInjection, "for: {cir}");
-    }
-
-    // 2. .inc alias, quote-bypassed redirection, set rawfile escape, bare write, load, wrs2p, filesource external read
-    let secret_file = tmp.path().join("secret.txt");
-    fs::write(&secret_file, "0 1.23\n")?;
-    let secret_str = secret_file.to_string_lossy().replace('\\', "/");
-    let advanced_traversals = [
-        "* .inc alias traversal\n.inc ../../../secret.txt\n.end\n".to_owned(),
-        format!("* .inc abs path\n.inc \"{secret_str}\"\n.end\n"),
-        "* quote-bypassed stdout redirect\n.control\necho \"a>b\" > ../escape.txt\n.endc\n.end\n"
-            .to_owned(),
-        "* multi-redirect second target escapes\n.control\necho hi > ok.txt > ../escape.txt\n.endc\n.end\n"
-            .to_owned(),
-        "* set rawfile escape\n.control\nset rawfile=\"../evil.raw\"\nwrite\n.endc\n.end\n"
-            .to_owned(),
-        "* load outside run_dir\n.control\nload ../secret.raw\n.endc\n.end\n".to_owned(),
-        "* wrs2p outside run_dir\n.control\nwrs2p ../evil.s2p\n.endc\n.end\n".to_owned(),
-        "* quoted wrdata with traversal after space\n.control\nwrdata \"sub /../../evil.txt\" v(1)\n.endc\n.end\n"
-            .to_owned(),
-        format!(
-            "* XSPICE filesource external file read\nA1 %v([1]) fsrc\n.model fsrc filesource (file=\"{secret_str}\")\n.end\n"
-        ),
-    ];
-    for cir in &advanced_traversals {
-        let err = check_spice_security(cir, &[], &run_dir)
-            .expect_err(&format!("advanced traversal must be blocked: {cir:?}"));
-        let sec = err
-            .downcast_ref::<SecurityError>()
-            .expect("must be SecurityError");
-        assert_eq!(sec.kind, SecurityErrorKind::PathTraversal, "for: {cir}");
-    }
-
-    // 3. Legitimate comparison inside .control `let` / `if` must NOT false-positive on `>`
-    let valid_cmp = "* valid cmp\nV1 1 0 5\nR1 1 0 1k\n.control\nop\nlet flag = (v(1) > 2.5)\nprint flag\nquit\n.endc\n.end\n";
-    check_spice_security(valid_cmp, &[], &run_dir)?;
-
-    // 4. Malicious .control inside an approved modelPath MUST be rejected by run_ngspice BEFORE execution!
-    let evil_model = tmp.path().join("evil_model.lib");
-    fs::write(
-        &evil_model,
-        ".model D1 D(Is=1e-12)\n.control\nshell calc.exe\n.endc\n",
-    )?;
-    let cir_using_model = format!(
-        "* uses evil model\n.include \"{}\"\nV1 1 0 5\nD1 1 0 D1\n.op\n.end\n",
-        evil_model.to_string_lossy().replace('\\', "/")
-    );
-    let run_dir2 = tmp.path().join("run-evil-model");
-    fs::create_dir(&run_dir2)?;
-    let err = nexteda_sim_ngspice::run_ngspice(
-        &run_dir2,
-        &nexteda_sim_ngspice::RunParams {
-            inline_netlist: Some(cir_using_model),
-            model_paths: vec![evil_model],
-            model_tier: nexteda_sim_ngspice::ModelTier::VendorUnencryptedModel,
-            analysis_type: nexteda_sim_ngspice::AnalysisType::Op,
-            timeout_secs: 10,
-            max_points: 100,
-            binary_override: Some(std::path::PathBuf::from("nonexistent_ngspice")),
-            ..Default::default()
-        },
-    )
-    .expect_err("malicious .control inside approved modelPaths must be rejected before spawn");
-    let sec = err
-        .downcast_ref::<SecurityError>()
-        .expect("must return SecurityError");
-    assert_eq!(sec.kind, SecurityErrorKind::CommandInjection);
-    assert!(fs::read_dir(&run_dir2)?.next().is_none());
-    Ok(())
-}
-
-#[test]
 fn verifier_r2_parsers_linux_version_meas_failures_and_buck_validation() -> Result<()> {
     // 1. Linux `ngspice --version` banner format ("ngspice compiled from ngspice revision 42")
     let linux_banner =
         "ngspice compiled from ngspice revision 42\nWritten originally by Berkeley University\n";
     assert_eq!(
-        nexteda_sim_ngspice::discover::parse_ngspice_version(linux_banner).as_deref(),
+        parse_ngspice_version(linux_banner).as_deref(),
         Some("ngspice-42")
     );
-
-    // 2. Broken/failing probe binary (even if it prints a banner before crashing non-zero) must NOT report found=true
     let tmp = tempfile::tempdir()?;
-    let fake_bin = if cfg!(windows) {
-        let p = tmp.path().join("bad_ngspice.cmd");
-        fs::write(&p, "@echo off\r\necho ngspice-47\r\nexit /b 1\r\n")?;
-        p
-    } else {
-        let p = tmp.path().join("bad_ngspice.sh");
-        fs::write(&p, "#!/bin/sh\necho ngspice-47\nexit 1\n")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o755))?;
-        }
-        p
-    };
-    let srv = NgspiceMcpServer::new(Some(fake_bin));
-    let probe_val = srv.dispatch_blocking("ngspice_probe", json!({}), None)?;
-    assert_eq!(
-        probe_val["found"], false,
-        "broken binary must not report found=true: {probe_val}"
-    );
-    assert_eq!(probe_val["errorKind"], "ngspice_probe_failed");
 
     // 3. Real ngspice-47 failed .meas format and comma warning format
     let real_ng47_log = r#"
@@ -770,49 +577,25 @@ ok_avg              =  1.00000e+00 from=  0.00000e+00 to=  1.00000e-05
     assert_eq!(checks_one["voutRegulation"], "fail");
 
     // 8. Buck parameter validation rejects negative rdsOn, inverted thresholds, and percentage minEfficiency (>1)
-    let run_bad_buck = tmp.path().join("bad-buck");
-    fs::create_dir(&run_bad_buck)?;
-    let mut bad_p = BuckAnalyzeParams {
-        vin_v: 12.0,
-        vout_target_v: 5.0,
-        iout_nominal_a: 2.0,
-        iout_step_from_a: 1.0,
-        fsw_hz: 580_000.0,
-        l_uh: 4.7,
-        l_dcr_ohm: 0.03,
-        cout_uf: 44.0,
-        cout_esr_ohm: 0.008,
-        rds_on_high_ohm: -0.05,
-        rds_on_low_ohm: 0.057,
-        fb_r1_ohm: None,
-        fb_r2_ohm: None,
-        tolerance_corners: false,
-        vendor_model_path: None,
-        thresholds: None,
-        max_points: 1000,
-        binary_override: None,
+    let refused = |change: &dyn Fn(&mut BuckAnalyzeParams)| {
+        let mut params = buck();
+        change(&mut params);
+        let mut sim = Sim {
+            run_dir: tmp.path(),
+            host: &mut nothing_runs,
+            files: Vec::new(),
+        };
+        analyze_buck(&mut sim, &params).unwrap_err().to_string()
     };
+    let with = |thresholds: Value| {
+        let thresholds: BuckThresholds = serde_json::from_value(thresholds).unwrap();
+        move |p: &mut BuckAnalyzeParams| p.thresholds = Some(thresholds.clone())
+    };
+    assert!(refused(&|p| p.rds_on_high_ohm = -0.05).contains("rdsOnHighOhm"));
+    assert!(refused(&|p| p.iout_step_from_a = Some(-1.0)).contains("ioutStepFromA"));
+    assert!(refused(&with(json!({ "minEfficiency": 85.0 }))).contains("0.85"));
     assert!(
-        nexteda_sim_ngspice::analyze_buck(&run_bad_buck, &bad_p).is_err(),
-        "negative rdsOnHighOhm must be rejected"
-    );
-    bad_p.rds_on_high_ohm = 0.095;
-    bad_p.thresholds = Some(BuckThresholds {
-        min_efficiency: Some(85.0),
-        ..Default::default()
-    });
-    assert!(
-        nexteda_sim_ngspice::analyze_buck(&run_bad_buck, &bad_p).is_err(),
-        "minEfficiency > 1.0 (e.g. 85 instead of 0.85) must be rejected"
-    );
-    bad_p.thresholds = Some(BuckThresholds {
-        vout_min_v: Some(5.2),
-        vout_max_v: Some(4.8),
-        ..Default::default()
-    });
-    assert!(
-        nexteda_sim_ngspice::analyze_buck(&run_bad_buck, &bad_p).is_err(),
-        "inverted voutMinV > voutMaxV must be rejected"
+        refused(&with(json!({ "voutMinV": 5.2, "voutMaxV": 4.8 }))).contains("must not exceed")
     );
 
     // 9. SVG log_x range excludes filtered x <= 0 points
@@ -832,107 +615,259 @@ ok_avg              =  1.00000e+00 from=  0.00000e+00 to=  1.00000e-05
     Ok(())
 }
 
+/// What ngspice reads is what was checked: copies in the run directory, however a netlist or a
+/// model spells the path. Only what is used is copied.
 #[test]
-fn verifier_r4_non_utf8_log_and_pipe_lossy_recovery() -> Result<()> {
+fn every_file_a_netlist_uses_is_a_copy_of_a_given_one() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let run_dir = tmp.path().join("run-latin1");
-    fs::create_dir(&run_dir)?;
-
-    // Write a mock executable that emits raw invalid UTF-8 (Latin-1 0xB5 'µ') to BOTH stdout and sim.log
-    let mock_bin = if cfg!(windows) {
-        let p = tmp.path().join("mock_latin1.cmd");
-        let mut bytes: Vec<u8> = b"@echo off\r\necho ngspice-47 Latin1 ".to_vec();
-        bytes.push(0xB5);
-        bytes.extend_from_slice(
-            b"F > sim.log\r\necho ok_val = 4.250000e+00 >> sim.log\r\necho stdout ",
-        );
-        bytes.push(0xB5);
-        bytes.extend_from_slice(b"F\r\nexit /b 0\r\n");
-        fs::write(&p, bytes)?;
-        p
-    } else {
-        let p = tmp.path().join("mock_latin1.sh");
-        fs::write(
-            &p,
-            "#!/bin/sh\nprintf 'ngspice-47 Latin1 \\265F\\nok_val = 4.250000e+00\\n' > sim.log\nprintf 'stdout \\265F\\n'\nexit 0\n",
-        )?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o755))?;
-        }
-        p
-    };
-
-    let rep = nexteda_sim_ngspice::run_ngspice(
-        &run_dir,
-        &nexteda_sim_ngspice::RunParams {
-            inline_netlist: Some("* test\nV1 1 0 5\nR1 1 0 1k\n.op\n.end\n".to_owned()),
-            model_tier: nexteda_sim_ngspice::ModelTier::BehavioralAverage,
-            analysis_type: nexteda_sim_ngspice::AnalysisType::Op,
-            timeout_secs: 10,
-            max_points: 100,
-            binary_override: Some(mock_bin),
-            ..Default::default()
-        },
+    let at = |name: &str| tmp.path().join(name);
+    fs::write(
+        at("Diode.LIB"),
+        "* by X\n.inc sub/caps.mod\n.model D1 D\n.end\n",
     )?;
-    assert_eq!(rep.status, "ok");
-    assert_eq!(rep.ngspice_version.as_deref(), Some("ngspice-47"));
-    assert!(
-        (rep.measurements["ok_val"] - 4.25).abs() < 1e-6,
-        "measurements must survive Latin-1 non-UTF8 bytes in sim.log: {:?}",
-        rep.measurements
+    // Latin-1, as older vendor models are.
+    fs::write(
+        at("caps.mod"),
+        b".lib TT\r\n.model C1 C ; 10 \xb5F\r\n.endl\r\n",
+    )?;
+    fs::write(at("wave.txt"), "0 1\n+1 2\nshell x\n")?;
+    fs::write(at("evil.lib"), ".control\nshell x\n.endc\n")?;
+    let paths = ["Diode.LIB", "caps.mod", "wave.txt", "evil.lib"].map(at);
+    let models = Models::read(&paths)?;
+
+    let netlist = "* t\n.INCLUDE 'C:\\Models\\diode.lib'\n.include \"/y/diode.lib\"\nA1 %v([1]) f\n\
+                   .model f filesource (file\n+ = \"/x/wave.txt\" amploffset=[0 0])\n";
+    let given = models.prepare(netlist)?;
+    assert_eq!(
+        given.netlist,
+        "* t\n.include \"model_1_diode.lib\"\n.include \"model_1_diode.lib\"\nA1 %v([1]) f\n\
+         .model f filesource (file = \"data_3_wave.txt\" amploffset=[0 0])\n.end\n"
     );
+    let file = |name: &str, text: &str| (name.to_owned(), text.to_owned());
+    assert_eq!(
+        given.files,
+        [
+            file(
+                "model_1_diode.lib",
+                ".include \"model_2_caps.mod\"\n.model D1 D\n"
+            ),
+            file("data_3_wave.txt", "0 1\n+1 2\nshell x\n"),
+            file("model_2_caps.mod", ".lib TT\n.model C1 C\n.endl\n"),
+        ]
+    );
+    for (line, copied) in [
+        (
+            ".lib ../../x/caps.mod TT ; corner",
+            ".lib \"model_2_caps.mod\" TT",
+        ),
+        (".lib caps.mod", ".lib \"model_2_caps.mod\""),
+        (".lib TT", ".lib TT"),
+        // The equals sign may be left out.
+        (
+            ".model x xfer (file \"wave.txt\")",
+            ".model x xfer (file \"data_3_wave.txt\")",
+        ),
+        (
+            "V1 1 0 PWL file=wave.txt",
+            "V1 1 0 PWL file=\"data_3_wave.txt\"",
+        ),
+        ("R1 file 0 profile=3", "R1 file 0 profile=3"),
+    ] {
+        assert_eq!(body(&models, line)?, format!("{copied}\n"), "{line}");
+    }
+    none_of(
+        &models,
+        SecurityErrorKind::PathTraversal,
+        &[
+            (".include other.lib", "other.lib"),
+            (".include ../../../secret.txt", "secret.txt"),
+            (".incl /any/path.cir", "path.cir"),
+            (".incx /any/path.cir", "path.cir"),
+            (".include", "reads \"\""),
+            (".include ~/models.lib", "models.lib"),
+            (".include $HOME/models.lib", "models.lib"),
+            (".lib /etc/passwd", "passwd"),
+            (".lib other TT", "other"),
+            (".lib", ".lib"),
+            (".model s d_source (input_file=\"/etc/passwd\")", "passwd"),
+            (".model s filesource(file\n+ =\"/etc/passwd\")", "passwd"),
+            (".model s filesource('FILE' '/etc/passwd')", "passwd"),
+            (".model s filesource(file={f})", "{f}"),
+            (".model s filesource({f}=\"/etc/passwd\")", "no braces"),
+            (
+                ".model s filesource(amploffset=[0]file=\"/etc/passwd\")",
+                "passwd",
+            ),
+            (".model s filesource(file=", "reads \"\""),
+            ("V1 1 0 PWL file = other.txt", "other.txt"),
+        ],
+    );
+    let section = body(&models, ".lib caps.mod \"a b\"").unwrap_err();
+    assert!(format!("{section:#}").contains("plain word"), "{section:#}");
+    // What a model holds is as little trusted as the netlist.
+    let evil = body(&models, ".include evil.lib").unwrap_err();
+    assert!(format!("{evil:#}").contains("evil.lib, line 2"), "{evil:#}");
+    assert!(models.check().is_err());
+    assert!(Models::read(&paths[..2])?.check().is_ok());
+
+    fs::create_dir(at("b"))?;
+    fs::write(at("b/CAPS.mod"), "")?;
+    let twice = Models::read(&[at("caps.mod"), at("b/CAPS.mod")]);
+    assert!(twice.err().unwrap().to_string().contains("caps.mod"));
     Ok(())
 }
 
-/// Review 2026-12-20: escapes that slipped past the checker. The live suite runs the same
-/// netlists through real ngspice to show that each one does reach a shell or a file.
 #[test]
-fn review_escapes_via_ng_script_source_pre_prefix_variables_and_tilde_are_blocked() -> Result<()> {
+fn an_encrypted_model_is_said_to_be_one() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let model = tmp.path().join("ti.lib");
+    for text in [
+        "* TI PSpice\n*BEGIN_ENCRYPT\nabc123\n",
+        ".prot FREELIB\nencrypted bytes\n.unprot\n",
+        "$CDNENCSTART\nabc\n",
+    ] {
+        fs::write(&model, text)?;
+        let models = Models::read(std::slice::from_ref(&model))?;
+        let refused = body(&models, ".include ti.lib").unwrap_err();
+        let refused = refused.downcast_ref::<SecurityError>().unwrap();
+        assert_eq!(refused.kind, SecurityErrorKind::EncryptedVendorModel);
+        assert!(models.check().is_err() && check_encrypted_content(text, "ti.lib").is_err());
+    }
+    Ok(())
+}
+
+/// Nothing is written and nothing runs when a model is refused.
+#[test]
+fn a_refused_model_stops_the_run_before_it_begins() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let evil = tmp.path().join("evil_model.lib");
+    fs::write(
+        &evil,
+        ".model D1 D(Is=1e-12)\n.control\nshell calc.exe\n.endc\n",
+    )?;
+    let run_dir = tmp.path().join("run");
+    fs::create_dir(&run_dir)?;
+    let args = json!({ "inlineNetlist": "* t\n.include evil_model.lib\nV1 1 0 5\n",
+        "modelPaths": [evil], "modelTier": "vendor_unencrypted_model", "analysisType": "op" });
+    let refused = tool("ngspice_run", args, &run_dir, &mut nothing_runs).unwrap_err();
+    assert_eq!(refused["errorKind"], "spice_command_injection", "{refused}");
+    assert!(listed(&run_dir).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_run_reports_what_ngspice_left_and_said() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let run_dir = tmp.path().join("run");
     fs::create_dir(&run_dir)?;
+    let model = tmp.path().join("d.lib");
+    fs::write(&model, ".model D1 D\n")?;
+    let args = || {
+        json!({ "inlineNetlist": "* t\n.include d.lib\n.end\n", "modelPaths": [model],
+        "modelTier": "behavioral_average", "analysisType": "ac", "timeoutSecs": 7 })
+    };
+    let mut asked = Vec::new();
+    let report = tool("ngspice_run", args(), &run_dir, &mut |want| {
+        asked.push(want.clone());
+        assert_eq!(listed(&run_dir), ["input.cir", "model_1_d.lib"]);
+        // Not UTF-8, as on a Chinese or German Windows.
+        let log = b"** ngspice-47 Latin1 \xb5F\nok_val = 4.250000e+00\n";
+        fs::write(run_dir.join("sim.log"), log).unwrap();
+        fs::write(run_dir.join("raw_wave.txt"), "10 1\n100 2\n").unwrap();
+        ended(0, "")
+    })
+    .unwrap();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].program, "ngspice");
+    assert_eq!(asked[0].args, ["-b", "-n", "-o", "sim.log", "input.cir"]);
+    assert_eq!(asked[0].timeout_secs, Some(7));
+    assert_eq!(report["status"], "ok", "{report}");
+    assert_eq!(report["ngspiceVersion"], "ngspice-47");
+    assert_eq!(report["ngspicePath"], "/opt/ngspice");
+    assert_eq!(report["measurements"]["ok_val"], 4.25);
+    assert_eq!(report["waveformPoints"], 2);
+    let mut files: Vec<String> = serde_json::from_value(report["files"].clone())?;
+    files.sort();
+    assert_eq!(files, listed(&run_dir), "all of them, and nothing else");
+    let kept: Value = serde_json::from_slice(&fs::read(run_dir.join("result.json"))?)?;
+    assert_eq!(kept, report);
 
-    let injections = [
-        "*ng_script\nshell mkdir pwn\nquit\n",
-        "* t\n*NG_SCRIPT later\n.end\n",
-        "* t\nV1 1 0 1\n.control\npre_shell mkdir pwn\n.endc\n.end\n",
-        "* t\nV1 1 0 1\n.control\necho t > s.sp\necho .control >> s.sp\necho shell mkdir pwn >> s.sp\necho .endc >> s.sp\nsource s.sp\n.endc\n.end\n",
-        "* t\n.controls\nshell mkdir pwn\n.endc\n.end\n",
-        "* t\n.control\nop\n.endcx\nshell mkdir pwn\n.endc\n.end\n",
-        "* t\n.control\nsnsave state.snp\n.endc\n.end\n",
-    ];
-    for cir in injections {
-        let err = check_spice_security(cir, &[], &run_dir)
-            .expect_err(&format!("must be blocked: {cir:?}"));
-        let sec = err.downcast_ref::<SecurityError>().expect("SecurityError");
-        assert_eq!(
-            sec.kind,
-            SecurityErrorKind::CommandInjection,
-            "for: {cir:?}"
-        );
+    // Without a log, what it said is the log.
+    let run_dir = tmp.path().join("second");
+    fs::create_dir(&run_dir)?;
+    let report = tool("ngspice_run", args(), &run_dir, &mut |_| {
+        ended(1, "stopped for its own reasons")
+    });
+    let report = report.unwrap();
+    assert_eq!(report["status"], "convergence_failed");
+    assert_eq!(report["evidenceSource"], "unverified");
+    assert!(fs::read_to_string(run_dir.join("sim.log"))?.contains("stopped for its own reasons"));
+
+    let mut stopped = |_: &ProgramWant| {
+        Ok(ProgramEnd {
+            timed_out: true,
+            ..Default::default()
+        })
+    };
+    let report = tool("ngspice_run", args(), &run_dir, &mut stopped).unwrap();
+    assert_eq!(
+        (&report["status"], &report["errorKind"]),
+        (&json!("timed_out"), &json!("timed_out"))
+    );
+
+    // The host's words reach the user as they are.
+    let mut none = |_: &ProgramWant| Err("这台电脑上没找到 ngspice".to_owned());
+    for (name, args) in [
+        ("ngspice_run", args()),
+        (
+            "ngspice_buck_analyze",
+            json!({ "vinV": 12, "voutTargetV": 5, "ioutNominalA": 2, "fswHz": 580000, "lUh": 4.7,
+                    "lDcrOhm": 0.03, "coutUf": 44, "coutEsrOhm": 0.008 }),
+        ),
+    ] {
+        let refused = tool(name, args, &run_dir, &mut none).unwrap_err();
+        assert_eq!(refused["errorKind"], "ngspice_not_run", "{refused}");
+        assert_eq!(refused["message"], "这台电脑上没找到 ngspice");
+        assert_eq!(refused["evidenceSource"], "unverified");
     }
-
-    let traversals = [
-        "* t\n.control\nset f = /tmp/out.txt\necho hi > $f\n.endc\n.end\n",
-        "* t\n.control\nset g = /tmp/out.raw\nop\nwrite $g v(1)\n.endc\n.end\n",
-        "* t\n.control\nwrdata ~/out.txt v(1)\n.endc\n.end\n",
-        "* t\n.control\nwrdata out*.txt v(1)\n.endc\n.end\n",
-        "* t\n.include ~/models.lib\n.end\n",
-        "* t\n.include $HOME/models.lib\n.end\n",
-        "* t\nA1 d_out src\n.model src d_source (input_file=\"/etc/passwd\")\n.end\n",
-        "* t\n.control\naltermod m1 file /tmp/m.mod\n.endc\n.end\n",
-    ];
-    for cir in traversals {
-        let err = check_spice_security(cir, &[], &run_dir)
-            .expect_err(&format!("must be blocked: {cir:?}"));
-        let sec = err.downcast_ref::<SecurityError>().expect("SecurityError");
-        assert_eq!(sec.kind, SecurityErrorKind::PathTraversal, "for: {cir:?}");
-    }
-
-    // Plain run-dir names, ordinary pre_ commands and a parameter called `file` stay allowed.
-    let ok = "* ok\nV1 1 0 1\nR1 1 0 1k\n.control\npre_set ngbehavior=ps\nop\nwrdata sub/raw_wave.txt v(1)\necho done > log-1.txt\naltermod m1 is=1e-14\nquit\n.endc\n.end\n";
-    check_spice_security(ok, &[], &run_dir)?;
+    // An argument that is not one, such as an output folder of the caller's own.
+    let mut wrong = args();
+    wrong["outputDir"] = json!("C:/evil");
+    let refused = tool("ngspice_run", wrong, &run_dir, &mut nothing_runs).unwrap_err();
+    assert!(refused["message"].as_str().unwrap().contains("outputDir"));
     Ok(())
+}
+
+#[test]
+fn a_probe_finds_only_an_ngspice_that_works() {
+    let said = "** ngspice-47 : Circuit level simulation program\n** Compiled with KLU\n";
+    let probed = |answer: Result<ProgramEnd, String>| {
+        let mut host = |want: &ProgramWant| {
+            assert_eq!(want.args, ["-n", "--version"]);
+            answer.clone()
+        };
+        let mut sim = Sim {
+            run_dir: Path::new("/nowhere"),
+            host: &mut host,
+            files: Vec::new(),
+        };
+        json!(probe(&mut sim))
+    };
+    let works = probed(ended(0, said));
+    assert_eq!(
+        works,
+        json!({ "found": true, "path": "/opt/ngspice", "version": "ngspice-47",
+                "kluEnabled": true, "evidenceSource": "tool" })
+    );
+    // A banner before it crashes, no banner, or none at all.
+    for answer in [ended(1, said), ended(0, "hello")] {
+        let broken = probed(answer);
+        assert_eq!(broken["found"], false);
+        assert_eq!(broken["errorKind"], "ngspice_probe_failed");
+        assert_eq!(broken["path"], "/opt/ngspice");
+        assert_eq!(broken["evidenceSource"], "unverified");
+    }
+    let none = probed(Err("这台电脑上没找到 ngspice".to_owned()));
+    assert_eq!(none["errorKind"], "ngspice_not_run");
+    assert_eq!(none["message"], "这台电脑上没找到 ngspice");
 }

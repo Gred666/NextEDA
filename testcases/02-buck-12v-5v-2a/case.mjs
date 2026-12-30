@@ -3,7 +3,6 @@
 // Passing checks in `offline()` mean "plugin output matched the expected contract", INCLUDING
 // verifying that behavioral SPICE models honestly report verdict="unverified" and that fault /
 // missing-model / encrypted-model variants are caught instead of slipping through.
-import fs from 'node:fs';
 import path from 'node:path';
 
 export const id = '02-buck-12v-5v-2a';
@@ -275,22 +274,6 @@ export function evaluateEncryptedModel(report, evidence = []) {
 
 export async function offline(ctx) {
   const spec = ctx.readFixtureJson('fixtures/spec.json');
-  // A tool that is not there means the case did not run (testcases/README.md): unverified, never a pass.
-  const pluginBinary = path.join(path.dirname(ctx.hostBinary), process.platform === 'win32' ? 'nexteda-ngspice.exe' : 'nexteda-ngspice');
-  if (!fs.existsSync(pluginBinary)) {
-    return [
-      {
-        id: '02-ngspice-probe',
-        title: 'ngspice 外部仿真器探活',
-        expected: 'found=true 且返回版本号',
-        actual: '没有运行',
-        status: 'unverified',
-        reason: '缺仿真插件的构建产物：cargo build --locked -p nexteda-host -p nexteda-sim-ngspice',
-        source: 'testcases/02-buck-12v-5v-2a/README.md',
-        evidence: [],
-      },
-    ];
-  }
   const { host, project } = await ctx.startHost({
     seed: {
       'design.md': ctx.fixturePath('design.md'),
@@ -310,7 +293,7 @@ export async function offline(ctx) {
   });
 
   if (probeRes?.isError === true || !probe?.found) {
-    const detail = probe?.message ?? probeRes?.content?.[0]?.text ?? 'ngspice_not_found';
+    const detail = probe?.message ?? probeRes?.content?.[0]?.text ?? 'ngspice_probe';
     // Print full install guidance on stderr because the terminal table clips cells at 46 columns.
     console.error(`[${id}] 未找到 ngspice（${detail}）。${INSTALL_HINT}`);
     return [
@@ -333,7 +316,7 @@ export async function offline(ctx) {
     id: '02-ngspice-probe',
     title: 'ngspice 外部仿真器探活',
     expected: 'found=true 且返回版本号',
-    actual: `${probe.version ?? 'unknown'} (${probe.source ?? 'unknown'}, klu=${Boolean(probe.kluEnabled)})`,
+    actual: `${probe.version ?? 'unknown'} (klu=${Boolean(probe.kluEnabled)})`,
     status: probeOk ? 'pass' : 'fail',
     source: 'plugins/sim-ngspice/nexteda-plugin.json',
     evidence: [probeEvidence],
@@ -396,7 +379,7 @@ export async function offline(ctx) {
   const summaryEvidence = ctx.writeEvidence('summary.json', {
     caseId: id,
     ngspiceVersion: probe.version,
-    discoverySource: probe.source,
+    ngspicePath: probe.path,
     projectTreeHashBefore: treeBefore,
     projectTreeHashAfter: treeAfter,
     goodMetrics: {

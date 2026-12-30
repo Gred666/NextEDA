@@ -1,7 +1,7 @@
 // Regression and mutation tests for Case 2 (12V -> 5V/2A Buck with real nexteda-host + ngspice).
 // Prerequisites:
-//   cargo build --locked -p nexteda-host -p nexteda-sim-ngspice
-//   ngspice on PATH (or bundled / standard install dir)
+//   cargo build --locked -p nexteda-host -p nexteda-wasm -p nexteda-run
+//   ngspice on PATH
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -114,16 +114,12 @@ test('Missing ngspice (stripped PATH) is reported as not run with install instru
   fs.mkdirSync(emptyDir, { recursive: true });
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (/^(path|programfiles|localappdata)$/i.test(k)) continue;
+    if (/^path$/i.test(k)) continue;
     env[k] = v;
   }
   env.PATH = emptyDir;
   // Without PATH there is no cargo either.
   env.NEXTEDA_PLUGINS_DIR = buildPlugins();
-  if (process.platform === 'win32') {
-    env.PROGRAMFILES = emptyDir;
-    env.LOCALAPPDATA = emptyDir;
-  }
   const r = runCase02([], env);
   // A missing tool is `unverified` (testcases/README.md): exit 0 without --strict, 1 with it.
   assert.equal(r.status, 0, `expected exit 0 when ngspice is absent:\nSTDOUT:\n${r.stdout}\nSTDERR:\n${r.stderr}`);
@@ -141,20 +137,6 @@ test('Missing ngspice (stripped PATH) is reported as not run with install instru
   // Full install instructions must also be visible directly on stderr (not clipped by table column width)
   assert.match(r.stderr, /apt-get install -y ngspice/);
   assert.match(r.stderr, /ngspice-47_64\.7z/);
-});
-
-test('Without the simulation plugin binary the case is not run and names the build command', () => {
-  const hostOnly = path.join(tmp, 'host-only');
-  fs.mkdirSync(hostOnly, { recursive: true });
-  const exe = process.platform === 'win32' ? 'nexteda-host.exe' : 'nexteda-host';
-  const built = ['debug', 'release'].map(p => path.resolve(CASE_DIR, '..', '..', 'target', p, exe)).find(f => fs.existsSync(f));
-  assert.ok(built, 'nexteda-host must be built');
-  fs.copyFileSync(built, path.join(hostOnly, exe));
-  const r = runCase02([], { ...process.env, NEXTEDA_HOST_BIN: path.join(hostOnly, exe) });
-  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
-  const [probeCheck] = r.result.cases[0].checks;
-  assert.equal(probeCheck.status, 'unverified');
-  assert.match(probeCheck.reason, /cargo build --locked -p nexteda-host -p nexteda-sim-ngspice/);
 });
 
 test('Mutation controls: all 14 criterion mutations catch weakened/swapped/dishonest reports', () => {

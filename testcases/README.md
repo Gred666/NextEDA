@@ -19,7 +19,7 @@
 需要：Node 24 或更新、Rust 工具链（构建宿主）、仓库根目录。
 
 ```bash
-cargo build --locked -p nexteda-host -p nexteda-sim-ngspice  # 一次就行：运行器通过真实的宿主（MCP）调用插件（含用例 2 的原生仿真插件）
+cargo build --locked -p nexteda-host -p nexteda-wasm -p nexteda-run  # 一次就行：运行器通过真实的宿主（MCP）调用插件
 node testcases/run.mjs all --offline          # 跑全部离线部分；也可只跑一个：node testcases/run.mjs 3 --offline
 ```
 

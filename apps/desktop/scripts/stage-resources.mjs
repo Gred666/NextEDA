@@ -11,7 +11,7 @@
 //   - Whitelist-staged `plugins/<dir>/` (strictly `nexteda-plugin.json` + `manifest.files`, no symlinks/`..`)
 //   - Optional signed `seed-cache/` (`--seed-cache`, from `scripts/package-official-plugins.mjs`): the plugins in it
 //     are left out of `plugins/` and installed on first start like ones from a market
-//   - Optional minimal batch `ngspice-47` runtime under `ngspice/` (preserving `COPYING`, excluding CC-BY-SA manual)
+//   - Optional minimal batch `ngspice-47` runtime under `programs/ngspice/`, where the host looks for it (#579) (preserving `COPYING`, excluding CC-BY-SA manual)
 //   - Generated `THIRD-PARTY-NOTICES.txt`, including the npm packages bundled into the app and the Rust
 //     crates compiled into the staged executables (`third-party.mjs`)
 //   - Hard build gate: executes `<out>/nexteda-host[.exe] plugins <out>/plugins`
@@ -318,9 +318,9 @@ export function buildThirdPartyNotices({
 
   if (withNgspice) {
     lines.push(
-      `4. ngspice-${ngspiceMeta.version} Minimal Batch Runtime (ngspice/)`,
+      `4. ngspice-${ngspiceMeta.version} Minimal Batch Runtime (programs/ngspice/)`,
       `   License: ${ngspiceMeta.license}`,
-      "   Notice File: resources/ngspice/docs/COPYING",
+      "   Notice File: resources/programs/ngspice/docs/COPYING",
       `   Upstream Binary Archive: ${ngspiceMeta.binaryArchive.filename} (SHA-256: ${ngspiceMeta.binaryArchive.sha256})`,
       `   Corresponding Source Archive: ${ngspiceMeta.sourceArchive.filename} (SHA-256: ${ngspiceMeta.sourceArchive.sha256})`,
       `   Upstream Source URL: ${ngspiceMeta.sourceArchive.url}`,
@@ -660,7 +660,7 @@ export async function stageResources(opts) {
     }
     ngspiceFiles = stageNgspiceMinimal(
       path.resolve(opts.ngspiceDir),
-      path.join(outDir, "ngspice"),
+      path.join(outDir, "programs", "ngspice"),
       ngspiceMeta,
     );
   }

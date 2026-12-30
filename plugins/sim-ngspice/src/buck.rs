@@ -2,25 +2,23 @@
 //! with strict `set units=degrees` / direct `cph()`, 0 V `Vout_sense`, <=4 tolerance corners,
 //! and mandatory honest `unverified` verdicts when using behavioral models or missing thresholds.
 
-use crate::discover::{DiscoverySource, discover_ngspice, parse_ngspice_version};
-use crate::runner::{
-    MAX_LOG_READ_BYTES, ModelTier, execute_child_with_timeout, parse_sim_log, read_lossy_capped,
-};
-use crate::security::{
-    check_encrypted_content, check_spice_security, read_safe_text_file, write_run_file,
-};
+use crate::runner::{ModelTier, parse_sim_log};
+use crate::security::Models;
+use crate::sim::{Batch, Sim, parse_ngspice_version};
 use crate::waveform::{WaveformSeries, downsample_min_max, parse_wrdata, render_svg, write_csv};
-use crate::{MAX_ALLOWED_POINTS, MAX_BUCK_TOTAL_BUDGET_SECS, MAX_TOLERANCE_CORNERS};
+use crate::{DEFAULT_MAX_POINTS, MAX_BUCK_TOTAL_BUDGET_SECS, MAX_TOLERANCE_CORNERS};
 use anyhow::{Result, ensure};
 use nexteda_plugin_sdk::EvidenceSource;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+const MAX_TRAN_RAW_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_AC_RAW_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BuckThresholds {
     pub vout_min_v: Option<f64>,
     pub vout_max_v: Option<f64>,
@@ -29,29 +27,46 @@ pub struct BuckThresholds {
     pub min_phase_margin_deg: Option<f64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BuckAnalyzeParams {
     pub vin_v: f64,
     pub vout_target_v: f64,
     pub iout_nominal_a: f64,
-    pub iout_step_from_a: f64,
+    /// Half the nominal current when left out.
+    pub iout_step_from_a: Option<f64>,
     pub fsw_hz: f64,
     pub l_uh: f64,
     pub l_dcr_ohm: f64,
     pub cout_uf: f64,
     pub cout_esr_ohm: f64,
+    #[serde(default = "rds_on_high")]
     pub rds_on_high_ohm: f64,
+    #[serde(default = "rds_on_low")]
     pub rds_on_low_ohm: f64,
     pub fb_r1_ohm: Option<f64>,
     pub fb_r2_ohm: Option<f64>,
+    #[serde(default)]
     pub tolerance_corners: bool,
     pub vendor_model_path: Option<PathBuf>,
     pub thresholds: Option<BuckThresholds>,
-    pub max_points: usize,
-    pub binary_override: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn rds_on_high() -> f64 {
+    0.095
+}
+
+fn rds_on_low() -> f64 {
+    0.057
+}
+
+impl BuckAnalyzeParams {
+    fn step_from_a(&self) -> f64 {
+        self.iout_step_from_a.unwrap_or(self.iout_nominal_a * 0.5)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CornerSummary {
     pub name: String,
@@ -64,10 +79,10 @@ pub struct CornerSummary {
     pub phase_margin_deg: Option<f64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BuckAnalyzeReport {
-    pub status: String,
+    pub status: &'static str,
     pub verdict: String,
     pub evidence_source: EvidenceSource,
     pub metrics_evidence_source: EvidenceSource,
@@ -75,7 +90,7 @@ pub struct BuckAnalyzeReport {
     pub ac_model_tier: ModelTier,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ngspice_version: Option<String>,
-    pub discovery_source: DiscoverySource,
+    pub ngspice_path: String,
     pub transient_metrics: BTreeMap<String, f64>,
     pub ac_metrics: BTreeMap<String, f64>,
     pub corners: Vec<CornerSummary>,
@@ -166,7 +181,7 @@ quit
 "#,
         vout = p.vout_target_v,
         fsw = p.fsw_hz,
-        i_from = p.iout_step_from_a,
+        i_from = p.step_from_a(),
         i_nom = p.iout_nominal_a,
     )
 }
@@ -429,103 +444,41 @@ pub fn evaluate_buck_verdict(
     }
 }
 
-pub fn analyze_buck(run_dir: &Path, params: &BuckAnalyzeParams) -> Result<BuckAnalyzeReport> {
+/// Whether the simulation gave no answer to rely on.
+fn failed(ran: &Batch, issues: &[String]) -> bool {
+    ran.end.timed_out || ran.end.exit_code != Some(0) || !issues.is_empty()
+}
+
+pub fn analyze_buck(sim: &mut Sim, params: &BuckAnalyzeParams) -> Result<BuckAnalyzeReport> {
     validate_buck_params(params)?;
+    Models::read(params.vendor_model_path.as_slice())?.check()?;
 
-    // Check optional vendorModelPath for encryption & SPICE security BEFORE spawning ngspice
-    if let Some(vpath) = &params.vendor_model_path {
-        let (canon, content) = read_safe_text_file(vpath)?;
-        check_encrypted_content(&content, &canon.to_string_lossy())?;
-        check_spice_security(&content, &[canon], run_dir)?;
-    }
-
-    let (binary, source) = if let Some(over) = &params.binary_override {
-        (over.clone(), DiscoverySource::Path)
-    } else {
-        let excluded: Vec<&Path> = params
-            .vendor_model_path
-            .as_deref()
-            .and_then(Path::parent)
-            .into_iter()
-            .collect();
-        match discover_ngspice(&excluded) {
-            Some(found) => (found.path, found.source),
-            None => {
-                return Ok(BuckAnalyzeReport {
-                    status: "ngspice_not_found".to_owned(),
-                    verdict: "unverified".to_owned(),
-                    evidence_source: EvidenceSource::Unverified,
-                    metrics_evidence_source: EvidenceSource::Unverified,
-                    transient_model_tier: ModelTier::BehavioralSwitching,
-                    ac_model_tier: ModelTier::BehavioralAverage,
-                    ngspice_version: None,
-                    discovery_source: DiscoverySource::Missing,
-                    transient_metrics: BTreeMap::new(),
-                    ac_metrics: BTreeMap::new(),
-                    corners: Vec::new(),
-                    threshold_checks: BTreeMap::new(),
-                    limitations: vec!["ngspice binary not found".to_owned()],
-                    warnings: vec!["ngspice_not_found".to_owned()],
-                    files: Vec::new(),
-                    paths_relative_to_run_dir: true,
-                });
-            }
-        }
+    let began = Instant::now();
+    let budget = Duration::from_secs(MAX_BUCK_TOTAL_BUDGET_SECS);
+    let left = |most: u64| {
+        let left = budget.saturating_sub(began.elapsed()).as_secs();
+        left.min(most)
     };
-
-    let budget_deadline = Instant::now() + Duration::from_secs(MAX_BUCK_TOTAL_BUDGET_SECS);
-    let mut files = Vec::new();
     let mut warnings = Vec::new();
-    let mut ngspice_version = None;
-
-    // 1. Nominal transient switching testbench
-    let tran_cir = generate_buck_transient_netlist(
-        params,
+    let (vin, l, c, esr) = (
         params.vin_v,
         params.l_uh,
         params.cout_uf,
         params.cout_esr_ohm,
     );
-    files.push(write_run_file(
-        run_dir,
-        "buck_tran.cir",
-        tran_cir.as_bytes(),
-    )?);
-    let rem = budget_deadline
-        .saturating_duration_since(Instant::now())
-        .min(Duration::from_secs(45));
-    let tran_out = execute_child_with_timeout(
-        &binary,
-        &["-b", "-n", "-o", "buck_tran.log", "buck_tran.cir"],
-        run_dir,
-        rem,
-    )?;
-    let tran_log_path = run_dir.join("buck_tran.log");
-    let tran_log = if tran_log_path.is_file() {
-        files.push("buck_tran.log".to_owned());
-        read_lossy_capped(&tran_log_path, MAX_LOG_READ_BYTES).unwrap_or_default()
-    } else {
-        let combined = format!("{}\n{}", tran_out.log_text, tran_out.stderr_text);
-        files.push(write_run_file(
-            run_dir,
-            "buck_tran.log",
-            combined.as_bytes(),
-        )?);
-        combined
-    };
-    ngspice_version = ngspice_version.or_else(|| parse_ngspice_version(&tran_log));
-    let tran_parsed = parse_sim_log(&tran_log, &tran_out.stderr_text);
-    let tran_timed_out = tran_out.timed_out;
-    if tran_timed_out {
+
+    // 1. Nominal transient switching testbench
+    let cir = generate_buck_transient_netlist(params, vin, l, c, esr);
+    let tran = sim.batch("buck_tran.cir", "buck_tran.log", &cir, left(45))?;
+    let parsed = parse_sim_log(&tran.log, &tran.end.stderr);
+    if tran.end.timed_out {
         warnings.push("Buck transient simulation timed out".to_owned());
     }
-    let tran_failed = tran_timed_out
-        || tran_out.exit_code != Some(0)
-        || !tran_parsed.convergence_issues.is_empty();
-    warnings.extend(tran_parsed.warnings);
-    warnings.extend(tran_parsed.convergence_issues);
+    let tran_failed = failed(&tran, &parsed.convergence_issues);
+    warnings.extend(parsed.warnings);
+    warnings.extend(parsed.convergence_issues);
 
-    let mut tran_metrics = tran_parsed.measurements;
+    let mut tran_metrics = parsed.measurements;
     if let Some(&pp_v) = tran_metrics.get("vout_pp_nominal") {
         tran_metrics.insert("vout_pp_mv".to_owned(), pp_v * 1000.0);
     }
@@ -546,147 +499,93 @@ pub fn analyze_buck(run_dir: &Path, params: &BuckAnalyzeParams) -> Result<BuckAn
         );
     }
 
-    let tran_raw_path = run_dir.join("tran_raw.txt");
-    if tran_raw_path.is_file() {
-        if let Ok(raw) = read_lossy_capped(&tran_raw_path, 64 * 1024 * 1024)
-            && let Ok(pts) = parse_wrdata(&raw, 0, 1)
-            && !pts.is_empty()
-        {
-            let ds = downsample_min_max(&pts, params.max_points.clamp(4, MAX_ALLOWED_POINTS));
-            let csv = write_csv("time_s", "vout_v", &ds);
-            files.push(write_run_file(run_dir, "transient.csv", csv.as_bytes())?);
-            let svg = render_svg(
-                &format!(
-                    "Buck Transient Vout ({:.1}V -> {:.1}V, {:.1}A -> {:.1}A)",
-                    params.vin_v,
-                    params.vout_target_v,
-                    params.iout_step_from_a,
-                    params.iout_nominal_a
-                ),
-                &WaveformSeries {
-                    x_label: "time (s)".to_owned(),
-                    y_label: "Vout (V)".to_owned(),
-                    points: ds,
-                },
-                false,
-            )?;
-            files.push(write_run_file(run_dir, "transient.svg", svg.as_bytes())?);
-        }
-        let _ = fs::remove_file(&tran_raw_path);
+    let raw = sim.take("tran_raw.txt", MAX_TRAN_RAW_BYTES);
+    let points = raw.and_then(|raw| parse_wrdata(&raw, 0, 1).ok());
+    if let Some(points) = points.filter(|points| !points.is_empty()) {
+        let points = downsample_min_max(&points, DEFAULT_MAX_POINTS);
+        let csv = write_csv("time_s", "vout_v", &points);
+        sim.write("transient.csv", csv.as_bytes())?;
+        let svg = render_svg(
+            &format!(
+                "Buck Transient Vout ({:.1}V -> {:.1}V, {:.1}A -> {:.1}A)",
+                params.vin_v,
+                params.vout_target_v,
+                params.step_from_a(),
+                params.iout_nominal_a
+            ),
+            &WaveformSeries {
+                x_label: "time (s)".to_owned(),
+                y_label: "Vout (V)".to_owned(),
+                points,
+            },
+            false,
+        )?;
+        sim.write("transient.svg", svg.as_bytes())?;
     }
 
     // 2. Nominal AC Middlebrook loop testbench
-    let ac_cir = generate_buck_ac_netlist(
-        params,
-        params.vin_v,
-        params.l_uh,
-        params.cout_uf,
-        params.cout_esr_ohm,
-    );
-    files.push(write_run_file(run_dir, "buck_ac.cir", ac_cir.as_bytes())?);
-    let rem = budget_deadline
-        .saturating_duration_since(Instant::now())
-        .min(Duration::from_secs(30));
-    let ac_out = execute_child_with_timeout(
-        &binary,
-        &["-b", "-n", "-o", "buck_ac.log", "buck_ac.cir"],
-        run_dir,
-        rem,
-    )?;
-    let ac_log_path = run_dir.join("buck_ac.log");
-    let ac_log = if ac_log_path.is_file() {
-        files.push("buck_ac.log".to_owned());
-        read_lossy_capped(&ac_log_path, MAX_LOG_READ_BYTES).unwrap_or_default()
-    } else {
-        let combined = format!("{}\n{}", ac_out.log_text, ac_out.stderr_text);
-        files.push(write_run_file(run_dir, "buck_ac.log", combined.as_bytes())?);
-        combined
-    };
-    ngspice_version = ngspice_version.or_else(|| parse_ngspice_version(&ac_log));
-    let ac_parsed = parse_sim_log(&ac_log, &ac_out.stderr_text);
-    let ac_timed_out = ac_out.timed_out;
-    if ac_timed_out {
+    let cir = generate_buck_ac_netlist(params, vin, l, c, esr);
+    let ac = sim.batch("buck_ac.cir", "buck_ac.log", &cir, left(30))?;
+    let parsed = parse_sim_log(&ac.log, &ac.end.stderr);
+    if ac.end.timed_out {
         warnings.push("Buck AC simulation timed out".to_owned());
     }
-    let ac_failed =
-        ac_timed_out || ac_out.exit_code != Some(0) || !ac_parsed.convergence_issues.is_empty();
-    warnings.extend(ac_parsed.warnings);
-    warnings.extend(ac_parsed.convergence_issues);
+    let ac_failed = failed(&ac, &parsed.convergence_issues);
+    warnings.extend(parsed.warnings);
+    warnings.extend(parsed.convergence_issues);
 
-    let mut ac_metrics = ac_parsed.measurements;
+    let mut ac_metrics = parsed.measurements;
     if let Some(&ph) = ac_metrics.get("ph_at_cross") {
         let norm_ph = normalize_loop_phase_deg(ph);
         ac_metrics.insert("phase_at_cross_deg".to_owned(), norm_ph);
         ac_metrics.insert("phase_margin_deg".to_owned(), 180.0 + norm_ph);
     }
 
-    let ac_raw_path = run_dir.join("ac_raw.txt");
-    if ac_raw_path.is_file() {
-        if let Ok(raw) = read_lossy_capped(&ac_raw_path, 16 * 1024 * 1024)
-            && let (Ok(mag_pts), Ok(ph_pts)) = (parse_wrdata(&raw, 0, 1), parse_wrdata(&raw, 2, 3))
-            && !mag_pts.is_empty()
-        {
-            let ds_mag =
-                downsample_min_max(&mag_pts, params.max_points.clamp(4, MAX_ALLOWED_POINTS));
-            let mut csv = String::from("freq_hz,mag_db,phase_deg\n");
-            let mut ph_cursor = 0usize;
-            for &(f, m) in &ds_mag {
-                while ph_cursor + 1 < ph_pts.len() && ph_pts[ph_cursor].0 < f {
-                    ph_cursor += 1;
-                }
-                let ph = ph_pts.get(ph_cursor).map(|p| p.1).unwrap_or(0.0);
-                csv.push_str(&format!("{f:.9e},{m:.6},{ph:.6}\n"));
+    let raw = sim.take("ac_raw.txt", MAX_AC_RAW_BYTES);
+    if let Some(raw) = raw
+        && let (Ok(mag_pts), Ok(ph_pts)) = (parse_wrdata(&raw, 0, 1), parse_wrdata(&raw, 2, 3))
+        && !mag_pts.is_empty()
+    {
+        let ds_mag = downsample_min_max(&mag_pts, DEFAULT_MAX_POINTS);
+        let mut csv = String::from("freq_hz,mag_db,phase_deg\n");
+        let mut ph_cursor = 0usize;
+        for &(f, m) in &ds_mag {
+            while ph_cursor + 1 < ph_pts.len() && ph_pts[ph_cursor].0 < f {
+                ph_cursor += 1;
             }
-            files.push(write_run_file(run_dir, "ac_bode.csv", csv.as_bytes())?);
-            let svg = render_svg(
-                "Buck Loop Gain Magnitude (dB vs Hz)",
-                &WaveformSeries {
-                    x_label: "frequency (Hz, log10)".to_owned(),
-                    y_label: "Loop Gain (dB)".to_owned(),
-                    points: ds_mag,
-                },
-                true,
-            )?;
-            files.push(write_run_file(run_dir, "ac_bode.svg", svg.as_bytes())?);
+            let ph = ph_pts.get(ph_cursor).map(|p| p.1).unwrap_or(0.0);
+            csv.push_str(&format!("{f:.9e},{m:.6},{ph:.6}\n"));
         }
-        let _ = fs::remove_file(&ac_raw_path);
+        sim.write("ac_bode.csv", csv.as_bytes())?;
+        let svg = render_svg(
+            "Buck Loop Gain Magnitude (dB vs Hz)",
+            &WaveformSeries {
+                x_label: "frequency (Hz, log10)".to_owned(),
+                y_label: "Loop Gain (dB)".to_owned(),
+                points: ds_mag,
+            },
+            true,
+        )?;
+        sim.write("ac_bode.svg", svg.as_bytes())?;
     }
 
-    // 3. Optional tolerance corners (strictly <= 4 corners within 120s total budget)
+    // 3. Optional tolerance corners (strictly <= 4 corners within the total budget)
     let mut corners = vec![CornerSummary {
         name: "nominal".to_owned(),
-        l_uh: params.l_uh,
-        cout_uf: params.cout_uf,
-        cout_esr_ohm: params.cout_esr_ohm,
-        vin_v: params.vin_v,
+        l_uh: l,
+        cout_uf: c,
+        cout_esr_ohm: esr,
+        vin_v: vin,
         vout_avg_v: tran_metrics.get("vout_avg_nominal").copied(),
         vout_pp_mv: tran_metrics.get("vout_pp_mv").copied(),
         phase_margin_deg: ac_metrics.get("phase_margin_deg").copied(),
     }];
 
-    if params.tolerance_corners && !tran_timed_out && !ac_timed_out {
+    if params.tolerance_corners && !tran.end.timed_out && !ac.end.timed_out {
         let extra = [
-            (
-                "low_lc_high_esr",
-                params.vin_v,
-                params.l_uh * 0.9,
-                params.cout_uf * 0.9,
-                params.cout_esr_ohm * 1.2,
-            ),
-            (
-                "high_lc_low_esr",
-                params.vin_v,
-                params.l_uh * 1.1,
-                params.cout_uf * 1.1,
-                params.cout_esr_ohm * 0.8,
-            ),
-            (
-                "low_vin",
-                params.vin_v * 0.95,
-                params.l_uh,
-                params.cout_uf,
-                params.cout_esr_ohm,
-            ),
+            ("low_lc_high_esr", vin, l * 0.9, c * 0.9, esr * 1.2),
+            ("high_lc_low_esr", vin, l * 1.1, c * 1.1, esr * 0.8),
+            ("low_vin", vin * 0.95, l, c, esr),
         ];
         for (cname, c_vin, c_l, c_c, c_esr) in extra.into_iter().take(MAX_TOLERANCE_CORNERS - 1) {
             if c_vin <= params.vout_target_v {
@@ -696,37 +595,24 @@ pub fn analyze_buck(run_dir: &Path, params: &BuckAnalyzeParams) -> Result<BuckAn
                 ));
                 continue;
             }
-            let rem = budget_deadline.saturating_duration_since(Instant::now());
-            if rem < Duration::from_secs(5) {
+            let secs = left(20);
+            if secs < 5 {
                 warnings.push(format!(
-                    "skipped corner {cname}: 120s total budget nearly exhausted"
+                    "skipped corner {cname}: {MAX_BUCK_TOTAL_BUDGET_SECS}s total budget nearly exhausted"
                 ));
                 break;
             }
-            let cir_name = format!("corner_{cname}_ac.cir");
-            let log_name = format!("corner_{cname}_ac.log");
             let cir = generate_buck_ac_netlist(params, c_vin, c_l, c_c, c_esr);
-            files.push(write_run_file(run_dir, &cir_name, cir.as_bytes())?);
-            let out = execute_child_with_timeout(
-                &binary,
-                &["-b", "-n", "-o", &log_name, &cir_name],
-                run_dir,
-                rem.min(Duration::from_secs(20)),
-            )?;
-            let corner_log_path = run_dir.join(&log_name);
-            let log = if corner_log_path.is_file() {
-                files.push(log_name.clone());
-                read_lossy_capped(&corner_log_path, MAX_LOG_READ_BYTES).unwrap_or_default()
-            } else {
-                let combined = format!("{}\n{}", out.log_text, out.stderr_text);
-                files.push(write_run_file(run_dir, &log_name, combined.as_bytes())?);
-                combined
-            };
-            let _ = fs::remove_file(run_dir.join("ac_raw.txt"));
-            let parsed = parse_sim_log(&log, &out.stderr_text);
-            if out.timed_out {
+            let (input, log) = (
+                format!("corner_{cname}_ac.cir"),
+                format!("corner_{cname}_ac.log"),
+            );
+            let ran = sim.batch(&input, &log, &cir, secs)?;
+            sim.take("ac_raw.txt", 0);
+            let parsed = parse_sim_log(&ran.log, &ran.end.stderr);
+            if ran.end.timed_out {
                 warnings.push(format!("corner {cname} AC simulation timed out"));
-            } else if out.exit_code != Some(0) || !parsed.convergence_issues.is_empty() {
+            } else if failed(&ran, &parsed.convergence_issues) {
                 warnings.push(format!("corner {cname} AC simulation failed to converge"));
             }
             let pm = parsed
@@ -749,12 +635,13 @@ pub fn analyze_buck(run_dir: &Path, params: &BuckAnalyzeParams) -> Result<BuckAn
     // Notice: even if vendorModelPath is supplied, the built-in behavioral testbenches do not
     // yet splice an arbitrary vendor subcircuit pinout automatically, so behavioral tiers remain honest!
     let has_vendor = false;
-    let (verdict, evidence_source, threshold_checks, mut limitations) = evaluate_buck_verdict(
-        has_vendor,
-        params.thresholds.as_ref(),
-        &tran_metrics,
-        &ac_metrics,
-    );
+    let (mut verdict, mut evidence_source, threshold_checks, mut limitations) =
+        evaluate_buck_verdict(
+            has_vendor,
+            params.thresholds.as_ref(),
+            &tran_metrics,
+            &ac_metrics,
+        );
     if params.vendor_model_path.is_some() {
         limitations.push(
             "vendorModelPath passed encryption/safety screening, but buck_analyze runs parameterized behavioral switching/average testbenches; use ngspice_run with a vendor testbench netlist for vendor_unencrypted_model sign-off."
@@ -762,32 +649,23 @@ pub fn analyze_buck(run_dir: &Path, params: &BuckAnalyzeParams) -> Result<BuckAn
         );
     }
 
-    let any_timed_out = tran_timed_out || ac_timed_out;
-    let any_sim_failed = tran_failed || ac_failed;
-    let (status, verdict, evidence_source, metrics_evidence_source) = if any_timed_out {
-        (
-            "timed_out".to_owned(),
-            "unverified".to_owned(),
-            EvidenceSource::Unverified,
-            EvidenceSource::Unverified,
-        )
-    } else if any_sim_failed {
-        (
-            "convergence_failed".to_owned(),
-            "unverified".to_owned(),
-            EvidenceSource::Unverified,
-            EvidenceSource::Unverified,
-        )
+    let status = if tran.end.timed_out || ac.end.timed_out {
+        "timed_out"
+    } else if tran_failed || ac_failed {
+        "convergence_failed"
     } else {
-        (
-            "ok".to_owned(),
-            verdict,
-            evidence_source,
-            EvidenceSource::Tool,
-        )
+        "ok"
+    };
+    let metrics_evidence_source = match status {
+        "ok" => EvidenceSource::Tool,
+        _ => {
+            verdict = "unverified".to_owned();
+            evidence_source = EvidenceSource::Unverified;
+            EvidenceSource::Unverified
+        }
     };
 
-    files.insert(0, "result.json".to_owned());
+    sim.files.insert(0, "result.json".to_owned());
     let report = BuckAnalyzeReport {
         status,
         verdict,
@@ -795,18 +673,19 @@ pub fn analyze_buck(run_dir: &Path, params: &BuckAnalyzeParams) -> Result<BuckAn
         metrics_evidence_source,
         transient_model_tier: ModelTier::BehavioralSwitching,
         ac_model_tier: ModelTier::BehavioralAverage,
-        ngspice_version,
-        discovery_source: source,
+        ngspice_version: parse_ngspice_version(&tran.log)
+            .or_else(|| parse_ngspice_version(&ac.log)),
+        ngspice_path: ac.end.path,
         transient_metrics: tran_metrics,
         ac_metrics,
         corners,
         threshold_checks,
         limitations,
         warnings,
-        files,
+        files: sim.files.clone(),
         paths_relative_to_run_dir: true,
     };
-    write_run_file(run_dir, "result.json", &serde_json::to_vec_pretty(&report)?)?;
+    sim.write_result(&report)?;
     Ok(report)
 }
 
@@ -826,7 +705,7 @@ fn validate_buck_params(p: &BuckAnalyzeParams) -> Result<()> {
         "ioutNominalA must be positive"
     );
     ensure!(
-        p.iout_step_from_a.is_finite() && p.iout_step_from_a >= 0.0,
+        p.step_from_a().is_finite() && p.step_from_a() >= 0.0,
         "ioutStepFromA must be non-negative"
     );
     ensure!(
@@ -860,11 +739,6 @@ fn validate_buck_params(p: &BuckAnalyzeParams) -> Result<()> {
     if let Some(r2) = p.fb_r2_ohm {
         ensure!(r2.is_finite() && r2 > 0.0, "fbR2Ohm must be positive");
     }
-    ensure!(
-        (4..=MAX_ALLOWED_POINTS).contains(&p.max_points),
-        "maxPoints must be in 4..={MAX_ALLOWED_POINTS}, got {}",
-        p.max_points
-    );
     if let Some(thr) = &p.thresholds {
         if let Some(v) = thr.vout_min_v {
             ensure!(

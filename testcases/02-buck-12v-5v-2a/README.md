@@ -40,16 +40,16 @@
     ```
   - Windows：从 [ngspice SourceForge](https://sourceforge.net/projects/ngspice/files/ng-spice-rework/47/) 下载官方 `ngspice-47_64.7z`（SHA-256 `59225971bd68cdd1199443649aa4615a9e6d684933f205ab49006a3942518f5a`），解压后将 `Spice64/bin`（含 `ngspice_con.exe`）加入系统 `PATH`。
 
-> 若未安装 `ngspice`，`02-ngspice-probe` 记 `UNVERIFIED`（没有运行，加 `--strict` 时退出码 `1`）并在终端打印上述安装命令，不算通过；没构建 `nexteda-sim-ngspice` 同样记 `UNVERIFIED` 并给出构建命令。和其它用例一样：缺工具是「没跑」，不是「跑了不对」。
+> 若未安装 `ngspice`，`02-ngspice-probe` 记 `UNVERIFIED`（没有运行，加 `--strict` 时退出码 `1`）并在终端打印上述安装命令，不算通过。和其它用例一样：缺工具是「没跑」，不是「跑了不对」。
 
 ### 2. 一条命令运行（仓库根目录）
 
 ```bash
-cargo build --locked -p nexteda-host -p nexteda-sim-ngspice
+cargo build --locked -p nexteda-host -p nexteda-wasm -p nexteda-run
 node testcases/run.mjs 02 --offline
 ```
 
-同时可运行本用例的回归与变异对照测试（含缺 `ngspice`、缺插件二进制时记未验证与 14 组判据变异对照）：
+同时可运行本用例的回归与变异对照测试（含缺 `ngspice` 时记未验证与 14 组判据变异对照）：
 
 ```bash
 node --test "testcases/02-buck-12v-5v-2a/*.test.mjs"

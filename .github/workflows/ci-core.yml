@@ -226,9 +226,9 @@ jobs:
         run: |
           pnpm install --frozen-lockfile --filter @nexteda/agent-runtime
           pnpm -C packages/agent-runtime build
-      # The runner drives the real host and built-in native plugins over MCP, so the binaries have to exist.
-      - name: Build the host, package helper, and native simulation plugin
-        run: cargo build --locked -p nexteda-host -p nexteda-pkg -p nexteda-wasm -p nexteda-run -p nexteda-sim-ngspice
+      # The runner drives the real host and plugins over MCP, so the binaries have to exist.
+      - name: Build the host and the programs it starts
+        run: cargo build --locked -p nexteda-host -p nexteda-pkg -p nexteda-wasm -p nexteda-run
       # Otherwise the first test case that needs them does it, against its own time limit.
       - name: Put the plugins together
         run: node scripts/build-plugins.mjs

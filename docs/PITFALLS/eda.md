@@ -205,11 +205,13 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 
 没有测试守：数字是不是厂方的，要去厂方页面查。
 
-## ngspice 的输入网表等于脚本，静态黑名单要按 ngspice 自己的规则想（2026-12-20）
+## ngspice 的输入网表等于脚本，禁不完，只能放认得的（2026-12-30）
 
-#294 的预检认得 `.control` 里的 `shell`、`!`、反引号，但漏了 ngspice 的几条规则：第一行 `*ng_script` 让整个文件变成控制脚本；任何命令加 `pre_` 前缀照样执行；`source` 能执行刚用 `echo … >` 写出来的文件；文件名里的 `$变量`、`~`、通配符会先被展开；`.controls` 也能开控制块。CI 上用真 ngspice（47 与 45.2）不经预检直接跑，除 `$变量` 只在 47 上生效外都能执行命令。判断某种写法危不危险，要在真 ngspice 上跑一次，不要只看手册里列的命令名；新增拦截时同时加一条真机测试证明它原本真能执行。
+#294 逐条禁 `shell`、`!`、反引号；审了一轮，补 `*ng_script`、`pre_` 前缀、`source`、`.controls`；再审一轮，又有 `.incl` 当 `.include` 用、`echo … > foo` 写出脚本后直接写一行 `foo`、`d_cosim` 载入动态库、把参数名和 `=` 拆到 `+` 续行里，在真 ngspice 上都成了。ngspice 按前缀认语句，不认识的词当脚本文件找，连注释里的 `*#` 都执行，禁止名单总差一条。
 
-守它的测试：`plugins/sim-ngspice/tests/offline_tests.rs` 的 `review_escapes_via_ng_script_source_pre_prefix_variables_and_tilde_are_blocked`；`plugins/sim-ngspice/tests/live_ngspice.rs` 的 `live_review_escapes_really_execute_in_ngspice_and_are_now_rejected`
+现在插件把网表读懂了重新写一份，只含名单里的语句、模型类型和命令，ngspice 拿不到原文。要加进名单的，先看清它会不会起程序、读写文件、载入动态库、连网络。交给别的程序的文件只要能写命令，都这样做。
+
+守它的测试：`plugins/sim-ngspice/tests/offline_tests.rs` 的 `only_commands_that_compute_reach_ngspice`、`only_cards_and_models_that_compute_reach_ngspice`、`what_ngspice_gets_is_written_anew`、`every_file_a_netlist_uses_is_a_copy_of_a_given_one`；`plugins/sim-ngspice/tests/live_ngspice.rs` 的 `live_escapes_work_in_ngspice_and_not_through_the_checks`、`live_what_is_written_anew_still_works`
 
 ## 画布的 -90° 就是坐标文件的 270°（2026-12-22）
 
