@@ -550,7 +550,7 @@ function writePlugin(dir: string, files: Record<string, string>, manifest: Recor
 
 /**
  * 让宿主用本机 Node 起插件的启动脚本。宿主只在自己所在目录找 node，开发用 NEXTEDA_NODE / NEXTEDA_ALLOW_NODE_NETWORK
- * 两个开关；Worker 起宿主时不带这些环境变量，所以包一层把它们设上再起真宿主。
+ * 两个开关；Worker 起宿主时不带这些环境变量，所以包一层把它们设上再起真宿主。官方市场也关掉，测试不去真网站。
  */
 function hostWithNode(root: string): string {
   const win = process.platform === "win32";
@@ -558,8 +558,8 @@ function hostWithNode(root: string): string {
   writeFileSync(
     hostBin,
     win
-      ? `@echo off\r\nset NEXTEDA_NODE=${process.execPath}\r\nset NEXTEDA_ALLOW_NODE_NETWORK=1\r\n"${HOST_BIN}" %*\r\n`
-      : `#!/bin/sh\nexport NEXTEDA_NODE='${process.execPath}' NEXTEDA_ALLOW_NODE_NETWORK=1\nexec '${HOST_BIN}' "$@"\n`,
+      ? `@echo off\r\nset NEXTEDA_NODE=${process.execPath}\r\nset NEXTEDA_ALLOW_NODE_NETWORK=1\r\nset NEXTEDA_OFFICIAL_MARKET= \r\n"${HOST_BIN}" %*\r\n`
+      : `#!/bin/sh\nexport NEXTEDA_NODE='${process.execPath}' NEXTEDA_ALLOW_NODE_NETWORK=1 NEXTEDA_OFFICIAL_MARKET=' '\nexec '${HOST_BIN}' "$@"\n`,
   );
   chmodSync(hostBin, 0o755);
   return hostBin;
@@ -1802,6 +1802,128 @@ test("项目菜单里授权插件：没授权的插件有「授权」入口，�
   await openProjectMenu(page);
   await expect(plugins(page)).toContainText("已授权");
   await expect(plugins(page).getByRole("button", { name: "授权" })).toHaveCount(0);
+  await app.close();
+});
+
+/** 一个市场文件夹，里面有一个插件；再调一次就是上架新版本 */
+function listInMarket(market: string, version: string, sequence: number, manifest = {}) {
+  writePlugin(
+    join(market, "parts"),
+    { "parts.md": `# ${version}\n` },
+    {
+      id: "liwei.parts",
+      name: "公司常用料",
+      description: "选料时先看这份清单",
+      kind: "pack",
+      version,
+      permissions: { filesystem: "none", network: "none" },
+      ...manifest,
+    },
+  );
+  const env = { ...process.env, NEXTEDA_DATA_DIR: join(market, "..", "checking") };
+  const checked = JSON.parse(
+    execFileSync(HOST_BIN, ["plugin-check", join(market, "parts")], { env, encoding: "utf8" }),
+  );
+  const { id, name, description, permissions } = checked.manifest;
+  const published = new Date().toISOString();
+  const listed = {
+    id,
+    name,
+    description,
+    version,
+    digest: checked.digest,
+    permissions,
+    published,
+    source: "parts",
+  };
+  writeFileSync(
+    join(market, "marketplace.json"),
+    JSON.stringify({ schemaVersion: 2, sequence, plugins: [listed] }),
+  );
+}
+
+test("插件页：加市场、装、更新、停用、卸载，装和加都先问；装上的项目里马上有；坏的说哪里不对", async () => {
+  const market = join(userData, "公司 市场");
+  mkdirSync(market, { recursive: true });
+  listInMarket(market, "1.0.0", 1);
+  const pluginsDir = join(userData, "plugins");
+  mkdirSync(pluginsDir, { recursive: true });
+  const { app, page } = await launch({
+    NEXTEDA_PLUGINS_DIR: pluginsDir,
+    NEXTEDA_HOST_BIN: hostWithNode(userData),
+    NEXTEDA_DATA_DIR: join(userData, "data"),
+  });
+  const shop = page.getByRole("main", { name: "插件" });
+  const dialog = page.getByRole("dialog");
+  const toggle = page.getByRole("banner").getByRole("button", { name: "插件" });
+  const row = shop.getByRole("listitem").filter({ hasText: "公司常用料" });
+
+  // 没开项目也能用
+  await toggle.click();
+  await shop.getByLabel("加一个市场").fill(market);
+  await shop.getByRole("button", { name: "加一个市场" }).click();
+  await expect(dialog).toContainText("里面有 1 个插件");
+  await dialog.getByRole("button", { name: "添加" }).click();
+  await expect(row).toContainText("没有人审过");
+  await shot(page, "shop-market");
+  await row.getByRole("button", { name: "安装" }).click();
+  await expect(dialog).toContainText("安装「公司常用料」1.0.0？");
+  await expect(dialog).toContainText("看你的项目、联网、改你的文件、运行别的程序");
+  await shot(page, "shop-ask");
+  await page.keyboard.press("Escape"); // 关掉就是不装
+  await expect(dialog).toHaveCount(0);
+  await expect(row.getByRole("button", { name: "安装" })).toBeEnabled();
+  await row.getByRole("button", { name: "安装" }).click();
+  await dialog.getByRole("button", { name: "安装" }).click();
+  await expect(row).toContainText("已装");
+
+  await shop.getByRole("button", { name: "返回" }).click();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await openProjectMenu(page);
+  await expect(plugins(page)).toContainText("公司常用料 1.0.0");
+
+  // 上架了新版本：打开插件页就看得到，更新后开着的项目里跟着换
+  listInMarket(market, "1.1.0", 2);
+  await toggle.click();
+  await expect(row).toContainText("上架不到一天");
+  await row.getByRole("button", { name: "现在就更新" }).click();
+  await expect(dialog).toContainText("更新「公司常用料」到 1.1.0？");
+  await dialog.getByRole("button", { name: "更新" }).click();
+  await expect(row).toContainText("已装");
+  await openProjectMenu(page);
+  await expect(plugins(page)).toContainText("公司常用料 1.1.0");
+  await page.keyboard.press("Escape");
+
+  await shop.getByRole("button", { name: "我的" }).click();
+  await shot(page, "shop-mine");
+  const using = shop.getByRole("switch", { name: "使用「公司常用料」" });
+  await using.click();
+  await expect(using).not.toBeChecked();
+  await openProjectMenu(page);
+  await expect(plugins(page)).toContainText("没有加载插件");
+  await page.keyboard.press("Escape");
+  await using.click();
+  await expect(using).toBeChecked();
+  await row.getByRole("button", { name: "卸载" }).click();
+  await expect(row).toHaveCount(0);
+
+  // 自己的：清单写错了，说哪个文件、怎么改，什么都不装
+  const mine = join(userData, "mine");
+  writePlugin(
+    mine,
+    { "a.md": "x" },
+    { id: "nexteda.fake", name: "假的", kind: "pack", permissions: { filesystem: "none", network: "none" } },
+  );
+  await app.evaluate(({ dialog }, dir) => {
+    dialog.showOpenDialog = (async () => ({
+      canceled: false,
+      filePaths: [dir],
+    })) as unknown as typeof dialog.showOpenDialog;
+  }, mine);
+  await shop.getByRole("button", { name: "选文件夹" }).click();
+  await expect(shop.getByRole("alert")).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await shot(page, "shop-refused");
   await app.close();
 });
 

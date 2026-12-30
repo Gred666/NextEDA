@@ -139,6 +139,26 @@ export interface HostMcpGateway {
   close(): Promise<void>;
 }
 
+/**
+ * What the host and the plugin manager get of our environment: the SDK passes on only a handful of
+ * variables, and downloads follow the proxy this computer is set to.
+ */
+export function hostEnv(dataDir?: string): Record<string, string> {
+  const proxies = [
+    "http_proxy",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+  ];
+  const env = Object.fromEntries(
+    proxies.flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
+  );
+  return dataDir ? { ...env, NEXTEDA_DATA_DIR: dataDir } : env;
+}
+
 export class StdioMcpClient implements HostMcpGateway {
   private readonly client: Client;
   private readonly transport: StdioClientTransport;
@@ -240,11 +260,7 @@ export class StdioMcpClient implements HostMcpGateway {
     if (options.readonly) {
       args.push("--readonly");
     }
-    return {
-      command: options.hostBinary,
-      args,
-      ...(options.dataDir ? { env: { NEXTEDA_DATA_DIR: options.dataDir } } : {}),
-    };
+    return { command: options.hostBinary, args, env: hostEnv(options.dataDir) };
   }
 
   async listTools(): Promise<ToolSpec[]> {

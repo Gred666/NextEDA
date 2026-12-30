@@ -16,12 +16,29 @@ function sdkUrl(rel: string): string {
 describe("StdioMcpClient.buildHostCommand", () => {
   it("tells the host the data folder it is given, and never picks one up on its own", () => {
     vi.stubEnv("NEXTEDA_DATA_DIR", "D:/from-the-environment");
+    for (const name of [
+      "http_proxy",
+      "https_proxy",
+      "HTTPS_PROXY",
+      "all_proxy",
+      "ALL_PROXY",
+      "no_proxy",
+      "NO_PROXY",
+    ])
+      vi.stubEnv(name, "");
     try {
       const host = { hostBinary: "nexteda-host", projectDir: "D:/board" };
       expect(StdioMcpClient.buildHostCommand({ ...host, dataDir: "D:/data" }).env).toEqual({
         NEXTEDA_DATA_DIR: "D:/data",
       });
-      expect(StdioMcpClient.buildHostCommand(host).env).toBeUndefined();
+      expect(StdioMcpClient.buildHostCommand(host).env).toEqual({});
+      // Downloads go through the proxy this computer is set to, and nothing else is passed on.
+      vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:7890");
+      // Windows reads the same variable under either name.
+      const env = Object.entries(StdioMcpClient.buildHostCommand(host).env ?? {});
+      expect(new Set(env.map(([name, value]) => `${name.toUpperCase()}=${value}`))).toEqual(
+        new Set(["HTTPS_PROXY=http://127.0.0.1:7890"]),
+      );
     } finally {
       vi.unstubAllEnvs();
     }

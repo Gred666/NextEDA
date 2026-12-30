@@ -41,9 +41,7 @@ export function workerLaunch(
       ...(positiveInt(processEnv.NEXTEDA_BOARD_POLL_MS)
         ? { boardPollMs: positiveInt(processEnv.NEXTEDA_BOARD_POLL_MS) }
         : {}),
-      ...(projectDir && host
-        ? { host: withReviewTimeout(host, processEnv.NEXTEDA_HOST_REVIEW_TIMEOUT_SECS) }
-        : {}),
+      ...(host ? { host: withReviewTimeout(host, processEnv.NEXTEDA_HOST_REVIEW_TIMEOUT_SECS) } : {}),
     },
     env,
   };

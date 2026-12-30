@@ -71,13 +71,10 @@ describe("workerLaunch", () => {
       false,
     );
     expect(workerLaunch({}, DEFAULT_SETTINGS, {}, { ...open, trusted: true }).config.host).toBeUndefined();
-    // 没有项目目录就没有宿主可连
-    expect(workerLaunch({}, DEFAULT_SETTINGS, {}, { dir: null, trusted: true }, host).config).toMatchObject({
-      readonly: true,
-    });
-    expect(
-      workerLaunch({}, DEFAULT_SETTINGS, {}, { dir: null, trusted: true }, host).config.host,
-    ).toBeUndefined();
+    // 没有项目目录：没有工程可连，但插件页照样要用宿主程序
+    const bare = workerLaunch({}, DEFAULT_SETTINGS, {}, { dir: null, trusted: true }, host).config;
+    expect(bare).toMatchObject({ readonly: true, host });
+    expect(bare.projectDir).toBeUndefined();
     // 环境变量给了目录，信任也只看环境变量，不借用户在界面上对别的项目的信任
     const viaEnv = workerLaunch(
       { NEXTEDA_PROJECT_DIR: "D:/other" },

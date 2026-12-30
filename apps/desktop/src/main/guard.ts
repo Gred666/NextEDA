@@ -2,6 +2,7 @@
 import { pathToFileURL } from "node:url";
 import type { ClientMessage } from "../shared/agent-protocol";
 import { PAGE_URI, parsePageCall } from "../shared/page-call";
+import { parseShopAction } from "../shared/plugin-shop";
 
 /** 请求是否来自本应用的页面：开发时只认开发服务器同源；否则只认自己的 index.html（去掉 `?`、`#` 后整串比对） */
 export function ownPage(pagePath: string, devUrl: string | undefined): (url: string | undefined) => boolean {
@@ -56,7 +57,7 @@ export function parseClientMessage(value: unknown): ClientMessage | RejectedTurn
     const p = fields(value, ["turnId"]);
     return p && validTurnId(p.turnId) ? { type, turnId: p.turnId } : undefined;
   }
-  if (type === "decision/answer") {
+  if (type === "decision/answer" || type === "shop/answer") {
     const p = fields(value, ["id"]);
     const approved = (value as { approved?: unknown }).approved;
     return p && validTurnId(p.id) && typeof approved === "boolean" ? { type, id: p.id, approved } : undefined;
@@ -68,6 +69,10 @@ export function parseClientMessage(value: unknown): ClientMessage | RejectedTurn
   if (type === "page/open") {
     const p = fields(value, ["uri"]);
     return p && PAGE_URI.test(p.uri) ? { type, uri: p.uri } : undefined;
+  }
+  if (type === "shop/do") {
+    const action = parseShopAction((value as { action?: unknown }).action);
+    return action && { type, action };
   }
   if (type === "page/call") {
     const call = parsePageCall(value);

@@ -4,6 +4,7 @@ import {
   buildPackCatalog,
   cacheHitRate,
   type DecisionCardRequest,
+  hostEnv,
   JsonlSessionStore,
   LeadEngineerAgent,
   ModelRouter,
@@ -31,6 +32,7 @@ import { explainModelError } from "./model-errors";
 import { reportModels } from "./model-list";
 import { PartsFeed } from "./parts";
 import { PluginPages } from "./plugin-pages";
+import { PluginShop } from "./plugin-shop";
 import { customWindowProbe, providerRegistry } from "./registry";
 import { loadRoles } from "./roles";
 import { leadTarget } from "./target";
@@ -106,6 +108,7 @@ async function createSession(
   board: BoardFeed | undefined;
   parts: PartsFeed;
   pages: PluginPages | undefined;
+  shop: PluginShop | undefined;
   roles: ServerMessage;
   exportTo: (outputPath: string) => void;
   latestModels: () => ServerMessage | undefined;
@@ -162,6 +165,23 @@ async function createSession(
   pages = rawHost ? new PluginPages(rawHost, send) : undefined;
   // 助手的调用经过这两层；看板等别的用途仍用原来的连接
   const host = rawHost && pages ? parts.wrap(pages.wrap(rawHost)) : undefined;
+  // 插件页：另起一个管理服务，助手碰不到它。没有项目也能用
+  const manager = config.host;
+  const shop =
+    manager &&
+    new PluginShop(
+      (confirm) =>
+        StdioMcpClient.connect(
+          {
+            command: manager.bin,
+            args: ["plugin-manager", ...(manager.pluginsDir ? ["--plugins", manager.pluginsDir] : [])],
+            env: hostEnv(manager.dataDir),
+          },
+          undefined,
+          { onConfirmationRequest: confirm },
+        ),
+      (state) => send({ type: "shop", state }),
+    );
   // 项目要连宿主却没连上：宿主管的球权和写保护都没了，退回只读，不放开本机命令
   if (config.host && config.projectDir && !host) policy.setUntrustedReadonly(true);
   // 宿主打开项目时补好了角色文件的保护，之后才读
@@ -241,6 +261,8 @@ async function createSession(
       },
       openPage: (uri) => void pages?.open(uri),
       callFromPage: (call) => void pages?.call(call),
+      shop: (action) => void shop?.act(action),
+      answerShop: (id, approved) => shop?.answer(id, approved),
     },
   );
   // 看板：宿主连上了才有数据；不等第一份取完，免得拖慢就绪
@@ -275,6 +297,7 @@ async function createSession(
     board,
     parts,
     pages,
+    shop,
     roles: { type: "roles", ...roles.report },
     exportTo,
     latestModels: () => models,
@@ -288,10 +311,8 @@ async function main(): Promise<void> {
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const { session, hostStatus, board, parts, pages, roles, exportTo, latestModels } = await createSession(
-    config,
-    send,
-  );
+  const { session, hostStatus, board, parts, pages, shop, roles, exportTo, latestModels } =
+    await createSession(config, send);
 
   parentPort.on("message", (event) => {
     const data = event.data as { type?: unknown; outputPath?: unknown } | null;
@@ -320,6 +341,8 @@ async function main(): Promise<void> {
     void pages?.latest().then((shown) => {
       for (const message of shown) port.postMessage(message);
     });
+    const inShop = shop?.latest();
+    if (inShop) port.postMessage({ type: "shop", state: inShop });
     const listed = latestModels();
     if (listed) port.postMessage(listed);
     board?.setActive(true);

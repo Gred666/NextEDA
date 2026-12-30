@@ -211,6 +211,11 @@ impl Credentials {
         })
     }
 
+    /// Whether anything was entered for this plugin, usable or not.
+    pub fn has(&self, plugin: &str) -> Result<bool> {
+        Ok(self.store.get(&self.account(plugin)?)?.is_some())
+    }
+
     /// `false` when there was none.
     pub fn remove(&self, plugin: &str) -> Result<bool> {
         self.store.delete(&self.account(plugin)?)
@@ -270,7 +275,9 @@ mod tests {
         // Entered again, for something else: the old purpose goes with the old entry.
         set("li.stock", &other, "key-67890").unwrap();
         assert_eq!(ask("li.stock", &this), Answer::Changed);
+        assert!(credentials.has("li.stock").unwrap());
         assert!(credentials.remove("li.stock").unwrap());
+        assert!(!credentials.has("li.stock").unwrap());
         assert!(!credentials.remove("li.stock").unwrap());
         assert_eq!(ask("li.stock", &other), Answer::None);
 

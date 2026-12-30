@@ -55,6 +55,15 @@ pub fn fetch(data_dir: &Path, login: &SiteLogin) -> Result<Entered, String> {
     }
 }
 
+/// Whether the user entered anything for this plugin. `false` where nothing can be kept.
+pub fn entered(data_dir: &Path, plugin: &str) -> bool {
+    let answer = helper_for(data_dir).ok().and_then(|mut command| {
+        let command = command.stdin(Stdio::null()).stderr(Stdio::null());
+        command.args(["has", plugin]).output().ok()
+    });
+    answer.is_some_and(|out| out.status.success() && out.stdout.trim_ascii() == b"true")
+}
+
 /// What was entered for a plugin that is gone. Whatever goes wrong, what is left behind is given
 /// to nobody: it is kept with what it was for.
 pub fn forget(data_dir: &Path, plugin: &str) {

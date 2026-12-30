@@ -2943,6 +2943,69 @@ fn pages_with_a_key(
     Ok(Some((pages, requests)))
 }
 
+/// Everything else of a plugin can be had again. A stand-in keeps the key: on Linux the build
+/// machine has no store for one.
+#[cfg(unix)]
+#[test]
+fn mcp_stdio_an_uninstall_that_deletes_a_key_asks_first() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    McpClient::ensure_pkg_built();
+    let (bin, beside, scratch) = (tempdir()?, tempdir()?, tempdir()?);
+    let host = Path::new(env!("CARGO_BIN_EXE_nexteda-host"));
+    for program in ["nexteda-host", "nexteda-pkg"] {
+        fs::copy(host.with_file_name(program), bin.path().join(program))?;
+    }
+    let helper = bin.path().join("nexteda-cred");
+    let script = "#!/bin/sh\ncd \"$NEXTEDA_DATA_DIR\"\n\
+        case $1 in has) test -e key && echo true || echo false;; remove) rm -f key;; esac\n";
+    fs::write(&helper, script)?;
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))?;
+    let data = scratch.path().join("data");
+    let mut cmd = Command::new(bin.path().join("nexteda-host"));
+    cmd.args(["plugin-manager", "--plugins"])
+        .arg(beside.path())
+        .env("NEXTEDA_DATA_DIR", &data);
+    let mut manager = McpClient::start(cmd)?;
+    manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    let answer = |approve: bool| -> ElicitHandler {
+        Box::new(move |_| {
+            ElicitReply::Answer(json!({ "action": "accept", "content": { "approve": approve } }))
+        })
+    };
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/part-stock");
+    let id = json!({ "id": "example.part-stock" });
+    let key = data.join("key");
+    for (entered, approve, status, left) in [
+        (true, false, "declined", 1),
+        (true, true, "done", 0),
+        (false, false, "done", 0),
+    ] {
+        if left == 1 || installed_versions(&mut manager)?.is_empty() {
+            manager.elicit = Some(answer(true));
+            let installed = manager.call_tool("plugin_install", json!({ "source": source }))?;
+            assert_eq!(
+                installed["structuredContent"]["status"], "installed",
+                "{installed}"
+            );
+        }
+        if entered {
+            fs::write(&key, "")?;
+        }
+        let asked = manager.server_requests.len();
+        manager.elicit = Some(answer(approve));
+        let gone = manager.call_tool("plugin_uninstall", id.clone())?;
+        assert_eq!(gone["structuredContent"]["status"], status, "{gone}");
+        assert_eq!(installed_versions(&mut manager)?.len(), left);
+        assert_eq!(key.exists(), left == 1);
+        assert_eq!(manager.server_requests.len() - asked, usize::from(entered));
+        if entered {
+            let card = &manager.server_requests[asked]["params"]["_meta"]["io.nexteda/card"];
+            assert_eq!(card["change"], "uninstall", "{card}");
+        }
+    }
+    manager.shutdown()
+}
+
 /// `nexteda-host credentials <action> test.probe`.
 fn credentials(data: &Path, action: &str, input: &str) -> Result<(bool, String)> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))

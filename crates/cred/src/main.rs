@@ -6,7 +6,7 @@ use std::io::{BufRead, IsTerminal};
 
 /// Keys are read from the terminal or standard input, never from the command line, and only `get`,
 /// which `nexteda-pkg` reads through a pipe, ever prints one.
-const USAGE: &str = "usage: nexteda-cred --version | set <plugin> <purpose> <name>... | status|get <plugin> <purpose> | remove <plugin>";
+const USAGE: &str = "usage: nexteda-cred --version | set <plugin> <purpose> <name>... | status|get <plugin> <purpose> | has|remove <plugin>";
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -35,6 +35,7 @@ fn main() -> Result<()> {
             let answer = Credentials::open()?.get(plugin, purpose)?;
             println!("{}", serde_json::to_string(&answer)?);
         }
+        ["has", plugin] => println!("{}", Credentials::open()?.has(plugin)?),
         ["remove", plugin] => match Credentials::open()?.remove(plugin)? {
             true => println!("{plugin}：录入的删掉了"),
             false => println!("{plugin}：没有录入过"),

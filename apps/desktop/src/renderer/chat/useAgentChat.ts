@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import type { PageCall } from "../../shared/agent-protocol";
+import type { ShopAction } from "../../shared/plugin-shop";
 import { PageDesk } from "../page/page-bridge";
 import { type AgentConnection, connectAgent } from "./agent-connection";
 import { chatReducer, initialChatState } from "./chat-state";
@@ -65,6 +66,12 @@ export function useAgentChat() {
     connection.current?.send({ type: "plugin/authorize", pluginId });
   }, []);
 
+  const shop = useCallback((action: ShopAction) => connection.current?.send({ type: "shop/do", action }), []);
+  const answerShop = useCallback(
+    (id: string, approved: boolean) => connection.current?.send({ type: "shop/answer", id, approved }),
+    [],
+  );
+
   const forgetProject = useCallback((chat: boolean) => dispatch({ type: "forget-project", chat }), []);
 
   const restart = useCallback(() => {
@@ -78,6 +85,8 @@ export function useAgentChat() {
     restart,
     decide,
     authorizePlugin,
+    shop,
+    answerShop,
     forgetProject,
     pageLink,
   };

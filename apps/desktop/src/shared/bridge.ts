@@ -14,6 +14,7 @@ import type { SaveResult, SettingsUpdate, SettingsView } from "./settings";
 export const APP_INFO_CHANNEL = "app:info";
 export const OPEN_EXTERNAL_CHANNEL = "app:open-external";
 export const NOTICES_CHANNEL = "app:notices";
+export const PICK_PLUGIN_CHANNEL = "app:pick-plugin";
 
 /** 第三方许可声明（`resources/THIRD-PARTY-NOTICES.txt`，安装包里才有） */
 export type NoticesResult =
@@ -75,6 +76,8 @@ export interface NextedaBridge {
   openExternal(url: string): Promise<boolean>;
   /** 读第三方许可声明；没有时说明原因 */
   notices(): Promise<NoticesResult>;
+  /** 弹出系统的对话框选一个插件：文件夹或压缩包，返回路径；用户取消返回 null。装不装还会再问 */
+  pickPlugin(kind: "folder" | "zip"): Promise<string | null>;
   agent: AgentBridge;
   settings: SettingsBridge;
   project: ProjectBridge;

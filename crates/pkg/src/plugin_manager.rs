@@ -582,30 +582,9 @@ impl PluginManager {
                     "plugins": count, "signed": signed, "reviewed": false })),
                 digest,
             };
-            let approved = match request_state.as_deref() {
-                Some(state) if confirm::uses_input_required(&ctx) => {
-                    match self
-                        .confirmer
-                        .resume(tool, &args, state, input_responses.as_ref())
-                    {
-                        Ok(digest) => digest == prompt.digest,
-                        Err(refusal) => return Ok(declined(refusal)),
-                    }
-                }
-                _ if confirm::uses_input_required(&ctx) => {
-                    return self
-                        .confirmer
-                        .input_required(tool, &args, &prompt)
-                        .map(Into::into)
-                        .map_err(|e| McpError::internal_error(format!("{e:#}"), None));
-                }
-                _ => match self.confirmer.ask(tool, &prompt, &ctx).await {
-                    Ok(()) => true,
-                    Err(refusal) => return Ok(declined(refusal)),
-                },
-            };
-            if !approved {
-                return Ok(done(json!({ "status": "declined" })));
+            let answered = (request_state.as_deref(), input_responses.as_ref());
+            if let Some(answer) = self.consent(tool, &args, answered, &prompt, &ctx).await? {
+                return Ok(answer);
             }
         }
         let (this, ct) = (self.clone(), ctx.ct.clone());
@@ -618,6 +597,81 @@ impl PluginManager {
             Ok(()) => json!({ "status": if adding { "added" } else { "removed" } }),
             Err(problem) => refused(&problem),
         }))
+    }
+
+    /// Asks the person. `None`: they agreed, go on; otherwise what to answer the client instead.
+    async fn consent(
+        &self,
+        tool: &'static str,
+        args: &JsonObject,
+        answered: (Option<&str>, Option<&rmcp::model::InputResponses>),
+        prompt: &ConfirmationPrompt,
+        ctx: &RequestContext<RoleServer>,
+    ) -> Result<Option<CallToolResponse>, McpError> {
+        let (state, responses) = answered;
+        if !confirm::uses_input_required(ctx) {
+            let asked = self.confirmer.ask(tool, prompt, ctx).await;
+            return Ok(asked.err().map(declined));
+        }
+        let Some(state) = state else {
+            let asking = self.confirmer.input_required(tool, args, prompt);
+            return asking
+                .map(|asking| Some(asking.into()))
+                .map_err(|e| McpError::internal_error(format!("{e:#}"), None));
+        };
+        Ok(match self.confirmer.resume(tool, args, state, responses) {
+            Ok(digest) if digest == prompt.digest => None,
+            Ok(_) => Some(done(json!({ "status": "declined" }))),
+            Err(refusal) => Some(declined(refusal)),
+        })
+    }
+
+    /// Everything of a plugin can be had again, except what its user entered: that is asked about.
+    async fn uninstall(
+        &self,
+        args: JsonObject,
+        request_state: Option<String>,
+        input_responses: Option<rmcp::model::InputResponses>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let id = args.get("id").and_then(Value::as_str).unwrap_or_default();
+        let (this, owned) = (self.clone(), id.to_owned());
+        let name = blocking(move || {
+            let plugins_dir = this.data_dir.join("plugins");
+            let record = read_state(&plugins_dir).ok()?.plugins.remove(&owned)?;
+            if !crate::site_login::entered(&this.data_dir, &owned) {
+                return None;
+            }
+            let roots = trust::known(&plugins_dir, this.pinned_roots).unwrap_or_default();
+            let found = inspect_installed(&plugins_dir, &record, roots.as_ref());
+            Some(found.map_or(owned, |found| found.manifest.name))
+        })
+        .await?;
+        if let Some(name) = name {
+            if !confirm::client_accepts_form(&ctx) {
+                let refusal = confirm::missing_capability_refusal(UNINSTALL);
+                return Ok(done(
+                    json!({ "status": "declined", "reason": refusal.message }),
+                ));
+            }
+            let prompt = ConfirmationPrompt {
+                message: format!(
+                    "卸载「{}」？\n你给它填过密钥，会一起删掉，再装要重新填",
+                    escape_for_prompt(&name)
+                ),
+                card: Some(json!({ "change": "uninstall", "id": id, "name": name })),
+                digest: nexteda_plugin_sdk::hex_sha256(id.as_bytes()),
+            };
+            let answered = (request_state.as_deref(), input_responses.as_ref());
+            let consent = self.consent(UNINSTALL, &args, answered, &prompt, &ctx);
+            if let Some(answer) = consent.await? {
+                return Ok(answer);
+            }
+        }
+        let this = self.clone();
+        blocking(move || this.change(UNINSTALL, &args))
+            .await?
+            .map(done)
     }
 
     fn installer<'a>(
@@ -864,8 +918,8 @@ impl PluginManager {
         }))
     }
 
-    /// Switching and removing need no card: they only take away, or give back what the person
-    /// already agreed to. Only the application can call them.
+    /// Neither needs a card for itself: it only takes away, or gives back what the person already
+    /// agreed to. Only the application can call them.
     fn change(&self, tool: &str, args: &JsonObject) -> Result<Value, McpError> {
         let invalid = |what: &str| McpError::invalid_params(format!("{tool} needs {what:?}"), None);
         let id = args
@@ -1026,10 +1080,13 @@ impl ServerHandler for PluginManager {
             }
             INSTALL => self.install(INSTALL, args, state, responses, context).await,
             UPDATE => self.install(UPDATE, args, state, responses, context).await,
-            tool @ (SET_ENABLED | UNINSTALL) => {
-                let (this, tool) = (self.clone(), tool.to_owned());
-                blocking(move || this.change(&tool, &args)).await?.map(done)
+            SET_ENABLED => {
+                let this = self.clone();
+                blocking(move || this.change(SET_ENABLED, &args))
+                    .await?
+                    .map(done)
             }
+            UNINSTALL => self.uninstall(args, state, responses, context).await,
             name => Err(McpError::invalid_params(
                 format!("unknown tool {name:?}"),
                 None,

@@ -22,6 +22,8 @@ import { useProjectActions } from "./project/useProjectActions";
 import { SettingsDialog } from "./settings/SettingsDialog";
 import { type Leaving, useStopGate } from "./shell/StopGate";
 import { TitleBar } from "./shell/TitleBar";
+import { Shop } from "./shop/Shop";
+import { ShopAskDialog } from "./shop/ShopAskDialog";
 import { Stage } from "./stage/Stage";
 
 const REDO =
@@ -32,6 +34,8 @@ export function App() {
   const projectState = useProject();
   const actions = useProjectActions(chat.state.exportStatus);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shopOpen, setShopOpen] = useState(false);
+  const closeShop = useCallback(() => setShopOpen(false), []);
   const [wantedPage, setWantedPage] = useState<{ uri: string } | null>(null);
   const [settingsView, setSettingsView] = useState<SettingsView | null>(null);
   const [pluginsDismissed, setPluginsDismissed] = useState(
@@ -112,6 +116,7 @@ export function App() {
     void projectState.run(() => window.nexteda.project.get());
   };
 
+  const asking = chat.state.shop?.asking ?? null;
   return (
     <div className={styles.shell}>
       <TitleBar>
@@ -126,6 +131,14 @@ export function App() {
           )
         )}
         <HostStatus host={host} hasProject={project.dir !== null} />
+        <button
+          type="button"
+          className={styles.plugins}
+          aria-pressed={shopOpen}
+          onClick={() => setShopOpen(!shopOpen)}
+        >
+          插件
+        </button>
         <button
           type="button"
           className={styles.settings}
@@ -150,7 +163,23 @@ export function App() {
         />
       )}
 
-      <main className={`${styles.workspace} ${hasStage ? styles.split : styles.solo}`}>
+      {shopOpen && (
+        <Shop
+          state={chat.state.shop}
+          ready={chat.state.worker.phase === "ready" && chat.state.synced}
+          act={chat.shop}
+          onClose={closeShop}
+        />
+      )}
+      {asking && (
+        <ShopAskDialog
+          key={asking.id}
+          ask={asking}
+          onAnswer={(approved) => chat.answerShop(asking.id, approved)}
+        />
+      )}
+      {/* 插件页开着时只是藏起来：写了一半的话、图看到哪都留着 */}
+      <main className={`${styles.workspace} ${hasStage ? styles.split : styles.solo}`} hidden={shopOpen}>
         <ChatPane
           chat={chat}
           solo={!hasStage}

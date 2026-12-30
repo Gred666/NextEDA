@@ -48,7 +48,7 @@
   background: var(--color-outline-variant);
 }
 
-/* 后面没有项目按钮（首页）时不画分隔：只剩设置一个按钮 */
-.brand:not(:has(~ button ~ button))::after {
+/* 后面没有项目按钮（首页）时不画分隔：只剩插件和设置两个按钮 */
+.brand:not(:has(~ button ~ button ~ button))::after {
   display: none;
 }

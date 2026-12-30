@@ -25,6 +25,7 @@ import {
   NOTICES_CHANNEL,
   type NoticesResult,
   OPEN_EXTERNAL_CHANNEL,
+  PICK_PLUGIN_CHANNEL,
 } from "../shared/bridge";
 import {
   type ExportStart,
@@ -312,6 +313,21 @@ ipcMain.handle(PROJECT_FILE_OPEN_CHANNEL, async (event, file: unknown): Promise<
         reason: `系统没能打开它：${failure}。多半是这台电脑上没装${resolved.openWith}，或者这种文件没有关联给它。`,
       }
     : { ok: true };
+});
+
+ipcMain.handle(PICK_PLUGIN_CHANNEL, async (event, kind: unknown): Promise<string | null> => {
+  fromPage(event);
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const options: Electron.OpenDialogOptions =
+    kind === "zip"
+      ? {
+          title: "选插件的压缩包",
+          properties: ["openFile"],
+          filters: [{ name: "压缩包", extensions: ["zip"] }],
+        }
+      : { title: "选插件的文件夹", properties: ["openDirectory"] };
+  const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+  return picked.canceled ? null : (picked.filePaths[0] ?? null);
 });
 
 ipcMain.handle(PROJECT_EXPORT_CHANNEL, async (event): Promise<ExportStart> => {

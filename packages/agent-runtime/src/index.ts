@@ -51,6 +51,7 @@ export {
   type HostResourceLink,
   type HostResourceRef,
   type HostToolResult,
+  hostEnv,
   type McpServerCommand,
   StdioMcpClient,
   type StdioMcpClientOptions,
