@@ -28,6 +28,9 @@
     "ngspice_buck_analyze",
     "ngspice_check_netlist_models"
   ],
+  "scriptTools": [
+    "ngspice_run"
+  ],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"

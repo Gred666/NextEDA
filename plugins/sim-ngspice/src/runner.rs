@@ -87,12 +87,12 @@ pub fn run_ngspice(sim: &mut Sim, params: &RunParams) -> Result<RunReport> {
         (None, _) => bail!("missing netlistPath or non-empty inlineNetlist"),
     };
     let models = Models::read(&params.model_paths)?;
-    let netlist = models.check(&netlist, "netlist")?;
-    for (name, text) in models.files() {
+    let given = models.prepare(&netlist)?;
+    for (name, text) in &given.files {
         sim.write(name, text.as_bytes())?;
     }
 
-    let ran = sim.batch("input.cir", "sim.log", &netlist, timeout_secs)?;
+    let ran = sim.batch("input.cir", "sim.log", &given.netlist, timeout_secs)?;
     let parsed = parse_sim_log(&ran.log, &ran.end.stderr);
 
     // What `wrdata` wrote, when the netlist used one of these names.

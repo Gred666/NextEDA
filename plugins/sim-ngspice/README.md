@@ -9,6 +9,8 @@ Simulates circuits with the ngspice on your computer. The plugin is WebAssembly:
 
 ## What it checks first
 
-- ngspice runs as you, and a netlist is a script to it. Netlists and models that run commands (`shell`, `!`, `system`, `source`, ...), write outside the run directory or are encrypted (`*BEGIN_ENCRYPT`, `.prot`) are refused before anything runs.
-- ngspice reads only copies of the files in `modelPaths`, the ones that were checked. An `.include` finds them by file name.
+- ngspice runs as you, and a netlist is a script to it. So it never gets a netlist or model as it came: the plugin writes them anew with only the cards, model types and control commands it knows to compute. Anything else is refused before anything runs, and the error says what is allowed. Encrypted models (`*BEGIN_ENCRYPT`, `.prot`) are refused too.
+- In `.control`, compare with `gt`, `lt`, `ge`, `le`, `ne`; `>` would write a file. `$name` works for the variable of a `foreach`, `$&name` for a vector.
+- ngspice reads only copies of the files in `modelPaths`. An `.include` finds them by file name.
+- What `ngspice_run` measures is as good as the netlist it is given, so NextEDA shows a conclusion from it as checked by the assistant's own script.
 - With behavioural models or missing thresholds the verdict is `unverified` with `limitations[]`, never `pass`.

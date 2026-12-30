@@ -18,8 +18,25 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-fn check(netlist: &str) -> Result<String> {
-    Models::default().check(netlist, "netlist")
+/// What ngspice gets of a netlist without its title and end.
+fn body(models: &Models, netlist: &str) -> Result<String> {
+    let given = models.prepare(&format!("* t\n{netlist}\n"))?.netlist;
+    let body = given.strip_prefix("* t\n").unwrap();
+    Ok(body.strip_suffix(".end\n").unwrap().to_owned())
+}
+
+/// None of these reaches ngspice, and the refusal says what it is about.
+fn none_of(models: &Models, kind: SecurityErrorKind, cases: &[(&str, &str)]) {
+    for (netlist, says) in cases {
+        let refused = body(models, netlist).expect_err(netlist);
+        let why = format!("{refused:#}");
+        assert!(
+            why.contains(says) && why.contains(", line "),
+            "{netlist:?}: {why}"
+        );
+        let refused = refused.downcast_ref::<SecurityError>().expect(&why);
+        assert_eq!(refused.kind, kind, "{netlist:?}: {why}");
+    }
 }
 
 /// One tool call with a host that runs programs as `ran` says.
@@ -69,69 +86,197 @@ fn buck() -> BuckAnalyzeParams {
     .unwrap()
 }
 
+/// ngspice looks for a word it does not know as a script file, so a netlist that may write files
+/// needs no `shell`. What is not on the list is refused, whatever it would do.
 #[test]
-fn spice_security_blocks_command_injection_path_traversal_and_encrypted_models() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-
-    let injections = [
-        "* bad\n.control\nshell calc.exe\n.endc\n.end\n",
-        "* bad\n.control\n! cmd /c echo pwn\n.endc\n.end\n",
-        "* bad\n.control\nrun; system whoami\n.endc\n.end\n",
-        "* bad\n.control\nsysinfo\n.endc\n.end\n",
-        "* bad\n.control\ncd ..\n.endc\n.end\n",
-        "* bad\n.control\nrusage all\n.endc\n.end\n",
-        "* bad\n.control\ncodeload evil.cm\n.endc\n.end\n",
-        "* bad\n.control\nsource /tmp/evil.sp\n.endc\n.end\n",
-    ];
-    for cir in injections {
-        let err = check(cir).expect_err("command injection must be blocked");
-        let sec = err
-            .downcast_ref::<SecurityError>()
-            .expect("must be SecurityError");
-        assert_eq!(sec.kind, SecurityErrorKind::CommandInjection, "for: {cir}");
-    }
-
-    let traversals = [
-        "* bad\n.include ../../../secret.txt\n.end\n",
-        "* bad\n.lib /etc/passwd\n.end\n",
-        "* bad\n.control\nwrdata ../escape.csv v(1)\n.endc\n.end\n",
-        "* bad\n.control\nwrite C:\\Windows\\Temp\\evil.raw\n.endc\n.end\n",
-    ];
-    for cir in traversals {
-        let err = check(cir).expect_err("path traversal must be blocked");
-        let sec = err
-            .downcast_ref::<SecurityError>()
-            .expect("must be SecurityError");
-        assert_eq!(sec.kind, SecurityErrorKind::PathTraversal, "for: {cir}");
-    }
-
-    // Approved model path inside modelPaths is allowed
-    let model_file = tmp.path().join("ok.lib");
-    fs::write(&model_file, ".model D1 D(Is=1e-12)\n")?;
-    let ok_cir = format!(
-        "* ok\n.include \"{}\"\n.control\nrun\nwrdata raw_wave.txt v(1)\nquit\n.endc\n.end\n",
-        model_file.to_string_lossy().replace('\\', "/")
-    );
-    let models = Models::read(&[model_file])?;
-    assert_eq!(
-        models.check(&ok_cir, "netlist")?,
-        "* ok\n.include \"model_1_ok.lib\"\n.control\nrun\nwrdata raw_wave.txt v(1)\nquit\n.endc\n.end\n"
-    );
-
-    // Encrypted vendor model markers blocked
-    for enc in [
-        "* TI PSpice\n*BEGIN_ENCRYPT\nabc123\n",
-        ".prot FREELIB\nencrypted bytes\n.unprot\n",
-        "$CDNENCSTART\nabc\n",
+fn only_commands_that_compute_reach_ngspice() {
+    let models = Models::default();
+    let block = |line: &str| format!(".control\n{line}\n.endc");
+    for line in [
+        "shell calc.exe",
+        "'shell' calc.exe",
+        "\"shell\" calc.exe",
+        "pre_shell mkdir pwn",
+        "run; system whoami",
+        "foo",
+        "$c calc.exe",
+        "source /tmp/evil.sp",
+        "alias run shell",
+        "codeload evil.cm",
+        "load ../secret.raw",
+        "snsave state.snp",
+        "cd ..",
+        "+ shell x",
+        ".controls",
     ] {
-        let err = check_encrypted_content(enc, "ti.lib")
-            .expect_err("encrypted vendor model must be blocked");
-        let sec = err
-            .downcast_ref::<SecurityError>()
-            .expect("must be SecurityError");
-        assert_eq!(sec.kind, SecurityErrorKind::EncryptedVendorModel);
+        let refused = body(&models, &block(line)).expect_err(line);
+        let why = format!("{refused:#}");
+        assert!(why.contains("not allowed; use only: ac "), "{line}: {why}");
+        assert!(why.contains("netlist, line 3"), "{line}: {why}");
     }
+    let refused = |line: &str, says: &str| {
+        let refused = body(&models, &block(line)).expect_err(line);
+        let why = format!("{refused:#}");
+        assert!(why.contains(says), "{line}: {why}");
+    };
+    for line in [
+        "!calc.exe",
+        "echo `whoami`",
+        "\\shell calc.exe",
+        "^echo^shell",
+        "echo hi > foo",
+        "echo '*ng_script' >> foo",
+        "print v(1)>foo",
+        "echo {a",
+        "echo a}",
+        "echo ~",
+        "let x = 1 < 2",
+        "echo 纹波",
+    ] {
+        refused(line, "in a command");
+    }
+    refused("echo \"a", "a quote");
+    refused("echo 'a", "a quote");
+    refused("foreach a/b 1", "plain word");
+    for line in ["echo $HOME", "echo $x y", "echo $$", "echo $&", "echo $?x"] {
+        refused(line, "only the variable");
+    }
+    refused("foreach v 1 > ; echo $v", "in a command");
+    refused("foreach v \"a b\" 2", "plain word");
+    refused("foreach v $x", "only the variable");
+    refused("set sourcepath=x", "setting sourcepath");
+    refused("set numdgt=5 rawfile = x", "setting rawfile");
+    refused("pre_set units=/tmp", "plain word");
+    none_of(
+        &models,
+        SecurityErrorKind::PathTraversal,
+        &[
+            (&block("wrdata ../escape.csv v(1)"), "run directory"),
+            (&block("wrdata sub/x.csv v(1)"), "run directory"),
+            (&block("write C:/evil.raw"), "run directory"),
+            (&block("wrdata \"x y\" v(1)"), "run directory"),
+            (&block("wrdata .. v(1)"), "run directory"),
+            (&block("write"), "run directory"),
+            (&block("altermod m1 file = m.mod"), "altermod"),
+            (&block("alter @a1[input_file] = 'x'"), "alter"),
+        ],
+    );
+}
+
+/// ngspice gets a text of our own making, one thing to a line, so nothing hides in how it is
+/// written.
+#[test]
+fn what_ngspice_gets_is_written_anew() -> Result<()> {
+    let models = Models::default();
+    let given = models.prepare(
+        "Buck: 5 V /tmp `x`\r\n\
+         * a comment\n\
+         *#shell touch pwn\n\
+         # and another\n\
+         V1 in 0\u{b}DC 5 ; the input\n\
+         .MODEL sw1 SW(vt=0.5\n\
+         * between\n\
+         \t+ vh=0.02) $ the switch\n\
+         .param a = 1 \\\\\n\
+         b = 2\n\
+         .option reltol=1e-3, method=gear\n\
+         .Control ; op\n\
+         * again\n\
+         // and\n\
+         foreach r 1k 2.2k -3\n\
+         \talter r1 = $r ; print v(1) $ now\n\
+         END\n\
+         let ok = v(in) gt 2.5 ? 1 : 0\n\
+         echo \"r is $r, $&ok\"\n\
+         pre_set ngbehavior=ps numdgt = 7 noaskquit\n\
+         wrdata raw_wave.txt v(in)\n\
+         altermod m1 is=1e-14\n\
+         .ENDC\n\
+         .end\n\
+         R1 in 0 1k\n",
+    )?;
+    let wanted = [
+        "* Buck 5 V tmp x",
+        "V1 in 0 DC 5",
+        ".model sw1 SW(vt=0.5 vh=0.02)",
+        ".param a = 1 b = 2",
+        ".options reltol=1e-3  method=gear",
+        ".control",
+        "foreach r 1k 2.2k -3",
+        "alter r1 = $r",
+        "print v(1)",
+        "end",
+        "let ok = v(in) gt 2.5 ? 1 : 0",
+        "echo \"r is $r, $&ok\"",
+        "pre_set ngbehavior=ps numdgt = 7 noaskquit",
+        "wrdata raw_wave.txt v(in)",
+        "altermod m1 is=1e-14",
+        ".endc",
+        "R1 in 0 1k",
+        ".end",
+    ];
+    assert_eq!(given.netlist.lines().collect::<Vec<_>>(), wanted);
+    assert!(given.files.is_empty());
+
+    let script = models.prepare("*NG_SCRIPT\nshell x\n").unwrap_err();
+    assert!(script.to_string().contains("line 1"), "{script}");
+    // Kept from being the marker by its blank.
+    assert!(
+        models
+            .prepare("**ng_script\n")?
+            .netlist
+            .starts_with("* ng_script\n")
+    );
+    assert!(
+        body(&models, ".control\nop\n")
+            .unwrap_err()
+            .to_string()
+            .contains(".endc")
+    );
     Ok(())
+}
+
+#[test]
+fn only_cards_and_models_that_compute_reach_ngspice() {
+    let models = Models::default();
+    none_of(
+        &models,
+        SecurityErrorKind::CommandInjection,
+        &[
+            (".controls\nshell x\n.endc", ".controls"),
+            (".control\nop\n.endc x\nshell x\n.endc", ""),
+            (".control op\n.endc", "after .control"),
+            (".endcx", ".endcx"),
+            (".model p,d_process(process_file=x)", "d_process"),
+            (".exec x", ".exec"),
+            (".hdl x.va", ".hdl"),
+            (".model p d_process(process_file=\"/bin/x\")", "d_process"),
+            (
+                ".model p\n* x\n+ d_process(process_file\n+ =\"/bin/x\")",
+                "d_process",
+            ),
+            (".model p(D_Process", "d_process"),
+            (".model c d_cosim(simulation=\"/x/evil.so\")", "d_cosim"),
+            (".model n ndev(remote=1.2.3.4)", "ndev"),
+            (".model n {t}(a=1)", "model type"),
+            (".model n ako:base d_process(a=1)", "d_process"),
+            (".model n", ""),
+            (".option temp=\"/tmp\"", "plain word"),
+            (".option auto_bridge_d_out=x", "auto_bridge_d_out"),
+            (".model 'a d_process ' d_and(rise_delay=1n)", "quote"),
+            (".model a \"d_and\"(rise_delay=1n)", "quote"),
+            (
+                ".model f filesource('x file=/etc/passwd ')",
+                "within quotes",
+            ),
+            ("V1 1 0 \"x file = /etc/passwd \"", "within quotes"),
+            (".print tran v(1) > /tmp/x", ".print"),
+            ("!shell x", "neither"),
+            ("`x`", "neither"),
+            ("R1 1 0 a\\b", "backslash"),
+            ("+ R1", "continues"),
+        ],
+    );
 }
 
 #[test]
@@ -240,6 +385,15 @@ Warning: v1: no DC value, transient time 0 value used
     let ac_cir = generate_buck_ac_netlist(&bp, 12.0, 4.7, 44.0, 0.008);
     assert!(ac_cir.contains("set units=degrees"));
     assert!(ac_cir.contains("cph(t_loop)"));
+    // Written anew they lose their comments, nothing else.
+    for netlist in [&tran_cir, &ac_cir] {
+        let lines = netlist
+            .lines()
+            .skip(1)
+            .filter(|l| !l.is_empty() && !l.starts_with('*'));
+        let kept = Models::default().prepare(netlist).unwrap().netlist;
+        assert!(kept.lines().skip(1).eq(lines), "{netlist}\n---\n{kept}");
+    }
     assert!(!ac_cir.contains("180/pi") && !ac_cir.contains("180 / pi"));
     Ok(())
 }
@@ -286,83 +440,6 @@ fn netlist_model_checker_handles_pads_asc_spice_cir_missing_and_encrypted_models
     assert_eq!(rep_cir.available_count, 2);
     assert_eq!(rep_cir.missing_count, 1);
     assert_eq!(rep_cir.evidence_source, EvidenceSource::Unverified);
-    Ok(())
-}
-
-#[test]
-fn verifier_r1_security_blocks_advanced_spice_bypasses_and_malicious_models() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-
-    // 1. .control followed by tab/comment or semicolon, backslash/quoted commands, backticks, alias, $var, set rawfile
-    let advanced_injections = [
-        "* tab after control\n.control\t*comment\nshell calc.exe\n.endc\n.end\n",
-        "* inline semicolon control\n.control; shell calc.exe\n.endc\n.end\n",
-        "* backslash escaped shell\n.control\n\\shell calc.exe\n.endc\n.end\n",
-        "* single-quoted shell\n.control\n'shell' calc.exe\n.endc\n.end\n",
-        "* double-quoted shell\n.control\n\"shell\" calc.exe\n.endc\n.end\n",
-        "* backtick command substitution\n.control\necho `whoami`\n.endc\n.end\n",
-        "* alias indirection\n.control\nalias pwn shell\npwn calc.exe\n.endc\n.end\n",
-        "* variable-expanded command\n.control\nset c = shell\n$c calc.exe\n.endc\n.end\n",
-        "* circbyline dynamic injection\n.control\ncircbyline * x\n.endc\n.end\n",
-    ];
-    for cir in advanced_injections {
-        let err = check(cir).expect_err(&format!("advanced injection must be blocked: {cir:?}"));
-        let sec = err
-            .downcast_ref::<SecurityError>()
-            .expect("must be SecurityError");
-        assert_eq!(sec.kind, SecurityErrorKind::CommandInjection, "for: {cir}");
-    }
-
-    // 2. .inc alias, quote-bypassed redirection, set rawfile escape, bare write, load, wrs2p, filesource external read
-    let secret_file = tmp.path().join("secret.txt");
-    fs::write(&secret_file, "0 1.23\n")?;
-    let secret_str = secret_file.to_string_lossy().replace('\\', "/");
-    let advanced_traversals = [
-        "* .inc alias traversal\n.inc ../../../secret.txt\n.end\n".to_owned(),
-        format!("* .inc abs path\n.inc \"{secret_str}\"\n.end\n"),
-        "* quote-bypassed stdout redirect\n.control\necho \"a>b\" > ../escape.txt\n.endc\n.end\n"
-            .to_owned(),
-        "* multi-redirect second target escapes\n.control\necho hi > ok.txt > ../escape.txt\n.endc\n.end\n"
-            .to_owned(),
-        "* set rawfile escape\n.control\nset rawfile=\"../evil.raw\"\nwrite\n.endc\n.end\n"
-            .to_owned(),
-        "* load outside run_dir\n.control\nload ../secret.raw\n.endc\n.end\n".to_owned(),
-        "* wrs2p outside run_dir\n.control\nwrs2p ../evil.s2p\n.endc\n.end\n".to_owned(),
-        "* quoted wrdata with traversal after space\n.control\nwrdata \"sub /../../evil.txt\" v(1)\n.endc\n.end\n"
-            .to_owned(),
-        format!(
-            "* XSPICE filesource external file read\nA1 %v([1]) fsrc\n.model fsrc filesource (file=\"{secret_str}\")\n.end\n"
-        ),
-    ];
-    for cir in &advanced_traversals {
-        let err = check(cir).expect_err(&format!("advanced traversal must be blocked: {cir:?}"));
-        let sec = err
-            .downcast_ref::<SecurityError>()
-            .expect("must be SecurityError");
-        assert_eq!(sec.kind, SecurityErrorKind::PathTraversal, "for: {cir}");
-    }
-
-    // 3. Legitimate comparison inside .control `let` / `if` must NOT false-positive on `>`
-    let valid_cmp = "* valid cmp\nV1 1 0 5\nR1 1 0 1k\n.control\nop\nlet flag = (v(1) > 2.5)\nprint flag\nquit\n.endc\n.end\n";
-    check(valid_cmp)?;
-
-    // 4. Malicious .control inside an approved modelPath MUST be rejected by run_ngspice BEFORE execution!
-    let evil_model = tmp.path().join("evil_model.lib");
-    fs::write(
-        &evil_model,
-        ".model D1 D(Is=1e-12)\n.control\nshell calc.exe\n.endc\n",
-    )?;
-    let cir_using_model = format!(
-        "* uses evil model\n.include \"{}\"\nV1 1 0 5\nD1 1 0 D1\n.op\n.end\n",
-        evil_model.to_string_lossy().replace('\\', "/")
-    );
-    let run_dir = tmp.path().join("run");
-    fs::create_dir(&run_dir)?;
-    let args = json!({ "inlineNetlist": cir_using_model, "modelPaths": [evil_model],
-        "modelTier": "vendor_unencrypted_model", "analysisType": "op" });
-    let refused = tool("ngspice_run", args, &run_dir, &mut nothing_runs).unwrap_err();
-    assert_eq!(refused["errorKind"], "spice_command_injection", "{refused}");
-    assert!(listed(&run_dir).is_empty());
     Ok(())
 }
 
@@ -537,115 +614,138 @@ ok_avg              =  1.00000e+00 from=  0.00000e+00 to=  1.00000e-05
     Ok(())
 }
 
-/// Review 2026-12-20: escapes that slipped past the checker. The live suite runs the same
-/// netlists through real ngspice to show that each one does reach a shell or a file.
-#[test]
-fn review_escapes_via_ng_script_source_pre_prefix_variables_and_tilde_are_blocked() -> Result<()> {
-    let injections = [
-        "*ng_script\nshell mkdir pwn\nquit\n",
-        "* t\n*NG_SCRIPT later\n.end\n",
-        "* t\nV1 1 0 1\n.control\npre_shell mkdir pwn\n.endc\n.end\n",
-        "* t\nV1 1 0 1\n.control\necho t > s.sp\necho .control >> s.sp\necho shell mkdir pwn >> s.sp\necho .endc >> s.sp\nsource s.sp\n.endc\n.end\n",
-        "* t\n.controls\nshell mkdir pwn\n.endc\n.end\n",
-        "* t\n.control\nop\n.endcx\nshell mkdir pwn\n.endc\n.end\n",
-        "* t\n.control\nsnsave state.snp\n.endc\n.end\n",
-    ];
-    for cir in injections {
-        let err = check(cir).expect_err(&format!("must be blocked: {cir:?}"));
-        let sec = err.downcast_ref::<SecurityError>().expect("SecurityError");
-        assert_eq!(
-            sec.kind,
-            SecurityErrorKind::CommandInjection,
-            "for: {cir:?}"
-        );
-    }
-
-    let traversals = [
-        "* t\n.control\nset f = /tmp/out.txt\necho hi > $f\n.endc\n.end\n",
-        "* t\n.control\nset g = /tmp/out.raw\nop\nwrite $g v(1)\n.endc\n.end\n",
-        "* t\n.control\nwrdata ~/out.txt v(1)\n.endc\n.end\n",
-        "* t\n.control\nwrdata out*.txt v(1)\n.endc\n.end\n",
-        "* t\n.include ~/models.lib\n.end\n",
-        "* t\n.include $HOME/models.lib\n.end\n",
-        "* t\nA1 d_out src\n.model src d_source (input_file=\"/etc/passwd\")\n.end\n",
-        "* t\n.control\naltermod m1 file /tmp/m.mod\n.endc\n.end\n",
-    ];
-    for cir in traversals {
-        let err = check(cir).expect_err(&format!("must be blocked: {cir:?}"));
-        let sec = err.downcast_ref::<SecurityError>().expect("SecurityError");
-        assert_eq!(sec.kind, SecurityErrorKind::PathTraversal, "for: {cir:?}");
-    }
-
-    // Plain run-dir names, ordinary pre_ commands and a parameter called `file` stay allowed.
-    let ok = "* ok\nV1 1 0 1\nR1 1 0 1k\n.control\npre_set ngbehavior=ps\nop\nwrdata sub/raw_wave.txt v(1)\necho done > log-1.txt\naltermod m1 is=1e-14\nquit\n.endc\n.end\n";
-    check(ok)?;
-    Ok(())
-}
-
 /// What ngspice reads is what was checked: copies in the run directory, however a netlist or a
-/// model spells the path.
+/// model spells the path. Only what is used is copied.
 #[test]
-fn models_are_copied_and_every_file_a_netlist_reads_is_one_of_them() -> Result<()> {
+fn every_file_a_netlist_uses_is_a_copy_of_a_given_one() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let at = |name: &str| tmp.path().join(name);
-    fs::write(at("Diode.LIB"), ".include sub/caps.mod\n.model D1 D\n")?;
+    fs::write(
+        at("Diode.LIB"),
+        "* by X\n.inc sub/caps.mod\n.model D1 D\n.end\n",
+    )?;
     // Latin-1, as older vendor models are.
     fs::write(
         at("caps.mod"),
-        b"* 10 \xb5F\r\n.lib TT\r\n.model C1 C\r\n.endl\r\n",
+        b".lib TT\r\n.model C1 C ; 10 \xb5F\r\n.endl\r\n",
     )?;
-    let paths = [at("Diode.LIB"), at("caps.mod")];
+    fs::write(at("wave.txt"), "0 1\n+1 2\nshell x\n")?;
+    fs::write(at("evil.lib"), ".control\nshell x\n.endc\n")?;
+    let paths = ["Diode.LIB", "caps.mod", "wave.txt", "evil.lib"].map(at);
     let models = Models::read(&paths)?;
-    let files: Vec<_> = models.files().collect();
+
+    let netlist = "* t\n.INCLUDE 'C:\\Models\\diode.lib'\n.include \"/y/diode.lib\"\nA1 %v([1]) f\n\
+                   .model f filesource (file\n+ = \"/x/wave.txt\" amploffset=[0 0])\n";
+    let given = models.prepare(netlist)?;
     assert_eq!(
-        files,
+        given.netlist,
+        "* t\n.include \"model_1_diode.lib\"\n.include \"model_1_diode.lib\"\nA1 %v([1]) f\n\
+         .model f filesource (file = \"data_3_wave.txt\" amploffset=[0 0])\n.end\n"
+    );
+    let file = |name: &str, text: &str| (name.to_owned(), text.to_owned());
+    assert_eq!(
+        given.files,
         [
-            (
+            file(
                 "model_1_diode.lib",
-                ".include model_2_caps.mod\n.model D1 D\n"
+                ".include \"model_2_caps.mod\"\n.model D1 D\n"
             ),
-            (
-                "model_2_caps.mod",
-                "* 10 \u{b5}F\r\n.lib TT\r\n.model C1 C\r\n.endl\r\n"
-            ),
+            file("data_3_wave.txt", "0 1\n+1 2\nshell x\n"),
+            file("model_2_caps.mod", ".lib TT\n.model C1 C\n.endl\n"),
         ]
     );
     for (line, copied) in [
         (
-            "  .INCLUDE 'C:\\Models\\diode.lib'",
-            "  .INCLUDE 'model_1_diode.lib'",
-        ),
-        (
             ".lib ../../x/caps.mod TT ; corner",
-            ".lib model_2_caps.mod TT ; corner",
+            ".lib \"model_2_caps.mod\" TT",
+        ),
+        (".lib caps.mod", ".lib \"model_2_caps.mod\""),
+        (".lib TT", ".lib TT"),
+        // The equals sign may be left out.
+        (
+            ".model x xfer (file \"wave.txt\")",
+            ".model x xfer (file \"data_3_wave.txt\")",
         ),
         (
-            "A1 %v([1]) f (file=\"/x/caps.mod\" b=1 state_file = caps.mod)",
-            "A1 %v([1]) f (file=\"model_2_caps.mod\" b=1 state_file = model_2_caps.mod)",
+            "V1 1 0 PWL file=wave.txt",
+            "V1 1 0 PWL file=\"data_3_wave.txt\"",
         ),
-        ("R1 1 0 profile=3", "R1 1 0 profile=3"),
+        ("R1 file 0 profile=3", "R1 file 0 profile=3"),
     ] {
-        let netlist = |line: &str| format!("* t\r\n{line}\r\nV1 1 0 1\r\n.end");
-        assert_eq!(models.check(&netlist(line), "netlist")?, netlist(copied));
+        assert_eq!(body(&models, line)?, format!("{copied}\n"), "{line}");
     }
-    for line in [
-        ".include other.lib",
-        ".inc \"\"",
-        ".lib other TT",
-        ".lib other.lib",
-        ".lib /etc/passwd",
-        "A1 f file=other.txt",
-        "A1 f file=",
-    ] {
-        let err = models.check(&format!("* t\n{line}\n"), "netlist");
-        let err = err.expect_err(line).to_string();
-        assert!(err.contains("line 2"), "{line}: {err}");
-    }
+    none_of(
+        &models,
+        SecurityErrorKind::PathTraversal,
+        &[
+            (".include other.lib", "other.lib"),
+            (".include ../../../secret.txt", "secret.txt"),
+            (".incl /any/path.cir", "path.cir"),
+            (".incx /any/path.cir", "path.cir"),
+            (".include", "reads \"\""),
+            (".include ~/models.lib", "models.lib"),
+            (".include $HOME/models.lib", "models.lib"),
+            (".lib /etc/passwd", "passwd"),
+            (".lib other TT", "other"),
+            (".lib", ".lib"),
+            (".model s d_source (input_file=\"/etc/passwd\")", "passwd"),
+            (".model s filesource(file\n+ =\"/etc/passwd\")", "passwd"),
+            (".model s filesource('FILE' '/etc/passwd')", "passwd"),
+            (".model s filesource(file={f})", "{f}"),
+            (".model s filesource(file=", "reads \"\""),
+            ("V1 1 0 PWL file = other.txt", "other.txt"),
+        ],
+    );
+    let section = body(&models, ".lib caps.mod \"a b\"").unwrap_err();
+    assert!(format!("{section:#}").contains("plain word"), "{section:#}");
+    // What a model holds is as little trusted as the netlist.
+    let evil = body(&models, ".include evil.lib").unwrap_err();
+    assert!(format!("{evil:#}").contains("evil.lib, line 2"), "{evil:#}");
+    assert!(models.check().is_err());
+    assert!(Models::read(&paths[..2])?.check().is_ok());
 
     fs::create_dir(at("b"))?;
     fs::write(at("b/CAPS.mod"), "")?;
     let twice = Models::read(&[at("caps.mod"), at("b/CAPS.mod")]);
     assert!(twice.err().unwrap().to_string().contains("caps.mod"));
+    Ok(())
+}
+
+#[test]
+fn an_encrypted_model_is_said_to_be_one() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let model = tmp.path().join("ti.lib");
+    for text in [
+        "* TI PSpice\n*BEGIN_ENCRYPT\nabc123\n",
+        ".prot FREELIB\nencrypted bytes\n.unprot\n",
+        "$CDNENCSTART\nabc\n",
+    ] {
+        fs::write(&model, text)?;
+        let models = Models::read(std::slice::from_ref(&model))?;
+        let refused = body(&models, ".include ti.lib").unwrap_err();
+        let refused = refused.downcast_ref::<SecurityError>().unwrap();
+        assert_eq!(refused.kind, SecurityErrorKind::EncryptedVendorModel);
+        assert!(models.check().is_err() && check_encrypted_content(text, "ti.lib").is_err());
+    }
+    Ok(())
+}
+
+/// Nothing is written and nothing runs when a model is refused.
+#[test]
+fn a_refused_model_stops_the_run_before_it_begins() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let evil = tmp.path().join("evil_model.lib");
+    fs::write(
+        &evil,
+        ".model D1 D(Is=1e-12)\n.control\nshell calc.exe\n.endc\n",
+    )?;
+    let run_dir = tmp.path().join("run");
+    fs::create_dir(&run_dir)?;
+    let args = json!({ "inlineNetlist": "* t\n.include evil_model.lib\nV1 1 0 5\n",
+        "modelPaths": [evil], "modelTier": "vendor_unencrypted_model", "analysisType": "op" });
+    let refused = tool("ngspice_run", args, &run_dir, &mut nothing_runs).unwrap_err();
+    assert_eq!(refused["errorKind"], "spice_command_injection", "{refused}");
+    assert!(listed(&run_dir).is_empty());
     Ok(())
 }
 

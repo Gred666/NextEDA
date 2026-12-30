@@ -451,7 +451,7 @@ fn failed(ran: &Batch, issues: &[String]) -> bool {
 
 pub fn analyze_buck(sim: &mut Sim, params: &BuckAnalyzeParams) -> Result<BuckAnalyzeReport> {
     validate_buck_params(params)?;
-    Models::read(params.vendor_model_path.as_slice())?;
+    Models::read(params.vendor_model_path.as_slice())?.check()?;
 
     let began = Instant::now();
     let budget = Duration::from_secs(MAX_BUCK_TOTAL_BUDGET_SECS);

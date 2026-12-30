@@ -159,7 +159,7 @@
     },
     {
       "name": "ngspice_run",
-      "description": "Run a supervised batch ngspice simulation (ngspice -b -n) after static SPICE security pre-checks (blocks shell/!/system/rusage/path traversal/encrypted models), writing result.json, sim.log, downsampled waveform.csv and offline waveform.svg into the host run directory.",
+      "description": "Simulate a netlist in batch mode, writing result.json, sim.log, downsampled waveform.csv and offline waveform.svg into the host run directory. ngspice gets the netlist and models written anew, with only cards, model types and control commands that compute; anything else is refused with what is allowed instead, before anything runs. In .control write one command per line, compare with gt, lt, ge, le, ne, and use $name only for the variable of a foreach. Values it reports come from the netlist's own print, meas and echo.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,

@@ -149,7 +149,7 @@ pub fn check_netlist_models(
 
 fn collect_spice_definitions(text: &str, out: &mut BTreeSet<String>) {
     for line in text.lines() {
-        let trimmed = strip_spice_inline_comment(line.trim());
+        let trimmed = without_comment(line.trim());
         let mut toks = trimmed.split_whitespace();
         let Some(directive) = toks.next() else {
             continue;
@@ -162,7 +162,8 @@ fn collect_spice_definitions(text: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-fn strip_spice_inline_comment(line: &str) -> &str {
+/// A line outside a control block, without the comment at its end.
+pub(crate) fn without_comment(line: &str) -> &str {
     let mut in_single = false;
     let mut in_double = false;
     let bytes = line.as_bytes();
@@ -212,14 +213,14 @@ fn join_spice_logical_lines(text: &str) -> Vec<String> {
         if !in_control && let Some(cont) = trimmed.strip_prefix('+') {
             if let Some(last) = logical.last_mut() {
                 last.push(' ');
-                last.push_str(strip_spice_inline_comment(cont.trim()));
+                last.push_str(without_comment(cont.trim()));
             }
             continue;
         }
         let cleaned = if in_control {
             trimmed
         } else {
-            strip_spice_inline_comment(trimmed)
+            without_comment(trimmed)
         };
         if !cleaned.is_empty() {
             logical.push(cleaned.to_owned());

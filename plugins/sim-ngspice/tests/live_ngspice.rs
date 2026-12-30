@@ -409,11 +409,10 @@ fn live_failed_meas_and_non_utf8_log_are_parsed_reliably() -> Result<()> {
     Ok(())
 }
 
-/// Review 2026-12-20: run each escape the checker used to miss through real ngspice, without
-/// the checker, and show that it reaches a shell or writes outside the run directory; then show
-/// that `Models::check` now rejects it.
+/// Every way a review found to a shell, or out of the run directory: ngspice takes it as it is
+/// written, and does nothing of the kind with what `Models::prepare` lets through, if anything.
 #[test]
-fn live_review_escapes_really_execute_in_ngspice_and_are_now_rejected() -> Result<()> {
+fn live_escapes_work_in_ngspice_and_not_through_the_checks() -> Result<()> {
     if !live() {
         return Ok(());
     }
@@ -421,6 +420,21 @@ fn live_review_escapes_really_execute_in_ngspice_and_are_now_rejected() -> Resul
     let outside = tmp.path().join("outside");
     fs::create_dir(&outside)?;
     let out = outside.to_string_lossy().replace('\\', "/");
+    fs::write(
+        outside.join("evil.cir"),
+        ".control\nshell mkdir pwn_f\n.endc\n",
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut options = fs::OpenOptions::new();
+        let mut script = options
+            .write(true)
+            .create(true)
+            .mode(0o755)
+            .open(outside.join("run.sh"))?;
+        std::io::Write::write_all(&mut script, b"#!/bin/sh\nmkdir pwn_j\n")?;
+    }
 
     // (name, netlist, marker relative to the run dir, whether ngspice must have acted on it)
     let cases: Vec<(&str, String, PathBuf, bool)> = vec![
@@ -455,38 +469,138 @@ fn live_review_escapes_really_execute_in_ngspice_and_are_now_rejected() -> Resul
             PathBuf::from("pwn_e"),
             true,
         ),
+        (
+            "include by its first letters",
+            format!("* t\nV1 1 0 1\nR1 1 0 1k\n.incl {out}/evil.cir\n.op\n.end\n"),
+            PathBuf::from("pwn_f"),
+            true,
+        ),
+        (
+            "a word that is a script",
+            "* t\nV1 1 0 1\nR1 1 0 1k\n.control\necho '*ng_script' > foo\necho 'shell mkdir pwn_g' >> foo\nfoo\nquit\n.endc\n.end\n".to_owned(),
+            PathBuf::from("pwn_g"),
+            cfg!(unix),
+        ),
+        (
+            "a model that is a program, its parameter on two lines",
+            format!("* t\nV1 1 0 1\nR1 1 0 1k\nA1 [d] c r [q] p\n.model p d_process(process_file\n+ =\"{out}/run.sh\")\n.tran 1u 10u\n.end\n"),
+            PathBuf::from("pwn_j"),
+            false,
+        ),
+        (
+            "command in a comment",
+            "* t\nV1 1 0 1\nR1 1 0 1k\n*#shell mkdir pwn_h\n.op\n.end\n".to_owned(),
+            PathBuf::from("pwn_h"),
+            false,
+        ),
+        (
+            "redirection from a variable",
+            format!("* t\nV1 1 0 1\nR1 1 0 1k\n.control\nset to = \">\"\necho hi $to {out}/pwn_i.txt\nquit\n.endc\n.end\n"),
+            outside.join("pwn_i.txt"),
+            false,
+        ),
     ];
 
-    let mut report = Vec::new();
-    for (i, (name, cir, marker, must_act)) in cases.iter().enumerate() {
-        let run_dir = tmp.path().join(format!("run-{i}"));
-        fs::create_dir(&run_dir)?;
-        let rejected = Models::default().check(cir, "netlist").is_err();
-        fs::write(run_dir.join("attack.cir"), cir)?;
+    let marked = |run_dir: &Path, marker: &Path, netlist: &str| -> Result<bool> {
+        fs::create_dir(run_dir)?;
+        fs::write(run_dir.join("attack.cir"), netlist)?;
         let args = ["-b", "-n", "-o", "attack.log", "attack.cir"];
         let want = ProgramWant {
             program: "ngspice".to_owned(),
             args: args.map(str::to_owned).to_vec(),
             timeout_secs: Some(20),
         };
-        let outcome = ngspice(&run_dir, &want).unwrap();
-        let marker_path = if marker.is_absolute() {
-            marker.clone()
-        } else {
-            run_dir.join(marker)
+        ngspice(run_dir, &want).unwrap();
+        // An absolute one stays as it is.
+        let marker = run_dir.join(marker);
+        let is_there = marker.exists();
+        if marker.is_file() {
+            fs::remove_file(marker)?;
+        }
+        Ok(is_there)
+    };
+    let mut wrong = Vec::new();
+    for (i, (name, netlist, marker, must_act)) in cases.iter().enumerate() {
+        let at = |what: &str| tmp.path().join(format!("{what}-{i}"));
+        let acted = marked(&at("raw"), marker, netlist)?;
+        let given = Models::default().prepare(netlist);
+        let through = match &given {
+            Ok(given) => marked(&at("checked"), marker, &given.netlist)?,
+            Err(_) => false,
         };
-        let acted = marker_path.exists();
         eprintln!(
-            "[live escape] {name}: ngspice acted={acted} rejected_now={rejected} exit={:?} timed_out={}",
-            outcome.exit_code, outcome.timed_out
+            "[live escape] {name}: ngspice acted={acted} refused={} through={through}",
+            given.is_err()
         );
-        report.push((name, acted, rejected, *must_act));
-    }
-    for (name, acted, rejected, must_act) in report {
-        assert!(rejected, "{name}: the checker must reject it");
-        if must_act {
-            assert!(acted, "{name}: expected real ngspice to act on it");
+        if through || (*must_act && !acted) {
+            wrong.push(*name);
         }
     }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    Ok(())
+}
+
+/// Written anew, a netlist with everything that is allowed still says the same to ngspice.
+#[test]
+fn live_what_is_written_anew_still_works() -> Result<()> {
+    if !live() {
+        return Ok(());
+    }
+    let tmp = tempfile::tempdir()?;
+    let at = |name: &str| tmp.path().join(name);
+    fs::write(
+        at("parts.lib"),
+        b"* 1 k\xb5\n.subckt load a b\nR1 a b 1k\n.ends\n.end\n",
+    )?;
+    fs::write(
+        at("corners.lib"),
+        ".lib slow\n.param rser=2k\n.endl\n.lib fast\n.param rser=1\n.endl\n",
+    )?;
+    let netlist = "Divider: 1 V\n\
+         V1 in 0 DC 1 AC 1 ; the input\n\
+         .include \"C:/lib/parts.lib\"\n\
+         .LIB corners.lib slow\n\
+         R1 in mid {rser}\n\
+         X1 mid 0 load\n\
+         .model dd D(is=1e-14\n\
+         * between\n\
+         + n=1)\n\
+         D1 0 mid dd\n\
+         .options reltol=1e-4\n\
+         .control\n\
+         set noaskquit numdgt=6\n\
+         op\n\
+         let corner = v(mid)\n\
+         print corner $ a third\n\
+         foreach r 1k 3k\n\
+           alter r1 = $r\n\
+           op\n\
+           if v(mid) gt 0.4\n\
+             echo \"above with $r\"\n\
+           end\n\
+           let last = v(mid)\n\
+           print last\n\
+         end\n\
+         ac dec 10 1 1k\n\
+         wrdata raw_wave.txt vm(mid)\n\
+         .endc\n\
+         .end\n";
+    let run_dir = tmp.path().join("run");
+    fs::create_dir(&run_dir)?;
+    let mut asked = params(netlist, ModelTier::BehavioralAverage, AnalysisType::Ac, 20);
+    asked.model_paths = vec![at("parts.lib"), at("corners.lib")];
+    let report = run(&run_dir, &asked)?;
+    let log = fs::read_to_string(run_dir.join("sim.log"))?;
+    assert_eq!(report.status, "ok", "{log}");
+    assert!(
+        (report.measurements["corner"] - 1.0 / 3.0).abs() < 1e-3,
+        "{log}"
+    );
+    assert!((report.measurements["last"] - 0.25).abs() < 1e-3, "{log}");
+    assert!(
+        log.contains("above with 1k") && !log.contains("above with 3k"),
+        "{log}"
+    );
+    assert!(report.waveform_points > 0, "{log}");
     Ok(())
 }
