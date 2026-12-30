@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
@@ -112,12 +120,15 @@ test("主程能派内置复核，复核用的是设置里的复核模型，交�
   expect(JSON.stringify(sent()[3]?.messages)).toContain("R1 没接下拉。");
 
   // 真的留下一条独立复核记录，绑定了 project.md 的指纹
-  const evidencePath = join(project, ".nexteda", "evidence.jsonl");
-  expect(existsSync(evidencePath)).toBe(true);
-  const records = readFileSync(evidencePath, "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  // 每条结论是一个签了名的文件，签的内容在 payload 里
+  const folder = join(project, ".nexteda", "evidence");
+  const records = readdirSync(folder).map((name) => {
+    const { payload } = JSON.parse(readFileSync(join(folder, name), "utf8")) as { payload: string };
+    const signed = JSON.parse(Buffer.from(payload, "base64").toString("utf8")) as {
+      predicate: { body: Record<string, unknown> };
+    };
+    return signed.predicate.body;
+  });
   expect(records).toHaveLength(1);
   expect(records[0]).toMatchObject({
     subject: "project.md 复核",

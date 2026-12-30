@@ -25,6 +25,9 @@ describe("summarizeCall：做了什么、对哪个文件", () => {
     expect(summarizeCall(tool("workspace_promote_workcopy", { args: { runId: "r1" } }))).toBe(
       "把改动写进你的工程",
     );
+    expect(summarizeCall(tool("workspace_confirm_signer", { args: { publicKey: "ab", name: "李雷" } }))).toBe(
+      "请你确认「李雷」签的结论算不算数",
+    );
     expect(summarizeCall(tool("workspace_record_evidence", { args: { subject: "上拉电阻核对" } }))).toBe(
       "记下结论「上拉电阻核对」",
     );
@@ -146,11 +149,17 @@ it("授权没成功：认得出的原因说人话并带原话，认不出的只�
 });
 
 it("经验库的步骤用普通话；用户不同意不算出错", () => {
-  expect(summarizeCall(tool("experience_query", { args: { query: "SHT40" } }))).toBe("查经验库");
-  expect(summarizeCall(tool("experience_write", { args: { action: "record" } }))).toBe("记进经验库");
-  expect(summarizeCall(tool("experience_write", { args: { action: "revoke" } }))).toBe("撤下经验库里的内容");
+  expect(summarizeCall(tool("nexteda_experience__experience_query", { args: { query: "SHT40" } }))).toBe(
+    "查经验库",
+  );
+  expect(summarizeCall(tool("nexteda_experience__experience_write", { args: { action: "record" } }))).toBe(
+    "记进经验库",
+  );
+  expect(summarizeCall(tool("nexteda_experience__experience_write", { args: { action: "revoke" } }))).toBe(
+    "撤下经验库里的内容",
+  );
   const declined = summarizeTool(
-    tool("experience_write", {
+    tool("nexteda_experience__experience_write", {
       result: { isError: true, text: "not written: the user did not approve the change" },
     }),
   );

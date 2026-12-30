@@ -1,0 +1,295 @@
+{
+  "expires": "2027-12-31T00:00:00Z",
+  "plugins": [
+    {
+      "description": "按电路与引脚清单生成首次上电检查项并回填实测数据",
+      "digest": "bf29f2f0df179eb1b1b89889463efc8e1f1c125551d9e614db4edb023a35680c",
+      "endorsement": {
+        "claim": {
+          "digest": "bf29f2f0df179eb1b1b89889463efc8e1f1c125551d9e614db4edb023a35680c",
+          "id": "nexteda.bringup",
+          "published": "2026-12-30T00:00:00Z",
+          "role": "nexteda-official",
+          "version": "0.1.0"
+        },
+        "pubkey": "cc75c0bd74887ea9d40373d035c88349982e3b616ab4903776b483bb72aaae8f",
+        "sig": "wF7EFQOt4+rqQpTQjk9zCC5b4FXgOqYr4rjGX9M03fbgphPoOrmu5l9+FdCHFuBE4BPyJTt0elm4mO/mSuUdCQ=="
+      },
+      "id": "nexteda.bringup",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/Gred666/nexteda-registry@gh-pages/packages/official-v0.1.0/nexteda.bringup-0.1.0.zip",
+        "https://gred666.github.io/nexteda-registry/packages/official-v0.1.0/nexteda.bringup-0.1.0.zip"
+      ],
+      "name": "首次上电清单与实测回填",
+      "permissions": {
+        "credentials": [],
+        "externalBinary": [
+          "node"
+        ],
+        "filesystem": "project-readonly",
+        "network": "none",
+        "output": "run-dir"
+      },
+      "published": "2026-12-30T00:00:00Z",
+      "source": "https://github.com/Gred666/nexteda-registry/releases/download/official-v0.1.0/nexteda.bringup-0.1.0.zip",
+      "version": "0.1.0"
+    },
+    {
+      "description": "基于 2D FVM 求解受控阻抗并检查多层参考平面回流路径",
+      "digest": "e024d5526a3d10e7b972c706bed34854da3925ccf62f168c54156c09812a7cb6",
+      "endorsement": {
+        "claim": {
+          "digest": "e024d5526a3d10e7b972c706bed34854da3925ccf62f168c54156c09812a7cb6",
+          "id": "nexteda.impedance-check",
+          "published": "2026-12-30T00:00:00Z",
+          "role": "nexteda-official",
+          "version": "0.1.0"
+        },
+        "pubkey": "cc75c0bd74887ea9d40373d035c88349982e3b616ab4903776b483bb72aaae8f",
+        "sig": "aFCIarfcSwFB7+97pg2e+HxEdnmWIdioeDCGx/3VH8bE2R1j6/B6G1rByUYiB71RuZzHCT8P8AhdVkDqf7UIBw=="
+      },
+      "id": "nexteda.impedance-check",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/Gred666/nexteda-registry@gh-pages/packages/official-v0.1.0/nexteda.impedance-check-0.1.0.zip",
+        "https://gred666.github.io/nexteda-registry/packages/official-v0.1.0/nexteda.impedance-check-0.1.0.zip"
+      ],
+      "name": "受控阻抗 2D FVM 求解与多层回流路径检查插件",
+      "permissions": {
+        "credentials": [],
+        "externalBinary": [
+          "node"
+        ],
+        "filesystem": "project-readonly",
+        "network": "none",
+        "output": "run-dir"
+      },
+      "published": "2026-12-30T00:00:00Z",
+      "source": "https://github.com/Gred666/nexteda-registry/releases/download/official-v0.1.0/nexteda.impedance-check-0.1.0.zip",
+      "version": "0.1.0"
+    },
+    {
+      "description": "离线对账 Gerber、钻孔、BOM 与贴片坐标，核查 DFM 与极性",
+      "digest": "6126b5b4949d5fb430d367e744497bdbc1df08343b424fc6a1f160b2d8b68d5c",
+      "endorsement": {
+        "claim": {
+          "digest": "6126b5b4949d5fb430d367e744497bdbc1df08343b424fc6a1f160b2d8b68d5c",
+          "id": "nexteda.mfg-check",
+          "published": "2026-12-30T00:00:00Z",
+          "role": "nexteda-official",
+          "version": "0.1.0"
+        },
+        "pubkey": "cc75c0bd74887ea9d40373d035c88349982e3b616ab4903776b483bb72aaae8f",
+        "sig": "7gikW7tBJyAS3qA6NQeqfSEsZClPK7swAfr0lmVfEFpoCZe+oIElAeGWAT6K+BtPDrbQccv8DA2L9VxzL/HuAA=="
+      },
+      "id": "nexteda.mfg-check",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/Gred666/nexteda-registry@gh-pages/packages/official-v0.1.0/nexteda.mfg-check-0.1.0.zip",
+        "https://gred666.github.io/nexteda-registry/packages/official-v0.1.0/nexteda.mfg-check-0.1.0.zip"
+      ],
+      "name": "制造文件独立对账引擎（Gerber/Excellon/BOM/CPL）",
+      "permissions": {
+        "credentials": [],
+        "externalBinary": [
+          "node"
+        ],
+        "filesystem": "project-readonly",
+        "network": "none",
+        "output": "run-dir"
+      },
+      "published": "2026-12-30T00:00:00Z",
+      "source": "https://github.com/Gred666/nexteda-registry/releases/download/official-v0.1.0/nexteda.mfg-check-0.1.0.zip",
+      "version": "0.1.0"
+    },
+    {
+      "description": "提供嘉立创基础工艺参数表与硬件交付工作法文档",
+      "digest": "9d088ea0ef1c9e5b0c4979e646679aa1da6dd94bbc82de1eef69d6d6d88aa13d",
+      "endorsement": {
+        "claim": {
+          "digest": "9d088ea0ef1c9e5b0c4979e646679aa1da6dd94bbc82de1eef69d6d6d88aa13d",
+          "id": "nexteda.pack-jlceda-basics",
+          "published": "2026-12-30T00:00:00Z",
+          "role": "nexteda-official",
+          "version": "0.1.0"
+        },
+        "pubkey": "cc75c0bd74887ea9d40373d035c88349982e3b616ab4903776b483bb72aaae8f",
+        "sig": "3xD4pxNvxop+pVm/NZEDy2YgRSAOAajugyis6Ai8ULdeaYa0Mp4HcCI7fU6KB0JQpdDAiBE1xc4sFZo33apuCw=="
+      },
+      "id": "nexteda.pack-jlceda-basics",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/Gred666/nexteda-registry@gh-pages/packages/official-v0.1.0/nexteda.pack-jlceda-basics-0.1.0.zip",
+        "https://gred666.github.io/nexteda-registry/packages/official-v0.1.0/nexteda.pack-jlceda-basics-0.1.0.zip"
+      ],
+      "name": "嘉立创基础工艺与硬件交付工作法",
+      "permissions": {
+        "credentials": [],
+        "externalBinary": [],
+        "filesystem": "none",
+        "network": "none"
+      },
+      "published": "2026-12-30T00:00:00Z",
+      "source": "https://github.com/Gred666/nexteda-registry/releases/download/official-v0.1.0/nexteda.pack-jlceda-basics-0.1.0.zip",
+      "version": "0.1.0"
+    },
+    {
+      "description": "提供小型 MCU 电源、时钟、I2C、USB-C 工程技能与踩坑反例库",
+      "digest": "a737615bb9acd362269b352a1e6711cbd17ef6ac21514d288d4117ce3f9540eb",
+      "endorsement": {
+        "claim": {
+          "digest": "a737615bb9acd362269b352a1e6711cbd17ef6ac21514d288d4117ce3f9540eb",
+          "id": "nexteda.pack-mcu-hardware-skills",
+          "published": "2026-12-30T00:00:00Z",
+          "role": "nexteda-official",
+          "version": "0.1.0"
+        },
+        "pubkey": "cc75c0bd74887ea9d40373d035c88349982e3b616ab4903776b483bb72aaae8f",
+        "sig": "PbfVHzsD+gspTv9sQNLSvL+V0P5QQ0QOZBdGttKBCQjvTrHmQlWHblv2z+KzpcJo/nAmhZvEea4c9igH/zWDDw=="
+      },
+      "id": "nexteda.pack-mcu-hardware-skills",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/Gred666/nexteda-registry@gh-pages/packages/official-v0.1.0/nexteda.pack-mcu-hardware-skills-0.1.0.zip",
+        "https://gred666.github.io/nexteda-registry/packages/official-v0.1.0/nexteda.pack-mcu-hardware-skills-0.1.0.zip"
+      ],
+      "name": "小型 MCU 硬件工程技能包与踩坑反例库",
+      "permissions": {
+        "credentials": [],
+        "externalBinary": [],
+        "filesystem": "none",
+        "network": "none",
+        "output": "none"
+      },
+      "published": "2026-12-30T00:00:00Z",
+      "source": "https://github.com/Gred666/nexteda-registry/releases/download/official-v0.1.0/nexteda.pack-mcu-hardware-skills-0.1.0.zip",
+      "version": "0.1.0"
+    },
+    {
+      "description": "提供原理图审查方法、DRC 规则目录与网表格式参考文档",
+      "digest": "107dfef7ea47866062d2f64e80bbf178abaf8fea6e2d0f73ad5174a7ec6050a8",
+      "endorsement": {
+        "claim": {
+          "digest": "107dfef7ea47866062d2f64e80bbf178abaf8fea6e2d0f73ad5174a7ec6050a8",
+          "id": "nexteda.pack-schematic-review",
+          "published": "2026-12-30T00:00:00Z",
+          "role": "nexteda-official",
+          "version": "0.1.0"
+        },
+        "pubkey": "cc75c0bd74887ea9d40373d035c88349982e3b616ab4903776b483bb72aaae8f",
+        "sig": "6SbBKBeDQ8AXgEsRxYXjcZfGzWUcU1NWa1dCYW1zlTpJJKAD31jlb5mWyZKEQackCWiq/ixAktecFmrUVlDLCw=="
+      },
+      "id": "nexteda.pack-schematic-review",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/Gred666/nexteda-registry@gh-pages/packages/official-v0.1.0/nexteda.pack-schematic-review-0.1.0.zip",
+        "https://gred666.github.io/nexteda-registry/packages/official-v0.1.0/nexteda.pack-schematic-review-0.1.0.zip"
+      ],
+      "name": "原理图审查方法与规则目录",
+      "permissions": {
+        "credentials": [],
+        "externalBinary": [],
+        "filesystem": "none",
+        "network": "none",
+        "output": "none"
+      },
+      "published": "2026-12-30T00:00:00Z",
+      "source": "https://github.com/Gred666/nexteda-registry/releases/download/official-v0.1.0/nexteda.pack-schematic-review-0.1.0.zip",
+      "version": "0.1.0"
+    },
+    {
+      "description": "提供 Rigol 与 SCPI 通用台式仪器档案（未经真机验证）",
+      "digest": "78e42ae10ae9bfb65b6c3e988c6d5c9d39c84341e8f90a495e32fb642338ccb1",
+      "endorsement": {
+        "claim": {
+          "digest": "78e42ae10ae9bfb65b6c3e988c6d5c9d39c84341e8f90a495e32fb642338ccb1",
+          "id": "nexteda.pack-scpi-instruments",
+          "published": "2026-12-30T00:00:00Z",
+          "role": "nexteda-official",
+          "version": "0.1.0"
+        },
+        "pubkey": "cc75c0bd74887ea9d40373d035c88349982e3b616ab4903776b483bb72aaae8f",
+        "sig": "A5jEanWyQSiMuB5aQD1FmlL6RRL5aVSBZHFKuNeV8JIWyaPjTEXItAKMpwdzvEv2NseIdY9fPydvo0QIq11CDw=="
+      },
+      "id": "nexteda.pack-scpi-instruments",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/Gred666/nexteda-registry@gh-pages/packages/official-v0.1.0/nexteda.pack-scpi-instruments-0.1.0.zip",
+        "https://gred666.github.io/nexteda-registry/packages/official-v0.1.0/nexteda.pack-scpi-instruments-0.1.0.zip"
+      ],
+      "name": "SCPI 仪器档案（未经真机验证）",
+      "permissions": {
+        "credentials": [],
+        "externalBinary": [],
+        "filesystem": "none",
+        "network": "none"
+      },
+      "published": "2026-12-30T00:00:00Z",
+      "source": "https://github.com/Gred666/nexteda-registry/releases/download/official-v0.1.0/nexteda.pack-scpi-instruments-0.1.0.zip",
+      "version": "0.1.0"
+    },
+    {
+      "description": "提供嘉立创 4 层受控阻抗叠层参数与 DFM 工艺限值数据",
+      "digest": "97b6cd0e49d06e3d8f3e71dfe01bf0cea7fcfe18209335928631bf4fb4db5eb3",
+      "endorsement": {
+        "claim": {
+          "digest": "97b6cd0e49d06e3d8f3e71dfe01bf0cea7fcfe18209335928631bf4fb4db5eb3",
+          "id": "nexteda.pack-stackup-jlcpcb",
+          "published": "2026-12-30T00:00:00Z",
+          "role": "nexteda-official",
+          "version": "0.2.0"
+        },
+        "pubkey": "cc75c0bd74887ea9d40373d035c88349982e3b616ab4903776b483bb72aaae8f",
+        "sig": "eFmsYmZNFBSTcyTlyAYrb5JXd0HegY2NG4DeycNL/xhE1HOjd3AD2y+QLQT9A2+VN+XqC6EZutNbLfn+G3cqCQ=="
+      },
+      "id": "nexteda.pack-stackup-jlcpcb",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/Gred666/nexteda-registry@gh-pages/packages/official-v0.1.0/nexteda.pack-stackup-jlcpcb-0.2.0.zip",
+        "https://gred666.github.io/nexteda-registry/packages/official-v0.1.0/nexteda.pack-stackup-jlcpcb-0.2.0.zip"
+      ],
+      "name": "嘉立创 4 层受控阻抗叠层与工艺限值数据包",
+      "permissions": {
+        "credentials": [],
+        "externalBinary": [],
+        "filesystem": "none",
+        "network": "none"
+      },
+      "published": "2026-12-30T00:00:00Z",
+      "source": "https://github.com/Gred666/nexteda-registry/releases/download/official-v0.1.0/nexteda.pack-stackup-jlcpcb-0.2.0.zip",
+      "version": "0.2.0"
+    },
+    {
+      "description": "离线解析网表与嘉立创官方规则，生成可追溯原理图审查报告",
+      "digest": "737ec7f14687ba2267025e957dbedaa3dbcdff409fbf3181669fb9b6b944fc8f",
+      "endorsement": {
+        "claim": {
+          "digest": "737ec7f14687ba2267025e957dbedaa3dbcdff409fbf3181669fb9b6b944fc8f",
+          "id": "nexteda.review-schematic",
+          "published": "2026-12-30T00:00:00Z",
+          "role": "nexteda-official",
+          "version": "0.1.0"
+        },
+        "pubkey": "cc75c0bd74887ea9d40373d035c88349982e3b616ab4903776b483bb72aaae8f",
+        "sig": "WgUIo7oyRRNtc1xaU/lfVo4bPbZbzA5JfO7eKeA8BrKBzHxotumh16TuGz1lQGMfU6KyT5EBp/d9HDLhYhQYAg=="
+      },
+      "id": "nexteda.review-schematic",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/Gred666/nexteda-registry@gh-pages/packages/official-v0.1.0/nexteda.review-schematic-0.1.0.zip",
+        "https://gred666.github.io/nexteda-registry/packages/official-v0.1.0/nexteda.review-schematic-0.1.0.zip"
+      ],
+      "name": "原理图审查引擎（嘉立创官方规则，离线网表）",
+      "permissions": {
+        "credentials": [],
+        "externalBinary": [
+          "node"
+        ],
+        "filesystem": "project-readonly",
+        "network": "none",
+        "output": "run-dir"
+      },
+      "published": "2026-12-30T00:00:00Z",
+      "source": "https://github.com/Gred666/nexteda-registry/releases/download/official-v0.1.0/nexteda.review-schematic-0.1.0.zip",
+      "version": "0.1.0"
+    }
+  ],
+  "pubkey": "c9de233a6bc4da7351c532410a170ffd2c787d15d9f1c6e1a35a3f95db6a4fab",
+  "schemaVersion": 3,
+  "sequence": 1,
+  "sig": "QM88iHpx63HctjrBFLfN7W1BorT0gpoyYjDRuym5XCpRh3zyvIqim0BB/6XbgjRhWat4u5fd/U4TeUpqhxnNBw==",
+  "trustRoots": "trust-roots.json",
+  "withdrawn": []
+}

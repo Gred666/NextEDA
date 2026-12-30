@@ -91,15 +91,16 @@ impl ManagedWorkspace {
     /// project now holds the content it was checked on.
     pub(super) fn audit_carried_evidence(&mut self, run_id: &str, first_id: u64) -> Result<()> {
         let records: Vec<EvidenceRecord> = self
-            .read_evidence()?
+            .conclusions
+            .read()?
             .entries
             .into_iter()
-            .filter(|(r, integrity)| {
-                r.id >= first_id
-                    && r.workcopy.as_deref() == Some(run_id)
-                    && integrity.problem().is_none()
+            .filter(|c| {
+                c.record.id >= first_id
+                    && c.record.workcopy.as_deref() == Some(run_id)
+                    && c.integrity.problem().is_none()
             })
-            .map(|(r, _)| r)
+            .map(|c| c.record)
             .collect();
         if records.is_empty() {
             return Ok(());

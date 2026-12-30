@@ -267,9 +267,9 @@ fn records_from_before_read_as_they_did() {
 fn a_read_only_session_confirms_the_same_way() {
     let (dir, _) = project();
     let cache = tempdir().unwrap();
-    let mut ws = WorkspaceSession::Readonly(
+    let mut ws = WorkspaceSession::Readonly(Box::new(
         ReadonlyWorkspace::open_with_cache_dir(dir.path(), cache.path()).unwrap(),
-    );
+    ));
     assert!(ws.record_batch(input(readings())).is_err());
     let prompt = ws.attest_prompt(input(readings())).unwrap();
     let records = ws
