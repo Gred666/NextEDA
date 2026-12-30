@@ -300,7 +300,7 @@ Claude Sonnet 5.6 起，思考块之前的 `system`、`tools`、消息变过就�
 ## 决定卡上的「改完读回」只能用最后一次改图的（2026-12-26，#375）
 
 - 一个工作副本改过几次图时，按次攒说明会把前一次的开口（单脚网络、未接引脚）当成现状列出来，即使后面已经接好。事件类提醒按次列，状态类只取最后一次。\
-  守它的测试：`apps/desktop/src/worker/diff-card.test.ts` 的 `reads open ends back from the last schematic edit only`
+  守它的测试：`apps/desktop/src/worker/diff-card.test.ts` 的 `哪个插件说的都排上卡：每次一段，状态只要最后一次的，图从第一次之前到最后一次之后`
 
 ## `playwright test <词>` 比的是整条路径，工作区文件夹名也算
 

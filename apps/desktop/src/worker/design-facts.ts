@@ -9,13 +9,16 @@ import type {
   SelectionStatus,
   ServerMessage,
 } from "../shared/agent-protocol";
-import { APPLY_PCB_TOOL, APPLY_TOOL, DRAW_SCHEMATIC_TOOL } from "./diff-card";
 
 export const CHECK_DESIGN_TOOL = "nexteda_eda_jlceda__jlceda_check_design";
 export const READ_BOARD_TOOL = "nexteda_eda_jlceda__jlceda_read_board";
 export const SELECTION_TOOL = "nexteda_datasheet_extract__datasheet_check_selection";
 const STATUSES: ReadonlySet<string> = new Set(["pass", "unverified", "fail"]);
-const EDITS: ReadonlySet<string> = new Set([APPLY_TOOL, DRAW_SCHEMATIC_TOOL, APPLY_PCB_TOOL]);
+const EDITS: ReadonlySet<string> = new Set([
+  "nexteda_eda_jlceda__jlceda_apply_changes",
+  "nexteda_eda_jlceda__jlceda_apply_schematic",
+  "nexteda_eda_jlceda__jlceda_apply_pcb",
+]);
 /** 只能说跑没跑成的检查：工具名 → 哪一项 */
 const PLAIN_CHECKS: Record<string, CheckId> = {
   nexteda_review_schematic__schreview_run: "review",
@@ -64,15 +67,6 @@ function designChecks(result: HostToolResult): Pick<CheckRun, "id" | "outcome" |
       : { id: "drc", outcome: "issues", count: violations.length }
     : { id: "drc", outcome: "done" };
   return [erc, drc];
-}
-
-/**
- * 改图报错时多数什么都没改（failed、unsupported、rolled_back）；结果不明（unknown_outcome，插件同时标 doNotReplay）时
- * 副本里可能已经有一部分改动，之前的检查结果就不能再当作通过
- */
-function mayHaveChanged(result: HostToolResult): boolean {
-  const payload = payloadOf(result);
-  return payload?.status === "unknown_outcome" || payload?.doNotReplay === true;
 }
 
 function gateOf(raw: unknown): SelectionFact["gates"] {
@@ -124,7 +118,8 @@ export class DesignFacts {
     else if (plain) record({ id: plain, outcome: result.isError ? "failed" : "done" });
     else if (name === READ_BOARD_TOOL) changed = this.readParts(result);
     else if (name === SELECTION_TOOL) changed = this.readSelection(result);
-    else if (EDITS.has(name) && (!result.isError || mayHaveChanged(result))) changed = this.outdate(result);
+    // 改图报错时工作副本没动过
+    else if (EDITS.has(name) && !result.isError) changed = this.outdate(result);
     if (!changed) return;
     this.sent = true;
     this.publish(this.message());

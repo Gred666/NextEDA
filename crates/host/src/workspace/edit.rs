@@ -3,8 +3,49 @@
 //! what the plugin says it changed into the work copy, all of it or nothing.
 
 use super::*;
+use crate::confirm::is_invisible_format_char;
 use crate::runs::open_contained;
 use crate::sandbox::Inputs;
+use nexteda_plugin_sdk::changes::Changes;
+
+/// Of each list a plugin gives; what is left out is counted.
+const MAX_TOLD_LINES: usize = 60;
+const MAX_TOLD_CHARS: usize = 400;
+
+/// What the plugin named `by` said about one change it made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToldChange {
+    pub by: String,
+    #[serde(flatten)]
+    pub changes: Changes,
+}
+
+impl ToldChange {
+    /// Cut to what fits on a card, without characters that hide or reorder others.
+    pub(crate) fn new(by: &str, mut changes: Changes) -> Self {
+        let plain = |line: &mut String| {
+            let shown = |c: &char| !c.is_control() && !is_invisible_format_char(*c);
+            let mut left = line.chars().filter(shown);
+            let mut cut: String = left.by_ref().take(MAX_TOLD_CHARS).collect();
+            if left.next().is_some() {
+                cut.push('…');
+            }
+            *line = cut;
+        };
+        for list in [&mut changes.lines, &mut changes.notes, &mut changes.now] {
+            let more = list.len().saturating_sub(MAX_TOLD_LINES);
+            list.truncate(MAX_TOLD_LINES);
+            list.iter_mut().for_each(plain);
+            if more > 0 {
+                list.push(format!("另有 {more} 条没有列出"));
+            }
+        }
+        Self {
+            by: by.to_owned(),
+            changes,
+        }
+    }
+}
 
 /// What a call was given to change.
 pub(crate) struct Edit {
@@ -69,15 +110,22 @@ impl WorkspaceSession {
         edit: &Edit,
         changed: &[String],
         by: &str,
+        told: Option<ToldChange>,
     ) -> Result<FingerprintDiff> {
-        self.managed_mut()?.take_edit(edit, changed, by)
+        self.managed_mut()?.take_edit(edit, changed, by, told)
     }
 }
 
 impl ManagedWorkspace {
-    fn take_edit(&mut self, edit: &Edit, changed: &[String], by: &str) -> Result<FingerprintDiff> {
+    fn take_edit(
+        &mut self,
+        edit: &Edit,
+        changed: &[String],
+        by: &str,
+        told: Option<ToldChange>,
+    ) -> Result<FingerprintDiff> {
         let run_id = edit.run_id.as_str();
-        let (dest, meta) = self.load_workcopy(run_id)?;
+        let (dest, mut meta) = self.load_workcopy(run_id)?;
         let (diff, after) = edit.made(changed)?;
         for rel in diff.added.iter().chain(&diff.modified) {
             ensure_rel_within_scope(rel, meta.scope.as_deref())?;
@@ -120,7 +168,15 @@ impl ManagedWorkspace {
                 &edit.before[rel],
             )?;
         }
-        let put = put_files(&new, &dest, &diff, &after, &dest, &mut false);
+        if let Some(told) = told {
+            let files = diff.added.iter().chain(&diff.modified).chain(&diff.removed);
+            let files = files.map(|rel| (rel.clone(), after.get(rel).cloned()));
+            meta.told_files.extend(files);
+            meta.told.push(told);
+        }
+        let record = workcopy_meta_path(&self.runtime_dir.join("workcopy"), run_id);
+        let put = put_files(&new, &dest, &diff, &after, &dest, &mut false)
+            .and_then(|()| write_json_atomic(&record, &meta));
         if let Err(error) = put {
             let back = FingerprintDiff {
                 added: diff.removed,
@@ -212,7 +268,7 @@ mod tests {
         fn refuses(&mut self, edit: &Edit, changed: &Path) -> String {
             let before = self.files();
             let changed = [changed.to_string_lossy().into_owned()];
-            let error = self.ws.take_edit(edit, &changed, "t").unwrap_err();
+            let error = self.ws.take_edit(edit, &changed, "t", None).unwrap_err();
             assert_eq!(self.files(), before);
             let beside = fs::read_dir(self.copy.parent().unwrap()).unwrap();
             for entry in beside {
@@ -221,6 +277,59 @@ mod tests {
             }
             format!("{error:#}")
         }
+    }
+
+    #[test]
+    fn what_a_plugin_said_covers_a_file_until_it_is_changed_without_a_word() {
+        let mut rig = rig(&[("a.txt", "a"), ("b.txt", "b"), ("c.txt", "c")]);
+        let mut change = |write: &[(&str, &str)], says: Option<&str>| {
+            let (_inputs, edit, given) = rig.call();
+            for (name, text) in write {
+                fs::write(given.join(name), text).unwrap();
+            }
+            let _ = fs::remove_file(given.join("c.txt"));
+            let told = says.map(|line| {
+                let lines = vec![line.to_owned()];
+                ToldChange::new(
+                    "t",
+                    Changes {
+                        lines,
+                        ..Changes::default()
+                    },
+                )
+            });
+            let changed = [display_path(&given)];
+            rig.ws.take_edit(&edit, &changed, "t", told).unwrap();
+            let epoch = rig.ws.state().approval_epoch;
+            let plan = rig.ws.plan_promote("r", epoch).unwrap();
+            let lines = plan.told.iter().map(|told| told.changes.lines.concat());
+            (lines.collect::<Vec<_>>(), plan.untold)
+        };
+        let (said, untold) = change(&[("a.txt", "A"), ("b.txt", "B")], Some("一"));
+        assert_eq!((said, untold), (vec!["一".to_owned()], vec![]));
+        let (said, untold) = change(&[("a.txt", "AA")], None);
+        assert_eq!(said, ["一"]);
+        assert_eq!(untold, ["hw/a.txt"]);
+        let (said, untold) = change(&[("a.txt", "AAA")], Some("二"));
+        assert_eq!(said, ["一", "二"]);
+        assert!(untold.is_empty(), "{untold:?}");
+    }
+
+    #[test]
+    fn what_a_plugin_says_is_cut_to_a_card_and_says_so() {
+        let lines = vec!["长".repeat(MAX_TOLD_CHARS + 1); MAX_TOLD_LINES + 2];
+        let told = ToldChange::new(
+            "t",
+            Changes {
+                lines,
+                ..Changes::default()
+            },
+        )
+        .changes;
+        assert_eq!(told.lines.len(), MAX_TOLD_LINES + 1);
+        assert_eq!(told.lines[0], format!("{}…", "长".repeat(MAX_TOLD_CHARS)));
+        assert_eq!(told.lines[MAX_TOLD_LINES], "另有 2 条没有列出");
+        assert!(told.notes.is_empty());
     }
 
     #[test]

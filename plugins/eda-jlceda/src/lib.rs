@@ -22,6 +22,7 @@ mod selftest;
 mod session;
 mod tools;
 mod types;
+mod words;
 
 use actions::Change;
 use capability::{Capability, CapabilityState};

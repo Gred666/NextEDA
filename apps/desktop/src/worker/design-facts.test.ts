@@ -2,8 +2,8 @@ import type { HostToolResult } from "@nexteda/agent-runtime";
 import { describe, expect, it } from "vitest";
 import type { ServerMessage } from "../shared/agent-protocol";
 import { CHECK_DESIGN_TOOL, DesignFacts, READ_BOARD_TOOL, SELECTION_TOOL } from "./design-facts";
-import { APPLY_TOOL } from "./diff-card";
 
+const APPLY_TOOL = "nexteda_eda_jlceda__jlceda_apply_changes";
 const ok = (payload: unknown): HostToolResult => ({ isError: false, text: JSON.stringify(payload) });
 const failed: HostToolResult = { isError: true, text: "boom" };
 type Facts = Extract<ServerMessage, { type: "facts" }>;
@@ -66,14 +66,6 @@ describe("检查跑过没有", () => {
     expect(last().checks.every((c) => c.outdated)).toBe(true);
     facts.observe(CHECK_DESIGN_TOOL, checked([], []));
     expect(last().checks.some((c) => c.outdated)).toBe(false);
-  });
-
-  it("改图结果不明（副本里可能已有一部分改动）也标「改过图」，不能再读成通过", () => {
-    const { facts, last } = setup();
-    facts.observe(CHECK_DESIGN_TOOL, checked([], []));
-    const unknown = JSON.stringify({ status: "unknown_outcome", doNotReplay: true });
-    facts.observe(APPLY_TOOL, { isError: true, text: unknown });
-    expect(last().checks.every((c) => c.outdated)).toBe(true);
   });
 });
 

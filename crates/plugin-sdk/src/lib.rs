@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 pub mod ask;
+pub mod changes;
 pub mod endorsement;
 pub mod instrument;
 pub mod programs;

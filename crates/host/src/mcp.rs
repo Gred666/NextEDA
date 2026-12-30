@@ -1006,10 +1006,11 @@ impl HostMcpServer {
                     "NextEDA 宿主请求确认：把工作副本 {}{scope}转正写入工程（approvalEpoch {epoch}）。",
                     confirm::escape_for_prompt(&plan_run)
                 );
-                Ok(Preflight::Ask(confirm::render_prompt(
-                    &headline,
-                    &plan.changes,
-                    &plan.digest,
+                let prompt = confirm::render_prompt(&headline, &plan.changes, &plan.digest);
+                Ok(Preflight::Ask(confirm::with_told(
+                    prompt,
+                    &plan.told,
+                    &plan.untold,
                 )))
             },
             move |ws, digest, cancelled| {

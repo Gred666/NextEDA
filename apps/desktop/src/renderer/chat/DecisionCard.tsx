@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import type { DecisionDiff, DiffImage } from "../../shared/agent-protocol";
 import styles from "./Chat.module.css";
 import type { AgentPart } from "./chat-state";
@@ -40,15 +41,45 @@ function DiffFigure({ image, caption }: { image: DiffImage | undefined; caption:
   );
 }
 
-/** 改动清单：一行一处。列得全时才敢在标题里写「这 N 处」 */
-function changes(diff: DecisionDiff | undefined): { lines: string[]; complete: boolean } {
-  const lines = (diff?.sections ?? []).flatMap((s) =>
-    // 「新增网络」分原理图和 PCB；改过几次图时还要说是第几次
-    s.lines.map((line) => (/PCB|第/.test(s.title) ? `${s.title}：${line}` : line)),
+/** 没有说明的文件最多列几个 */
+const MAX_UNTOLD = 8;
+
+/** 改了什么，一次一段，写明是哪个插件说的 */
+function Changes({ diff }: { diff: DecisionDiff }) {
+  const { changes, now, untold } = diff;
+  const files = untold.slice(0, MAX_UNTOLD).join("、");
+  return (
+    <>
+      {changes.map((change, i) => (
+        // 顺序不变，只增不减：序号就是它的身份
+        // biome-ignore lint/suspicious/noArrayIndexKey: 见上
+        <Fragment key={i}>
+          <h3 className={styles.decisionSource}>
+            {changes.length > 1 ? `第 ${i + 1} 次改了什么` : "改了什么"}（{change.by} 说的）
+          </h3>
+          <ul className={styles.changes}>
+            {change.lines.map((line) => (
+              <li key={line}>
+                <Refs text={line} />
+              </li>
+            ))}
+          </ul>
+          {change.notes.map((note) => (
+            <p key={note} className={styles.decisionSource}>
+              {note}
+            </p>
+          ))}
+        </Fragment>
+      ))}
+      {now.length > 0 && <p className={styles.decisionSource}>改完以后：{now.join("；")}。</p>}
+      {untold.length > 0 && (
+        <p className={styles.decisionSource}>
+          {changes.length > 0 ? "另有" : "有"} {untold.length} 个文件的改动没有说明：{files}
+          {untold.length > MAX_UNTOLD ? " 等" : ""}。
+        </p>
+      )}
+    </>
   );
-  const complete =
-    !diff?.sections.some((s) => s.lumped) && !lines.some((line) => line.includes("未逐个列出"));
-  return { lines, complete };
 }
 
 /** 已知的宿主确认：标题写要做什么（人话）和后果；动作名这类技术说法只留在「技术细节」里 */
@@ -93,11 +124,9 @@ export function cardText(decision: Pick<Decision, "category" | "action" | "summa
 }
 
 /** 卡上问的那一句 */
-export function question(decision: Pick<Decision, "category" | "action" | "summary" | "diff">): string {
+export function question(decision: Pick<Decision, "category" | "action" | "summary">): string {
   const { title } = cardText(decision);
-  const { lines, complete } = changes(decision.diff);
-  if (decision.action !== "workspace_promote_workcopy") return title;
-  return lines.length > 0 && complete ? `把这 ${lines.length} 处改动写进你的工程？` : `${title}？`;
+  return decision.action === "workspace_promote_workcopy" ? `${title}？` : title;
 }
 
 /**
@@ -120,29 +149,15 @@ export function DecisionCard({
 }) {
   const { title, lead, approve } = cardText(decision);
   const diff = decision.diff;
-  const { lines } = changes(diff);
   const list = experienceList(decision.action, decision.summary);
   // 有改动清单、图或排好的条目就先让人看那个，原文收起；否则原文就是唯一的说明，默认展开
   const plainFirst =
-    list !== undefined || (diff !== undefined && (diff.sections.length > 0 || diff.before || diff.after));
+    list !== undefined || (diff !== undefined && (diff.changes.length > 0 || diff.before || diff.after));
   return (
     <section className={styles.decision} aria-label={title} data-decision="">
       <div className={styles.decisionScroll}>
         <h2 className={styles.decisionTitle}>{question(decision)}</h2>
-        {lines.length > 0 ? (
-          <>
-            <h3 className={styles.decisionSource}>改了什么（嘉立创改图工具回读）</h3>
-            <ul className={styles.changes}>
-              {lines.map((line) => (
-                <li key={line}>
-                  <Refs text={line} />
-                </li>
-              ))}
-            </ul>
-          </>
-        ) : diff && diff.applies > 0 ? (
-          <p className={styles.decisionLead}>改图没有改动器件、网络或过孔。</p>
-        ) : null}
+        {diff && <Changes diff={diff} />}
         {list && <p className={styles.decisionLead}>{list.lead}</p>}
         {list && (
           <ul className={styles.entries}>
@@ -164,7 +179,7 @@ export function DecisionCard({
             <DiffFigure image={diff.after} caption="改后" />
           </div>
         ) : null}
-        {diff?.notes.map((note) => (
+        {diff?.missing.map((note) => (
           <p key={note} className={styles.decisionSource}>
             {note}
           </p>

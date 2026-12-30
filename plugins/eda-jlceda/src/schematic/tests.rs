@@ -91,7 +91,7 @@ fn testcase_1_is_drawn_as_its_netlist_says() {
     let before = empty_page();
     let plan = plan_on(&before, case["request"].clone());
     assert_eq!(plan.problems, Vec::<String>::new());
-    assert_eq!(plan.warnings, Vec::<String>::new());
+    assert_eq!(plan.warnings, []);
     let after = saved(&before, &case["request"], &plan);
     assert_eq!(
         net_table(&after["snapshot"]["nets"]).unwrap(),
@@ -339,7 +339,7 @@ fn covered_symbols_are_warned_about_but_drawable() {
         "nets": [{"net": "GND", "pins": ["J1.EH"], "as": "ground"}],
     });
     let plan = plan_on(&empty_page(), request);
-    let text = plan.warnings.join("\n");
+    let text = plan.warning_texts().join("\n");
     assert!(text.contains("the symbol at J1.1 covers R1"), "{text}");
     assert!(text.contains("covers that of J1."), "{text}");
     // R1 is also in the way of the wire, which is a problem.

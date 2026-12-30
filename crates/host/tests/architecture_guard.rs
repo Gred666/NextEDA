@@ -315,16 +315,6 @@ fn host_source_excludes_extracted_pkg_cred_and_network_modules() {
 /// and so does one that is here and gone from the source.
 const KNOWN_BY_NAME: &[(&str, &str, &[&str])] = &[
     (
-        "apps/desktop/src/worker/diff-card.ts",
-        "step 5, board edits",
-        &[
-            "jlceda_apply_changes",
-            "jlceda_apply_pcb",
-            "jlceda_apply_schematic",
-            "nexteda_eda_jlceda",
-        ],
-    ),
-    (
         "apps/desktop/src/renderer/App.tsx",
         "step 7, plugin pages",
         &["nexteda.eda-jlceda"],
@@ -340,6 +330,9 @@ const KNOWN_BY_NAME: &[(&str, &str, &[&str])] = &[
         &[
             "datasheet_check_selection",
             "imp_check_board",
+            "jlceda_apply_changes",
+            "jlceda_apply_pcb",
+            "jlceda_apply_schematic",
             "jlceda_check_design",
             "jlceda_read_board",
             "mfg_cross_check",

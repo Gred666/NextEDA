@@ -16,7 +16,8 @@ fn plugin(plugins: &Path) {
         plugins,
         ID,
         "edit-plugin/edit.mjs",
-        json!({ "filesystem": "workcopy-only", "network": "none", "externalBinary": ["node"] }),
+        json!({ "filesystem": "workcopy-only", "network": "none", "output": "run-dir",
+                "externalBinary": ["node"] }),
     );
 }
 
@@ -92,6 +93,17 @@ fn a_plugin_changes_the_work_copy_only_when_its_call_went_well_and_says_what() {
         ),
         ("test_edit__edit", json!({ "says": ["elsewhere"] }), true),
         ("test_edit__look", json!({ "says": ["folder"] }), true),
+        // A picture that is not there; what it says of its change is taken as a whole or not.
+        (
+            "test_edit__edit",
+            json!({ "says": ["folder"], "tells": { "after": "../after.svg" } }),
+            true,
+        ),
+        (
+            "test_edit__edit",
+            json!({ "says": ["folder"], "tells": { "lines": "R1" } }),
+            true,
+        ),
     ] {
         let answer = edit(tool, args.clone());
         assert_eq!(answer["isError"] == true, fails, "{args}: {answer}");
@@ -113,7 +125,10 @@ fn a_plugin_changes_the_work_copy_only_when_its_call_went_well_and_says_what() {
     assert_eq!(input["workcopy"], "r1", "{run}");
     assert!(input["sha256After"].is_string(), "{run}");
 
-    let args = json!({ "file": file, "says": ["folder"] });
+    let tells = json!({
+        "lines": ["R1 换了\n\u{202e}"], "now": ["剩 1 处"], "after": "after.svg",
+    });
+    let args = json!({ "file": file, "says": ["folder"], "tells": tells });
     let answer = host.call("test_edit__edit", args);
     assert_ne!(answer["isError"], true, "{answer}");
     let now = files(&[("board.txt", "R1 changed changed"), ("new.txt", "new")]);
@@ -121,5 +136,28 @@ fn a_plugin_changes_the_work_copy_only_when_its_call_went_well_and_says_what() {
     assert_eq!(read(&board), original);
     let log = host.call("workspace_audit_log", json!({}));
     assert!(log.to_string().contains("edit_workcopy"), "{log}");
+
+    // Someone changes a file after that: what the plugin said does not cover it.
+    fs::write(copy.join("new.txt"), "newer").unwrap();
+    let status = host.call("workspace_status", json!({}));
+    let epoch = &status["structuredContent"]["approvalEpoch"];
+    let args = json!({ "runId": "r1", "expectedEpoch": epoch });
+    let answer = host.call("workspace_promote_workcopy", args);
+    assert_ne!(answer["isError"], true, "{answer}");
+    let card = host.cards.last().unwrap();
+    assert_eq!(card["untold"], json!(["hardware/board/new.txt"]));
+    let told = card["told"].as_array().unwrap();
+    assert_eq!(told.len(), 1, "{card}");
+    assert_eq!(told[0]["by"], ID);
+    assert_eq!(told[0]["lines"], json!(["R1 换了"]));
+    let picture = json!({ "uri": told[0]["after"] });
+    let picture = host.request("resources/read", picture);
+    assert_eq!(picture["contents"][0]["text"], "<svg/>", "{picture}");
+    let asked = host.asked.last().unwrap();
+    for line in ["\n| R1 换了\n", "\n| 剩 1 处\n", "没有核对", "有 1 个文件"] {
+        assert!(asked.contains(line), "{line}: {asked}");
+    }
+    let now = files(&[("board.txt", "R1 changed changed"), ("new.txt", "newer")]);
+    assert_eq!(read(&board), now);
     host.close();
 }

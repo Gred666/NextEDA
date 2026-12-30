@@ -15,7 +15,7 @@
 //! a cancelled request, or a forged/expired `requestState` never reaches the write.
 
 use crate::plugins::{McpToolDescriptor, ToolPinPlan};
-use crate::workspace::{ChangeKind, PlannedChange, short_digest};
+use crate::workspace::{ChangeKind, PlannedChange, ToldChange, short_digest};
 use anyhow::{Context, Result};
 use nexteda_plugin_sdk::PluginManifest;
 use rmcp::model::RequestStateCodec;
@@ -25,7 +25,7 @@ use rmcp::model::{
     JsonObject, MetaObject, ProtocolVersion, RequestMetaObject, SealOptions, ServerRequest,
 };
 use rmcp::service::{PeerRequestOptions, RequestContext, RoleServer};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -303,6 +303,46 @@ pub fn render_prompt(
     }
 }
 
+/// Adds what plugins said they changed, as theirs: quoted line by line behind `| `.
+pub fn with_told(
+    mut prompt: ConfirmationPrompt,
+    told: &[ToldChange],
+    untold: &[String],
+) -> ConfirmationPrompt {
+    prompt.card = Some(json!({ "told": told, "untold": untold }));
+    if told.is_empty() {
+        return prompt;
+    }
+    let message = &mut prompt.message;
+    message.push_str("\n改了什么，插件自己是这样说的，宿主没有核对，以上面的清单为准：");
+    for (n, one) in (1..).zip(told) {
+        let _ = write!(message, "\n{}：", escape_for_prompt(&one.by));
+        // A later change made what an earlier one said of it out of date.
+        let now = if n == told.len() {
+            &one.changes.now[..]
+        } else {
+            &[]
+        };
+        for line in one
+            .changes
+            .lines
+            .iter()
+            .chain(&one.changes.notes)
+            .chain(now)
+        {
+            let _ = write!(message, "\n| {}", escape_for_prompt(line));
+        }
+    }
+    if !untold.is_empty() {
+        let _ = write!(
+            message,
+            "\n有 {} 个文件的改动不在上面这些话里。",
+            untold.len()
+        );
+    }
+    prompt
+}
+
 /// Render a (re)pin request: every added or changed tool with its full description, input schema
 /// and annotations, old next to new. Plugin-supplied text is quoted line by line behind `| `, so
 /// it cannot pose as host text.
@@ -549,6 +589,23 @@ mod tests {
         );
         assert!(!prompt.message.contains('\u{202E}'));
         assert_eq!(prompt.message.lines().count(), 4);
+    }
+
+    #[test]
+    fn how_things_stand_is_what_the_last_change_left() {
+        let told = |line: &str, now: &str| {
+            let (lines, now) = (vec![line.to_owned()], vec![now.to_owned()]);
+            let changes = nexteda_plugin_sdk::changes::Changes {
+                lines,
+                now,
+                ..Default::default()
+            };
+            ToldChange::new("t", changes)
+        };
+        let all = [told("一", "还差 2 处"), told("二", "都接上了")];
+        let prompt = with_told(render_prompt("确认", &[], &"cd".repeat(32)), &all, &[]);
+        let quoted = prompt.message.lines().filter(|l| l.starts_with("| "));
+        assert_eq!(quoted.collect::<Vec<_>>(), ["| 一", "| 二", "| 都接上了"]);
     }
 
     #[test]

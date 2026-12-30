@@ -43,6 +43,7 @@ pub(crate) fn run(manifest: Option<&str>, call: &mut Call) -> Result<Value> {
         checks.push(json!({ "id": id, "status": "not_tried", "detail": why }));
     }
     call.files_changed.clear();
+    call.changes = None;
     Ok(json!({ "source": EvidenceSource::Tool, "checks": checks }))
 }
 

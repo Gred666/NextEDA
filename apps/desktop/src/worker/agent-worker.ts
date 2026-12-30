@@ -24,7 +24,7 @@ import { KEY_ENV } from "../shared/settings";
 import { AgentSession, secretRedactor, sessionUsage } from "./agent-session";
 import { BoardFeed, boardOptions } from "./board";
 import { DesignFacts } from "./design-facts";
-import { DiffCards, isDecisionDiff } from "./diff-card";
+import { diffOf, isDecisionDiff } from "./diff-card";
 import { authorizePlugin, EDA_PLUGIN_ID, EdaProbe } from "./eda-probe";
 import { lookupExperience } from "./experience";
 import { exportBundle } from "./export-bundle";
@@ -51,7 +51,7 @@ async function connectHost(
   onResourceUpdated: () => void,
   config: WorkerConfig,
   confirm: (
-    request: { tool?: string; message: string },
+    request: { tool?: string; message: string; card?: unknown },
     context: { signal: AbortSignal },
   ) => Promise<boolean>,
 ): Promise<{ host: StdioMcpClient; status: HostStatus } | { host: undefined; status: HostStatus }> {
@@ -130,8 +130,6 @@ async function createSession(
   // 决策卡：运行时的副作用审批和宿主的确认都经这个会话发给用户
   let session: AgentSession | undefined;
   let board: BoardFeed | undefined;
-  // 转正确认的卡上附语义 Diff 和改前改后渲染图（#229 PR E）；运行时把它当不透明的 attachment 带过来
-  const diffCards = new DiffCards();
   // 检查页和物料页的数据从工具调用里读
   const facts = new DesignFacts(send);
   const ask = (request: DecisionCardRequest, options?: { signal?: AbortSignal }) => {
@@ -147,13 +145,13 @@ async function createSession(
     () => board?.notifyUpdated(),
     config,
     async (r, context) => {
-      const diff = await diffCards.forConfirmation(r).catch(() => undefined);
+      // 宿主连上之后才会问；运行时把它当不透明的 attachment 带过来
+      const diff = await diffOf(r.card, rawHost);
       return policy.confirmHostRequest({ ...r, ...(diff ? { attachment: diff } : {}) }, context);
     },
   );
-  if (rawHost) diffCards.attach(rawHost);
-  // 改图结果和转正调用经这一层被记下来；看板等别的用途仍用原来的连接
-  const host = rawHost ? facts.wrap(diffCards.wrap(rawHost)) : undefined;
+  // 检查结果经这一层被记下来；看板等别的用途仍用原来的连接
+  const host = rawHost ? facts.wrap(rawHost) : undefined;
   // 项目要连宿主却没连上：宿主管的球权和写保护都没了，退回只读，不放开本机命令
   if (config.host && config.projectDir && !host) policy.setUntrustedReadonly(true);
   // 宿主打开项目时补好了角色文件的保护，之后才读

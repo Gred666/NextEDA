@@ -517,7 +517,7 @@ test("技能包目录进了系统提示词前缀，主程真读了一份包文�
 /**
 /**
  * 假的嘉立创插件（`nexteda.eda-jlceda`）和一个让宿主用本机 Node 起它的启动脚本。两种夹具：
- * `fake-eda`（改图，带语义 Diff 与渲染图）和 `fake-eda-probe`（`jlceda_probe` 的结果由 mode.json 决定）。
+ * `fake-eda`（改图，说改了什么，带渲染图）和 `fake-eda-probe`（`jlceda_probe` 的结果由 mode.json 决定）。
  * 宿主只在自己所在目录找 node，开发用 NEXTEDA_NODE / NEXTEDA_ALLOW_NODE_NETWORK 两个开关；Worker 起宿主时不带这些环境变量，
  * 所以包一层启动脚本把它们设上再起真宿主。
  */
@@ -551,7 +551,12 @@ function fakeEda(
       entry: fixture.entry,
       contentSha256,
       files: [fixture.entry],
-      permissions: { filesystem: "none", output: "run-dir", network: "none", externalBinary: ["node"] },
+      permissions: {
+        filesystem: "workcopy-only",
+        output: "run-dir",
+        network: "none",
+        externalBinary: ["node"],
+      },
       signature: { publisher: "test", status: "unsigned" },
     }),
   );
@@ -567,7 +572,7 @@ function fakeEda(
   return { pluginsDir, hostBin, setMode };
 }
 
-test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，改前改后的渲染图并排；没有记录就照实说没有", async () => {
+test("转正决策卡：改了什么由做改动的插件说，改前改后的渲染图并排；没人说过就照实说没有说明", async () => {
   const { pluginsDir, hostBin } = fakeEda(userData);
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
@@ -582,14 +587,13 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   await pin.getByRole("button", { name: /^同意/ }).click();
   await expect(log(page)).toContainText("你同意了");
 
-  // 改图：r1 经过假插件的 apply（语义 Diff 与前后两张图在宿主的运行目录里）
+  // 改图：r1 经过假插件的 apply（前后两张图在宿主的运行目录里）
   const manifest = join(project, ".nexteda", "workcopy", "r1", "hardware", "board1", "board.txt");
   await tool(
     page,
     `工具 nexteda_eda_jlceda__jlceda_apply_changes ${JSON.stringify({ workcopyManifest: manifest, render: true, changes: [] })}`,
   );
   await expect(log(page)).toContainText('"status":"verified"');
-  writeFileSync(manifest, "rev4\n");
 
   await page.setViewportSize({ width: 1024, height: 768 }); // 小窗口也要成立
   await say(page, `工具 workspace_promote_workcopy {"runId":"r1","expectedEpoch":1}`);
@@ -608,11 +612,13 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   await expect(card.getByRole("heading", { name: /改了什么/ })).toBeVisible();
   await expect(card).toContainText("新增器件：R1");
   await expect(card).toContainText("改了器件 U1：料号 C100 → C200");
-  await expect(card).toContainText("新增网络：M0_LINK");
-  await expect(card).toContainText("网络 GND：接上 R1.2");
+  await expect(card).toContainText("假嘉立创（e2e） 说的");
+  await expect(card).toContainText("新增原理图网络：M0_LINK");
+  await expect(card).toContainText("原理图网络 GND：接上 R1.2");
+  await expect(card).not.toContainText("没有说明");
   // 改前改后已经在右边（上面切换看过，两张内容不同），卡里不再放缩略图
   await expect(card.locator("img")).toHaveCount(0);
-  await expect(card.getByRole("heading", { level: 2 })).toHaveText(/^把这 \d+ 处改动写进你的工程？$/);
+  await expect(card.getByRole("heading", { level: 2 })).toHaveText("把改动写进你的工程？");
   // 在等人：对话里写「等你决定」，不写「正在处理」、不转圈
   await expect(log(page)).toContainText("等你决定");
   await expect(log(page).getByRole("status")).toHaveCount(0);
@@ -669,14 +675,14 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   await expect(sheet.getByRole("group", { name: /原理图（改前）/ })).toBeVisible();
   await expect(sheet).toContainText("工程没有改");
 
-  // r2 没有经过改图：卡上照实说没有，不留空白
+  // r2 是直接改的文件，没有插件说过：卡上照实说，不留空白
   // 拒绝后上一轮还要收尾（助手念一遍被拒绝的结果）：等它结束再发下一句，发早了会被丢
   await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
   writeFileSync(join(project, ".nexteda", "workcopy", "r2", "hardware", "board1", "board.txt"), "rev5\n");
   await say(page, `工具 workspace_promote_workcopy {"runId":"r2","expectedEpoch":1}`);
   const plain = pane(page).getByRole("region", { name: /写进你的工程/ });
   await expect(plain).toBeVisible();
-  await expect(plain).toContainText("没有经过嘉立创改图工具");
+  await expect(plain).toContainText("有 1 个文件的改动没有说明：hardware/board1/board.txt");
   await expect(plain.locator("img")).toHaveCount(0);
   await shot(page, "decision-diff-none");
   await plain.getByRole("button", { name: "不同意" }).click();
@@ -733,7 +739,6 @@ async function figurePending(sheets: { before: string; after: string }, talk?: s
     page,
     `工具 nexteda_eda_jlceda__jlceda_apply_changes ${JSON.stringify({ workcopyManifest: manifest, render: true, changes: [] })}`,
   );
-  writeFileSync(manifest, "rev4\n");
   await say(page, `工具 workspace_promote_workcopy {"runId":"r1","expectedEpoch":1}`);
   await expect(pane(page).getByRole("region", { name: /写进你的工程/ })).toBeVisible();
   const sheet = stage(page).getByRole("tabpanel", { name: "原理图" });
@@ -1265,7 +1270,6 @@ test("图纸画布：大图分段准备，期间写「正在准备图纸」，�
     page,
     `工具 nexteda_eda_jlceda__jlceda_apply_changes ${JSON.stringify({ workcopyManifest: manifest, render: true, changes: [] })}`,
   );
-  writeFileSync(manifest, "rev4\n");
   await say(page, `工具 workspace_promote_workcopy {"runId":"r1","expectedEpoch":1}`);
   const sheet = stage(page).getByRole("tabpanel", { name: "原理图" });
   await expect(shown(sheet, "[data-overlay]")).toHaveCount(1);
@@ -1276,7 +1280,7 @@ test("图纸画布：大图分段准备，期间写「正在准备图纸」，�
   await app.close();
 });
 
-test("决定卡认 PCB 的改动：普通话写改了什么，不报处数，不放原理图", async () => {
+test("决定卡：没有图的改动只写话，改完以后的状态单独一句", async () => {
   const { pluginsDir, hostBin } = fakeEda(userData);
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
@@ -1288,39 +1292,14 @@ test("决定卡认 PCB 的改动：普通话写改了什么，不报处数，不
   const manifest = join(project, ".nexteda", "workcopy", "r1", "hardware", "board1", "board.txt");
   await tool(
     page,
-    `工具 nexteda_eda_jlceda__jlceda_apply_pcb ${JSON.stringify({
-      workcopyManifest: manifest,
-      tracks: [
-        {
-          net: "GND",
-          layer: "TOP",
-          width: 10,
-          path: [
-            [0, 0],
-            [1, 1],
-          ],
-        },
-      ],
-      pours: [
-        {
-          net: "GND",
-          layer: "BOTTOM",
-          path: [
-            [0, 0],
-            [1, 0],
-            [1, 1],
-          ],
-        },
-      ],
-    })}`,
+    `工具 nexteda_eda_jlceda__jlceda_apply_pcb ${JSON.stringify({ workcopyManifest: manifest })}`,
   );
-  writeFileSync(manifest, "rev4\n");
   await say(page, `工具 workspace_promote_workcopy {"runId":"r1","expectedEpoch":1}`);
   const card = pane(page).getByRole("region", { name: /写进你的工程/ });
   await expect(card.getByRole("heading", { level: 2 })).toHaveText("把改动写进你的工程？");
-  await expect(card).toContainText("PCB：移动了器件：U1");
-  await expect(card).toContainText("PCB：画了 1 条走线：GND");
-  await expect(card).toContainText("PCB：铺铜：GND（底层）");
+  await expect(card).toContainText("移动了器件：U1");
+  await expect(card).toContainText("铺铜：GND（底层）");
+  await expect(card).toContainText("改完以后：连线都接上了。");
   await expect(card).toContainText("改完读回：走线 0 → 34 段");
   await expect(card.locator("img")).toHaveCount(0);
   // 用户同意的还是宿主给的原文，一个字没换

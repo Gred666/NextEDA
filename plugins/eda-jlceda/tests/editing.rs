@@ -84,6 +84,7 @@ fn a_change_is_kept_once_it_is_read_back() -> Result<()> {
         let picture = &done.said["visuals"][side]["schematicSvg"];
         assert_eq!(*picture, json!(format!("{side}/schematic-svg.svg")));
         assert!(done.file(picture)?.is_file());
+        assert_eq!(done.told[side], *picture);
     }
 
     // The edit is verified: that its picture fails does not undo it.
@@ -94,6 +95,9 @@ fn a_change_is_kept_once_it_is_read_back() -> Result<()> {
         done.changed && done.said["visualsWarning"].is_string(),
         "{done:?}"
     );
+    let note = done.told["notes"][0].as_str().unwrap();
+    assert!(note.starts_with("没有改后的图："), "{done:?}");
+    assert_eq!(done.told.get("after"), None);
     Ok(())
 }
 

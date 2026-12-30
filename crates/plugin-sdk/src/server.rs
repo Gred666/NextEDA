@@ -2,6 +2,7 @@
 //! output, without threads or an async runtime, so that it also runs as WebAssembly. A tool may
 //! ask the host for the web while it runs ([`Call::http`]), or to run a program ([`Call::run`]).
 
+use crate::changes::{CHANGES_META_KEY, Changes};
 use crate::programs::{PROGRAMS_META_KEY, ProgramEnd, ProgramWant, RUN_METHOD};
 use crate::web::{HTTP_METHOD, NETWORK_META_KEY, WebWant};
 use crate::{DATA_DIR_META_KEY, FILES_CHANGED_META_KEY, FILES_READ_META_KEY, RUN_DIR_META_KEY};
@@ -36,6 +37,8 @@ pub struct Call<'a> {
     /// Goes into the answer's `_meta`: what was read beyond the arguments, and what was changed.
     pub files_read: Vec<String>,
     pub files_changed: Vec<String>,
+    /// What the change did, for the user.
+    pub changes: Option<Changes>,
 }
 
 impl<'a> Call<'a> {
@@ -45,6 +48,7 @@ impl<'a> Call<'a> {
             host,
             files_read: Vec::new(),
             files_changed: Vec::new(),
+            changes: None,
         }
     }
 
@@ -181,6 +185,9 @@ pub fn serve(
                     if !files.is_empty() {
                         result["_meta"][key] = json!(files);
                     }
+                }
+                if let Some(changes) = this.changes {
+                    result["_meta"][CHANGES_META_KEY] = json!(changes);
                 }
                 Ok(result)
             }

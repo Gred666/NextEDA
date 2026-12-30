@@ -28,8 +28,9 @@ use crate::runs::{
 use crate::sandbox::{Inputs, input_dir};
 use crate::seen_tools::SeenTools;
 use crate::workspace::edit::Edit;
-use crate::workspace::{FingerprintDiff, WorkspaceSession, display_path};
+use crate::workspace::{FingerprintDiff, ToldChange, WorkspaceSession, display_path};
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use nexteda_plugin_sdk::changes::{CHANGES_META_KEY, Changes};
 use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
 use nexteda_plugin_sdk::web::WebScope;
 use nexteda_plugin_sdk::{
@@ -1050,6 +1051,7 @@ impl ProcessPlugins {
         }
         let workspace = self.workspace.clone();
         let by = namespace_plugin_tool(id, tool)?;
+        let name = plugin.manifest.name.clone();
         blocking(move || {
             let open = open.map(|(book, mut open)| {
                 for (method, entries) in done {
@@ -1073,21 +1075,21 @@ impl ProcessPlugins {
                     return Err(error);
                 }
             };
+            let index = run.as_ref().map(RunDir::index).transpose();
             if let Some((inputs, edit)) = &inputs {
                 if let Some(edit) = edit {
-                    let take = |changed: &[String]| {
+                    let take = |changed: &[String], told: Option<ToldChange>| {
                         ensure!(!read_only, "{by} 标了只读，不能改工作副本");
                         let workspace = workspace.context("no workspace")?;
                         let mut workspace = workspace
                             .lock()
                             .map_err(|_| anyhow!("host state lock poisoned"))?;
-                        workspace.take_edit(edit, changed, &by)
+                        workspace.take_edit(edit, changed, &by, told)
                     };
-                    take_changes(&mut result, take);
+                    take_changes(&mut result, &name, index.as_ref().ok().and_then(Option::as_ref), take);
                 }
                 restore_paths(&mut result, inputs);
             }
-            let index = run.as_ref().map(RunDir::index).transpose();
             let index = match index {
                 // A plugin that writes no files still has a run, which evidence can cite.
                 Ok(None) => open.as_ref().map(|(_, open)| RunIndex::empty(open.run())),
@@ -1386,15 +1388,21 @@ fn exposed_tool(name: String, d: &McpToolDescriptor) -> Tool {
 /// failed: nothing it did is left.
 fn take_changes(
     result: &mut CallToolResult,
-    take: impl FnOnce(&[String]) -> Result<FingerprintDiff>,
+    by: &str,
+    files: Option<&RunIndex>,
+    take: impl FnOnce(&[String], Option<ToldChange>) -> Result<FingerprintDiff>,
 ) {
+    let told = (result.meta.as_ref()).and_then(|meta| meta.0.get(CHANGES_META_KEY).cloned());
     let said = (result.meta.as_ref()).and_then(|meta| meta.0.get(FILES_CHANGED_META_KEY).cloned());
     let Some(said) = said.filter(|_| result.is_error != Some(true)) else {
         return;
     };
     let taken = serde_json::from_value::<Vec<String>>(said)
         .with_context(|| format!("{FILES_CHANGED_META_KEY} 要是路径的列表"))
-        .and_then(|changed| take(&changed));
+        .and_then(|changed| {
+            let told = told.map(|told| told_change(by, told, files)).transpose()?;
+            take(&changed, told)
+        });
     match taken {
         Ok(diff) => result.content.push(ContentBlock::text(format!(
             "The host put these changes into the work copy: {}",
@@ -1411,6 +1419,20 @@ fn take_changes(
             }
         }
     }
+}
+
+/// What the plugin says about its change, with links to its pictures.
+fn told_change(by: &str, said: Value, files: Option<&RunIndex>) -> Result<ToldChange> {
+    let changes = serde_json::from_value::<Changes>(said);
+    let mut changes = changes.with_context(|| format!("{CHANGES_META_KEY} 写得不对"))?;
+    let files = files.map_or(&[][..], |index| &index.files);
+    for picture in [&mut changes.before, &mut changes.after] {
+        let Some(path) = picture else { continue };
+        let file = files.iter().find(|file| file.path == *path);
+        let file = file.with_context(|| format!("{path} 不在这次调用的运行目录里"))?;
+        *path = file.uri.clone();
+    }
+    Ok(ToldChange::new(by, changes))
 }
 
 /// The plugin saw copies; whoever reads the answer knows the originals.

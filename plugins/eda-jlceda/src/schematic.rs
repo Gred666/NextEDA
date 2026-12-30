@@ -286,11 +286,19 @@ impl Segment {
     }
 }
 
+/// Something that looks wrong on the page though it connects right.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Warning {
+    pub(crate) text: String,
+    /// The same in the words of the user's confirmation.
+    pub(crate) for_user: String,
+}
+
 /// What `draw.js` runs, and what the saved page must then read back as.
 #[derive(Debug, Default)]
 pub(crate) struct Plan {
     problems: Vec<String>,
-    warnings: Vec<String>,
+    warnings: Vec<Warning>,
     layout: BTreeMap<String, Value>,
     script: Value,
     operations: usize,
@@ -361,8 +369,12 @@ impl Plan {
         &self.script
     }
 
-    pub(crate) fn warnings(&self) -> &[String] {
+    pub(crate) fn warnings(&self) -> &[Warning] {
         &self.warnings
+    }
+
+    pub(crate) fn warning_texts(&self) -> Vec<&str> {
+        self.warnings.iter().map(|w| w.text.as_str()).collect()
     }
 
     /// Refuse a drawing with problems, naming all of them.
@@ -381,7 +393,7 @@ impl Plan {
         json!({
             "drawable": self.problems.is_empty(),
             "problems": self.problems,
-            "warnings": self.warnings,
+            "warnings": self.warning_texts(),
             "parts": self.layout,
         })
     }
@@ -640,7 +652,7 @@ fn valid_net(name: &str) -> bool {
 #[derive(Default)]
 struct Planner {
     problems: Vec<String>,
-    warnings: Vec<String>,
+    warnings: Vec<Warning>,
     parts: BTreeMap<String, Part>,
     nets: BTreeMap<String, BTreeSet<String>>,
     /// The `existing` wires already on the page first, then the planned ones.
@@ -880,19 +892,24 @@ impl Planner {
                 .parts
                 .iter()
                 .filter(|(_, part)| part.covers(*area))
-                .map(|(name, _)| name.clone());
+                .map(|(name, _)| (name.clone(), format!("器件 {name}")));
             let symbols = boxes[..i]
                 .iter()
                 .filter(|(_, other)| other.overlaps(*area))
                 .map(|(other, _)| {
-                    format!("that of {other}; join such pins with a wire and give one the symbol")
+                    (
+                        format!(
+                            "that of {other}; join such pins with a wire and give one the symbol"
+                        ),
+                        format!("{other} 的符号"),
+                    )
                 });
-            let covered: Vec<String> = parts.chain(symbols).collect();
-            self.warnings.extend(
-                covered
-                    .into_iter()
-                    .map(|what| format!("the symbol at {pin} covers {what}")),
-            );
+            let covered = parts.chain(symbols).map(|(what, for_user)| Warning {
+                text: format!("the symbol at {pin} covers {what}"),
+                for_user: format!("{pin} 的符号压住了{for_user}"),
+            });
+            let covered: Vec<_> = covered.collect();
+            self.warnings.extend(covered);
         }
     }
 
@@ -1103,8 +1120,10 @@ impl Planner {
                         || b.max_x > sheet.max_x
                         || b.max_y > sheet.max_y
                 }) {
-                    self.warnings
-                        .push(format!("{name} is outside the page frame {}", sheet.json()));
+                    self.warnings.push(Warning {
+                        text: format!("{name} is outside the page frame {}", sheet.json()),
+                        for_user: format!("{name} 超出了图框"),
+                    });
                 }
             }
         }
