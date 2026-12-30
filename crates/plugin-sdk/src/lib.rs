@@ -13,6 +13,7 @@ pub mod endorsement;
 pub mod instrument;
 pub mod quote;
 pub mod tool_surface;
+pub mod web;
 pub use tool_surface::McpToolDescriptor;
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
@@ -384,10 +385,9 @@ impl PluginManifest {
                 );
                 if self.kind == PluginKind::Wasm {
                     ensure!(
-                        self.permissions.network == "none"
-                            && self.permissions.credentials.is_empty()
+                        self.permissions.credentials.is_empty()
                             && self.permissions.external_binary.is_empty(),
-                        "wasm plugin {} cannot request network, credentials or external binaries",
+                        "wasm plugin {} cannot request credentials or external binaries",
                         self.id
                     );
                     ensure!(
@@ -559,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pack_asks_for_nothing_and_wasm_only_for_folders() {
+    fn a_pack_asks_for_nothing_and_wasm_only_for_folders_and_sites() {
         let ok = |change: &dyn Fn(&mut PluginManifest)| {
             let mut m = process_manifest();
             m.object_fingerprints = None;
@@ -568,23 +568,23 @@ mod tests {
             change(&mut m);
             m.validate().is_ok()
         };
-        let folders: [fn(&mut PluginManifest); 5] = [
+        let some: [fn(&mut PluginManifest); 6] = [
             |m| m.permissions.filesystem = FilesystemScope::ProjectReadonly,
             |m| m.permissions.output = OutputScope::RunDir,
             |m| m.permissions.data = DataScope::PluginData,
             |m| m.permissions.confirm = true,
             |m| m.permissions.packs = vec!["nexteda.pack-a".into()],
-        ];
-        let never: [fn(&mut PluginManifest); 5] = [
-            |m| m.permissions.filesystem = FilesystemScope::WorkcopyOnly,
             |m| m.permissions.network = "allowlist:example.com".into(),
+        ];
+        let never: [fn(&mut PluginManifest); 4] = [
+            |m| m.permissions.filesystem = FilesystemScope::WorkcopyOnly,
             |m| m.permissions.credentials = vec!["key".into()],
             |m| m.permissions.external_binary = vec!["node".into()],
             |m| m.permissions.devices = vec!["tcp:5025".into()],
         ];
         for kind in [PluginKind::Pack, PluginKind::Wasm] {
             assert!(ok(&|m| m.kind = kind));
-            for (at, change) in folders.iter().enumerate() {
+            for (at, change) in some.iter().enumerate() {
                 let allowed = ok(&|m| {
                     m.kind = kind;
                     change(m);

@@ -13,6 +13,7 @@ use nexteda_host::runs::allocate_run_dir;
 use nexteda_host::sandbox::{Inputs, input_dir};
 use nexteda_host::user_plugins::inspect_plugin;
 use nexteda_host::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
+use nexteda_plugin_sdk::web::{HTTP_GET_METHOD, NETWORK_META_KEY};
 use nexteda_plugin_sdk::{
     DATA_DIR_META_KEY, DataScope, FilesystemScope, McpToolDescriptor, OutputScope, PACKS_META_KEY,
     PROJECT_ROOT_META_KEY, PluginKind, PluginManifest,
@@ -303,8 +304,19 @@ impl Session {
             let message = serde_json::from_str::<Value>(&line).unwrap_or_default();
             if message["jsonrpc"] != "2.0" {
                 self.stray(line);
-            } else if message["id"] == id && message.get("method").is_none() {
-                return Ok(message);
+            } else if message.get("method").is_none() {
+                if message["id"] == id {
+                    return Ok(message);
+                }
+            } else if message.get("id").is_some() {
+                // A plugin waiting for a page or an answer would otherwise hang.
+                let (code, why) = match message["method"] == HTTP_GET_METHOD {
+                    true => (-32600, "自检不联网，取不到网页"),
+                    false => (-32601, "自检里没有人能回答"),
+                };
+                let error = json!({ "code": code, "message": why });
+                self.send(&json!({ "jsonrpc": "2.0", "id": message["id"], "error": error }))
+                    .await?;
             }
         }
     }
@@ -427,8 +439,7 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
             "Python 没有自己的权限开关，这里也没有容器：插件刚才能读写你的文件、能联网。只拿这条命令测自己写的或看过代码的插件",
         );
     }
-    if plugin.manifest.permissions.network == "none"
-        && context.node_major.is_some_and(|major| major < 25)
+    if context.node_major.is_some_and(|major| major < 25)
         && !context.allow_node_network
         && plugin
             .manifest
@@ -566,6 +577,9 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
             let own = plugin_data_dir(&data, &plugin_tool_slug(&plugin.manifest.id)?)?;
             params["_meta"][DATA_DIR_META_KEY] = json!(display_path(&own));
             params["_meta"][PROJECT_ROOT_META_KEY] = json!(display_path(&project));
+        }
+        if plugin.manifest.permissions.network != "none" {
+            params["_meta"][NETWORK_META_KEY] = json!({ "call": "self-check" });
         }
         if !plugin.manifest.permissions.packs.is_empty() {
             // None is installed here; a plugin has to do without.

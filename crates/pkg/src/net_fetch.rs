@@ -4,6 +4,7 @@
 //! HTTPS. Proxies are disabled so DNS resolution never bypasses the ACL.
 
 use anyhow::{Context, Result, anyhow, ensure};
+use nexteda_plugin_sdk::web::is_private_name;
 use reqwest::header::{ETAG, IF_NONE_MATCH};
 use reqwest::{Response, StatusCode, Url};
 use reqwest_ssrf_guard::Acl;
@@ -27,23 +28,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REDIRECTS: usize = 5;
 /// Longer URLs push the purpose off the human confirmation card.
 pub const MAX_URL_CHARS: usize = 2048;
-
-/// Last labels of names that never belong to a public website: the IANA special-use names
-/// `localhost`, `local`, `test` and `arpa` (`home.arpa`, RFC 8375); `internal` (ICANN Board
-/// 2024.07.29.06) and `corp`, `home`, `mail` (2018.02.04.12), never to be delegated; and `lan`,
-/// which home routers use. They are refused by name because a fake-IP proxy resolves every name
-/// into the same reserved range, where the address check sees nothing.
-const PRIVATE_SUFFIXES: [&str; 9] = [
-    "localhost",
-    "local",
-    "internal",
-    "lan",
-    "home",
-    "corp",
-    "mail",
-    "arpa",
-    "test",
-];
 
 /// Validated canonical URL and host returned by `nexteda-pkg fetch-check`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,17 +87,9 @@ impl Default for NetFetcher {
     }
 }
 
-/// A host name without a dot, or under a private suffix. Addresses written as numbers are judged
-/// as addresses.
-fn is_private_name(url: &Url) -> bool {
-    url.domain().is_some_and(|name| {
-        let name = name.trim_end_matches('.');
-        !name.contains('.')
-            || name
-                .rsplit('.')
-                .next()
-                .is_some_and(|last| PRIVATE_SUFFIXES.contains(&last))
-    })
+/// Addresses written as numbers are judged as addresses.
+fn has_private_name(url: &Url) -> bool {
+    url.domain().is_some_and(is_private_name)
 }
 
 impl NetFetcher {
@@ -166,7 +142,7 @@ impl NetFetcher {
             "网址里不能带账号或密码"
         );
         ensure!(
-            !(self.check_names && is_private_name(&url)),
+            !(self.check_names && has_private_name(&url)),
             "拒绝访问本机和内网地址：{url} 的主机名只在本机或内网里有意义"
         );
         self.acl
@@ -265,7 +241,7 @@ impl NetFetcher {
                 attempt.error("跳转次数太多")
             } else if https_only && url.scheme() != "https" {
                 attempt.error("跳转到了非 https 地址")
-            } else if check_names && is_private_name(url) {
+            } else if check_names && has_private_name(url) {
                 attempt.error("跳转到了本机或内网地址")
             } else if let Err(e) = acl.validate_url(url) {
                 attempt.error(format!("跳转到了本机或内网地址：{e}"))

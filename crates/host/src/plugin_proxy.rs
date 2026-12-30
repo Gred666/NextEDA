@@ -15,6 +15,7 @@ use crate::plugin_launch::{
 use crate::plugin_process::{
     HANDSHAKE_TIMEOUT, PluginConfirmHandler, PluginProcess, Redactor, plugin_env,
 };
+use crate::plugin_web::PluginWeb;
 use crate::plugins::{
     LoadedPlugin, McpToolDescriptor, has_pin, namespace_plugin_tool, plan_tool_pin,
     plugin_tool_slug,
@@ -29,6 +30,7 @@ use crate::seen_tools::SeenTools;
 use crate::workspace::display_path;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
+use nexteda_plugin_sdk::web::NETWORK_META_KEY;
 use nexteda_plugin_sdk::{
     DATA_DIR_META_KEY, DataScope, FilesystemScope, KEEP_RUNNING_CAPABILITY, OutputScope,
     PACKS_META_KEY, PROJECT_ROOT_META_KEY,
@@ -100,6 +102,8 @@ struct Running {
     process: PluginProcess,
     /// Set for a plugin that is handed a key: its stderr passes through this.
     redactor: Option<Redactor>,
+    /// Set for a plugin that may use some web sites.
+    web: Option<Arc<PluginWeb>>,
     /// Active confirmation callback during a client tool call (for `permissions.confirm = true`).
     confirm_slot: Arc<Mutex<Option<PluginConfirmHandler>>>,
     /// How long questions to a person have been open; that time is not the plugin's.
@@ -530,6 +534,10 @@ impl ProcessPlugins {
                         as std::pin::Pin<Box<dyn Future<Output = ElicitResult> + Send>>
                 }) as PluginConfirmHandler
             });
+        let web = match spec.sites.as_slice() {
+            [] => None,
+            sites => Some(Arc::new(PluginWeb::new(sites)?)),
+        };
         let process = PluginProcess::start_redacted(
             id,
             &spec.program,
@@ -539,6 +547,7 @@ impl ProcessPlugins {
             HANDSHAKE_TIMEOUT,
             redactor.clone(),
             confirm_handler,
+            web.clone(),
             #[cfg(windows)]
             spec.container,
         )
@@ -561,6 +570,7 @@ impl ProcessPlugins {
         Ok(Running {
             process,
             redactor,
+            web,
             confirm_slot,
             asking,
             confirm_gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -1067,6 +1077,10 @@ impl ProcessPlugins {
             meta.0
                 .insert(PACKS_META_KEY.to_owned(), Value::Object(packs));
         }
+        let web = running.web.as_ref().map(PluginWeb::open).transpose()?;
+        if let Some(web) = &web {
+            meta.0.insert(NETWORK_META_KEY.to_owned(), web.meta());
+        }
         if !meta.0.is_empty() {
             params.meta = Some(RequestMetaObject(meta));
         }
@@ -1138,7 +1152,15 @@ impl ProcessPlugins {
             .await;
         drop(_confirm_guard);
         drop(_confirm_gate);
+        let requests = match web {
+            Some(web) => web.finish().await,
+            None => Vec::new(),
+        };
         blocking(move || {
+            let open = open.map(|(book, mut open)| {
+                open.set_web_requests(requests);
+                (book, open)
+            });
             let mut result = match answer {
                 Ok(result) => result,
                 Err(Unanswered { outcome, error }) => {

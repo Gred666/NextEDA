@@ -3030,6 +3030,102 @@ fn plugin_manager_binds_the_approval_to_what_the_modern_card_showed() -> Result<
     assert_eq!(installed_versions(&mut client)?, ["1.0.1"]);
     client.shutdown()
 }
+/// Install a plugin that may use `site`, let it ask for `urls` in one call, and return what it got
+/// and the requests on the call's receipt. On Windows it runs in a container.
+fn pages_for_an_installed_plugin(site: &str, urls: &[&str]) -> Result<Option<(Value, Vec<Value>)>> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(None);
+    };
+    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (data, project) = (scratch.path().join("data"), scratch.path().join("project"));
+    let source = scratch.path().join("web");
+    for dir in [&project, &source] {
+        fs::create_dir_all(dir)?;
+    }
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/web-plugin/web.mjs"),
+        source.join("web.mjs"),
+    )?;
+    let manifest = json!({
+        "schemaVersion": 1, "id": "test.probe", "name": "web", "description": "取网页",
+        "version": "1.0.0", "kind": "process", "license": "MIT", "entry": "web.mjs",
+        "files": ["web.mjs"],
+        "permissions": { "filesystem": "none", "network": format!("allowlist:{site}"),
+                         "externalBinary": ["node"] },
+        "signature": { "publisher": "test", "status": "unsigned" }
+    });
+    fs::write(source.join("nexteda-plugin.json"), manifest.to_string())?;
+    let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+    manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    let done = manager.call_tool("plugin_install", json!({ "source": source }))?;
+    assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+    let asked = &manager.server_requests.last().context("prompt")?["params"];
+    let text = asked["message"].as_str().context("message")?;
+    assert!(text.contains(&format!("还会：联网，只查 {site}")), "{text}");
+    assert_eq!(asked["_meta"]["io.nexteda/card"]["sites"], json!([site]));
+    manager.shutdown()?;
+
+    let mut envs = node_env(&node, major);
+    envs.push(("NEXTEDA_DATA_DIR", data.to_str().context("data dir")?));
+    let mut client = McpClient::spawn_with_env(&project, builtins.path(), false, None, &[], &envs)?;
+    approve_probe(&mut client)?;
+    let call = client.request(
+        "tools/call",
+        json!({
+            "name": "test_probe__pages",
+            "arguments": { "urls": urls },
+            "_meta": { "io.nexteda/network": { "call": "the client's own" } }
+        }),
+    )?;
+    let text = call["result"]["content"][0]["text"]
+        .as_str()
+        .with_context(|| call.to_string())?;
+    let pages = serde_json::from_str(text)?;
+    let receipts = receipts_on_disk(&project)?;
+    let requests = receipts[0]["webRequests"].as_array();
+    let requests = requests.context("webRequests")?.clone();
+    client.shutdown()?;
+    Ok(Some((pages, requests)))
+}
+
+/// What was requested for a plugin, and what was refused, is in the call's receipt. The plugin gets
+/// its token from the host, whatever the client sends.
+#[test]
+fn mcp_stdio_a_receipt_lists_the_web_requests_of_the_call() -> Result<()> {
+    // `.invalid` never resolves (RFC 6761), so the one request that is let out goes nowhere.
+    let urls = ["https://parts.invalid/C1", "https://other.invalid/?q=C1"];
+    let Some((pages, requests)) = pages_for_an_installed_plugin("parts.invalid", &urls)? else {
+        return Ok(());
+    };
+    for (page, why) in [(0, "连不上"), (1, "不在插件声明的域名里")] {
+        let error = pages[page]["error"].as_str().unwrap_or_default();
+        assert!(error.contains(why), "{pages}");
+    }
+    let mut seen: Vec<_> = requests
+        .iter()
+        .map(|r| (r["url"].as_str().unwrap_or_default(), r["sent"] == true))
+        .collect();
+    seen.sort_unstable();
+    assert_eq!(seen, [(urls[1], false), (urls[0], true)]);
+    Ok(())
+}
+
+/// The whole way over the real web, which no other test goes. CI runs it with `--ignored`; without
+/// the network it fails rather than pass.
+#[test]
+#[ignore = "needs the network"]
+fn mcp_stdio_an_installed_plugin_gets_a_page_from_the_web() -> Result<()> {
+    let urls = ["https://example.com/"];
+    let (pages, requests) = pages_for_an_installed_plugin("example.com", &urls)?.context("node")?;
+    assert_eq!(pages[0]["status"], 200, "{pages}");
+    let body = pages[0]["body"].as_str().context("body")?;
+    assert!(body.contains("Example Domain"), "{body}");
+    assert_eq!(requests[0]["sizeBytes"], body.len(), "{requests:?}");
+    Ok(())
+}
+
 /// An installed plugin tries to get out of what its card said (#447): read outside, write the
 /// project, start programs, reach the network, see the host's secrets.
 #[test]
@@ -3077,7 +3173,12 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
     datagrams.set_nonblocking(true)?;
     let secrets = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"];
 
-    for (id, filesystem) in [("e.none", "none"), ("e.project", "project-readonly")] {
+    for (id, filesystem, network) in [
+        ("e.none", "none", "none"),
+        ("e.project", "project-readonly", "none"),
+        // A site it may get pages from is not a way out of its own.
+        ("e.online", "none", "allowlist:parts.invalid"),
+    ] {
         let source = scratch.path().join(id);
         fs::create_dir_all(&source)?;
         fs::copy(
@@ -3088,7 +3189,7 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
             "schemaVersion": 1, "id": id, "name": id, "description": "越权测试",
             "version": "1.0.0", "kind": "process", "license": "MIT", "entry": "escape.mjs",
             "files": ["escape.mjs"],
-            "permissions": { "filesystem": filesystem, "network": "none",
+            "permissions": { "filesystem": filesystem, "network": network,
                              "externalBinary": ["node"] },
             "signature": { "publisher": "test", "status": "unsigned" }
         });
@@ -3118,6 +3219,7 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
     for (id, tool, sees_project) in [
         ("e.none", "e_none__escape", false),
         ("e.project", "e_project__escape", true),
+        ("e.online", "e_online__escape", false),
     ] {
         let pin = client.call_tool("plugins_verify_tool_pins", json!({ "pluginId": id }))?;
         assert_eq!(pin["structuredContent"]["status"], "pinned", "{pin}");

@@ -34,6 +34,7 @@ pub mod plugin_launch;
 pub mod plugin_process;
 pub(crate) mod plugin_proxy;
 mod plugin_set;
+mod plugin_web;
 pub mod plugins;
 pub mod receipts;
 pub mod runs;

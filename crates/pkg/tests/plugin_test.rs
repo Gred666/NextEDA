@@ -60,6 +60,35 @@ fn variant(file: &str, from: &str, to: &str) -> tempfile::TempDir {
     dir
 }
 
+/// Nothing is fetched during a check, and a plugin that asks for a page is told so rather than left
+/// waiting.
+#[test]
+fn a_plugin_that_looks_things_up_can_be_checked() {
+    let sample = example().with_file_name("part-stock");
+    let Some((ok, text)) = run(&sample) else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return;
+    };
+    assert!(ok, "{text}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = "nexteda-plugin.json";
+    fs::copy(sample.join(manifest), dir.path().join(manifest)).unwrap();
+    let server = fs::read_to_string(sample.join("server.mjs")).unwrap();
+    let from = "run: async ({ codes }, call) => ";
+    assert_eq!(server.matches(from).count(), 1);
+    // Asks whatever it was called with, and shows what it heard on the way out of the check.
+    let asks = server
+        .replace(from, "run: async (_, call, codes = ['C1']) => ")
+        .replace(
+            "text: error.message",
+            "text: `${error.message} FileSystemRead`",
+        );
+    fs::write(dir.path().join("server.mjs"), asks).unwrap();
+    let (ok, text) = run(dir.path()).unwrap();
+    assert!(!ok && text.contains("通过  超时与崩溃"), "{text}");
+}
+
 /// A plugin that keeps data gets the folder it was promised, as the host would hand it.
 #[test]
 fn a_plugin_that_keeps_data_can_be_checked() {

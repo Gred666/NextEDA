@@ -31,6 +31,7 @@ fn main() -> Result<()> {
             "--timeout-secs",
             timeout_secs,
         ] => fetch_https(raw_url, max_bytes, timeout_secs),
+        ["web-get", sites] => nexteda_pkg::web_get::serve_stdio(sites),
         ["market-refresh"] => {
             let data_dir = nexteda_host::data_dir::default_data_dir()?;
             nexteda_pkg::market::refresh(&data_dir);
@@ -64,7 +65,7 @@ fn main() -> Result<()> {
         }
         ["plugin", rest @ ..] if let Some(done) = nexteda_pkg::endorsement::cli::run(rest) => done,
         _ => bail!(
-            "usage: nexteda-pkg --version | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> [--root-pubkey <hex>] | market-refresh | plugin seed <seed-cache-dir> [--plugins <dir>] | fetch-check <url> | fetch-https --url <url> --max-bytes <n> --timeout-secs <n> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | {}",
+            "usage: nexteda-pkg --version | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> [--root-pubkey <hex>] | market-refresh | plugin seed <seed-cache-dir> [--plugins <dir>] | fetch-check <url> | fetch-https --url <url> --max-bytes <n> --timeout-secs <n> | web-get allowlist:<domain>[,<domain>] | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | {}",
             nexteda_pkg::endorsement::cli::USAGE
         ),
     }

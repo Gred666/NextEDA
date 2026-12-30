@@ -15,8 +15,9 @@
 //!
 //! The working directory is always the plugin directory.
 //!
-//! `--permission` blocks the network only from Node 25. A Node plugin that declares
-//! `network: "none"` therefore does not start on an older Node unless the development switch
+//! `--permission` blocks the network only from Node 25. No Node plugin may use the network itself
+//! (pages from sites it names are fetched for it, `plugin_web`), so none starts on an older Node
+//! unless the development switch
 //! `NEXTEDA_ALLOW_NODE_NETWORK=1` is set, and then the host warns about it.
 
 use crate::plugins::{
@@ -27,14 +28,15 @@ use crate::sandbox::{input_dir, sweep_inputs};
 use crate::user_plugins::{NODE_EXTENSIONS, PYTHON_EXTENSION, WASM_EXTENSION};
 use crate::workspace::{display_path, is_link_or_reparse};
 use anyhow::{Context, Result, bail, ensure};
-use nexteda_plugin_sdk::{DataScope, FilesystemScope, OutputScope, PluginKind};
+use nexteda_plugin_sdk::web::allowed_sites;
+use nexteda_plugin_sdk::{DataScope, FilesystemScope, OutputScope, PluginKind, PluginManifest};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// First Node major version whose `--permission` denies network access (`--allow-net`).
 pub const NODE_NETWORK_DENIED_SINCE: u32 = 25;
-/// Development switch: run `network: none` Node plugins on a Node that cannot deny the network.
+/// Development switch: run Node plugins on a Node that cannot deny the network.
 pub const ALLOW_NODE_NETWORK_ENV: &str = "NEXTEDA_ALLOW_NODE_NETWORK";
 /// Development switch: run installed Python plugins on platforms without an OS container yet.
 pub const ALLOW_UNCONTAINED_PYTHON_ENV: &str = "NEXTEDA_ALLOW_UNCONTAINED_PYTHON";
@@ -47,9 +49,11 @@ pub struct LaunchSpec {
     /// Runtime-specific extra environment variables merged on top of `plugin_env` (e.g.
     /// `OPENBLAS_NUM_THREADS=1` to avoid NumPy 755 MB virtual commit blowup on Windows).
     pub extra_env: Vec<(&'static str, OsString)>,
-    /// Something the user should know about this launch, e.g. a declared `network: none` that the
-    /// runtime cannot enforce because the development switch let it start anyway.
+    /// Something the user should know about this launch, e.g. that its Node cannot keep it
+    /// off the network and the development switch let it start anyway.
     pub warning: Option<String>,
+    /// Web sites whose pages are fetched for it (`plugin_web`); it has no network itself.
+    pub sites: Vec<String>,
     /// What `program` starts the plugin in; to be kept until the plugin has ended.
     #[cfg(windows)]
     pub container: Option<crate::sandbox::Container>,
@@ -345,6 +349,8 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
             cwd,
             extra_env: Vec::new(),
             warning: None,
+            // Our own program, next to the host: it opens its connections itself.
+            sites: Vec::new(),
             #[cfg(windows)]
             container: None,
         });
@@ -419,19 +425,15 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         let flags = ["--preserve-symlinks", "--preserve-symlinks-main"];
         args.splice(0..0, flags.map(OsString::from));
     }
-    if manifest.permissions.network != "none" {
-        // Node cannot restrict to an allowlist; 25+ needs the grant to reach the network at all.
-        if major >= NODE_NETWORK_DENIED_SINCE {
-            args.push("--allow-net".into());
-        }
-    } else if major < NODE_NETWORK_DENIED_SINCE {
+    // Never `--allow-net`, which is the whole network.
+    if major < NODE_NETWORK_DENIED_SINCE {
         ensure!(
             ctx.allow_node_network,
-            "plugin {} declares network \"none\", but Node {major} does not block the network under --permission (Node {NODE_NETWORK_DENIED_SINCE}+ does): set NEXTEDA_NODE to a Node 26 executable, or {ALLOW_NODE_NETWORK_ENV}=1 to start it anyway during development",
+            "plugin {} may not use the network itself, but Node {major} does not block the network under --permission (Node {NODE_NETWORK_DENIED_SINCE}+ does): set NEXTEDA_NODE to a Node 26 executable, or {ALLOW_NODE_NETWORK_ENV}=1 to start it anyway during development",
             manifest.id
         );
         warning = Some(format!(
-            "{ALLOW_NODE_NETWORK_ENV}=1: plugin {} declares network \"none\" but runs on Node {major}, which does not block its network access",
+            "{ALLOW_NODE_NETWORK_ENV}=1: plugin {} may not use the network itself but runs on Node {major}, which does not block it",
             manifest.id
         ));
     }
@@ -484,6 +486,7 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         cwd,
         extra_env: Vec::new(),
         warning,
+        sites: sites(manifest)?,
         #[cfg(windows)]
         container: None,
     };
@@ -492,6 +495,11 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         Some(contain) => enclose(spec, contain, &folders, None)
             .with_context(|| format!("contain plugin {}", manifest.id)),
     }
+}
+
+fn sites(manifest: &PluginManifest) -> Result<Vec<String>> {
+    allowed_sites(&manifest.permissions.network)
+        .map_err(|why| anyhow::anyhow!("plugin {} permissions.network: {why}", manifest.id))
 }
 
 /// A `.wasm` plugin. The interpreter opens the folders named here for it, and the module sees them
@@ -537,6 +545,7 @@ fn launch_wasm(
         cwd,
         extra_env: Vec::new(),
         warning: None,
+        sites: sites(&plugin.manifest)?,
         #[cfg(windows)]
         container: None,
     };
@@ -636,6 +645,7 @@ fn launch_python(
         cwd,
         extra_env,
         warning,
+        sites: sites(manifest)?,
         #[cfg(windows)]
         container: None,
     };
@@ -1220,7 +1230,7 @@ console.log(JSON.stringify({
     }
 
     #[test]
-    fn network_none_needs_a_node_that_denies_the_network() {
+    fn a_node_plugin_needs_a_node_that_denies_the_network() {
         let tmp = tempfile::tempdir().unwrap();
         let plug = tmp.path().join("plug");
         fs::create_dir_all(&plug).unwrap();
@@ -1270,12 +1280,11 @@ console.log(JSON.stringify({
                 "Node {major} must keep the network denied"
             );
         }
-        assert!(allows_net(
-            &launch_spec(&online, &ctx(Some(26), false)).unwrap()
-        ));
-        assert!(!allows_net(
-            &launch_spec(&online, &ctx(Some(24), false)).unwrap()
-        ));
+        // Naming a site opens nothing in the plugin's own process either.
+        let spec = launch_spec(&online, &ctx(Some(26), false)).unwrap();
+        assert!(!allows_net(&spec));
+        assert_eq!(spec.sites, ["example.com"]);
+        launch_spec(&online, &ctx(Some(24), false)).unwrap_err();
         let unknown = format!("{:#}", launch_spec(&offline, &ctx(None, true)).unwrap_err());
         assert!(unknown.contains("could not read the version"), "{unknown}");
 

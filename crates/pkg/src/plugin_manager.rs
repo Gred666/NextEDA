@@ -16,6 +16,7 @@ use nexteda_host::user_plugins::{
 };
 use nexteda_host::workspace::display_path;
 use nexteda_plugin_sdk::endorsement::{EndorsementTier, VerifiedEndorsement};
+use nexteda_plugin_sdk::web::allowed_sites;
 use nexteda_plugin_sdk::{DataScope, FilesystemScope, OutputScope, PluginKind, PluginManifest};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
@@ -78,10 +79,19 @@ fn refused(problem: &PluginProblem) -> Value {
     json!({ "status": "refused", "problem": problem })
 }
 
+/// The web sites whose pages it may get. The rules for user plugins let no other `network` through.
+fn sites(m: &PluginManifest) -> Vec<String> {
+    allowed_sites(&m.permissions.network).unwrap_or_default()
+}
+
 /// What the plugin can read, and what it cannot do, in the words of the card. The rules for user
-/// plugins (no network, no credentials, no write access) are what make these true.
+/// plugins (no network of their own, no credentials, no write access) are what make these true.
 fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
-    let mut wont = vec!["联网", "改你的文件", "运行别的程序"];
+    let network = match sites(m).is_empty() {
+        true => "联网",
+        false => "连别的网站",
+    };
+    let mut wont = vec![network, "改你的文件", "运行别的程序"];
     if m.permissions.filesystem == FilesystemScope::ProjectReadonly {
         // On Windows, and as WebAssembly, it gets copies of what a call names (`sandbox`), elsewhere
         // the whole project.
@@ -99,6 +109,13 @@ fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
 /// What else it may do, beyond running and reading.
 fn also(m: &PluginManifest) -> Vec<String> {
     let mut more = Vec::new();
+    let sites = sites(m);
+    if !sites.is_empty() {
+        more.push(format!(
+            "联网，只查 {}，你让它查的内容会发给这些网站",
+            sites.join("、")
+        ));
+    }
     if m.permissions.data == DataScope::PluginData {
         more.push("在你电脑上它自己的文件夹里存东西，别的项目里也能用".to_owned());
     }
@@ -115,7 +132,9 @@ fn also(m: &PluginManifest) -> Vec<String> {
 }
 
 /// Permissions the new version has and the installed one did not.
-fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<&'static str> {
+fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<String> {
+    let before = sites(old);
+    let more_sites = sites(new).into_iter().filter(|site| !before.contains(site));
     let project = |m: &PluginManifest| m.permissions.filesystem == FilesystemScope::ProjectReadonly;
     let output = |m: &PluginManifest| m.permissions.output == OutputScope::RunDir;
     let data = |m: &PluginManifest| m.permissions.data == DataScope::PluginData;
@@ -144,7 +163,9 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<&'static str> {
         ),
     ]
     .into_iter()
-    .filter_map(|(more, words)| more.then_some(words))
+    .filter(|(more, _)| *more)
+    .map(|(_, words)| words.to_owned())
+    .chain(more_sites.map(|site| format!("联网查 {site}")))
     .collect()
 }
 
@@ -544,7 +565,7 @@ impl PluginManager {
             "change": if update { "update" } else { "install" },
             "id": m.id, "name": m.name, "description": description, "version": m.version,
             "previousVersion": old.as_ref().map(|o| o.version.clone()),
-            "reads": reads, "wont": wont, "also": also, "adds": adds,
+            "reads": reads, "sites": sites(m), "wont": wont, "also": also, "adds": adds,
             "views": m.views.iter().map(|v| v.title.as_str()).collect::<Vec<_>>(),
             "source": staged.source, "market": staged.market, "digest": staged.inspected.digest,
             "endorsement": endorsement, "reviewed": reviewed,
@@ -977,5 +998,20 @@ mod tests {
         for word in ["存东西", "弹卡片问你", "a.parts"] {
             assert!(said.contains(word), "{said}");
         }
+        let online = |sites: &str| {
+            let network = format!("allowlist:{sites}");
+            manifest(json!({ "filesystem": "none", "network": network }))
+        };
+        let (one, two) = (
+            online("a.example.com"),
+            online("b.example.com,a.example.com"),
+        );
+        assert!(also(&two)[0].contains("只查 b.example.com、a.example.com"));
+        assert_eq!(reads_and_wont(&plain).1[1], "联网");
+        assert_eq!(reads_and_wont(&two).1[1], "连别的网站");
+        // A site is a new permission too, each by name.
+        assert_eq!(added(&plain, &one), ["联网查 a.example.com"]);
+        assert_eq!(added(&one, &two), ["联网查 b.example.com"]);
+        assert!(added(&two, &one).is_empty());
     }
 }

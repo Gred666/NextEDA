@@ -233,6 +233,8 @@ jobs:
         env:
           NEXTEDA_REQUIRE_NETWORK_BLOCK: ${{ matrix.node == 26 && '1' || '' }}
         run: cargo test --locked -p nexteda-host --test mcp_stdio cannot_get_out -- --nocapture
+      - name: A page from the web for an installed plugin (needs the network)
+        run: cargo test --locked -p nexteda-host --test mcp_stdio gets_a_page_from_the_web -- --ignored
       - name: Everyday tools under guard-exec (needs the network)
         if: runner.os == 'Windows'
         run: cargo test --locked -p nexteda-host --test guard -- --ignored

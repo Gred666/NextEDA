@@ -8,11 +8,14 @@
 //! - one kill-on-close Job Object (Windows) or process group (Unix) shared with every process it
 //!   starts, so closing, timing out or dropping a plugin also ends its children.
 
+use crate::plugin_web::PluginWeb;
 use anyhow::{Context, Result, bail};
+use nexteda_plugin_sdk::web::HTTP_GET_METHOD;
 use rmcp::ClientHandler;
 use rmcp::model::{
-    ClientCapabilities, ClientConfig, ElicitRequestParams, ElicitResult, ElicitationAction,
-    ElicitationCapability, Implementation, ProtocolVersion,
+    ClientCapabilities, ClientConfig, CustomRequest, CustomResult, ElicitRequestParams,
+    ElicitResult, ElicitationAction, ElicitationCapability, ErrorCode, Implementation,
+    ProtocolVersion,
 };
 use rmcp::service::{Peer, RequestContext, RoleClient, RunningService, ServiceExt};
 use std::ffi::OsString;
@@ -133,6 +136,8 @@ impl Redactor {
 #[derive(Clone)]
 struct PluginClient {
     confirm: Option<PluginConfirmHandler>,
+    /// Set for a plugin that may use some web sites.
+    web: Option<Arc<PluginWeb>>,
 }
 
 impl ClientHandler for PluginClient {
@@ -141,10 +146,14 @@ impl ClientHandler for PluginClient {
         if self.confirm.is_some() {
             caps.elicitation = Some(ElicitationCapability::default());
         }
+        if self.web.is_some() {
+            caps.experimental = Some([(HTTP_GET_METHOD.to_owned(), Default::default())].into());
+        }
         let config = ClientConfig::new(caps, Implementation::new("nexteda-host", crate::VERSION));
-        if self.confirm.is_some() {
-            // Pin 2025-11-25 on the host<->plugin leg so rmcp-based plugins can send
-            // server-to-client `elicitation/create` regardless of external client protocol.
+        if self.confirm.is_some() || self.web.is_some() {
+            // Pin 2025-11-25 on the host<->plugin leg so plugins can send the host requests (a
+            // question, a web page) regardless of external client protocol: it is the last version
+            // that lets a server do so.
             config.with_protocol_version(ProtocolVersion::V_2025_11_25)
         } else {
             config
@@ -161,6 +170,32 @@ impl ClientHandler for PluginClient {
             match handler {
                 Some(handler) => Ok(handler(request).await),
                 None => Ok(ElicitResult::new(ElicitationAction::Decline)),
+            }
+        }
+    }
+
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleClient>,
+    ) -> std::result::Result<CustomResult, rmcp::ErrorData> {
+        let web = match &self.web {
+            Some(web) if request.method == HTTP_GET_METHOD => web,
+            _ => {
+                return Err(rmcp::ErrorData::new(
+                    ErrorCode::METHOD_NOT_FOUND,
+                    request.method,
+                    None,
+                ));
+            }
+        };
+        tokio::select! {
+            answer = web.answer(request.params) => match answer {
+                Ok(page) => Ok(CustomResult::new(page)),
+                Err(why) => Err(rmcp::ErrorData::invalid_request(why, None)),
+            },
+            () = context.ct.cancelled() => {
+                Err(rmcp::ErrorData::invalid_request("cancelled", None))
             }
         }
     }
@@ -198,6 +233,7 @@ impl PluginProcess {
             handshake,
             None,
             None,
+            None,
             #[cfg(windows)]
             None,
         )
@@ -206,7 +242,8 @@ impl PluginProcess {
 
     /// Like [`Self::start`]. With a redactor the plugin's stderr (logs, panic messages) goes
     /// through it instead of straight to the host's stderr. With `confirm`, the MCP client
-    /// advertises form elicitation and routes incoming requests to that handler.
+    /// advertises form elicitation and routes incoming requests to that handler; with `web` the
+    /// plugin may ask for web pages.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn start_redacted(
         plugin_id: &str,
@@ -217,6 +254,7 @@ impl PluginProcess {
         handshake: Duration,
         redactor: Option<Redactor>,
         confirm: Option<PluginConfirmHandler>,
+        web: Option<Arc<PluginWeb>>,
         #[cfg(windows)] container: Option<crate::sandbox::Container>,
     ) -> Result<Self> {
         let mut cmd = tokio::process::Command::new(program);
@@ -253,7 +291,7 @@ impl PluginProcess {
             let _ = exit_tx.send(Some(reason));
         });
         // On every error path below, dropping `tree` ends the process tree.
-        let client = PluginClient { confirm };
+        let client = PluginClient { confirm, web };
         let service = match tokio::time::timeout(handshake, client.serve((stdout, stdin))).await {
             Ok(Ok(service)) => service,
             Ok(Err(err)) => {

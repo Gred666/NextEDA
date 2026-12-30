@@ -15,5 +15,6 @@ pub mod plugin_test;
 pub mod seed_cache;
 pub mod trust;
 pub(crate) mod vendors;
+pub mod web_get;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
