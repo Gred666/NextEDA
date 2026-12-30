@@ -199,12 +199,40 @@ fn a_tool_need_not_know_pages_or_fields() -> Result<()> {
     let plain = CallToolResult::success(vec![rmcp::model::ContentBlock::text(ROW)]);
     lab.call(json!({ "file": lab.sheet.link }), plain, |_, _| {});
     assert_eq!(lab.look_up(json!({ "text": ROW }))?.page, None);
+    // The words may stand beside the fields.
+    let lab = Lab::new();
+    let mut both = CallToolResult::structured(json!({ "pages": 3 }));
+    both.content = vec![rmcp::model::ContentBlock::text(ROW)];
+    lab.call(json!({ "file": lab.sheet.link }), both, |_, _| {});
+    lab.look_up(json!({ "text": ROW }))?;
     // Where it does tell pages apart, what else it says is not the datasheet's.
     let lab = Lab::new();
     let mut answer = page(1, "Absolute maximum ratings");
     answer["note"] = json!(ROW);
     lab.read_sheet(answer);
     refused(lab.look_up(json!({ "text": ROW })), "no tool here has read");
+    Ok(())
+}
+
+#[test]
+fn a_tool_repeating_what_it_was_told_shows_nothing() -> Result<()> {
+    let lab = Lab::new();
+    let find = |find: &str, answer: Value| {
+        lab.read(json!({ "file": lab.sheet.link, "find": find }), answer)
+    };
+    let made_up = "VDD max 5.5 V";
+    find(
+        made_up,
+        json!({ "message": format!("No match for: {made_up}") }),
+    );
+    let quote = json!({ "text": format!("match for: {made_up}") });
+    refused(lab.look_up(quote), "itself given to the tool");
+    // A word to search by is no such thing, nor is one that a page of its own has.
+    let run = find("VDD", json!({ "rows": [ROW] }));
+    assert_eq!(lab.look_up(json!({ "text": ROW }))?.run, run);
+    let more = "Operating temperature -40 125 C";
+    let run = find("Operating temperature", page(2, more));
+    assert_eq!(lab.look_up(json!({ "text": more }))?.run, run);
     Ok(())
 }
 
@@ -288,6 +316,9 @@ fn an_answer_changed_since_shows_nothing() -> Result<()> {
     let text = fs::read_to_string(&answer)?;
     fs::write(&answer, text.replace("Absolute maximum ratings", ROW))?;
     refused(lab.look_up(json!({ "text": ROW })), "no tool here has read");
+    // One whose answer cannot be read at all does not keep the others from counting.
+    fs::remove_file(&answer)?;
+    fs::create_dir(&answer)?;
     // The same file in the project is the same datasheet, once it is in the cache.
     lab.read(json!({ "file": "docs/part.pdf" }), page(1, ROW));
     lab.look_up(json!({ "text": ROW }))?;
