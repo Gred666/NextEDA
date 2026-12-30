@@ -514,6 +514,9 @@ fn main() {
 
     // 1. jlceda_read_board must invoke CLI `read` EXACTLY ONCE (not twice via read + observe).
     clear_log()?;
+    std::fs::write(workcopy_dir.join("README.md"), "not the editor's")?;
+    std::fs::create_dir_all(workcopy_dir.join("panel"))?;
+    std::fs::write(workcopy_dir.join("panel/extra.epan2"), "a panel")?;
     let read_resp = client.request(
         "tools/call",
         json!({
@@ -527,6 +530,15 @@ fn main() {
             .as_str()
             .is_some_and(|s| s.len() == 64)
     );
+    // It says which files it read, and only those of the design.
+    let files = &read_resp["result"]["_meta"][nexteda_plugin_sdk::FILES_READ_META_KEY];
+    let names: Vec<_> = files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| Path::new(f.as_str()?).file_name()?.to_str())
+        .collect();
+    assert_eq!(names, ["board_wc.eprj3", "extra.epan2"], "{files}");
     let read_count = read_actions()?
         .iter()
         .filter(|l| l.as_str() == "invoke|read")

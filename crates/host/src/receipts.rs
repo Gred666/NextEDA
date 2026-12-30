@@ -18,7 +18,7 @@ use anyhow::{Context, Result, bail, ensure};
 use nexteda_evidence::{Kind, Notary, Standing, Subject};
 use nexteda_plugin_sdk::instrument::InstrumentCall;
 use nexteda_plugin_sdk::web::WebRequest;
-use nexteda_plugin_sdk::{PluginManifest, canonical_sha256, hex_sha256};
+use nexteda_plugin_sdk::{FILES_READ_META_KEY, PluginManifest, canonical_sha256, hex_sha256};
 use rmcp::model::{CallToolResult, JsonObject, ResourceContents};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -117,7 +117,8 @@ pub struct ReceiptInput {
     pub workcopy: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
-    /// An argument names this file or a folder above it; otherwise it only sits beside a named one.
+    /// An argument names this file or a folder above it, or the tool's answer does ([`FILES_READ_META_KEY`]);
+    /// otherwise it only lay beside a named one, and nothing says the tool looked at it.
     pub named: bool,
     pub sha256: String,
     /// Set when the content changed while the tool ran; [`REMOVED`] when the file was gone.
@@ -395,6 +396,14 @@ impl ReceiptBook {
                     receipt.error = Some(clip(&text.join(" ")));
                 }
                 receipt.reported_failures = reported_failures(result.structured_content.as_ref());
+                for said in said_read(result) {
+                    let Some(real) = self.existing_path(said) else {
+                        continue;
+                    };
+                    for (input, path) in receipt.inputs.iter_mut().zip(&paths) {
+                        input.named |= path.starts_with(&real);
+                    }
+                }
                 receipt.outputs = files.map_or_else(Vec::new, |index| {
                     let output = |f: &crate::runs::RunArtifact| ReceiptOutput {
                         path: f.path.clone(),
@@ -678,6 +687,13 @@ fn collect_strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
         Value::Object(map) => map.values().for_each(|v| collect_strings(v, out)),
         _ => {}
     }
+}
+
+/// What the tool says it read beyond what it was pointed to.
+fn said_read(result: &CallToolResult) -> impl Iterator<Item = &str> {
+    let meta = result.meta.as_ref();
+    let files = meta.and_then(|meta| meta.0.get(FILES_READ_META_KEY)?.as_array());
+    files.into_iter().flatten().filter_map(Value::as_str)
 }
 
 fn reported_failures(structured: Option<&Value>) -> Vec<ReportedFailure> {

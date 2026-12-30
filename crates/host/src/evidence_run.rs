@@ -42,7 +42,7 @@ pub struct EvidenceRun {
     pub read_no_project_file: bool,
 }
 
-/// Project files one run was given, by path.
+/// Project files one run read, by path.
 struct Reads {
     run: String,
     tool: String,
@@ -51,11 +51,12 @@ struct Reads {
 }
 
 /// The run `input` cites, checked. `current` holds the content hashes of the tree the conclusion is
-/// recorded on (the project, or a work copy over it), `bound` those of the files it is about.
+/// recorded on (the project, or a work copy over it), `bound` those of the files it is about. A
+/// "pass" rests on all the run read, whatever the client names, so the rest is added to `bound`.
 pub(crate) fn cited_run(
     receipts: &Receipts,
     input: &EvidenceInput,
-    bound: &BTreeMap<String, String>,
+    bound: &mut BTreeMap<String, String>,
     current: &BTreeMap<String, String>,
 ) -> Result<Option<EvidenceRun>> {
     let runs_root = receipts.runs_root();
@@ -129,9 +130,10 @@ pub(crate) fn cited_run(
             .collect();
         ensure!(
             unread.is_empty(),
-            "{} was not given {}. {}Name only files the tool read in `files`, or run a tool that reads these.",
+            "{} was not given {}. {}{}Name only files the tool read in `files`, or run a tool that reads these.",
             named(&receipt),
-            list(unread),
+            list(unread.iter().copied()),
+            beside(&receipt, &unread),
             left_out(&receipt)
         );
         ensure!(
@@ -141,7 +143,7 @@ pub(crate) fn cited_run(
             left_out(&receipt)
         );
         for read in &reads {
-            read.matches(bound, current, input.run_id.as_deref())?;
+            read.matches(current, input.run_id.as_deref(), bound)?;
         }
     }
     Ok(Some(EvidenceRun {
@@ -215,7 +217,7 @@ fn nothing_reported_against(receipt: &Receipt, input: &EvidenceInput) -> Result<
     Ok(())
 }
 
-/// Collects the project files behind `receipt`: those it was given, and those behind the files of
+/// Collects the project files behind `receipt`: those it read, and those behind the files of
 /// earlier runs it was given (a review reads an exported netlist, not the board).
 fn files_read(
     receipts: &Receipts,
@@ -227,6 +229,9 @@ fn files_read(
     let mut origin = Ok(());
     for input in &receipt.inputs {
         let Some(from) = &input.run else {
+            if !input.named {
+                continue;
+            }
             files
                 .entry(input.path.clone())
                 .or_default()
@@ -301,44 +306,37 @@ pub(crate) fn files_behind(receipts: &Receipts, uri: &str) -> Option<BTreeSet<St
     let mut visited = BTreeSet::from([run.index_uri()]);
     // What can still be told is told: here it only makes the comparison stricter.
     let _ = files_read(receipts, &receipt, &mut visited, &mut reads);
-    let files = reads.into_iter().flat_map(|r| r.files);
     Some(
-        files
-            .filter(|(_, inputs)| inputs.iter().any(|i| i.named))
-            .map(|(path, _)| path)
+        reads
+            .into_iter()
+            .flat_map(|r| r.files.into_keys())
             .collect(),
     )
 }
 
 impl Reads {
-    /// Every file the conclusion is about, or without such files every one the tool was given,
-    /// still has the content the tool read.
+    /// Every file the tool read still has the content it read; those go to `bound`.
     fn matches(
         &self,
-        bound: &BTreeMap<String, String>,
         current: &BTreeMap<String, String>,
         workcopy: Option<&str>,
+        bound: &mut BTreeMap<String, String>,
     ) -> Result<()> {
         for (path, inputs) in &self.files {
-            let wanted = if bound.is_empty() {
-                current.get(path)
-            } else {
-                bound.get(path)
-            };
-            let Some(wanted) = wanted else {
-                // Only in a work copy so far. Beside a named file that is no concern of the check.
-                let unpromoted = inputs.iter().find(|i| i.named && i.workcopy.is_some());
-                if let (true, Some(input)) = (bound.is_empty(), unpromoted) {
-                    bail!("{}", self.differs(input, workcopy));
+            let Some(now) = current.get(path) else {
+                // Only in a work copy so far, or a file the project's own list leaves out.
+                match inputs.iter().find(|i| i.workcopy.is_some()) {
+                    Some(input) => bail!("{}", self.differs(input, workcopy)),
+                    None => continue,
                 }
-                continue;
             };
             if !inputs
                 .iter()
-                .any(|i| i.content_read(self.read_only) == Some(wanted))
+                .any(|i| i.content_read(self.read_only) == Some(now))
             {
                 bail!("{}", self.differs(&inputs[0], workcopy));
             }
+            bound.insert(path.clone(), now.clone());
         }
         Ok(())
     }
@@ -364,6 +362,19 @@ impl Reads {
             ),
         }
     }
+}
+
+/// Why a file the client may have seen in the receipt does not count.
+fn beside(receipt: &Receipt, unread: &[&String]) -> String {
+    let lay = |f: &&&String| receipt.inputs.iter().any(|i| !i.named && i.path == ***f);
+    let lay: Vec<_> = unread.iter().filter(lay).copied().collect();
+    if lay.is_empty() {
+        return String::new();
+    }
+    format!(
+        "{} only lay beside a file the call named, and the tool does not say it read more. ",
+        list(lay)
+    )
 }
 
 fn named(receipt: &Receipt) -> String {

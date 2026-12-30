@@ -1475,6 +1475,9 @@ fn restore_paths(result: &mut CallToolResult, inputs: &Inputs) {
     if let Some(structured) = &mut result.structured_content {
         inputs.restore(structured);
     }
+    if let Some(meta) = &mut result.meta {
+        meta.0.values_mut().for_each(|value| inputs.restore(value));
+    }
     for block in &mut result.content {
         if let ContentBlock::Text(text) = block {
             text.text = inputs.restore_text(&text.text);
@@ -1490,6 +1493,29 @@ mod tests {
     use crate::plugins::{commit_tool_pin, load_plugins};
     use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn an_answer_names_the_callers_files_not_the_copies() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let (project, runs) = (root.join("project"), root.join("runs"));
+        fs::create_dir_all(&project)?;
+        fs::create_dir_all(&runs)?;
+        fs::write(project.join("a.net"), "net")?;
+        let original = display_path(&project.join("a.net"));
+        let mut args = rmcp::object!({ "netlist": original });
+        let inputs = Inputs::stage(&mut args, &project, &runs, &input_dir(&runs, "acme")?)?;
+        let copy = args["netlist"].clone();
+        assert_ne!(copy, json!(original));
+        let mut result = CallToolResult::structured(json!({ "read": copy }));
+        let meta = rmcp::object!({ (nexteda_plugin_sdk::FILES_READ_META_KEY): [copy] });
+        result.meta = Some(rmcp::model::MetaObject(meta));
+        restore_paths(&mut result, &inputs);
+        let told = serde_json::to_value(&result)?;
+        assert_eq!(told["structuredContent"]["read"], json!(original));
+        assert_eq!(told["_meta"]["io.nexteda/filesRead"], json!([original]));
+        Ok(())
+    }
 
     const ACCESS: &str = "ACCESS-VALUE-0456";
     const SECRET: &str = "SECRET-VALUE-0123";
