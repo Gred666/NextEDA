@@ -20,7 +20,7 @@ use crate::plugins::{
 };
 use crate::receipts::{CallEnd, Outcome, ReceiptBook};
 use crate::runs::{
-    ResolvedRunLink, RunDir, RunIndex, allocate_run_dir, attach_run_artifacts, new_run_id,
+    ResolvedLink, RunDir, RunIndex, allocate_run_dir, attach_run_artifacts, new_run_id,
     run_index_uri,
 };
 use crate::sandbox::{Inputs, input_dir};
@@ -85,14 +85,14 @@ pub(crate) struct CallArguments {
     pub(crate) asked: Option<JsonObject>,
     /// `asked` with local paths for `links`.
     pub(crate) handed: Option<JsonObject>,
-    pub(crate) links: Vec<ResolvedRunLink>,
+    pub(crate) links: Vec<ResolvedLink>,
 }
 
 /// What a call's receipt is written from.
 struct Witness {
     book: Arc<ReceiptBook>,
     asked: Option<JsonObject>,
-    links: Vec<ResolvedRunLink>,
+    links: Vec<ResolvedLink>,
 }
 
 struct Running {
@@ -827,7 +827,7 @@ impl ProcessPlugins {
             &target.id,
             &plugin,
             &target.tool,
-            move |_| {
+            move || {
                 // The runs given are kept for the call, but a person or another host may have
                 // deleted one since the link was resolved.
                 if let Some(gone) = links.iter().find(|l| !Path::new(&l.path).exists()) {
@@ -848,75 +848,13 @@ impl ProcessPlugins {
         .await
     }
 
-    /// Call a plugin's own (not namespaced) read-only tool for the host itself: the same pin check
-    /// and run directory as a client's call, and the tool must be marked `readOnlyHint: true` in
-    /// what the plugin reported. It leaves a receipt, so that a record can name it. Returns the
-    /// run's link with the answer.
-    pub(crate) async fn call_read_only_witnessed(
-        &self,
-        id: &str,
-        tool: &str,
-        arguments: CallArguments,
-        pin_path: &Path,
-        runs_root: &Path,
-        cancelled: impl Future<Output = ()>,
-    ) -> Result<(String, CallToolResult)> {
-        let book = self.receipts.clone().context("no receipts are kept")?;
-        let witness = Witness {
-            book,
-            asked: arguments.asked,
-            links: arguments.links,
-        };
-        let handed = arguments.handed.unwrap_or_default();
-        let slug = plugin_tool_slug(id)?;
-        let mut uri = String::new();
-        let plugin = self
-            .lock()
-            .get(id)
-            .map(|h| h.plugin.clone())
-            .with_context(|| format!("plugin {id} is not hosted"))?;
-        ensure!(
-            !plugin.manifest.output_tools.iter().any(|t| t == tool),
-            "plugin {id} tool {tool:?} is an output tool; the host does not call it for itself"
-        );
-        let running = self.ensure_running(id).await?;
-        ensure!(
-            running.is_read_only(tool),
-            "plugin {id} tool {tool:?} is missing or not marked readOnlyHint: true"
-        );
-        ensure!(
-            plugin.manifest.permissions.output == OutputScope::RunDir,
-            "plugin {id} does not declare output: run-dir"
-        );
-        let answer = self
-            .forward(
-                id,
-                &plugin,
-                tool,
-                |run: Option<&Path>| -> Result<Option<JsonObject>> {
-                    let run = run.context("no run directory was allocated")?;
-                    let run_id = run.file_name().context("run directory has no name")?;
-                    uri = run_index_uri(&slug, &run_id.to_string_lossy());
-                    Ok(Some(handed))
-                },
-                None,
-                None,
-                pin_path,
-                runs_root,
-                Some(witness),
-                cancelled,
-            )
-            .await?;
-        Ok((uri, answer))
-    }
-
     #[allow(clippy::too_many_arguments)]
     async fn forward(
         &self,
         id: &str,
         plugin: &LoadedPlugin,
         tool: &str,
-        arguments: impl FnOnce(Option<&Path>) -> Result<Option<JsonObject>>,
+        arguments: impl FnOnce() -> Result<Option<JsonObject>>,
         instrument: Option<InstrumentCall>,
         confirm: Option<PluginConfirmHandler>,
         pin_path: &Path,
@@ -954,7 +892,7 @@ impl ProcessPlugins {
         }
         // The client's `_meta` is not forwarded: the host sets the only keys a plugin gets.
         let mut params = CallToolRequestParams::new(tool.to_owned());
-        params.arguments = arguments(run.as_ref().map(|r| r.path.as_path()))?;
+        params.arguments = arguments()?;
         let mut meta = MetaObject::default();
         if let Some(run) = &run {
             let (key, value) = run.request_meta();
@@ -1022,6 +960,9 @@ impl ProcessPlugins {
                 Some(opened.await?)
             }
         };
+        let datasheets: Vec<PathBuf> = (open.iter())
+            .flat_map(|(_, open)| open.datasheets().map(Path::to_path_buf))
+            .collect();
         let copies_for = match &self.launch {
             Some(launch) => launch.hands_copies(plugin)?.then(|| launch.clone()),
             None => None,
@@ -1036,7 +977,8 @@ impl ProcessPlugins {
                 let (runs, slug) = (runs_root.to_path_buf(), plugin_tool_slug(id)?);
                 let staged = blocking(move || {
                     let dir = input_dir(&runs, &slug)?;
-                    let inputs = Inputs::stage(&mut handed, &launch.project_root, &runs, &dir)?;
+                    let inputs =
+                        Inputs::stage(&mut handed, &launch.project_root, &runs, &datasheets, &dir)?;
                     Ok((handed, inputs))
                 });
                 let (handed, inputs) = staged.await?;
@@ -1401,7 +1343,7 @@ mod tests {
         fs::write(project.join("a.net"), "net")?;
         let original = display_path(&project.join("a.net"));
         let mut args = rmcp::object!({ "netlist": original });
-        let inputs = Inputs::stage(&mut args, &project, &runs, &input_dir(&runs, "acme")?)?;
+        let inputs = Inputs::stage(&mut args, &project, &runs, &[], &input_dir(&runs, "acme")?)?;
         let copy = args["netlist"].clone();
         assert_ne!(copy, json!(original));
         let mut result = CallToolResult::structured(json!({ "read": copy }));
@@ -1594,25 +1536,6 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("confirmation gate"), "{err:#}");
-
-        {
-            let mut hosted = rig.plugins.lock();
-            let manifest = &mut hosted.get_mut(ID).unwrap().plugin.manifest;
-            manifest.output_tools.push("probe".into());
-        }
-        let err = rig
-            .plugins
-            .call_read_only_witnessed(
-                ID,
-                "probe",
-                CallArguments::default(),
-                &at("project/mcp-pins.json"),
-                &at("project/runs"),
-                std::future::pending(),
-            )
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("is an output tool"), "{err:#}");
     }
 
     /// The host opened again on the same project, with a short idle time.

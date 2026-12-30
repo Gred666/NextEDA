@@ -1356,7 +1356,7 @@ fn selection_check_reads_the_cited_page_from_the_sha_named_cache() -> Result<()>
         )
     };
     let server = DatasheetMcpServer::new();
-    let args = json!({"recordPath": record, "datasheetDir": dir.path()});
+    let args = json!({"recordPath": record, "datasheets": [dir.path().join(format!("{sha}.pdf"))]});
     let gate = |report: &Value, name: &str| {
         report["gates"]
             .as_array()
@@ -1377,12 +1377,12 @@ fn selection_check_reads_the_cited_page_from_the_sha_named_cache() -> Result<()>
     let report = server.dispatch_blocking("datasheet_check_selection", args.clone(), None)?;
     assert_eq!(gate(&report, "parameters"), "fail", "{report}");
 
-    // A cached file whose bytes no longer match its name is not evidence.
+    // Another file under the same name is another datasheet, so the cited one is not there.
     let mut other = pdf.clone();
     other.extend_from_slice(b"\n%changed");
     fs::write(dir.path().join(format!("{sha}.pdf")), other)?;
     let report = server.dispatch_blocking("datasheet_check_selection", args.clone(), None)?;
-    assert_eq!(gate(&report, "parameters"), "fail", "{report}");
+    assert_eq!(gate(&report, "parameters"), "unverified", "{report}");
 
     // Cancellation and a repeated call leave nothing behind.
     let cancelled =

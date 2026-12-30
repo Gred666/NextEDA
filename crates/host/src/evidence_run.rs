@@ -6,13 +6,12 @@
 
 use crate::evidence_deps::{files_spoken_for, is_label};
 use crate::receipts::{Outcome, PROJECT, REMOVED, Receipt, ReceiptInput, Receipts};
-use crate::runs::{RunUri, index_run, is_valid_run_id, locate, parse_run_uri};
+use crate::runs::{RunUri, index_run, locate, parse_run_uri};
 use crate::workspace::{EvidenceInput, hash_file_streaming};
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::EvidenceSource;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 
 /// How many recent calls an error message offers.
@@ -324,7 +323,8 @@ fn files_read(
     let mut origin = Ok(());
     for input in &receipt.inputs {
         let Some(from) = &input.run else {
-            if !input.named {
+            // A datasheet speaks for itself, by its hash; it is no file of the project.
+            if !input.named || input.datasheet {
                 continue;
             }
             files
@@ -490,23 +490,8 @@ fn list<T: AsRef<str>>(items: impl IntoIterator<Item = T>) -> String {
 
 /// The newest successful calls, to pick the right link from.
 fn recent_runs(receipts: &Receipts) -> String {
-    let dir = (receipts.runs_root()).with_file_name(crate::receipts::RECEIPTS_DIR);
-    let mut runs: Vec<RunUri> = Vec::new();
-    for plugin in fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let slug = plugin.file_name().to_string_lossy().into_owned();
-        for entry in fs::read_dir(plugin.path()).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if let Some(run_id) = name.strip_suffix(".json").filter(|id| is_valid_run_id(id)) {
-                runs.push(RunUri {
-                    slug: slug.clone(),
-                    run_id: run_id.to_owned(),
-                    segments: Vec::new(),
-                });
-            }
-        }
-    }
-    runs.sort_unstable_by(|a, b| b.run_id.cmp(&a.run_id));
-    let recent: Vec<String> = runs
+    let recent: Vec<String> = receipts
+        .runs()
         .iter()
         .take(4 * RECENT_RUNS)
         .filter_map(|run| receipts.load(run).ok().flatten())

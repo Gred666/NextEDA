@@ -15,4 +15,4 @@ Layer 2 standard MCP process plugin (`kind: "process"`, `license: "Apache-2.0"`,
 
 ## Part Selection Check
 
-`datasheet_check_selection` reads a selection record written by the model and reports five gates (identity, datasheet parameters, worst-case margin, pinout, stock), each `pass`, `unverified` or `fail`. Identity comes from a library readback file, numbers from the cited line of the SHA-256-named PDF in `datasheetDir`, stock from a query file; margins are computed by the plugin. The record format and its limits are described in `docs/器件选型.md`.
+`datasheet_check_selection` reads a selection record written by the model and reports five gates (identity, datasheet parameters, worst-case margin, pinout, stock), each `pass`, `unverified` or `fail`. Identity comes from a library readback file, numbers from the cited line of the PDF with that SHA-256 among `datasheets`, stock from a query file; margins are computed by the plugin. The record format and its limits are described in `docs/器件选型.md`.

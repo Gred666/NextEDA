@@ -1,4 +1,4 @@
-//! What evidence quotes from a datasheet, looked up through the real host and datasheet plugin
+//! What evidence quotes from a datasheet, looked up in what the real datasheet plugin read
 //! (#452, `docs/证据链.md`).
 
 use serde_json::{Value, json};
@@ -86,6 +86,17 @@ impl Client {
         assert_eq!(answer["isError"], true, "{answer}");
         let text = answer["content"][0]["text"].as_str().unwrap();
         assert!(text.contains(says), "{text}");
+    }
+
+    /// Has the datasheet plugin read pages, as the assistant would.
+    #[track_caller]
+    fn read(&mut self, sheet: &str, pages: Value) {
+        let link = format!("nexteda://datasheet/{sheet}");
+        let answer = self.call(
+            "nexteda_datasheet_extract__datasheet_read_text",
+            json!({ "pdfPath": link, "expectedSha256": sheet, "pages": pages }),
+        );
+        assert_ne!(answer["isError"], true, "{answer}");
     }
 
     fn evidence(&mut self) -> Vec<Value> {
@@ -189,34 +200,42 @@ fn a_datasheet_pass_quotes_what_the_page_says() {
     host.refused(vdd(&sheet, 2, ROW), "datasheet_import");
     let import = json!({ "path": "references/part.pdf" });
     let imported = host.call("datasheet_import", import);
-    assert_eq!(imported["structuredContent"]["sha256"], sheet, "{imported}");
+    let imported = &imported["structuredContent"];
+    let link = format!("nexteda://datasheet/{sheet}");
+    assert_eq!(imported["link"], link, "{imported}");
+    assert!(imported.get("path").is_none(), "{imported}");
     host.call("plugins_list", json!({}));
-    host.refused(vdd(&sheet, 2, ROW), "plugins_verify_tool_pins");
     let pin = json!({ "pluginId": "nexteda.datasheet-extract" });
     let pinned = host.call("plugins_verify_tool_pins", pin);
     assert_ne!(pinned["isError"], true, "{pinned}");
+    // The assistant only knows it, or read another page.
+    host.refused(vdd(&sheet, 2, ROW), &link);
+    host.read(&sheet, json!([1]));
+    host.refused(vdd(&sheet, 2, ROW), "no tool here has read");
 
+    host.read(&sheet, json!([1, 2, 3]));
     let record = host.record(vdd(&sheet, 2, "VDD 1.08  3.3 3.6 V"));
     let quote = &record["quotes"][0];
     assert_eq!(
         (&quote["page"], &quote["datasheet"]),
         (&json!(2), &json!(sheet))
     );
-    // The host's read can be looked at like any other call.
     let run = host.request("resources/read", json!({ "uri": quote["run"] }));
     let run: Value = serde_json::from_str(run["contents"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(run["receipt"]["tool"], "datasheet_read_text", "{run}");
-    let asked = json!({ "pdfPath": format!("{sheet}.pdf"), "expectedSha256": sheet, "pages": [2] });
+    // The receipt names the datasheet, not where this user's cache lies.
+    let asked = json!({ "pdfPath": link, "expectedSha256": sheet, "pages": [1, 2, 3] });
     assert_eq!(run["receipt"]["arguments"], asked);
+    let input = json!({ "path": format!("{sheet}.pdf"), "datasheet": true, "named": true, "sha256": sheet });
+    assert_eq!(run["receipt"]["inputs"], json!([input]));
     assert!(run["result"].to_string().contains(ROW), "{run}");
 
     // Made up: the number, the page, a page that is not there, the file, half a number.
     host.refused(
         vdd(&sheet, 2, "Supply voltage VDD 1.08 3.3 5.5 V"),
-        "does not say",
+        "no tool here has read",
     );
-    host.refused(vdd(&sheet, 1, ROW), "does not say");
-    host.refused(vdd(&sheet, 9, ROW), "requested page 9");
+    host.refused(vdd(&sheet, 1, ROW), "no tool here has read");
+    host.refused(vdd(&sheet, 9, ROW), "no tool here has read");
     host.refused(vdd(&"ab".repeat(32), 2, ROW), "not in the datasheet cache");
     host.refused(vdd(&sheet, 2, "Supply voltage VDD 1.0"), "longer word");
     host.refused(vdd(&sheet, 3, ROW), "record it with source \"user\"");
@@ -231,7 +250,7 @@ fn a_datasheet_pass_quotes_what_the_page_says() {
     let mut batch = vdd(&sheet, 2, ROW);
     batch["also"] = json!([{ "subject": "typical", "verdict": "pass",
         "quotes": [{ "page": 2, "text": "VDD 1.08 3.4", "datasheet": sheet }] }]);
-    host.refused(batch.clone(), "does not say");
+    host.refused(batch.clone(), "no tool here has read");
     assert_eq!(host.evidence().len(), 1);
     batch["also"][0]["quotes"][0]["text"] = json!("VDD 1.08 3.3");
     let both = host.record(batch);
@@ -276,6 +295,7 @@ fn a_datasheet_need_not_be_in_the_project() {
     host.call("plugins_list", json!({}));
     let pin = json!({ "pluginId": "nexteda.datasheet-extract" });
     host.call("plugins_verify_tool_pins", pin);
+    host.read(&sheet, json!([1]));
     host.record(vdd(&sheet, 1, ROW));
     // Other conclusions may name it too, also without a quote.
     let mut input = vdd(&sheet, 1, ROW);

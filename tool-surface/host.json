@@ -3,7 +3,7 @@
   "tools": [
     {
       "name": "datasheet_fetch",
-      "description": "Download a part's datasheet PDF into the local cache, after the user confirms the address. Public https only. Answers from the cache without asking when the file (by sha256, or by the same url) is already there. Returns sha256, the path of the PDF, and datasheetDir, the cache folder, for tools that look datasheets up by sha256.",
+      "description": "Download a part's datasheet PDF into the local cache, after the user confirms the address. Public https only. Answers from the cache without asking when the file (by sha256, or by the same url) is already there. Returns its sha256 and a `link` to pass to any plugin tool that takes the path of a file.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -41,7 +41,7 @@
     },
     {
       "name": "datasheet_import",
-      "description": "Take a datasheet PDF the user put into the project into the local cache, under its sha256. Offline; the project file is left as it is.",
+      "description": "Take a datasheet PDF the user put into the project into the local cache, under its sha256. Offline; the project file is left as it is. Returns a `link` like datasheet_fetch.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -544,7 +544,6 @@
                       }
                     },
                     "required": [
-                      "page",
                       "text"
                     ],
                     "type": "object"
@@ -623,7 +622,7 @@
             "type": "object"
           },
           "quotes": {
-            "description": "The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host reads that page of the PDF itself and refuses words that are not on it. Copy a whole table row or sentence from the text a tool read out of that PDF. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import).",
+            "description": "The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host looks for the words in what a plugin tool returned here when it read that PDF and nothing else, and refuses words it does not find. Copy a whole table row or sentence from there. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import).",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -641,7 +640,6 @@
                 }
               },
               "required": [
-                "page",
                 "text"
               ],
               "type": "object"

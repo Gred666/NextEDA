@@ -4,8 +4,11 @@ use crate::engine::{CancelCheck, DualPdf, ExtractOptions, validate_dpi};
 use crate::io::{
     ensure_ancestors_not_redirected, is_link_or_reparse, load_pdf_bytes, validate_run_dir,
 };
-use crate::selection::{self, CachedDatasheets, Readbacks, Record};
-use crate::{DEFAULT_DPI, MAX_DPI, MAX_EXTRACT_PAGES, MAX_PDF_PAGES, MAX_RECORD_BYTES, MIN_DPI};
+use crate::selection::{self, GivenDatasheets, Readbacks, Record};
+use crate::{
+    DEFAULT_DPI, MAX_DPI, MAX_EXTRACT_PAGES, MAX_PDF_PAGES, MAX_RECORD_BYTES,
+    MAX_SELECTION_DATASHEETS, MIN_DPI,
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::{EvidenceSource, RUN_DIR_META_KEY};
 use rmcp::handler::server::ServerHandler;
@@ -120,13 +123,17 @@ impl DatasheetMcpServer {
             tool_def(
                 "datasheet_check_selection",
                 "核对选型",
-                "Check one part-selection record (JSON) against the datasheets it cites. Five gates, each pass / unverified / fail with reasons: identity (against the library read), datasheet parameters (each number must stand under the right min/typ/max header of its table; a row no header accounts for is unverified), worst-case margins computed here, pinout, stock. Run it on every critical part before drawing, fix every fail, and report unverified as unverified. Record: {role, critical, part:{lcsc,manufacturer,mpn,package}, datasheet:<sha256>, reason, candidates:[{mpn,manufacturer,reason}] (the rejected ones too), inputs:{<name>:{value, unit (as printed), source:datasheet|requirement|design|assumption, kind:min|typ|max|absmax, page, quote:<text from that table row>, datasheet?:<another part's sha256>, note:<test conditions, or where a requirement/design value comes from>}}, checks:[{name, expr:<+ - * / () over input names>, atLeast|atMost:<expr>, absmax?:true only for stress limits, advisory?:true for a what-if on an assumed value (shown with its margin, never passes or fails)}], pins:[{number,name,page,quote}]}. datasheetDir: the one datasheet_fetch and datasheet_import return (their cache of PDFs named <sha256>.pdf); put every datasheet the record cites in it first. libraryPath: the library.json that jlceda_read_parts wrote for these LCSC numbers ({<lcsc>:{manufacturer,mpn,package,pins:[{pinNumber,pinName}]}}), passed as it is; supplyPath: JSON {<lcsc>:{stock,queriedAt:YYYY-MM-DD,source,lifecycle?}}, which is the supply.json a live stock_check wrote. Never write either from memory; leave out what you have not read.",
+                "Check one part-selection record (JSON) against the datasheets it cites. Five gates, each pass / unverified / fail with reasons: identity (against the library read), datasheet parameters (each number must stand under the right min/typ/max header of its table; a row no header accounts for is unverified), worst-case margins computed here, pinout, stock. Run it on every critical part before drawing, fix every fail, and report unverified as unverified. Record: {role, critical, part:{lcsc,manufacturer,mpn,package}, datasheet:<sha256>, reason, candidates:[{mpn,manufacturer,reason}] (the rejected ones too), inputs:{<name>:{value, unit (as printed), source:datasheet|requirement|design|assumption, kind:min|typ|max|absmax, page, quote:<text from that table row>, datasheet?:<another part's sha256>, note:<test conditions, or where a requirement/design value comes from>}}, checks:[{name, expr:<+ - * / () over input names>, atLeast|atMost:<expr>, absmax?:true only for stress limits, advisory?:true for a what-if on an assumed value (shown with its margin, never passes or fails)}], pins:[{number,name,page,quote}]}. datasheets: every datasheet the record cites, as the link datasheet_fetch or datasheet_import returned, or the path of a PDF in the project. libraryPath: the library.json that jlceda_read_parts wrote for these LCSC numbers ({<lcsc>:{manufacturer,mpn,package,pins:[{pinNumber,pinName}]}}), passed as it is; supplyPath: JSON {<lcsc>:{stock,queriedAt:YYYY-MM-DD,source,lifecycle?}}, which is the supply.json a live stock_check wrote. Never write either from memory; leave out what you have not read.",
                 object!({
                     "type": "object",
-                    "required": ["recordPath", "datasheetDir"],
+                    "required": ["recordPath", "datasheets"],
                     "properties": {
                         "recordPath": { "type": "string" },
-                        "datasheetDir": { "type": "string" },
+                        "datasheets": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "maxItems": MAX_SELECTION_DATASHEETS
+                        },
                         "libraryPath": { "type": "string" },
                         "supplyPath": { "type": "string" }
                     },
@@ -247,7 +254,7 @@ impl DatasheetMcpServer {
             "datasheet_check_selection" => {
                 reject_unknown_keys(
                     &args,
-                    &["recordPath", "datasheetDir", "libraryPath", "supplyPath"],
+                    &["recordPath", "datasheets", "libraryPath", "supplyPath"],
                 )?;
                 let record: Record =
                     serde_json::from_value(read_json(required_str(&args, "recordPath")?)?)
@@ -257,13 +264,16 @@ impl DatasheetMcpServer {
                     library: optional("libraryPath")?,
                     supply: optional("supplyPath")?,
                 };
-                let dir = Path::new(required_str(&args, "datasheetDir")?);
+                let given = args["datasheets"].as_array();
+                let given: Vec<&str> = (given.context("missing array parameter \"datasheets\"")?)
+                    .iter()
+                    .map(|path| path.as_str().context("`datasheets` lists paths"))
+                    .collect::<Result<_>>()?;
                 ensure!(
-                    dir.is_dir(),
-                    "datasheetDir is not a directory: {}",
-                    dir.display()
+                    given.len() <= MAX_SELECTION_DATASHEETS,
+                    "at most {MAX_SELECTION_DATASHEETS} datasheets in one call"
                 );
-                let mut pages = CachedDatasheets::new(dir, is_cancelled);
+                let mut pages = GivenDatasheets::load(&given, is_cancelled)?;
                 let report = selection::check(&record, &mut pages, &seen, selection::today_days());
                 ensure!(!is_cancelled(), "request cancelled by client");
                 Ok(serde_json::to_value(report)?)

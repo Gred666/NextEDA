@@ -564,7 +564,7 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
                     && m.permissions.filesystem == FilesystemScope::ProjectReadonly =>
             {
                 let dir = input_dir(&runs, &plugin_tool_slug(&m.id)?)?;
-                Some(Inputs::stage(arguments, &project, &runs, &dir)?)
+                Some(Inputs::stage(arguments, &project, &runs, &[], &dir)?)
             }
             _ => None,
         };

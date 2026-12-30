@@ -1,4 +1,5 @@
 use super::*;
+use crate::datasheets::DatasheetCache;
 use crate::receipts::ReceiptBook;
 use crate::receipts::tests::manifest;
 use crate::receipts::{CallEnd, OpenReceipt};
@@ -7,6 +8,7 @@ use crate::workspace::{EvidenceRecord, ManagedWorkspace, RequirementState};
 use nexteda_plugin_sdk::{FILES_READ_META_KEY, OutputScope, PluginManifest};
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Value, json};
+use std::fs;
 use std::path::PathBuf;
 use tempfile::{TempDir, tempdir};
 
@@ -74,7 +76,8 @@ impl Lab {
         let runs = self.ws.runs_dir();
         let dir = allocate_run_dir(&runs, &plugin)?;
         let asked = arguments.as_object().expect("arguments");
-        let links = crate::runs::resolve_run_links(&runs, &mut asked.clone())?;
+        let links =
+            crate::runs::resolve_links(&runs, &DatasheetCache::new(&runs), &mut asked.clone())?;
         let open = self
             .book
             .open(dir.uri(), &plugin, "check", true, Some(asked), &links)?;
