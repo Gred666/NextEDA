@@ -589,6 +589,7 @@
             "type": "array"
           },
           "files": {
+            "description": "Project files the conclusion is about. A tool \"pass\" is tied to all its run read, listed or not, and refused for a file it did not read.",
             "items": {
               "type": "string"
             },

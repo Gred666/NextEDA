@@ -34,6 +34,11 @@ pub const PROJECT_ROOT_META_KEY: &str = "io.nexteda/projectRoot";
 /// `tools/call` request `_meta` key carrying the read-only mounted Layer-1 pack descriptors
 /// (`{ "<pack-id>": { "dir", "version", "contentSha256" } }`) declared in `permissions.packs`.
 pub const PACKS_META_KEY: &str = "io.nexteda/packs";
+/// `tools/call` result `_meta` key with which a plugin says which files or folders it read beyond
+/// those the arguments name: the sheets of a design, the models a netlist includes. Paths as the
+/// plugin saw them. The host cannot watch a process open files, and evidence covers only what a
+/// check read, so what neither the arguments nor this list names does not count as read.
+pub const FILES_READ_META_KEY: &str = "io.nexteda/filesRead";
 /// Elicitation `_meta` key marking a confirmation forwarded by the host on behalf of a plugin.
 pub const PLUGIN_CONFIRM_META_KEY: &str = "io.nexteda/pluginConfirm";
 pub const MAX_DECLARED_PACKS: usize = 16;

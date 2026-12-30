@@ -605,8 +605,9 @@ impl ReadonlyWorkspace {
         );
         Self::ensure_cache_dir(&self.cache_dir)?;
         let current_fp = self.fingerprints()?;
-        let bound_files = bind_evidence_files(&input.files, &current_fp)?;
-        let run = cited_run(self.kept.receipts(), &input, &bound_files, &current_fp)?;
+        let mut bound_files = bind_evidence_files(&input.files, &current_fp)?;
+        let receipts = self.kept.receipts();
+        let run = cited_run(receipts, &input, &mut bound_files, &current_fp)?;
         let quotes = evidence_quote::backing(&input)?;
         let depends_on = evidence_deps::normalize_depends_on(&evidence_quote::with_sheets(
             &input.depends_on,
@@ -1493,8 +1494,8 @@ impl ManagedWorkspace {
         let live = self.fingerprints()?;
         let tree = self.checked_tree(input.run_id.as_deref(), live)?;
         let current_fp = &tree.fp;
-        let bound_files = bind_evidence_files(&input.files, current_fp)?;
-        let run = cited_run(self.receipts(), &input, &bound_files, current_fp)?;
+        let mut bound_files = bind_evidence_files(&input.files, current_fp)?;
+        let run = cited_run(self.receipts(), &input, &mut bound_files, current_fp)?;
         let quotes = evidence_quote::backing(&input)?;
         let depends_on = evidence_deps::normalize_depends_on(&evidence_quote::with_sheets(
             &input.depends_on,

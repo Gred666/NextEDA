@@ -397,7 +397,11 @@ impl HostMcpServer {
                                 "additionalProperties": false
                             }
                         },
-                        "files": { "type": "array", "items": { "type": "string" } },
+                        "files": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Project files the conclusion is about. A tool \"pass\" is tied to all its run read, listed or not, and refused for a file it did not read."
+                        },
                         "runId": {
                             "type": "string",
                             "description": "The work copy the check ran on. `files` stay project-relative and take the copy's content; the conclusion holds once exactly that content is promoted."

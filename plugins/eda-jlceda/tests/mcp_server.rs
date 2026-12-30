@@ -514,6 +514,9 @@ fn main() {
 
     // 1. jlceda_read_board must invoke CLI `read` EXACTLY ONCE (not twice via read + observe).
     clear_log()?;
+    std::fs::write(workcopy_dir.join("README.md"), "not the editor's")?;
+    std::fs::create_dir_all(workcopy_dir.join("panel"))?;
+    std::fs::write(workcopy_dir.join("panel/extra.epan2"), "a panel")?;
     let read_resp = client.request(
         "tools/call",
         json!({
@@ -527,6 +530,15 @@ fn main() {
             .as_str()
             .is_some_and(|s| s.len() == 64)
     );
+    // It says which files it read, and only those of the design.
+    let files = &read_resp["result"]["_meta"][nexteda_plugin_sdk::FILES_READ_META_KEY];
+    let names: Vec<_> = files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| Path::new(f.as_str()?).file_name()?.to_str())
+        .collect();
+    assert_eq!(names, ["board_wc.eprj3", "extra.epan2"], "{files}");
     let read_count = read_actions()?
         .iter()
         .filter(|l| l.as_str() == "invoke|read")
@@ -1104,6 +1116,23 @@ fn a_schematic_is_exported_for_review_as_one_folder() -> Result<()> {
     assert_eq!(mock.count("open|")?, 1);
     assert_eq!(mock.count("invoke|review")?, 1);
     assert_eq!(mock.count("invoke|reviewPage")?, 2);
+
+    // What the review reads comes off the sheets: laying out the board later leaves it standing.
+    let design = Path::new(&manifest).parent().context("design")?;
+    for file in ["p1.esch2", "board.epcb2", "panel.epan2"] {
+        std::fs::write(design.join(file), "")?;
+    }
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_export_schematic", "arguments": {
+            "workcopyManifest": manifest, "outputDir": root.join("again").to_string_lossy() } }),
+    )?;
+    let said = resp["result"]["_meta"][nexteda_plugin_sdk::FILES_READ_META_KEY].to_string();
+    assert!(
+        said.contains("p1.esch2") && said.contains(".eprj3"),
+        "{resp}"
+    );
+    assert!(!said.contains("epcb2") && !said.contains("epan2"), "{said}");
 
     // Parts without a number: the editor would change the project, so nothing is read or written.
     std::fs::write(root.join("page/review.json"), r#"{"unnumbered":2}"#)?;
