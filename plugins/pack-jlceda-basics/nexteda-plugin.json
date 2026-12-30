@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "id": "nexteda.pack-jlceda-basics",
   "name": "嘉立创基础工艺与硬件交付工作法",
+  "description": "提供嘉立创基础工艺参数表与硬件交付工作法文档",
   "version": "0.1.0",
   "kind": "pack",
   "license": "CC-BY-4.0",

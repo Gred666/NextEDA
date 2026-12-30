@@ -173,6 +173,7 @@ export function App() {
               facts={chat.state.facts}
               experience={chat.state.experience}
               onLookup={chat.lookupPart}
+              onAuthorize={chat.authorizePlugin}
               offline={chat.state.worker.phase !== "ready"}
               hasProject={project.dir !== null}
               actions={actions}

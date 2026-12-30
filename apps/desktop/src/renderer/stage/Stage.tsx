@@ -31,6 +31,7 @@ export function Stage({
   facts,
   experience,
   onLookup,
+  onAuthorize,
   offline,
   hasProject,
   actions,
@@ -40,6 +41,7 @@ export function Stage({
   facts: ChatState["facts"];
   experience: ChatState["experience"];
   onLookup: (query: PartQuery) => void;
+  onAuthorize: (pluginId: string) => void;
   offline: boolean;
   hasProject: boolean;
   actions: ProjectActions;
@@ -156,6 +158,7 @@ export function Stage({
                 experience={experience}
                 offline={offline}
                 onLookup={onLookup}
+                onAuthorize={onAuthorize}
               />
             )}
             {tab === "chk" && <Checks evidence={evidence} runs={runs} />}

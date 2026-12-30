@@ -188,6 +188,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bom-count"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "brotli"
 version = "8.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1625,6 +1632,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexteda-experience"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nexteda-plugin-sdk",
+ "rmcp",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "nexteda-host"
 version = "0.1.0"
 dependencies = [
@@ -1632,16 +1654,12 @@ dependencies = [
  "base64 0.23.1",
  "encoding_rs",
  "getrandom 0.4.4",
- "git2",
  "hmac",
- "ipnet",
- "jiff",
  "libc",
+ "nexteda-crypto-ed25519",
  "nexteda-plugin-sdk",
- "reqwest",
- "reqwest-ssrf-guard",
+ "nexteda-sandbox",
  "rmcp",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1649,9 +1667,32 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-normalization",
- "wasmi",
- "wat",
  "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
+name = "nexteda-pkg"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "encoding_rs",
+ "getrandom 0.4.4",
+ "git2",
+ "ipnet",
+ "jiff",
+ "nexteda-crypto-ed25519",
+ "nexteda-host",
+ "nexteda-plugin-sdk",
+ "reqwest",
+ "reqwest-ssrf-guard",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
  "zip",
 ]
 
@@ -1663,6 +1704,20 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "nexteda-sandbox"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "getrandom 0.4.4",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1696,6 +1751,17 @@ dependencies = [
  "tempfile",
  "tokio",
  "ureq",
+]
+
+[[package]]
+name = "nexteda-wasm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "getrandom 0.4.4",
+ "tempfile",
+ "wasmi",
+ "wat",
 ]
 
 [[package]]
@@ -3296,6 +3362,7 @@ checksum = "fef67d509e777f18cd3854c71b8ed194dec928860e306f620077d9b7c9b32224"
 dependencies = [
  "bitflags",
  "indexmap",
+ "semver",
 ]
 
 [[package]]

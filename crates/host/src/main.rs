@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use std::env;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 fn main() -> Result<()> {
@@ -30,41 +31,21 @@ fn main() -> Result<()> {
         }
         ["mcp", rest @ ..] => run_mcp(rest),
         ["guard-exec", rest @ ..] => std::process::exit(guard_exec(rest)),
-        // Internal: how an installed plugin is started (see `sandbox` and `wasm_runtime`).
+        // Internal: how an installed plugin is started (see `sandbox`).
         #[cfg(windows)]
         ["sandbox-exec", rest @ ..] => {
             std::process::exit(nexteda_host::sandbox::exec(rest)? as i32)
         }
-        ["wasm-exec", rest @ ..] => {
-            std::process::exit(nexteda_host::wasm_runtime::exec(rest)? as i32)
-        }
         ["credentials", rest @ ..] => std::process::exit(nexteda_host::credentials::run_cli(rest)?),
-        ["plugin-check", source] => check_plugin(source),
-        ["market-check", market] => check_market(market),
-        ["plugin-manager"] => manage_plugins(None),
-        ["plugin-manager", "--plugins", dir] => manage_plugins(Some(PathBuf::from(dir))),
-        ["plugin", "import", source, out] => {
-            let done = nexteda_host::plugin_import::import_agent_plugin(
-                &PathBuf::from(source),
-                &PathBuf::from(out),
-            )?;
-            println!(
-                "已转换：{} {}",
-                done.manifest["id"], done.manifest["version"]
-            );
-            for note in done.notes {
-                println!("注意：{note}");
-            }
-            Ok(())
-        }
-        ["plugin", "test", dir] => test_plugin(&PathBuf::from(dir), 60),
-        ["plugin", "test", dir, "--timeout-secs", secs] => {
-            let secs = secs.parse().ok().filter(|s| *s > 0);
-            let secs = secs.ok_or_else(|| anyhow::anyhow!("--timeout-secs 要一个正整数"))?;
-            test_plugin(&PathBuf::from(dir), secs)
-        }
+        ["plugin-check", _]
+        | ["market-check", _]
+        | ["plugin-manager"]
+        | ["plugin-manager", "--plugins", _]
+        | ["plugin", "import", _, _]
+        | ["plugin", "test", _]
+        | ["plugin", "test", _, "--timeout-secs", _] => std::process::exit(forward_pkg(&args)?),
         _ => bail!(
-            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
+            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] [--plugin-idle-secs <n>] [--eager-plugins] | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
         ),
     }
 }
@@ -78,91 +59,61 @@ fn user_data_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// The MCP server the application (never the model) installs plugins through.
-fn manage_plugins(builtin_dir: Option<PathBuf>) -> Result<()> {
-    nexteda_host::plugin_manager::serve_stdio(
-        builtin_dir,
-        user_data_dir()?,
-        nexteda_host::DEFAULT_REVIEW_TIMEOUT,
-    )
-}
-
-/// Conformance check for plugin authors; exits non-zero when a check fails.
-fn test_plugin(dir: &std::path::Path, timeout_secs: u64) -> Result<()> {
-    let runtime = tokio::runtime::Runtime::new()?;
-    let report = runtime.block_on(nexteda_host::plugin_test::test_plugin(
-        dir,
-        Duration::from_secs(timeout_secs),
-    ));
-    println!("{report}");
-    if report.failed() {
-        std::process::exit(1);
+/// Forward package/market/conformance subcommands directly to `nexteda-pkg`.
+fn forward_pkg(args: &[String]) -> Result<i32> {
+    let exe = nexteda_host::pkg_helper::pkg_exe()?;
+    let mut cmd = Command::new(&exe);
+    cmd.args(args)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = cmd.exec();
+        Err(anyhow::Error::new(err).context(format!("exec package helper {}", exe.display())))
     }
-    Ok(())
-}
-
-/// Fetch and check a plugin the way installing would, then throw the copy away. Installs nothing.
-fn check_plugin(source: &str) -> Result<()> {
-    let data_dir = nexteda_host::experience::default_data_dir()?;
-    let installer = nexteda_host::plugin_install::Installer {
-        data_dir: &data_dir,
-        builtins: &[],
-        cancelled: &|| false,
-        allow_local_git: false,
-    };
-    match installer.stage(source) {
-        Ok(staged) => {
-            let found = &staged.inspected;
-            println!(
-                "{}",
-                serde_json::json!({ "manifest": found.manifest, "digest": found.digest, "source": staged.source, "unusedFiles": staged.unused_files })
-            );
-            Ok(())
-        }
-        Err(problem) => bail!("{problem}"),
+    #[cfg(not(unix))]
+    {
+        use anyhow::Context;
+        let status = cmd
+            .status()
+            .with_context(|| format!("start package helper {}", exe.display()))?;
+        Ok(status.code().unwrap_or(1))
     }
 }
 
-/// What a market's maintainer and its CI run: every entry must be what it says. Installs nothing.
-fn check_market(location: &str) -> Result<()> {
-    use nexteda_host::market::Market;
-    // Its own empty directory: checking a market must not be held against what this person's
-    // program has seen of it, nor change that.
-    let data_dir = tempfile::tempdir()?;
-    let installer = nexteda_host::plugin_install::Installer {
-        data_dir: data_dir.path(),
-        builtins: &[],
-        cancelled: &|| false,
-        allow_local_git: false,
+/// What `nexteda-pkg` does in the background as a project opens: install what the installer brought
+/// along (`seed-cache/` beside the programs), then look at the markets the person added again.
+/// The session does not wait for it, and follows the records as soon as they are written.
+fn spawn_plugin_upkeep(data_dir: &std::path::Path, plugins: Option<&std::path::Path>) {
+    let Ok(exe) = nexteda_host::pkg_helper::pkg_exe() else {
+        return;
     };
-    let market = Market::load(&installer, location).map_err(|p| anyhow::anyhow!("{p}"))?;
-    let runtime = tokio::runtime::Runtime::new()?;
-    let mut failed = 0;
-    for entry in &market.entries {
-        // A version can stay listed until there is a fixed one; nobody can install it.
-        if let Some(taken) = market.withdrawal(entry) {
-            println!(
-                "withdrawn\t{}\t{}\t{}",
-                entry.id, entry.version, taken.reason
-            );
-            continue;
-        }
-        let checked = market
-            .stage(&installer, &entry.id)
-            .map_err(|p| p.to_string())
-            .and_then(|staged| listable(&runtime, &staged));
-        match checked {
-            Ok(license) => println!("ok\t{}\t{}\t{license}", entry.id, entry.version),
-            Err(problem) => {
-                failed += 1;
-                println!("FAIL\t{}\t{problem}", entry.id);
+    let jobs = nexteda_host::pkg_helper::upkeep(&exe, data_dir, plugins);
+    if jobs.is_empty() {
+        return;
+    }
+    let data_dir = data_dir.to_path_buf();
+    std::thread::spawn(move || {
+        for args in jobs {
+            let mut cmd = Command::new(&exe);
+            cmd.args(args)
+                .env("NEXTEDA_DATA_DIR", &data_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            if let Ok(mut child) = cmd.spawn() {
+                let _ = child.wait();
             }
         }
-    }
-    if failed > 0 {
-        bail!("{failed} of {} entries failed", market.entries.len());
-    }
-    Ok(())
+    });
 }
 
 /// Run the command in `NEXTEDA_GUARD_COMMAND` for the assistant, unable to touch the project's
@@ -229,28 +180,12 @@ fn run_guarded(_args: &[&str]) -> Result<i32> {
     bail!("command protection exists on Windows only")
 }
 
-/// What listing asks beyond installing: the self-check an author runs. Returns the licence for the
-/// reviewer to see; closed-source plugins may be listed.
-fn listable(
-    runtime: &tokio::runtime::Runtime,
-    staged: &nexteda_host::plugin_install::Staged,
-) -> std::result::Result<String, String> {
-    let report = runtime.block_on(nexteda_host::plugin_test::test_plugin(
-        &staged.dir(),
-        Duration::from_secs(60),
-    ));
-    match report.failed() {
-        true => Err(format!("自检没过\n{report}")),
-        false => Ok(staged.inspected.manifest.license.trim().to_owned()),
-    }
-}
-
 fn run_mcp(args: &[&str]) -> Result<()> {
     let mut project: Option<PathBuf> = None;
     let mut plugins: Option<PathBuf> = None;
     let mut readonly = false;
     let mut review_timeout = nexteda_host::DEFAULT_REVIEW_TIMEOUT;
-    let mut plugin_call_timeout = nexteda_host::DEFAULT_PLUGIN_CALL_TIMEOUT;
+    let mut plugin_options = nexteda_host::PluginRuntimeOptions::default();
     let mut idx = 0;
     while idx < args.len() {
         match args[idx] {
@@ -269,6 +204,14 @@ fn run_mcp(args: &[&str]) -> Result<()> {
                 plugins = Some(PathBuf::from(value));
             }
             "--readonly" => readonly = true,
+            "--eager-plugins" => plugin_options.eager_start = true,
+            "--plugin-idle-secs" => {
+                idx += 1;
+                let secs: u64 = args.get(idx).and_then(|v| v.parse().ok()).ok_or_else(|| {
+                    anyhow::anyhow!("--plugin-idle-secs requires a non-negative integer")
+                })?;
+                plugin_options.idle_timeout = (secs > 0).then(|| Duration::from_secs(secs));
+            }
             flag @ ("--review-timeout-secs" | "--plugin-call-timeout-secs") => {
                 idx += 1;
                 let secs: u64 = args
@@ -281,7 +224,7 @@ fn run_mcp(args: &[&str]) -> Result<()> {
                 if flag == "--review-timeout-secs" {
                     review_timeout = Duration::from_secs(secs);
                 } else {
-                    plugin_call_timeout = Duration::from_secs(secs);
+                    plugin_options.call_timeout = Duration::from_secs(secs);
                 }
             }
             flag => bail!("unknown mcp flag {flag:?}"),
@@ -290,16 +233,13 @@ fn run_mcp(args: &[&str]) -> Result<()> {
     }
     let project = project.ok_or_else(|| anyhow::anyhow!("mcp requires --project <dir>"))?;
     let data_dir = user_data_dir()?;
-    // What a market has withdrawn since the last time takes effect as the project opens; the
-    // session does not wait for it, and follows the record as soon as it is written.
-    let markets = data_dir.clone();
-    std::thread::spawn(move || nexteda_host::market::refresh(&markets));
+    spawn_plugin_upkeep(&data_dir, plugins.as_deref());
     nexteda_host::serve_stdio(
         &project,
         plugins.as_deref(),
         &data_dir,
         readonly,
         review_timeout,
-        plugin_call_timeout,
+        plugin_options,
     )
 }

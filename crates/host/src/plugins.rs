@@ -1,9 +1,10 @@
-//! Plugin discovery (`pack`, `process`, and pure-compute `wasm`),
+//! Two-layer plugin discovery (`pack`; `process` and `wasm`),
 //! manifest SHA-256 verification, Layer 1 pack access, and OWASP MCP supply-chain security
 //! (tool namespacing + canonical `tools/list` metadata SHA-256 pinning).
 
 use crate::workspace::{hash_file_streaming, is_link_or_reparse, write_json_atomic};
 use anyhow::{Context, Result, bail, ensure};
+use nexteda_plugin_sdk::endorsement::VerifiedEndorsement;
 use nexteda_plugin_sdk::tool_surface::pin_digest;
 use nexteda_plugin_sdk::{PluginKind, PluginManifest, canonical_sha256};
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,8 @@ const PIN_FILE_VERSION: u32 = 2;
 pub struct LoadedPlugin {
     pub dir: PathBuf,
     pub manifest: PluginManifest,
+    /// Who vouches for it; `None` for what ships with the program.
+    pub endorsement: Option<VerifiedEndorsement>,
 }
 
 impl LoadedPlugin {
@@ -54,8 +57,7 @@ impl LoadedPlugin {
     }
 }
 
-/// Discovers and verifies `nexteda-plugin.json` manifests in a plugins root directory,
-/// including `pack`, `process`, and zero-I/O `wasm` plugins.
+/// Discovers and verifies `nexteda-plugin.json` manifests in a plugins root directory.
 pub fn load_plugins(plugins_root: &Path) -> Result<Vec<LoadedPlugin>> {
     let mut loaded = Vec::new();
     let mut seen_ids = BTreeSet::new();
@@ -97,14 +99,6 @@ pub fn load_plugins(plugins_root: &Path) -> Result<Vec<LoadedPlugin>> {
         let manifest: PluginManifest = serde_json::from_str(&raw)
             .with_context(|| format!("parse {}", manifest_path.display()))?;
         manifest.validate()?;
-        if manifest.kind == PluginKind::Wasm {
-            let entry = manifest.entry.as_deref().unwrap_or_default();
-            ensure!(
-                entry.ends_with(".wasm") && manifest.files.iter().any(|f| f == entry),
-                "wasm plugin {:?} must declare a .wasm entry listed in files",
-                manifest.id
-            );
-        }
         ensure!(
             seen_ids.insert(manifest.id.clone()),
             "duplicate plugin id {:?} in {}",
@@ -128,7 +122,11 @@ pub fn load_plugins(plugins_root: &Path) -> Result<Vec<LoadedPlugin>> {
             manifest.content_sha256,
             actual_sha
         );
-        loaded.push(LoadedPlugin { dir, manifest });
+        loaded.push(LoadedPlugin {
+            dir,
+            manifest,
+            endorsement: None,
+        });
     }
     Ok(loaded)
 }
@@ -220,7 +218,7 @@ impl ToolPinPlan {
     }
 }
 
-pub(crate) fn plugin_tool_slug(plugin_id: &str) -> Result<String> {
+pub fn plugin_tool_slug(plugin_id: &str) -> Result<String> {
     let bytes = plugin_id.as_bytes();
     ensure!(
         !bytes.is_empty()
@@ -395,6 +393,11 @@ pub fn commit_tool_pin(
         digest: plan.digest,
         namespaced_tools: plan.namespaced_tools,
     })
+}
+
+/// Whether the project has a pin for the plugin, matching or not.
+pub(crate) fn has_pin(pin_path: &Path, plugin_id: &str) -> bool {
+    read_pin_file(pin_path).is_ok_and(|file| file.pins.contains_key(plugin_id))
 }
 
 fn read_pin_file(pin_path: &Path) -> Result<PinFile> {
