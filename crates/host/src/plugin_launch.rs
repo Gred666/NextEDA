@@ -27,7 +27,7 @@ use crate::runs::plugin_runs_dir;
 use crate::sandbox::{input_dir, sweep_inputs};
 use crate::user_plugins::{NODE_EXTENSIONS, PYTHON_EXTENSION, WASM_EXTENSION};
 use crate::workspace::{display_path, is_link_or_reparse};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use nexteda_plugin_sdk::web::allowed_sites;
 use nexteda_plugin_sdk::{DataScope, FilesystemScope, OutputScope, PluginKind, PluginManifest};
 use std::collections::BTreeMap;
@@ -809,7 +809,7 @@ fn enclose(
     _: &[(PathBuf, bool)],
     _: Option<&Path>,
 ) -> Result<LaunchSpec> {
-    bail!("this system has no containers")
+    anyhow::bail!("this system has no containers")
 }
 
 /// Node's permission model does not match `\\?\` verbatim paths, so grants use the plain form.
