@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "id": "nexteda.pack-scpi-instruments",
   "name": "SCPI 仪器档案（未经真机验证）",
+  "description": "提供 Rigol 与 SCPI 通用台式仪器档案（未经真机验证）",
   "version": "0.1.0",
   "kind": "pack",
   "license": "Apache-2.0",

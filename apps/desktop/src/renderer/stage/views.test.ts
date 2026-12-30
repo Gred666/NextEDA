@@ -52,6 +52,7 @@ const stage = (board: ChatBoard | null) =>
       facts: null,
       experience: {},
       onLookup: () => {},
+      onAuthorize: () => {},
       offline: false,
       hasProject: true,
       actions,

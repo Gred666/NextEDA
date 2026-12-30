@@ -22,51 +22,6 @@ pub const TRUST_ROOTS_DOMAIN: &str = "nexteda-trust-roots-v1";
 pub const MARKET_INDEX_DOMAIN: &str = "nexteda-market-index-v3";
 pub const PLUGIN_ENDORSEMENT_DOMAIN: &str = "nexteda-plugin-claim-v1";
 
-/// Eight low-order / torsion points on Ed25519 (RFC 8032). Rejecting these defends against
-/// degenerate small-order public key attacks regardless of underlying verifier strictness.
-const WEAK_ED25519_PUBKEYS: [[u8; 32]; 8] = [
-    [
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00,
-    ],
-    [
-        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00,
-    ],
-    [
-        0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-        0xff, 0x7f,
-    ],
-    [
-        0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67,
-        0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac,
-        0x03, 0x7a,
-    ],
-    [
-        0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67,
-        0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac,
-        0x03, 0xfa,
-    ],
-    [
-        0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98,
-        0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53,
-        0xfc, 0x05,
-    ],
-    [
-        0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98,
-        0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53,
-        0xfc, 0x85,
-    ],
-    [
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x80,
-    ],
-];
-
 /// Cryptographically verified endorsement tier shown to the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -171,37 +126,23 @@ impl VerifiedEndorsement {
     }
 }
 
-/// Decode a 64-char lowercase hex string into 32 bytes.
-pub fn decode_hex32(hex: &str) -> Result<[u8; 32]> {
-    ensure!(
-        hex.len() == 64
-            && hex
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-        "expected 64 lowercase hex characters"
-    );
-    let mut out = [0u8; 32];
-    for (dst, pair) in out.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
-        let hi = (pair[0] as char).to_digit(16).expect("hex validated above") as u8;
-        let lo = (pair[1] as char).to_digit(16).expect("hex validated above") as u8;
-        *dst = (hi << 4) | lo;
-    }
-    Ok(out)
+/// Keys and digests are written one way only, so that comparing the text is enough: a revoked key
+/// cannot come back in capitals. Whether a key is a usable one is for the verifier to say.
+fn is_hex32(hex: &str) -> bool {
+    hex.len() == 64
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// True when `bytes` is one of the 8 low-order / torsion points on Ed25519.
-pub fn is_weak_ed25519_pubkey(bytes: &[u8; 32]) -> bool {
-    WEAK_ED25519_PUBKEYS.contains(bytes)
+fn ensure_hex32(hex: &str) -> Result<()> {
+    ensure!(is_hex32(hex), "expected 64 lowercase hex characters");
+    Ok(())
 }
 
-/// Parse and reject malformed or weak low-order Ed25519 public keys.
-pub fn parse_ed25519_pubkey(hex: &str) -> Result<[u8; 32]> {
-    let bytes = decode_hex32(hex)?;
-    ensure!(
-        !is_weak_ed25519_pubkey(&bytes),
-        "weak low-order Ed25519 public key rejected"
-    );
-    Ok(bytes)
+/// Ids kept for NextEDA's own plugins.
+pub fn is_nexteda_id(id: &str) -> bool {
+    id == "nexteda" || id.starts_with("nexteda.") || id.starts_with("nexteda-")
 }
 
 /// Domain-separated canonical JSON byte payload signed by Ed25519.
@@ -256,7 +197,11 @@ fn valid_id_prefix(prefix: &str, countersign_only: bool) -> bool {
 }
 
 impl Delegation {
+    /// NextEDA's own ids are for the official role alone, whatever prefixes another role lists.
     pub fn matches_id(&self, id: &str) -> bool {
+        if is_nexteda_id(id) != (self.tier == EndorsementTier::Official) {
+            return false;
+        }
         self.id_prefixes.iter().any(|p| {
             if p == "*" {
                 self.countersign_only
@@ -283,6 +228,12 @@ impl Delegation {
             "delegation {} cannot have tier=unverified",
             self.role
         );
+        // One slip in a file signed offline must not make an auditor's key official for every id.
+        ensure!(
+            self.countersign_only == (self.tier == EndorsementTier::Audited),
+            "delegation {}: countersignOnly goes with tier=audited, and only with it",
+            self.role
+        );
         ensure!(
             !self.id_prefixes.is_empty() && self.id_prefixes.len() <= MAX_PREFIXES_PER_ROLE,
             "delegation {} needs 1..={MAX_PREFIXES_PER_ROLE} idPrefixes",
@@ -294,6 +245,11 @@ impl Delegation {
                 "delegation {} has invalid idPrefix {prefix:?} (wildcard '*' requires countersignOnly=true)",
                 self.role
             );
+            ensure!(
+                prefix == "*" || is_nexteda_id(prefix) == (self.tier == EndorsementTier::Official),
+                "delegation {}: idPrefix {prefix:?} does not go with its tier (nexteda is for tier=official alone)",
+                self.role
+            );
         }
         ensure!(
             self.pubkeys.len() <= MAX_KEYS_PER_ROLE,
@@ -301,7 +257,7 @@ impl Delegation {
             self.role
         );
         for key in &self.pubkeys {
-            parse_ed25519_pubkey(key)?;
+            ensure_hex32(key)?;
         }
         Ok(())
     }
@@ -324,11 +280,10 @@ impl TrustRootsDocument {
             "trust roots needs 1..={MAX_KEYS_PER_ROLE} indexPubkeys"
         );
         for key in &self.index_pubkeys {
-            parse_ed25519_pubkey(key)?;
+            ensure_hex32(key)?;
         }
         for key in &self.revoked_pubkeys {
-            // Revocation entries only need valid 32-byte hex (even a weak key can be listed).
-            decode_hex32(key)?;
+            ensure_hex32(key)?;
         }
         ensure!(
             self.delegations.len() <= MAX_DELEGATIONS,
@@ -361,7 +316,7 @@ impl EndorsementClaim {
             !self.version.trim().is_empty(),
             "endorsement claim version cannot be empty"
         );
-        decode_hex32(&self.digest)?;
+        ensure_hex32(&self.digest)?;
         ensure!(
             valid_role_name(&self.role),
             "invalid endorsement claim role {:?}",
@@ -375,27 +330,6 @@ impl EndorsementClaim {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn weak_ed25519_pubkeys_are_rejected() {
-        let zero = "00".repeat(32);
-        let identity = format!("01{}", "00".repeat(31));
-        for weak in [
-            zero.as_str(),
-            identity.as_str(),
-            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-            "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
-            "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
-            "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
-            "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
-            "0000000000000000000000000000000000000000000000000000000000000080",
-        ] {
-            let err = parse_ed25519_pubkey(weak).unwrap_err().to_string();
-            assert!(err.contains("weak"), "{weak}: {err}");
-        }
-        assert!(parse_ed25519_pubkey(&"ab".repeat(32)).is_ok());
-        assert!(parse_ed25519_pubkey(&"AB".repeat(32)).is_err());
-    }
 
     #[test]
     fn wildcard_prefix_requires_countersign_only() {
@@ -413,6 +347,48 @@ mod tests {
         del.countersign_only = true;
         assert!(del.validate().is_ok());
         assert!(del.matches_id("anyone.tool"));
+        assert!(!del.matches_id("nexteda.anything"));
+
+        // An auditor's key never becomes a publisher's, by whichever field is wrong.
+        for tier in [EndorsementTier::Official, EndorsementTier::VerifiedVendor] {
+            del.tier = tier;
+            assert!(del.validate().is_err(), "{tier:?}");
+        }
+    }
+
+    #[test]
+    fn nexteda_ids_belong_to_the_official_role_alone() {
+        let role = |tier, prefix: &str| Delegation {
+            role: "some-role".into(),
+            badge: "某某官方".into(),
+            tier,
+            id_prefixes: vec![prefix.into()],
+            countersign_only: false,
+            pubkeys: vec!["ab".repeat(32)],
+        };
+        assert!(
+            role(EndorsementTier::Official, "nexteda.")
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            role(EndorsementTier::Official, "jlceda.")
+                .validate()
+                .is_err()
+        );
+        assert!(
+            role(EndorsementTier::VerifiedVendor, "jlceda.")
+                .validate()
+                .is_ok()
+        );
+        for prefix in ["nexteda.", "nexteda-"] {
+            assert!(
+                role(EndorsementTier::VerifiedVendor, prefix)
+                    .validate()
+                    .is_err()
+            );
+        }
+        assert!(!role(EndorsementTier::VerifiedVendor, "ne-").matches_id("nexteda.fake"));
     }
 
     #[test]

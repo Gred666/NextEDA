@@ -7,6 +7,8 @@
 CI 里分成两个并行任务：`core` 跑 Rust 测试和清单核对，`core lint` 跑格式、Clippy 和两组 Node 测试。合在一起时 Windows 会撞上 15 分钟上限（2026-12-25）。
 
 ```powershell
+# docs/PITFALLS 每一条写着守它的测试（文件和测试名都在），或写明为什么没有（`core lint` 任务）：
+node docs/PITFALLS/check.mjs
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
@@ -15,7 +17,7 @@ cargo test --locked
 cargo run --locked --quiet -p nexteda-host -- --version
 cargo run --locked --quiet -p nexteda-host -- plugins plugins
 # 跨进程标准 MCP stdio 服务（集成测试 mcp_stdio 会自动拉起真实二进制验证）：
-# nexteda-host mcp --project <dir> [--plugins plugins] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>]
+# nexteda-host mcp --project <dir> [--plugins plugins] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] [--plugin-idle-secs <n>] [--eager-plugins]
 # 转正、收回交接权、钉住工具的人工确认（#243）新旧两条协议路径都在 mcp_stdio 里跑：
 cargo test --locked -p nexteda-host --test mcp_stdio promote
 cargo test --locked -p nexteda-host --test mcp_stdio need_the_human
@@ -23,39 +25,47 @@ cargo test --locked -p nexteda-host --test mcp_stdio need_the_human
 cargo test --locked -p nexteda-host data_dir
 cargo test --locked -p nexteda-host --test data_dir
 # 跑完任何测试，真实的 %USERPROFILE%\.nexteda-data 都不该因此多出东西；CI 上查它没有被建出来
-# 本机经验库（#371）：存储层单测，和经真实宿主的确认、并发、强杀、备份恢复、损坏测试（测试自己用临时的 NEXTEDA_DATA_DIR，不碰本机的库）：
-cargo test --locked -p nexteda-host --lib experience
+# 本机经验库插件（#371 / #595，独立 Layer-2 进程插件 `nexteda.experience`）：存储层单测、150 题检索基准、工具面快照，和经真实宿主的确认（双协议）、并发、强杀、备份恢复、损坏、旧库迁移测试（测试自己用临时的 NEXTEDA_DATA_DIR，不碰本机的库）：
+cargo test --locked -p nexteda-experience
 cargo test --locked -p nexteda-host --test experience_stdio -- --nocapture
 
 # 用户装的插件：两个来源、坏一个只停它自己、限制规则（#447，跑真宿主）：
 cargo test --locked -p nexteda-host --test user_plugins
 # 从文件夹、zip、git 仓库安装（拒绝项、取消、重复、同时装两个；装好的经真宿主调用要 node 22.13+）：
-cargo test --locked -p nexteda-host --test plugin_install
-cargo test --locked -p nexteda-host --test mcp_stdio installed_from
+cargo test --locked -p nexteda-pkg --test plugin_install
+cargo test --locked -p nexteda-pkg --test install_and_run
 # 确认卡：插件管理服务只在人同意后安装和更新（新旧两条 elicitation 协议）：
 cargo test --locked -p nexteda-host --test mcp_stdio plugin_manager
 # 插件市场：目录格式、钉住、旧目录和断网（#449；真管理进程里装、更新、回放见上一行）：
-cargo test --locked -p nexteda-host --test market
+cargo test --locked -p nexteda-pkg --test market
+# 签了名的目录：去掉、改掉、换掉签名都不采用，吊销的密钥不再算数：
+cargo test --locked -p nexteda-pkg --test market_signed
+# 安装包带来的插件，和签名让插件能叫什么：
+cargo test --locked -p nexteda-pkg --test seed_cache
+# 插件背书的格式、签名和离线命令（#579）：
+cargo test --locked -p nexteda-plugin-sdk endorsement
+cargo test --locked -p nexteda-pkg --lib endorsement
+cargo test --locked -p nexteda-pkg --test endorsement_cli
 # 撤下清单经真宿主：已开的会话撤掉工具、旧文件放回仍停用、启动时自己读目录：
 cargo test --locked -p nexteda-host --test mcp_stdio withdrawn
 # 上架检查：`market-check` 不收自检没过的，闭源的照收（要 Node 22.13+）：
-cargo test --locked -p nexteda-host --test plugin_test a_market
+cargo test --locked -p nexteda-pkg --test plugin_test a_market
 # 共用签名库（RFC 8032、DSSE 测试向量，弱公钥）和凭据程序；`--ignored` 那条会在真的系统凭据库里存一把假密钥再删掉：
 cargo test --locked -p nexteda-crypto-ed25519 -p nexteda-cred
 cargo test --locked -p nexteda-host --test credentials_cli
-# 命令护栏（仅 Windows，真进程、真权限；`--ignored` 的两条要联网、要写系统凭据库，CI 单独跑）：
+# 命令护栏与系统沙箱（`crates/sandbox`，#595；仅 Windows 跑真进程真权限，`--ignored` 的两条要联网、要写系统凭据库，CI 单独跑）：
+cargo test --locked -p nexteda-sandbox
 cargo test --locked -p nexteda-host --test guard
-cargo test --locked -p nexteda-host --lib guard::
 # 刚发布的版本：默认不替换已装的，点了才装：
 cargo test --locked -p nexteda-host --test mcp_stdio first_day
 # 插件合规命令与样例插件（#236）；给任意插件目录单独跑：nexteda-host plugin test <目录>
-cargo test --locked -p nexteda-host --test plugin_test
+cargo test --locked -p nexteda-pkg --test plugin_test
 # 工具钉扎：摘要算法固定，输入格式放宽后要人重新同意：
 cargo test --locked -p nexteda-host --test pin_digest_golden
 # 装上的插件越权（联网部分要 PATH 上是 Node 25+，设 NEXTEDA_REQUIRE_NETWORK_BLOCK=1 强制）：
 cargo test --locked -p nexteda-host --test mcp_stdio cannot_get_out -- --nocapture
-# 装来的插件读工程只拿到副本：换路径、不交记录、中途换成链接、数量上限、残留清理：
-cargo test --locked -p nexteda-host --lib sandbox::
+# 装来的插件读工程只拿到副本：换路径、不交记录、中途换成链接、数量上限、残留清理（已迁入 crates/sandbox）：
+cargo test --locked -p nexteda-sandbox sandbox::
 # 系统容器（只有 Windows）：不靠 Node 也挡得住什么，先在容器外跑一遍作对照；取消、超时、崩溃、宿主被杀后不留东西：
 cargo test --locked -p nexteda-host --test sandbox
 cargo test --locked -p nexteda-host --test mcp_stdio leaves_nothing_behind
@@ -64,7 +74,10 @@ cargo test --locked -p nexteda-host --test mcp_stdio an_open_project
 cargo run --locked -q -p nexteda-host -- plugin-check <文件夹|zip|https 地址>
 # 插件运行目录与 nexteda://run/... 资源（#233 第 2 步）：
 cargo test --locked -p nexteda-host --lib runs
-cargo test --locked -p nexteda-host --lib datasheets      # 手册下载：本机假服务器，不访问外网
+cargo test --locked -p nexteda-host --lib datasheets      # 宿主本地手册缓存、并发锁、子进程流式与取消清理（零网络依赖）
+cargo test --locked -p nexteda-pkg --lib net_fetch        # SSRF/重定向/超时/大小上限（本机假服务器，不访问外网）
+cargo test --locked -p nexteda-pkg --test fetch_cli       # nexteda-pkg fetch-check / fetch-https 真实 CLI
+cargo test --locked -p nexteda-host --test architecture_guard # 宿主内核依赖白名单与源码架构红线（#595）
 cargo test --locked -p nexteda-host --test mcp_stdio datasheet
 cargo test --locked -p nexteda-host --test mcp_stdio run_files
 # 工作副本上的结论随转正生效（#357）
@@ -101,6 +114,8 @@ cargo test --locked -p nexteda-host --lib plugin_process
 cargo test --locked -p nexteda-host --lib plugin_launch
 # 宿主拉起并代理进程插件：钉住门控、转发与运行目录、崩溃重启、取消、超时、旧 Node 拒绝（PATH 上要有 node 22.13+，没有就跳过；Node 25 前测试自己设 NEXTEDA_ALLOW_NODE_NETWORK=1）：
 cargo test --locked -p nexteda-host --test mcp_stdio -- proxies cancels refuses_network
+# 通用插件宿主三原语（#595）：plugin-data 跨项目持久目录、confirm 宿主代转人工确认、packs 只读资料包挂载（跨进程真宿主 + Node --permission）：
+cargo test --locked -p nexteda-host --test plugin_primitives_stdio
 # 经宿主代理真实调用 eda-jlceda（要本机嘉立创 CLI，先 cargo build -p nexteda-eda-jlceda）：
 cargo test --locked -p nexteda-host --test mcp_stdio live_eda -- --ignored --nocapture
 # eda-jlceda 只开宿主工作副本 .nexteda/workcopy/<runId>/ 下的工程，别的路径在开会话前就拒绝（#228、#232）：
@@ -167,6 +182,8 @@ cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_lays_out --
 NEXTEDA_EDA_PROJECT=<工程文件夹> cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_exports -- --ignored --nocapture
 # 渲染一份工程的副本（#446）：官方四层参考板要带回 8.65 MB，超过 invoke 一次能给的 8 MiB，分段取；只读它的临时副本
 NEXTEDA_EDA_PROJECT=<工程文件夹> cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_renders -- --ignored --nocapture
+# 导出 3D OBJ+MTL（#448，BETA `PCB_ManufactureData.get3DFile`；离线单测见 `verify_and_extract_3d_obj` / `export_3d_writes_verified_obj` / `export_3d_template.cjs`）：
+NEXTEDA_EDA_SEED=<空白工程文件夹> cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_exports_3d_testcase_1 -- --ignored --exact --nocapture
 # 超长回答分段取、超长文字来回不坏，不开工程：
 cargo test --locked -p nexteda-eda-jlceda --lib session -- --include-ignored --nocapture
 # 只读：当前 CLI 的静态 API 与基线逐项比对（只对基线版本 4.1.123.e61f456f 断言零差异）

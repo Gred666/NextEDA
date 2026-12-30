@@ -9,43 +9,38 @@
 //! - Non-blocking standard MCP stdio gateway shared by desktop built-in Agent and external Agents
 //! - Host-initiated human confirmation (MCP elicitation) bound to the reviewed change digest
 
+pub mod bounds_gate;
 pub mod bundle;
 pub(crate) mod chain;
 pub mod confirm;
 pub mod credentials;
 pub mod data_dir;
 pub mod datasheets;
-pub mod endorsement;
 pub mod evidence_deps;
 pub mod evidence_quote;
 pub mod evidence_run;
-pub mod experience;
-pub mod experience_tools;
 pub mod file_read;
 pub mod fingerprint_cache;
 #[cfg(windows)]
-pub mod guard;
+pub use nexteda_sandbox::guard;
 pub mod instrument;
 pub(crate) mod kept_runs;
-pub mod market;
 pub mod mcp;
 pub mod measurement;
-mod names;
+pub mod names;
 pub(crate) mod object_fingerprints;
-pub mod plugin_import;
-pub mod plugin_install;
+pub mod pkg_helper;
 pub mod plugin_launch;
-pub mod plugin_manager;
 pub mod plugin_process;
 pub(crate) mod plugin_proxy;
 mod plugin_set;
-pub mod plugin_test;
 pub mod plugins;
 pub mod receipts;
 pub mod runs;
-pub mod sandbox;
+pub use nexteda_sandbox::sandbox;
 pub(crate) mod seal;
-pub mod seed_cache;
+mod seen_tools;
+pub mod trust;
 pub mod user_plugins;
 pub mod views;
 pub mod workspace;
@@ -57,7 +52,9 @@ pub use file_read::{
     read_visible_file, read_visible_file_range, search_visible_file,
 };
 pub use mcp::{HostMcpServer, serve_stdio};
-pub use plugin_proxy::DEFAULT_PLUGIN_CALL_TIMEOUT;
+pub use plugin_proxy::{
+    DEFAULT_PLUGIN_CALL_TIMEOUT, DEFAULT_PLUGIN_IDLE_TIMEOUT, PluginRuntimeOptions,
+};
 pub use plugins::{
     LoadedPlugin, McpToolDescriptor, PinnedTools, ToolPinPlan, ToolPinVerification,
     commit_tool_pin, compute_plugin_content_sha256, compute_tool_pin_sha256, load_plugins,
@@ -635,6 +632,9 @@ mod tests {
             permissions: PluginPermissions {
                 filesystem: FilesystemScope::None,
                 output: OutputScope::None,
+                data: nexteda_plugin_sdk::DataScope::None,
+                confirm: false,
+                packs: vec![],
                 network: "none".into(),
                 credentials: vec![],
                 external_binary: vec![],
@@ -830,6 +830,9 @@ mod tests {
                 permissions: PluginPermissions {
                     filesystem: FilesystemScope::None,
                     output: OutputScope::None,
+                    data: nexteda_plugin_sdk::DataScope::None,
+                    confirm: false,
+                    packs: vec![],
                     network: "none".into(),
                     credentials: vec![],
                     external_binary: vec![],
@@ -989,6 +992,9 @@ mod tests {
             permissions: PluginPermissions {
                 filesystem: FilesystemScope::None,
                 output: OutputScope::None,
+                data: nexteda_plugin_sdk::DataScope::None,
+                confirm: false,
+                packs: vec![],
                 network: "none".into(),
                 credentials: vec![],
                 external_binary: vec![],
@@ -1392,6 +1398,9 @@ mod tests {
                 permissions: PluginPermissions {
                     filesystem: FilesystemScope::None,
                     output: OutputScope::None,
+                    data: nexteda_plugin_sdk::DataScope::None,
+                    confirm: false,
+                    packs: vec![],
                     network: "none".into(),
                     credentials: vec![],
                     external_binary: vec![],
