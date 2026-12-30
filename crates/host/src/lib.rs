@@ -2,49 +2,45 @@
 //! - Open readable project workspace + `.nexteda/` runtime isolation, `racy-clean` incremental
 //!   fingerprints, scoped workcopy transactions, handover baton & audit log
 //! - Zero-intrusion readonly inspection with isolated app-cache evidence/audit & path-safe file tools
-//! - Two-layer plugin discovery (`pack` + `process`; `wasm` reserved), SHA-256 content binding,
+//! - Two-layer plugin discovery (`pack`; `process` and `wasm`), SHA-256 content binding,
 //!   and OWASP MCP tool namespacing / metadata SHA-256 pinning
 //! - Per-call plugin run directories served as `nexteda://run/...` resource links, each with the
 //!   host's own receipt of the call
 //! - Non-blocking standard MCP stdio gateway shared by desktop built-in Agent and external Agents
 //! - Host-initiated human confirmation (MCP elicitation) bound to the reviewed change digest
 
+pub mod bounds_gate;
 pub mod bundle;
 pub(crate) mod chain;
 pub mod confirm;
 pub mod credentials;
 pub mod data_dir;
 pub mod datasheets;
-pub mod endorsement;
 pub mod evidence_deps;
 pub mod evidence_quote;
 pub mod evidence_run;
-pub mod experience;
-pub mod experience_tools;
 pub mod file_read;
 pub mod fingerprint_cache;
 #[cfg(windows)]
-pub mod guard;
+pub use nexteda_sandbox::guard;
 pub mod instrument;
 pub(crate) mod kept_runs;
-pub mod market;
 pub mod mcp;
 pub mod measurement;
-mod names;
+pub mod names;
 pub(crate) mod object_fingerprints;
-pub mod plugin_import;
-pub mod plugin_install;
+pub mod pkg_helper;
 pub mod plugin_launch;
-pub mod plugin_manager;
 pub mod plugin_process;
 pub(crate) mod plugin_proxy;
 mod plugin_set;
-pub mod plugin_test;
 pub mod plugins;
 pub mod receipts;
 pub mod runs;
-pub mod sandbox;
+pub use nexteda_sandbox::sandbox;
 pub(crate) mod seal;
+mod seen_tools;
+pub mod trust;
 pub mod user_plugins;
 pub mod views;
 pub mod workspace;
@@ -56,7 +52,9 @@ pub use file_read::{
     read_visible_file, read_visible_file_range, search_visible_file,
 };
 pub use mcp::{HostMcpServer, serve_stdio};
-pub use plugin_proxy::DEFAULT_PLUGIN_CALL_TIMEOUT;
+pub use plugin_proxy::{
+    DEFAULT_PLUGIN_CALL_TIMEOUT, DEFAULT_PLUGIN_IDLE_TIMEOUT, PluginRuntimeOptions,
+};
 pub use plugins::{
     LoadedPlugin, McpToolDescriptor, PinnedTools, ToolPinPlan, ToolPinVerification,
     commit_tool_pin, compute_plugin_content_sha256, compute_tool_pin_sha256, load_plugins,
@@ -614,50 +612,6 @@ mod tests {
     }
 
     #[test]
-    fn wasm_plugin_is_explicitly_rejected_as_deferred() -> Result<()> {
-        let root = tempdir()?;
-        let d = root.path().join("wasm-demo");
-        fs::create_dir_all(&d)?;
-        fs::write(d.join("check.wasm"), b"\0asm")?;
-        let files = vec!["check.wasm".to_owned()];
-        let sha = compute_plugin_content_sha256(&d, &files)?;
-        let manifest = PluginManifest {
-            schema_version: 1,
-            id: "nexteda.wasm-demo".into(),
-            name: "WASM Demo".into(),
-            version: "0.1.0".into(),
-            kind: PluginKind::Wasm,
-            license: "Apache-2.0".into(),
-            entry: Some("check.wasm".into()),
-            files,
-            content_sha256: sha,
-            permissions: PluginPermissions {
-                filesystem: FilesystemScope::None,
-                output: OutputScope::None,
-                network: "none".into(),
-                credentials: vec![],
-                external_binary: vec![],
-                devices: Vec::new(),
-            },
-            signature: PluginSignature {
-                publisher: "official".into(),
-                status: "unsigned-local".into(),
-            },
-            object_fingerprints: None,
-            output_tools: Vec::new(),
-            views: Vec::new(),
-            description: None,
-        };
-        fs::write(
-            d.join("nexteda-plugin.json"),
-            serde_json::to_string_pretty(&manifest)?,
-        )?;
-        let err = load_plugins(root.path()).unwrap_err();
-        assert!(err.to_string().contains("deferred"));
-        Ok(())
-    }
-
-    #[test]
     fn managed_workspace_locks_handover_staleness_and_honesty() -> Result<()> {
         let dir = tempdir()?;
         fs::write(dir.path().join("project.md"), "# SHT40 Board v1\n")?;
@@ -829,6 +783,9 @@ mod tests {
                 permissions: PluginPermissions {
                     filesystem: FilesystemScope::None,
                     output: OutputScope::None,
+                    data: nexteda_plugin_sdk::DataScope::None,
+                    confirm: false,
+                    packs: vec![],
                     network: "none".into(),
                     credentials: vec![],
                     external_binary: vec![],
@@ -988,6 +945,9 @@ mod tests {
             permissions: PluginPermissions {
                 filesystem: FilesystemScope::None,
                 output: OutputScope::None,
+                data: nexteda_plugin_sdk::DataScope::None,
+                confirm: false,
+                packs: vec![],
                 network: "none".into(),
                 credentials: vec![],
                 external_binary: vec![],
@@ -1391,6 +1351,9 @@ mod tests {
                 permissions: PluginPermissions {
                     filesystem: FilesystemScope::None,
                     output: OutputScope::None,
+                    data: nexteda_plugin_sdk::DataScope::None,
+                    confirm: false,
+                    packs: vec![],
                     network: "none".into(),
                     credentials: vec![],
                     external_binary: vec![],

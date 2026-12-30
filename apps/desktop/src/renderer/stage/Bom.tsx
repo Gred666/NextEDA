@@ -15,6 +15,7 @@ export function Bom({
   experience,
   offline,
   onLookup,
+  onAuthorize,
 }: {
   figure: Figure | null;
   facts: ChatState["facts"];
@@ -22,6 +23,7 @@ export function Bom({
   /** 助手进程没就绪：这时查不了 */
   offline: boolean;
   onLookup: (query: PartQuery) => void;
+  onAuthorize: (pluginId: string) => void;
 }) {
   const parts = facts?.parts ?? {};
   // 点开看选型和经验的那一行
@@ -139,6 +141,7 @@ export function Bom({
                         experience={key ? experience[key] : undefined}
                         stale={facts?.stale === true}
                         offline={offline}
+                        onAuthorize={onAuthorize}
                       />
                     </td>
                   </tr>
