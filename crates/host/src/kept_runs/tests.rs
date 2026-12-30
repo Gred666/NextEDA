@@ -1,4 +1,5 @@
 use super::*;
+use crate::datasheets::DatasheetCache;
 use crate::receipts::{CallEnd, ReceiptBook};
 use crate::runs::{RunDir, allocate_run_dir};
 use crate::workspace::{EvidenceInput, EvidenceList, WorkspaceSession};
@@ -73,7 +74,7 @@ impl Lab {
         self.ws.kept_runs().clean_up(SLUG);
         let mut arguments = arguments.as_object().cloned().unwrap_or_default();
         let asked = arguments.clone();
-        let links = crate::runs::resolve_run_links(&runs, &mut arguments)?;
+        let links = crate::runs::resolve_links(&runs, &DatasheetCache::new(&runs), &mut arguments)?;
         let open = book.open(dir.uri(), &self.plugin, "read", true, Some(&asked), &links)?;
         fs::write(dir.path.join("exchange.log"), written)?;
         let result = CallToolResult::structured(json!({ "mean": 3.31 }));

@@ -1,25 +1,20 @@
 //! A conclusion with `source: datasheet` that passes has to quote the datasheet (#452,
-//! `docs/证据链.md`): the file by its hash, the page, and the words. The host has the datasheet
-//! plugin read that page and looks for the words itself, so an invented page or number does not
-//! get recorded. Whether the words support the conclusion is for people to judge; the record keeps
+//! `docs/证据链.md`): the file by its hash and the words. The host looks for them itself, in what
+//! a tool answered here when it read that very file, so an invented page or number does not get
+//! recorded. Any plugin's tool will do (#579); what the caller put into the call does not count
+//! as read. Whether the words support the conclusion is for people to judge; the record keeps
 //! them side by side.
 
-use crate::datasheets::{DatasheetCache, normalize_sha256};
-use crate::plugin_proxy::{CallArguments, ProcessPlugins, blocking};
-use crate::receipts::Receipts;
-use crate::runs::parse_run_uri;
-use crate::workspace::{EvidenceInput, display_path};
+use crate::datasheets::{Datasheet, DatasheetCache, normalize_sha256};
+use crate::receipts::{Outcome, Receipt, Receipts, load_result};
+use crate::workspace::EvidenceInput;
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::EvidenceSource;
 use nexteda_plugin_sdk::quote::{Match, find, is_unreadable, squash};
-use rmcp::model::JsonObject;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
 
-/// The plugin and tool that read datasheet pages for the host.
-pub(crate) const READER: (&str, &str) = ("nexteda.datasheet-extract", "datasheet_read_text");
 pub(crate) const MAX_QUOTES: usize = 100;
 const MAX_QUOTE_CHARS: usize = 600;
 /// Shorter pieces, or ones that are all digits, turn up on any page.
@@ -31,15 +26,16 @@ const DATASHEET: &str = "datasheet:";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QuoteInput {
-    /// The page of the PDF, from 1.
-    pub page: usize,
     pub text: String,
+    /// The page of the PDF, from 1, when it matters which one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<u64>,
     /// The file's SHA-256; may be left out when `dependsOn` names one datasheet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub datasheet: Option<String>,
 }
 
-/// Words the host found on that page itself.
+/// Words the host found in what a tool read there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceQuote {
@@ -47,30 +43,13 @@ pub struct EvidenceQuote {
     /// The address it was downloaded from; absent for a file the user supplied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    pub page: usize,
+    /// The page the tool gave them on; absent when it does not tell pages apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<u64>,
     pub text: String,
-    /// The run in which the page was read for the host.
+    /// The run in which they were read.
     pub run: String,
     pub receipt_sha256: String,
-}
-
-/// Which pages of which datasheets the host must read to check these conclusions.
-pub(crate) fn pages_to_read(
-    conclusions: &[EvidenceInput],
-) -> Result<BTreeMap<String, BTreeSet<usize>>> {
-    let mut wanted: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    let mut count = 0;
-    for input in conclusions {
-        for (sheet, quote) in quoted(input)? {
-            wanted.entry(sheet).or_default().insert(quote.page);
-            count += 1;
-        }
-    }
-    ensure!(
-        count <= MAX_QUOTES,
-        "{count} quotes in one call; at most {MAX_QUOTES}"
-    );
-    Ok(wanted)
 }
 
 /// Each quote with the datasheet it is from.
@@ -83,7 +62,7 @@ fn quoted(input: &EvidenceInput) -> Result<Vec<(String, &QuoteInput)>> {
     let mut out = Vec::new();
     for quote in &input.quotes {
         ensure!(
-            quote.page > 0,
+            quote.page != Some(0),
             "quotes: `page` counts the pages of the PDF from 1"
         );
         let words = squash(&quote.text);
@@ -119,7 +98,7 @@ fn quoted(input: &EvidenceInput) -> Result<Vec<(String, &QuoteInput)>> {
 /// What the host found out itself about the datasheets a client names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Found {
-    /// The words it saw on their page.
+    /// The words it saw read there.
     pub quotes: Vec<EvidenceQuote>,
     /// Datasheets (by SHA-256) that are in the cache.
     pub cached: BTreeSet<String>,
@@ -134,170 +113,199 @@ pub(crate) fn sheets_named(conclusions: &[EvidenceInput]) -> BTreeSet<String> {
         .collect()
 }
 
-/// The pages to read of one datasheet in the cache.
-pub(crate) struct Sheet {
-    pub(crate) sha256: String,
-    pages: BTreeSet<usize>,
-    path: PathBuf,
-    url: Option<String>,
+/// A tool's answer about one datasheet, piece by piece.
+struct Reading {
+    run: String,
+    receipt_sha256: String,
+    pieces: Vec<Piece>,
+    asked: String,
 }
 
-/// Which pages of which datasheets the host must read to check these conclusions.
-pub(crate) fn sheets_to_read(
+struct Piece {
+    page: Option<u64>,
+    text: String,
+}
+
+/// Look for every quote in what tools here read of its datasheet.
+pub(crate) fn look_up(
     conclusions: &[EvidenceInput],
     cache: &DatasheetCache,
-) -> Result<Vec<Sheet>> {
-    let sheet = |(sha256, pages): (String, BTreeSet<usize>)| {
-        let cached = cache.get(&sha256)?.with_context(|| {
-            format!("datasheet {sha256} is not in the datasheet cache, so its words cannot be looked up. Bring it in with datasheet_import (a PDF in the project) or datasheet_fetch (an address), then record this again.")
-        })?;
-        Ok(Sheet {
-            sha256,
-            pages,
-            path: cached.path,
-            url: cached.urls.last().cloned(),
-        })
-    };
-    pages_to_read(conclusions)?.into_iter().map(sheet).collect()
-}
-
-/// Have the datasheet plugin read these pages. The call leaves a receipt like any other.
-pub(crate) async fn read(
-    plugins: &ProcessPlugins,
-    sheet: Sheet,
-    pin_path: &Path,
     receipts: &Receipts,
-    cancelled: impl Future<Output = ()>,
-) -> Result<ReadPages> {
-    let (plugin, tool) = READER;
-    let Sheet {
-        sha256,
-        pages,
-        path,
-        url,
-    } = sheet;
-    let short = short(&sha256);
-    ensure!(
-        plugins.is_hosted(plugin),
-        "the plugin that reads datasheets ({plugin}) is not installed, so the quote from datasheet {short} cannot be checked. Install it, or record this with verdict \"unverified\" and no quote."
-    );
-    let arguments = |pdf: &str| {
-        JsonObject::from_iter([
-            ("pdfPath".to_owned(), json!(pdf)),
-            ("expectedSha256".to_owned(), json!(sha256)),
-            ("pages".to_owned(), json!(pages)),
-        ])
-    };
-    let call = CallArguments {
-        // The receipt names the file as the cache does, not where this user's cache lies.
-        asked: Some(arguments(&format!("{sha256}.pdf"))),
-        handed: Some(arguments(&display_path(&path))),
-        links: Vec::new(),
-    };
-    let (run, result) = plugins
-        .call_read_only_witnessed(
-            plugin,
-            tool,
-            call,
-            pin_path,
-            receipts.runs_root(),
-            cancelled,
-        )
-        .await
-        .with_context(|| {
-            format!(
-                "the quote from datasheet {short} could not be checked, and nothing was recorded"
-            )
-        })?;
-    if result.is_error == Some(true) {
-        let said = result.content.iter().find_map(|c| c.as_text());
-        bail!(
-            "the quote from datasheet {short} could not be checked: {}",
-            said.map_or("the datasheet plugin gave no reason", |t| &t.text)
-        );
-    }
-    let (receipts, uri) = (receipts.clone(), parse_run_uri(&run)?);
-    let receipt = blocking(move || receipts.load(&uri)).await?;
-    let receipt = receipt.with_context(|| {
-        format!("the host could not write its receipt of reading datasheet {short}; free some disk space and record this again")
-    })?;
-    Ok(ReadPages {
-        url,
-        run,
-        receipt_sha256: receipt.sha256,
-        answer: result.structured_content.unwrap_or_default(),
-    })
-}
-
-/// The pages of one datasheet as the plugin read them, and the run it left.
-pub(crate) struct ReadPages {
-    pub(crate) url: Option<String>,
-    pub(crate) run: String,
-    pub(crate) receipt_sha256: String,
-    /// `structuredContent` of [`READER`].
-    pub(crate) answer: Value,
-}
-
-/// Look for every quote on its page.
-pub(crate) fn check(
-    conclusions: &[EvidenceInput],
-    read: &BTreeMap<String, ReadPages>,
 ) -> Result<Vec<EvidenceQuote>> {
-    let mut checked = Vec::new();
+    let mut wanted = Vec::new();
     for input in conclusions {
-        for (sheet, quote) in quoted(input)? {
-            let Some(pages) = read.get(&sheet) else {
-                bail!("datasheet {sheet} was not read");
-            };
-            on_page(pages, &sheet, quote)?;
-            checked.push(EvidenceQuote {
-                datasheet: sheet,
-                url: pages.url.clone(),
-                page: quote.page,
-                text: quote.text.clone(),
-                run: pages.run.clone(),
-                receipt_sha256: pages.receipt_sha256.clone(),
-            });
+        wanted.extend(quoted(input)?);
+    }
+    ensure!(
+        wanted.len() <= MAX_QUOTES,
+        "{} quotes in one call; at most {MAX_QUOTES}",
+        wanted.len()
+    );
+    let mut sheets: BTreeMap<&str, (Datasheet, Vec<Reading>)> = BTreeMap::new();
+    for (sha256, _) in &wanted {
+        if !sheets.contains_key(sha256.as_str()) {
+            let sheet = cache.get(sha256)?.with_context(|| {
+                format!("datasheet {sha256} is not in the datasheet cache, so its words cannot be looked up. Bring it in with datasheet_import (a PDF in the project) or datasheet_fetch (an address), read the page, then record this again.")
+            })?;
+            sheets.insert(sha256, (sheet, Vec::new()));
         }
     }
-    Ok(checked)
+    if sheets.is_empty() {
+        return Ok(Vec::new());
+    }
+    for run in receipts.runs() {
+        // One that is damaged backs nothing, and does not keep the others from counting.
+        let Ok(Some(read)) = receipts.load(&run) else {
+            continue;
+        };
+        let Some(sha256) = only_read(&read.receipt).filter(|_| read.must_count().is_ok()) else {
+            continue;
+        };
+        let Some((_, readings)) = sheets.get_mut(sha256) else {
+            continue;
+        };
+        let (Some(asked), Some(answer)) = (
+            &read.receipt.arguments,
+            load_result(receipts.runs_root(), &run, &read.receipt)?,
+        ) else {
+            continue;
+        };
+        let mut said = String::new();
+        words_in(asked, &mut said);
+        readings.push(Reading {
+            pieces: pieces(&answer),
+            asked: squash(&said),
+            run: read.receipt.run,
+            receipt_sha256: read.sha256,
+        });
+    }
+    wanted
+        .iter()
+        .map(|(sha256, quote)| {
+            let (sheet, readings) = &sheets[sha256.as_str()];
+            search(sheet, readings, quote)
+        })
+        .collect()
 }
 
-fn on_page(read: &ReadPages, sheet: &str, quote: &QuoteInput) -> Result<()> {
-    let (page, text) = (quote.page, &quote.text);
-    let file = format!("datasheet {}", short(sheet));
-    ensure!(
-        read.answer["sha256"] == sheet,
-        "the datasheet plugin read another file than {file}"
-    );
-    let entry = read.answer["pages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|p| p["page"] == page);
-    let Some(entry) = entry else {
-        bail!("{file} has no readable page {page}");
-    };
-    // One unreadable character makes the plugin call the whole page garbled; words that are there
-    // are there all the same.
-    let found = match entry["textLayer"].as_str() {
-        Some("ok" | "garbled") => find(entry["text"].as_str().unwrap_or_default(), text),
-        _ => Match::No,
-    };
-    match found {
-        Match::Yes => Ok(()),
-        Match::CutShort => bail!(
-            "page {page} of {file} has {text:?} only as part of a longer word or number; quote it whole, best the whole row or sentence"
-        ),
-        Match::No if entry["textLayer"] != "ok" => bail!(
-            "page {page} of {file} has no text the quote can be checked against ({}): it is a picture, or its characters do not come through. Show the user that page (datasheet_crop); if they confirm the value, record it with source \"user\", otherwise with verdict \"unverified\" and no quote.",
-            entry["textLayer"].as_str().unwrap_or("unknown")
-        ),
-        Match::No => bail!(
-            "page {page} of {file} does not say {text:?}. Copy the words exactly as {} returns them for that page. `page` counts the pages of the PDF from 1, which often differs from the number printed on the page.",
-            READER.1
-        ),
+/// The one file a call was given, by its content: with two there is no telling which of them the
+/// answer is from. A script's output is whatever its writer had it print.
+fn only_read(receipt: &Receipt) -> Option<&str> {
+    if receipt.outcome != Outcome::Ok
+        || receipt.script
+        || !receipt.inputs_skipped.is_empty()
+        || !receipt.web_requests.is_empty()
+    {
+        return None;
     }
+    let mut named = receipt.inputs.iter().filter(|i| i.named);
+    let sha256 = named.next()?.content_read(receipt.read_only)?;
+    named
+        .all(|i| i.content_read(receipt.read_only) == Some(sha256))
+        .then_some(sha256.as_str())
+}
+
+/// Everything a call was told, in one piece: a tool may put its arguments together again.
+fn words_in(value: &Value, out: &mut String) {
+    match value {
+        Value::String(text) => out.push_str(text),
+        Value::Array(items) => items.iter().for_each(|v| words_in(v, out)),
+        Value::Object(fields) => fields.values().for_each(|v| words_in(v, out)),
+        Value::Null | Value::Bool(_) => {}
+        Value::Number(n) => out.push_str(&n.to_string()),
+    }
+}
+
+/// What a tool read, by page where it tells them apart (`{ "page": 3, "text": "…" }` anywhere in
+/// `structuredContent`); otherwise every text of its answer.
+fn pieces(answer: &Value) -> Vec<Piece> {
+    let structured = &answer["structuredContent"];
+    let mut pages = Vec::new();
+    collect(structured, &mut pages, true);
+    if pages.is_empty() {
+        let whole = if structured.is_null() {
+            &answer["content"]
+        } else {
+            structured
+        };
+        collect(whole, &mut pages, false);
+    }
+    pages
+}
+
+fn collect(value: &Value, out: &mut Vec<Piece>, by_page: bool) {
+    match value {
+        Value::String(text) if !by_page => out.push(Piece {
+            page: None,
+            text: text.clone(),
+        }),
+        Value::Array(items) => items.iter().for_each(|v| collect(v, out, by_page)),
+        Value::Object(fields) => {
+            let on = (value["page"].as_u64(), value["text"].as_str());
+            if let (true, (Some(page), Some(text))) = (by_page, on) {
+                out.push(Piece {
+                    page: Some(page),
+                    text: text.to_owned(),
+                });
+            }
+            fields.values().for_each(|v| collect(v, out, by_page));
+        }
+        _ => {}
+    }
+}
+
+fn search(sheet: &Datasheet, readings: &[Reading], quote: &QuoteInput) -> Result<EvidenceQuote> {
+    let (file, text) = (format!("datasheet {}", short(&sheet.sha256)), &quote.text);
+    ensure!(
+        !readings.is_empty(),
+        "no tool here has read {file} yet, so nobody saw {text:?} in it. Have a tool read that page, with {} where it takes the path of the PDF and no other file in the same call, then record this again.",
+        sheet.link
+    );
+    let words = squash(text);
+    let (mut cut_short, mut told, mut empty) = (false, false, false);
+    for reading in readings {
+        let wanted = |p: &&Piece| quote.page.is_none() || p.page.is_none() || p.page == quote.page;
+        for piece in reading.pieces.iter().filter(wanted) {
+            empty |= piece.page.is_some() && piece.text.trim().is_empty();
+            match find(&piece.text, text) {
+                Match::Yes if reading.asked.contains(&words) => told = true,
+                Match::Yes => {
+                    return Ok(EvidenceQuote {
+                        datasheet: sheet.sha256.clone(),
+                        url: sheet.urls.last().cloned(),
+                        page: piece.page,
+                        text: text.clone(),
+                        run: reading.run.clone(),
+                        receipt_sha256: reading.receipt_sha256.clone(),
+                    });
+                }
+                Match::CutShort => cut_short = true,
+                Match::No => {}
+            }
+        }
+    }
+    let place = match quote.page {
+        Some(page) => format!("page {page} of {file}"),
+        None => file,
+    };
+    if told {
+        bail!(
+            "{text:?} was itself given to the tool that returned it, so that does not show that {place} says it; read the page without telling the tool what to find"
+        );
+    }
+    if cut_short {
+        bail!(
+            "{place} has {text:?} only as part of a longer word or number; quote it whole, best the whole row or sentence"
+        );
+    }
+    if empty {
+        bail!(
+            "{place} gives no text {text:?} can be checked against: it may be a picture. Show the user that page; if they confirm the value, record it with source \"user\", otherwise with verdict \"unverified\" and no quote."
+        );
+    }
+    bail!(
+        "no tool here has read {text:?} in {place}. Copy the words exactly as a tool returned them for that page; `page` counts the pages of the PDF from 1, which often differs from the number printed on the page. If the page has not been read yet, have a tool read it first."
+    )
 }
 
 fn short(sha256: &str) -> &str {
@@ -314,15 +322,15 @@ pub(crate) fn backing(input: &EvidenceInput) -> Result<Vec<EvidenceQuote>> {
     let must_hold = input.source == EvidenceSource::Datasheet && input.verdict == "pass";
     ensure!(
         !must_hold || !input.quotes.is_empty(),
-        "a \"pass\" with source \"datasheet\" must quote it: give `quotes` [{{page, text}}] with the words from the page, and `datasheet:<SHA-256>` in `dependsOn`. If you know it only from memory or from a web page, use source \"inference\" and verdict \"unverified\"."
+        "a \"pass\" with source \"datasheet\" must quote it: give `quotes` [{{page, text}}] with the words as a tool read them there, and `datasheet:<SHA-256>` in `dependsOn`. If you know it only from memory or from a web page, use source \"inference\" and verdict \"unverified\"."
     );
     let mut backing = Vec::new();
     for (sheet, quote) in quoted(input)? {
-        let checked = input
-            .found
-            .quotes
-            .iter()
-            .find(|c| c.datasheet == sheet && c.page == quote.page && c.text == quote.text);
+        let checked = input.found.quotes.iter().find(|c| {
+            c.datasheet == sheet
+                && c.text == quote.text
+                && (quote.page.is_none() || c.page.is_none() || c.page == quote.page)
+        });
         match checked {
             Some(checked) => backing.push(checked.clone()),
             None => bail!(

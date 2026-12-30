@@ -75,12 +75,13 @@ impl Drop for Inputs {
 }
 
 impl Inputs {
-    /// Replace every argument that is an absolute path into the project (or its run folders) with
-    /// the path of a copy under `dir`. Everything else is left alone, and stays out of reach.
+    /// Replace every argument that is an absolute path into the project (or its run folders), or one
+    /// of `also` (canonical), with the path of a copy under `dir`. Everything else is left alone, and stays out of reach.
     pub fn stage(
         arguments: &mut Map<String, Value>,
         project: &Path,
         runs: &Path,
+        also: &[PathBuf],
         dir: &Path,
     ) -> Result<Self> {
         let id = new_run_id()?;
@@ -99,7 +100,7 @@ impl Inputs {
         let runs = runs.canonicalize().context("resolve the run folders")?;
         inputs.copies = runs.join(".input");
         for value in arguments.values_mut() {
-            inputs.visit(value, &project, &runs)?;
+            inputs.visit(value, &project, &runs, also)?;
         }
         inputs
             .renames
@@ -109,22 +110,28 @@ impl Inputs {
         Ok(inputs)
     }
 
-    fn visit(&mut self, value: &mut Value, project: &Path, runs: &Path) -> Result<()> {
+    fn visit(
+        &mut self,
+        value: &mut Value,
+        project: &Path,
+        runs: &Path,
+        also: &[PathBuf],
+    ) -> Result<()> {
         match value {
             Value::String(text) => {
-                if let Some(copy) = self.copy(text, project, runs)? {
+                if let Some(copy) = self.copy(text, project, runs, also)? {
                     self.renames.push((copy.clone(), text.clone()));
                     *text = copy;
                 }
             }
             Value::Array(items) => {
                 for item in items {
-                    self.visit(item, project, runs)?;
+                    self.visit(item, project, runs, also)?;
                 }
             }
             Value::Object(fields) => {
                 for field in fields.values_mut() {
-                    self.visit(field, project, runs)?;
+                    self.visit(field, project, runs, also)?;
                 }
             }
             _ => {}
@@ -132,9 +139,16 @@ impl Inputs {
         Ok(())
     }
 
-    fn copy(&mut self, text: &str, project: &Path, runs: &Path) -> Result<Option<String>> {
+    fn copy(
+        &mut self,
+        text: &str,
+        project: &Path,
+        runs: &Path,
+        also: &[PathBuf],
+    ) -> Result<Option<String>> {
         let path = Path::new(text);
-        if !path.is_absolute() || !same_kind_of_place(path, project) {
+        let place_like = |known: &Path| same_kind_of_place(path, known);
+        if !path.is_absolute() || !(place_like(project) || also.iter().any(|a| place_like(a))) {
             return Ok(None);
         }
         let Ok(real) = path.canonicalize() else {
@@ -149,6 +163,8 @@ impl Inputs {
                 return Ok(None);
             }
             self.dir.join("project").join(rest)
+        } else if let (true, Some(name)) = (also.contains(&real), real.file_name()) {
+            self.dir.join("also").join(name)
         } else {
             return Ok(None);
         };
@@ -386,6 +402,9 @@ mod tests {
         fs::write(project.join(".nexteda").join("evidence.jsonl"), "{}")?;
         let outside = tmp.path().join("outside.txt");
         fs::write(&outside, "secret")?;
+        // Outside too, but the caller was asked for it by a link of the host's.
+        let given = tmp.path().join("given.pdf");
+        fs::write(&given, "%PDF")?;
         let runs = tmp.path().join("runs");
         fs::create_dir_all(runs.join("a").join("1"))?;
         fs::write(runs.join("a").join("1").join("out.txt"), "earlier")?;
@@ -406,11 +425,12 @@ mod tests {
         let out = outside.to_string_lossy().into_owned();
         let Value::Object(mut args) = json!({
             "files": [file, file], "project": whole, "record": record, "outside": out,
+            "given": given.to_string_lossy(),
             "name": "hw", "earlier": earlier, "share": r"\\nexteda.invalid\x\y",
         }) else {
             unreachable!()
         };
-        let inputs = Inputs::stage(&mut args, &project, &runs, &dir)?;
+        let inputs = Inputs::stage(&mut args, &project, &runs, &[given.canonicalize()?], &dir)?;
         let copy = args["project"].as_str().context("copy")?.to_owned();
         assert!(copy.contains(".input") && !copy.ends_with('/'), "{copy}");
         assert_eq!(
@@ -421,6 +441,12 @@ mod tests {
         // Records and anything outside the project stay where the plugin cannot reach.
         assert_eq!(args["record"], json!(record));
         assert_eq!(args["outside"], json!(out));
+        let copied = args["given"].as_str().context("given")?;
+        assert!(
+            copied.starts_with(&copy[..copy.len() - "project".len()]),
+            "{copied}"
+        );
+        assert_eq!(fs::read_to_string(copied)?, "%PDF");
         assert_eq!(args["name"], json!("hw"));
         assert_eq!(args["share"], json!(r"\\nexteda.invalid\x\y"));
         assert_eq!(
@@ -492,7 +518,7 @@ mod tests {
         else {
             unreachable!()
         };
-        let inputs = Inputs::stage(&mut args, &project, tmp.path(), &dir)?;
+        let inputs = Inputs::stage(&mut args, &project, tmp.path(), &[], &dir)?;
         let copy = args["f"].as_str().context("copy")?;
         let open = fs::OpenOptions::new().read(true).share_mode(0).open(copy)?;
         drop(inputs);
@@ -515,7 +541,7 @@ mod tests {
         let Value::Object(mut args) = json!({ "project": project.to_string_lossy() }) else {
             unreachable!()
         };
-        let refused = Inputs::stage(&mut args, &project, tmp.path(), &dir);
+        let refused = Inputs::stage(&mut args, &project, tmp.path(), &[], &dir);
         assert!(refused.is_err_and(|e| e.to_string().contains("太多")));
         assert_eq!(left_in(&dir)?, ["lock"], "half a copy was left");
         Ok(())
@@ -551,7 +577,7 @@ mod tests {
         args.insert("copies".to_owned(), json!(text(&dir)));
         args.insert("runs".to_owned(), json!(text(&runs)));
         args.insert("sub".to_owned(), json!(text(&project.join("sub"))));
-        let inputs = Inputs::stage(&mut args, &project, &runs, &dir)?;
+        let inputs = Inputs::stage(&mut args, &project, &runs, &[], &dir)?;
         assert_eq!(args["named"], json!(named));
         assert_eq!(args["copies"], json!(text(&dir)));
         let copy = Path::new(args["runs"].as_str().context("runs")?);
@@ -612,7 +638,7 @@ mod tests {
         let Value::Object(mut args) = json!({ "dir": sub.to_string_lossy() }) else {
             unreachable!()
         };
-        let staged = Inputs::stage(&mut args, &project, &runs, &dir);
+        let staged = Inputs::stage(&mut args, &project, &runs, &[], &dir);
         BEFORE_COPY.with(|hook| hook.borrow_mut().take());
         let said = staged.err().map(|e| format!("{e:#}")).unwrap_or_default();
         assert!(said.contains("refusing to follow a link"), "{said}");

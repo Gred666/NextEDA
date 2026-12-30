@@ -6,8 +6,9 @@
 //! directory, which the plugin can write. Each is signed ([`nexteda_evidence`]): one written or
 //! edited by anything else backs nothing (#588).
 
+use crate::datasheets::DATASHEET_URI_PREFIX;
 use crate::runs::{
-    ResolvedRunLink, RunIndex, RunUri, is_valid_run_id, parse_run_uri, plugin_runs_dir,
+    ResolvedLink, RunIndex, RunUri, is_valid_run_id, parse_run_uri, plugin_runs_dir,
     read_run_resource,
 };
 use crate::workspace::{
@@ -120,6 +121,9 @@ pub struct ReceiptInput {
     pub workcopy: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    /// It is in the user's datasheet cache, as `<sha256>.pdf`, and not in the project.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub datasheet: bool,
     /// An argument names this file or a folder above it, or the tool's answer does ([`FILES_READ_META_KEY`]);
     /// otherwise it only lay beside a named one, and nothing says the tool looked at it.
     pub named: bool,
@@ -280,6 +284,14 @@ impl OpenReceipt {
     pub(crate) fn run(&self) -> &str {
         &self.receipt.run
     }
+
+    /// Where the datasheets the call was given are on this computer.
+    pub(crate) fn datasheets(&self) -> impl Iterator<Item = &Path> {
+        let inputs = self.receipt.inputs.iter().zip(&self.paths);
+        inputs
+            .filter(|(i, _)| i.datasheet)
+            .map(|(_, p)| p.as_path())
+    }
 }
 
 /// How a call ended.
@@ -312,7 +324,7 @@ impl ReceiptBook {
         tool: &str,
         read_only: bool,
         arguments: Option<&JsonObject>,
-        links: &[ResolvedRunLink],
+        links: &[ResolvedLink],
     ) -> Result<OpenReceipt> {
         let started_unix_ms = unix_ms();
         let arguments = Value::Object(arguments.cloned().unwrap_or_default());
@@ -441,7 +453,7 @@ impl ReceiptBook {
     fn find_inputs(
         &self,
         arguments: &Value,
-        links: &[ResolvedRunLink],
+        links: &[ResolvedLink],
         found: &mut HashMap<PathBuf, Found>,
         skipped: &mut Vec<SkippedInput>,
     ) {
@@ -454,6 +466,13 @@ impl ReceiptBook {
             let Some(real) = self.existing_path(linked.map_or(text, |l| &l.path)) else {
                 continue;
             };
+            if linked.is_some_and(|l| l.link.starts_with(DATASHEET_URI_PREFIX)) {
+                if let Ok(meta) = plain_file(&real) {
+                    let place = Place::datasheet(&real);
+                    found.insert(real, Found { place, meta });
+                }
+                continue;
+            }
             let Some(place) = self.place(&real) else {
                 skipped.push(SkippedInput {
                     path: real
@@ -538,6 +557,7 @@ impl ReceiptBook {
                 path: rest.join("/"),
                 workcopy: None,
                 run: Some(crate::runs::run_index_uri(slug, run_id)),
+                datasheet: false,
                 named: true,
             });
         }
@@ -549,6 +569,7 @@ impl ReceiptBook {
                 path: rest.join("/"),
                 workcopy: Some(id.clone()),
                 run: None,
+                datasheet: false,
                 named: true,
             });
         }
@@ -560,6 +581,7 @@ impl ReceiptBook {
             path: parts.join("/"),
             workcopy: None,
             run: None,
+            datasheet: false,
             named: true,
         })
     }
@@ -626,10 +648,22 @@ struct Place {
     path: String,
     workcopy: Option<String>,
     run: Option<String>,
+    datasheet: bool,
     named: bool,
 }
 
 impl Place {
+    fn datasheet(file: &Path) -> Self {
+        let name = file.file_name().unwrap_or_default();
+        Self {
+            path: name.to_string_lossy().into_owned(),
+            workcopy: None,
+            run: None,
+            datasheet: true,
+            named: true,
+        }
+    }
+
     fn child(&self, name: &str) -> Self {
         let path = if self.path.is_empty() {
             name.to_owned()
@@ -647,6 +681,7 @@ impl Place {
             path: self.path,
             workcopy: self.workcopy,
             run: self.run,
+            datasheet: self.datasheet,
             named: self.named,
             sha256,
             sha256_after: None,
@@ -804,6 +839,27 @@ impl Receipts {
 }
 
 impl Receipts {
+    /// Every run there is a receipt of, newest first.
+    pub(crate) fn runs(&self) -> Vec<RunUri> {
+        let mut runs: Vec<RunUri> = Vec::new();
+        let plugins = fs::read_dir(receipts_root(&self.runs_root));
+        for plugin in plugins.into_iter().flatten().flatten() {
+            let slug = plugin.file_name().to_string_lossy().into_owned();
+            for entry in fs::read_dir(plugin.path()).into_iter().flatten().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if let Some(run_id) = name.strip_suffix(".json").filter(|id| is_valid_run_id(id)) {
+                    runs.push(RunUri {
+                        slug: slug.clone(),
+                        run_id: run_id.to_owned(),
+                        segments: Vec::new(),
+                    });
+                }
+            }
+        }
+        runs.sort_unstable_by(|a, b| b.run_id.cmp(&a.run_id));
+        runs
+    }
+
     /// Of one plugin, those a conclusion may rest on, oldest first.
     pub(crate) fn all_that_count(&self, slug: &str) -> Vec<Receipt> {
         let Ok(dir) = plugin_runs_dir(&receipts_root(&self.runs_root), slug) else {

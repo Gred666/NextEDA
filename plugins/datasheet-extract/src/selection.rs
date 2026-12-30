@@ -5,7 +5,7 @@
 
 use crate::engine::{CancelCheck, DualPdf};
 pub use crate::engine::{Line, Word};
-use crate::io::load_pdf_bytes;
+use crate::io::{LoadedPdf, load_pdf_bytes};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use exmex::{BinOp, Express, FlatEx, MakeOperators, Operator, ops_factory};
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,7 @@ pub struct Record {
     /// Critical parts are compared against at least one other candidate.
     pub critical: bool,
     pub part: Part,
-    /// SHA-256 of this part's own datasheet, cached as `<datasheetDir>/<sha256>.pdf`.
+    /// SHA-256 of this part's own datasheet, one of the `datasheets` the call is given.
     pub datasheet: Option<String>,
     pub reason: String,
     #[serde(default)]
@@ -242,39 +242,42 @@ fn evidence(
     }]
 }
 
-/// `<dir>/<sha256>.pdf`, hashed when it is first opened.
-pub struct CachedDatasheets<'a> {
-    dir: &'a Path,
+/// The datasheets a call was given, by their hash; a file is opened when a record cites it.
+pub struct GivenDatasheets<'a> {
+    files: BTreeMap<String, LoadedPdf>,
     open: BTreeMap<String, DualPdf>,
     is_cancelled: CancelCheck<'a>,
 }
 
-impl<'a> CachedDatasheets<'a> {
-    pub fn new(dir: &'a Path, is_cancelled: CancelCheck<'a>) -> Self {
-        Self {
-            dir,
+impl<'a> GivenDatasheets<'a> {
+    pub fn load(paths: &[&str], is_cancelled: CancelCheck<'a>) -> Result<Self> {
+        let mut files = BTreeMap::new();
+        for path in paths {
+            let pdf = load_pdf_bytes(Path::new(path), None)?;
+            files.insert(pdf.sha256.clone(), pdf);
+        }
+        Ok(Self {
+            files,
             open: BTreeMap::new(),
             is_cancelled,
-        }
+        })
     }
 }
 
-impl Pages for CachedDatasheets<'_> {
+impl Pages for GivenDatasheets<'_> {
     fn page(&mut self, sha256: &str, page: usize) -> Result<Option<Vec<Line>>> {
         ensure!(
             sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()),
             "datasheet must be a SHA-256, got {sha256:?}"
         );
         let sha = sha256.to_ascii_lowercase();
-        if !self.open.contains_key(&sha) {
-            let file = self.dir.join(format!("{sha}.pdf"));
-            if !file.exists() {
-                return Ok(None);
-            }
-            let pdf = DualPdf::open(load_pdf_bytes(&file, Some(&sha))?)?;
-            self.open.insert(sha.clone(), pdf);
+        if let Some(pdf) = self.files.remove(&sha) {
+            self.open.insert(sha.clone(), DualPdf::open(pdf)?);
         }
-        Ok(Some(self.open[&sha].read_lines(page, self.is_cancelled)?))
+        let Some(pdf) = self.open.get(&sha) else {
+            return Ok(None);
+        };
+        Ok(Some(pdf.read_lines(page, self.is_cancelled)?))
     }
 }
 

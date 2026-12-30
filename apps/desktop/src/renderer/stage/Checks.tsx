@@ -242,7 +242,7 @@ function detailsOf(e: BoardEvidence): string[] {
   return [
     ...(e.dependsOn ? [`关系到：${e.dependsOn.map(objectLabel).join("、")}`] : []),
     ...(e.instrument || e.reading ? [`实测：${[e.instrument, e.reading].filter(Boolean).join("，")}`] : []),
-    ...(e.quotes ?? []).map((q) => `手册第 ${q.page} 页原文：${q.text}`),
+    ...(e.quotes ?? []).map((q) => `手册${q.page ? `第 ${q.page} 页` : ""}原文：${q.text}`),
     ...(e.review ? [reviewLabel(e.review)] : []),
     ...(e.madeAgain ? ["设计改过，但重新导出的内容和当时查的一样，所以还有效"] : []),
     ...(e.signer?.name ? [`${e.signer.name} 签的（密钥编号 ${e.signer.keyId}）`] : []),

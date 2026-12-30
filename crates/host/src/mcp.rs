@@ -18,7 +18,7 @@ use crate::plugin_proxy::{
 use crate::plugin_set::PluginSet;
 use crate::plugins::{commit_tool_pin, plan_tool_pin};
 use crate::receipts::read_run;
-use crate::runs::{MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, resolve_run_links};
+use crate::runs::{MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, resolve_links};
 use crate::views::{
     VIEW_CSP, VIEW_CSP_META_KEY, VIEW_MIME_TYPE, VIEW_URI_PREFIX, read_view, view_list,
 };
@@ -41,7 +41,7 @@ use rmcp::model::{
 use rmcp::service::{Peer, RequestContext, RoleServer, ServiceExt};
 use rmcp::{ErrorData as McpError, object};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -422,7 +422,7 @@ impl HostMcpServer {
                             "description": "Only with source user or measurement: older conclusions the user sets aside with this one, by `recordId` (or `id` where only one has it) from workspace_list_evidence. They see each on the card. Otherwise leave it out: the same tool asked the same thing again after the design changed (or under the same `subject`), or an opinion or datasheet reading recorded again under the same `subject`, takes the place of its older result by itself.",
                             "items": { "type": "string" }
                         },
-                        "quotes": quotes_schema("The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host reads that page of the PDF itself and refuses words that are not on it. Copy a whole table row or sentence from the text a tool read out of that PDF. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import).")
+                        "quotes": quotes_schema("The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host looks for the words in what a plugin tool returned here when it read that PDF and nothing else, and refuses words it does not find. Copy a whole table row or sentence from there. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import).")
                     },
                     "additionalProperties": false
                 }),
@@ -502,7 +502,7 @@ impl HostMcpServer {
             )),
             human_confirmed(tool_def(
                 FETCH_TOOL,
-                "Download a part's datasheet PDF into the local cache, after the user confirms the address. Public https only. Answers from the cache without asking when the file (by sha256, or by the same url) is already there. Returns sha256, the path of the PDF, and datasheetDir, the cache folder, for tools that look datasheets up by sha256.",
+                "Download a part's datasheet PDF into the local cache, after the user confirms the address. Public https only. Answers from the cache without asking when the file (by sha256, or by the same url) is already there. Returns its sha256 and a `link` to pass to any plugin tool that takes the path of a file.",
                 object!({
                     "type": "object",
                     "required": ["url", "purpose"],
@@ -519,7 +519,7 @@ impl HostMcpServer {
             )),
             tool_def(
                 "datasheet_import",
-                "Take a datasheet PDF the user put into the project into the local cache, under its sha256. Offline; the project file is left as it is.",
+                "Take a datasheet PDF the user put into the project into the local cache, under its sha256. Offline; the project file is left as it is. Returns a `link` like datasheet_fetch.",
                 object!({
                     "type": "object",
                     "required": ["path"],
@@ -692,41 +692,23 @@ impl HostMcpServer {
 
     /// What the host itself finds of the datasheets `input` names, without holding the workspace:
     /// which are in the cache, and for `datasheet` the words it quotes (see `evidence_quote`).
-    async fn look_up_datasheets(
-        &self,
-        input: &EvidenceInput,
-        ctx: &RequestContext<RoleServer>,
-    ) -> Result<Found> {
+    async fn look_up_datasheets(&self, input: &EvidenceInput) -> Result<Found> {
         let conclusions = attest::split(input.clone())?;
         let named = evidence_quote::sheets_named(&conclusions);
         if named.is_empty() && conclusions.iter().all(|c| c.quotes.is_empty()) {
             return Ok(Found::default());
         }
         let this = self.clone();
-        let (conclusions, sheets, cached) = blocking(move || {
+        blocking(move || {
             let cache = &this.datasheets;
-            let sheets = evidence_quote::sheets_to_read(&conclusions, cache)?;
+            let quotes = evidence_quote::look_up(&conclusions, cache, this.kept.receipts())?;
             let cached = named
                 .into_iter()
                 .filter(|sha256| matches!(cache.get(sha256), Ok(Some(_))))
                 .collect();
-            Ok((conclusions, sheets, cached))
+            Ok(Found { quotes, cached })
         })
-        .await?;
-        let mut read = BTreeMap::new();
-        for sheet in sheets {
-            let sha256 = sheet.sha256.clone();
-            let pages = evidence_quote::read(
-                &self.processes,
-                sheet,
-                &self.pin_path,
-                self.kept.receipts(),
-                ctx.ct.cancelled(),
-            );
-            read.insert(sha256, pages.await?);
-        }
-        let quotes = blocking(move || evidence_quote::check(&conclusions, &read)).await?;
-        Ok(Found { quotes, cached })
+        .await
     }
 
     /// The call that made room by deleting old runs is over; that they are gone goes on record.
@@ -1277,9 +1259,9 @@ impl HostMcpServer {
                 });
             }
         };
-        let runs_root = Arc::clone(&self.runs_root);
+        let (runs_root, datasheets) = (Arc::clone(&self.runs_root), Arc::clone(&self.datasheets));
         let (arguments, resolved) = tokio::task::spawn_blocking(move || {
-            let resolved = resolve_run_links(&runs_root, &mut arguments);
+            let resolved = resolve_links(&runs_root, &datasheets, &mut arguments);
             (arguments, resolved)
         })
         .await
@@ -1299,7 +1281,7 @@ impl HostMcpServer {
         if !records.is_empty() {
             self.with_workspace(move |ws| {
                 for (target, status) in &records {
-                    ws.append_host_audit("resolve_run_link", target, status)?;
+                    ws.append_host_audit("resolve_link", target, status)?;
                 }
                 Ok(())
             })
@@ -1439,7 +1421,7 @@ impl ServerHandler for HostMcpServer {
                     Ok(review) => input.review = review,
                     Err(err) => return Ok(tool_error(format!("{err:#}"))),
                 }
-                let found = this.look_up_datasheets(&input, &context).await;
+                let found = this.look_up_datasheets(&input).await;
                 this.log_deleted_runs().await;
                 match found {
                     Ok(found) => input.found = found,
@@ -1817,7 +1799,7 @@ fn quotes_schema(description: &str) -> Value {
         "description": description,
         "items": {
             "type": "object",
-            "required": ["page", "text"],
+            "required": ["text"],
             "properties": {
                 "page": { "type": "integer", "minimum": 1, "description": "Page of the PDF, counted from 1; often not the number printed on it." },
                 "text": { "type": "string" },

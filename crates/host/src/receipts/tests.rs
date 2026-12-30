@@ -1,5 +1,6 @@
 use super::*;
-use crate::runs::{RunArtifact, new_run_id, resolve_run_links, run_index_uri};
+use crate::datasheets::DatasheetCache;
+use crate::runs::{RunArtifact, new_run_id, resolve_links, run_index_uri};
 use nexteda_plugin_sdk::{
     FilesystemScope, OutputScope, PluginKind, PluginPermissions, PluginSignature,
 };
@@ -28,6 +29,10 @@ impl Project {
         Ok(Self { dir, root, book })
     }
 
+    fn cache(&self) -> DatasheetCache {
+        DatasheetCache::new(&self.dir.path().join("data"))
+    }
+
     fn runs(&self) -> PathBuf {
         self.root.join(".nexteda/runs")
     }
@@ -40,7 +45,7 @@ impl Project {
     fn open(&self, arguments: Value) -> Result<OpenReceipt> {
         let uri = run_index_uri("acme_check", &new_run_id()?);
         let asked = arguments.as_object().context("arguments")?;
-        let links = resolve_run_links(&self.runs(), &mut asked.clone())?;
+        let links = resolve_links(&self.runs(), &self.cache(), &mut asked.clone())?;
         self.book
             .open(uri, &manifest(), "check", true, Some(asked), &links)
     }
@@ -252,6 +257,7 @@ fn a_run_link_in_the_arguments_is_an_input_and_hashes_the_same_anywhere() -> Res
         path: path.into(),
         workcopy: None,
         run: Some(format!("{run}/")),
+        datasheet: false,
         named: true,
         sha256: hex_sha256(content.as_bytes()),
         sha256_after: None,

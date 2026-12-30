@@ -315,15 +315,6 @@ fn host_source_excludes_extracted_pkg_cred_and_network_modules() {
 /// and so does one that is here and gone from the source.
 const KNOWN_BY_NAME: &[(&str, &str, &[&str])] = &[
     (
-        "crates/host/src/evidence_quote.rs",
-        "step 3, quotes from any plugin",
-        &[
-            "datasheet_crop",
-            "datasheet_read_text",
-            "nexteda.datasheet-extract",
-        ],
-    ),
-    (
         "apps/desktop/src/worker/diff-card.ts",
         "step 5, board edits",
         &[

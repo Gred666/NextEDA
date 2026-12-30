@@ -51,19 +51,22 @@ export async function selectionChecks(ctx) {
     'selections/supply.json': ctx.fixturePath('fixtures/supply.json'),
   };
   for (const { key } of records) seed[`selections/${key}.json`] = ctx.fixturePath(`fixtures/selections/${key}.json`);
-  // Only the locked bytes go in: the plugin reports a sheet that is not cached as unverified.
+  // Only the locked bytes go in: the plugin reports a sheet it was not given as unverified.
+  const given = [];
   for (const sheet of Object.values(DATASHEETS)) {
     const file = locate(ctx, sheet);
-    if (file && fs.existsSync(file) && sha256File(file) === sheet.sha256) seed[`datasheets/${sheet.sha256}.pdf`] = file;
+    if (file && fs.existsSync(file) && sha256File(file) === sheet.sha256) {
+      seed[`datasheets/${sheet.sha256}.pdf`] = file;
+      given.push(`datasheets/${sheet.sha256}.pdf`);
+    }
   }
-  seed['datasheets/README.txt'] = { content: '<sha256>.pdf\n' };
   const { host, project } = await ctx.startHost({ seed, pin: [PLUGIN] });
   const at = rel => path.join(project, rel).split(path.sep).join('/');
   const checks = [];
   for (const entry of records) {
     const result = await host.callPlugin(PLUGIN, 'datasheet_check_selection', {
       recordPath: at(`selections/${entry.key}.json`),
-      datasheetDir: at('datasheets'),
+      datasheets: given.map(at),
       libraryPath: at('selections/library.json'),
       supplyPath: at('selections/supply.json'),
     });

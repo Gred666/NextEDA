@@ -146,7 +146,7 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 - Unicode 的 NFKC 会把 `10²` 变成 `102`。只折叠列出来的几种等价写法，不做整套归一化。\
   守它的测试：`crates/plugin-sdk/src/quote.rs` 的 `a_superscript_is_not_read_as_a_digit`
 - `datasheet_read_text` 的 `textLayer: "garbled"` 是整页的标记，一个字符读不出来就标。SHT4x 手册 16 页里有 5 页这样，正文都读得出来。所以这种页照样找，引文里有读不出的字符才拒。\
-  守它的测试：`crates/host/src/evidence_quote/tests.rs` 的 `the_words_must_be_on_that_page`
+  守它的测试：`crates/host/src/evidence_quote/tests.rs` 的 `the_words_are_looked_for_in_what_any_tool_read_there`
 
 ## 打包应用启动的宿主，AppData 不是真的 AppData（2026-12-25）
 

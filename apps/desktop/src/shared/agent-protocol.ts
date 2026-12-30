@@ -332,8 +332,8 @@ export interface BoardEvidence {
   dependsOn?: string[];
   instrument?: string;
   reading?: string;
-  /** 宿主在手册那一页上核对过的原文 */
-  quotes?: { page: number; text: string }[];
+  /** 宿主在工具读那份手册的输出里找到的原文；工具不分页时没有页码 */
+  quotes?: { page?: number; text: string }[];
   review?: { independent: boolean; outcome: string; model: string };
   /** 插件当时留下的文件不在了或被改过：宿主的中文说明 */
   originalsNote?: string;

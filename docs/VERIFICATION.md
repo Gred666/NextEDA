@@ -105,7 +105,7 @@ cargo test --locked -p nexteda-host receipt
 # 工具的「通过」要对得上回执（#452、#430）：编造的运行、失败的运行、改过的文件和产物、工作副本、旧记录：
 cargo test --locked -p nexteda-host --lib evidence_run
 cargo test --locked -p nexteda-host --test mcp_stdio a_tool_pass
-# 手册的「通过」要在那一页找得到原文（#452）：错页、改一个数、半个数、换一份 PDF、扫描页、缓存里没有；会编译手册插件，用真 MCP 进程跑：
+# 手册的「通过」要在工具读那份手册的输出里找得到原文（#452、#579）：错页、改一个数、半个数、换一份 PDF、扫描页、缓存里没有、助手自己写进参数的话；会编译手册插件，用真 MCP 进程跑：
 cargo test --locked -p nexteda-plugin-sdk quote
 cargo test --locked -p nexteda-host --lib evidence_quote
 cargo test --locked -p nexteda-host --test quotes_stdio

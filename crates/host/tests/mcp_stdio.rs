@@ -1785,7 +1785,7 @@ fn mcp_stdio_run_links_in_arguments_reach_the_plugin_as_paths() -> Result<()> {
             .as_array()
             .context("entries")?
             .iter()
-            .filter(|e| e["action"] == "resolve_run_link")
+            .filter(|e| e["action"] == "resolve_link")
             .map(|e| {
                 (
                     e["target"].as_str().unwrap_or_default(),
@@ -2170,7 +2170,7 @@ fn live_an_export_feeds_the_review_through_the_host() -> Result<()> {
         .as_array()
         .context("entries")?
         .iter()
-        .filter(|e| e["action"] == "resolve_run_link")
+        .filter(|e| e["action"] == "resolve_link")
     {
         eprintln!("audit {} | {}", entry["target"], entry["status"]);
     }

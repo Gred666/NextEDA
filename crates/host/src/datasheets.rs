@@ -30,6 +30,8 @@ const HEADER_WINDOW: usize = 1024;
 const MAX_URL_CHARS: usize = 2048;
 /// Cap on stderr captured from `nexteda-pkg fetch-https`.
 const MAX_HELPER_STDERR: usize = 64 * 1024;
+/// A file of the cache as a tool argument, followed by its SHA-256.
+pub const DATASHEET_URI_PREFIX: &str = "nexteda://datasheet/";
 
 /// A URL already validated by `nexteda-pkg fetch-check` against the SSRF/public-HTTPS policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,9 +71,10 @@ struct Record {
 #[serde(rename_all = "camelCase")]
 pub struct Datasheet {
     pub sha256: String,
+    /// What any plugin tool takes where it wants the path of a file.
+    pub link: String,
+    #[serde(skip)]
     pub path: PathBuf,
-    /// The folder to hand to a tool that looks several datasheets up by their hash.
-    pub datasheet_dir: PathBuf,
     pub bytes: u64,
     /// The addresses it has been fetched from; empty for a file the user supplied.
     pub urls: Vec<String>,
@@ -172,6 +175,15 @@ impl DatasheetCache {
         self.get_locked(&sha256)
     }
 
+    /// The file behind a link; no such file is an error that says how to bring it in.
+    pub fn at_link(&self, link: &str) -> Result<PathBuf> {
+        let sha256 = link.get(DATASHEET_URI_PREFIX.len()..).unwrap_or_default();
+        let found = self.get(sha256)?.with_context(|| {
+            format!("{link} is not in the datasheet cache; bring it in with datasheet_import (a PDF in the project) or datasheet_fetch (an address)")
+        })?;
+        Ok(found.path)
+    }
+
     /// One lock over the cache, honoured across processes: two writers of the same file neither
     /// collide on the rename nor drop each other's addresses. Released when the file closes.
     fn lock(&self) -> Result<File> {
@@ -204,7 +216,7 @@ impl DatasheetCache {
         Ok(Some(Datasheet {
             sha256: sha256.to_owned(),
             urls: self.record(sha256).urls,
-            datasheet_dir: self.dir.clone(),
+            link: format!("{DATASHEET_URI_PREFIX}{sha256}"),
             path,
             bytes,
             cached: true,
@@ -393,9 +405,9 @@ impl DatasheetCache {
             .map_err(|e| rename_failed(e.error))
             .context("写缓存记录")?;
         Ok(Datasheet {
+            link: format!("{DATASHEET_URI_PREFIX}{sha256}"),
             sha256,
             path,
-            datasheet_dir: self.dir.clone(),
             bytes,
             urls: record.urls,
             cached: existed,

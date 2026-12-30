@@ -6,6 +6,7 @@
 //! Results stay on disk because they are too large for a model context (a standard schematic
 //! review writes about 4 MB) and the review engine chains its steps through files.
 
+use crate::datasheets::{DATASHEET_URI_PREFIX, DatasheetCache};
 use crate::plugins::plugin_tool_slug;
 use crate::workspace::{display_path, hash_reader, is_link_or_reparse};
 use anyhow::{Context, Result, bail, ensure};
@@ -232,50 +233,63 @@ pub(crate) fn locate(
     Ok(Some((cursor, expected)))
 }
 
-/// A run link an argument held, and the path the plugin gets instead.
+/// A link an argument held, and the path the plugin gets instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedRunLink {
+pub struct ResolvedLink {
     pub link: String,
     pub path: String,
 }
 
-/// Replace every argument value that is a `nexteda://run/...` link with the path of the run file
-/// or directory it names, so that a plugin can read what another one wrote. Values inside arrays
-/// and objects count; object keys and text that only mentions a link stay as they are. One link
-/// that does not name something real inside its run fails the whole call.
-pub fn resolve_run_links(
+/// Replace every argument value that is a link of the host's with the path of what it names: a
+/// `nexteda://run/...` file or directory, so that a plugin can read what another one wrote, or a
+/// `nexteda://datasheet/...`. Values inside arrays and objects count; object keys and text that
+/// only mentions a link stay as they are. One link that names nothing real fails the whole call.
+pub fn resolve_links(
     runs_root: &Path,
+    datasheets: &DatasheetCache,
     arguments: &mut JsonObject,
-) -> Result<Vec<ResolvedRunLink>> {
+) -> Result<Vec<ResolvedLink>> {
+    let find = |text: &str| -> Result<Option<PathBuf>> {
+        if is_link(text, RUN_URI_PREFIX) {
+            resolve_run_link(runs_root, text).map(Some)
+        } else if is_link(text, DATASHEET_URI_PREFIX) {
+            datasheets.at_link(text).map(Some)
+        } else {
+            Ok(None)
+        }
+    };
     let mut resolved = Vec::new();
     for value in arguments.values_mut() {
-        resolve_in_value(runs_root, value, &mut resolved)?;
+        resolve_in_value(&find, value, &mut resolved)?;
     }
     Ok(resolved)
 }
 
 fn resolve_in_value(
-    runs_root: &Path,
+    find: &dyn Fn(&str) -> Result<Option<PathBuf>>,
     value: &mut Value,
-    resolved: &mut Vec<ResolvedRunLink>,
+    resolved: &mut Vec<ResolvedLink>,
 ) -> Result<()> {
     match value {
-        Value::String(text) if is_run_link(text) => {
-            let path = display_path(&resolve_run_link(runs_root, text)?);
+        Value::String(text) => {
+            let Some(path) = find(text)? else {
+                return Ok(());
+            };
+            let path = display_path(&path);
             let link = std::mem::replace(text, path.clone());
-            let entry = ResolvedRunLink { link, path };
+            let entry = ResolvedLink { link, path };
             if !resolved.contains(&entry) {
                 resolved.push(entry);
             }
         }
         Value::Array(items) => {
             for item in items {
-                resolve_in_value(runs_root, item, resolved)?;
+                resolve_in_value(find, item, resolved)?;
             }
         }
         Value::Object(fields) => {
             for field in fields.values_mut() {
-                resolve_in_value(runs_root, field, resolved)?;
+                resolve_in_value(find, field, resolved)?;
             }
         }
         _ => {}
@@ -284,9 +298,9 @@ fn resolve_in_value(
 }
 
 /// A URI holds no white space, so a string with any is text that starts with a link.
-fn is_run_link(text: &str) -> bool {
-    text.get(..RUN_URI_PREFIX.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RUN_URI_PREFIX))
+fn is_link(text: &str, prefix: &str) -> bool {
+    text.get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
         && !text.contains(|c: char| c.is_whitespace() || c.is_control())
 }
 
@@ -769,11 +783,12 @@ mod tests {
         Ok(())
     }
 
-    fn resolve(runs: &Path, value: Value) -> Result<(Value, Vec<ResolvedRunLink>)> {
+    fn resolve(runs: &Path, value: Value) -> Result<(Value, Vec<ResolvedLink>)> {
         let Value::Object(mut arguments) = value else {
             bail!("arguments are an object");
         };
-        let links = resolve_run_links(runs, &mut arguments)?;
+        let cache = DatasheetCache::new(&runs.with_file_name("data"));
+        let links = resolve_links(runs, &cache, &mut arguments)?;
         Ok((Value::Object(arguments), links))
     }
 
@@ -822,7 +837,7 @@ mod tests {
             })
         );
         assert_eq!(links.len(), 5, "each link is recorded once: {links:?}");
-        assert!(links.contains(&ResolvedRunLink {
+        assert!(links.contains(&ResolvedLink {
             link: png,
             path: at("/shots/U1 引脚.png"),
         }));

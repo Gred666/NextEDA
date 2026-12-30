@@ -21,6 +21,8 @@ pub use mcp::{DatasheetMcpServer, serve_stdio};
 
 pub const MAX_PDF_BYTES: u64 = 50 * 1024 * 1024;
 pub const MAX_RECORD_BYTES: u64 = 1024 * 1024;
+/// Datasheets one selection record is checked against.
+pub const MAX_SELECTION_DATASHEETS: usize = 16;
 pub const MAX_PDF_PAGES: usize = 500;
 pub const MAX_EXTRACT_PAGES: usize = 8;
 pub const MAX_TEXT_BYTES_PER_PAGE: usize = 200 * 1024;
