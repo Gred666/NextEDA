@@ -1,6 +1,6 @@
-//! Plugins the user installed (`<data dir>/plugins/`), as opposed to the ones that ship with the
-//! program. Only what `state.json` records is loaded, and only while the files still hash to what
-//! the user agreed to. Unlike a built-in one, a broken plugin here stops only itself and says
+//! The plugins that run: those installed (`<data dir>/plugins/`), and those run from a folder while
+//! somebody writes them. Of the installed ones only what `state.json` records is loaded, and only
+//! while the files still hash to what the user agreed to. A broken plugin stops only itself and says
 //! which file and line to fix. See `docs/用户插件.md`.
 
 use crate::confirm::is_invisible_format_char;
@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "nexteda-plugin.json";
 const STATE_FILE: &str = "state.json";
@@ -754,12 +754,66 @@ fn lapsed(record: &Installed, id: &str, roots: Option<&Roots>) -> Option<String>
     held.err().map(|e| format!("{e:#}"))
 }
 
-/// The enabled user plugins under `data_dir`, and why any others did not load. Never fails: the
-/// program has to start whatever a user plugin looks like. `pinned_roots`: `trust::PINNED_ROOTS`,
-/// except in tests.
-pub fn load_user_plugins(
+/// The plugins in the folders under `root`, which run from there without being installed: for who
+/// is writing one. They keep to the rules for installed ones, except that they may call themselves
+/// what a signature would let them. Also why any others did not load.
+pub fn load_folder(root: &Path) -> (Vec<LoadedPlugin>, Vec<PluginProblem>) {
+    let mut loaded = Vec::new();
+    let mut problems = Vec::new();
+    let mut dirs: Vec<PathBuf> = match fs::read_dir(root) {
+        Ok(entries) => (entries.filter_map(|e| Some(e.ok()?.path())))
+            .filter(|dir| fs::symlink_metadata(dir.join(MANIFEST_FILE)).is_ok())
+            .collect(),
+        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            problems.push(PluginProblem {
+                file: display_path(root),
+                message: format!("放插件的文件夹读不了：{e}"),
+                fix: "换成放着插件的文件夹".to_owned(),
+                ..Default::default()
+            });
+            Vec::new()
+        }
+    };
+    dirs.sort();
+    for dir in dirs {
+        if fs::symlink_metadata(&dir).is_ok_and(|m| is_link_or_reparse(&m)) {
+            problems.push(PluginProblem {
+                file: display_path(&dir),
+                message: "这是一个链接，不是文件夹".to_owned(),
+                fix: "把插件的文件夹本身放进来".to_owned(),
+                ..Default::default()
+            });
+            continue;
+        }
+        match inspect_to_sign(&dir) {
+            Err(problem) => problems.push(*problem),
+            Ok(found) => match conflict(&found.manifest, &loaded) {
+                Some((_, message)) => problems.push(PluginProblem {
+                    plugin: Some(found.manifest.id),
+                    file: display_path(&dir.join(MANIFEST_FILE)),
+                    message,
+                    fix: "两个里只留一个".to_owned(),
+                    ..Default::default()
+                }),
+                None => loaded.push(LoadedPlugin {
+                    dir,
+                    manifest: found.manifest,
+                    endorsement: None,
+                    origin: None,
+                }),
+            },
+        }
+    }
+    (loaded, problems)
+}
+
+/// The enabled installed plugins under `data_dir`, and why any others did not load. Never fails:
+/// the program has to start whatever a plugin looks like. `beside`: those from a folder
+/// ([`load_folder`]), which come first. `pinned_roots`: `trust::PINNED_ROOTS`, except in tests.
+pub fn load_installed(
     data_dir: &Path,
-    builtins: &[LoadedPlugin],
+    beside: &[LoadedPlugin],
     pinned_roots: &[&str],
 ) -> (Vec<LoadedPlugin>, Vec<PluginProblem>) {
     let plugins_dir = data_dir.join("plugins");
@@ -767,7 +821,7 @@ pub fn load_user_plugins(
         Ok(state) => state,
         Err(problem) => return (Vec::new(), vec![*problem]),
     };
-    let mut taken = builtins.to_vec();
+    let mut taken = beside.to_vec();
     let mut problems = Vec::new();
     let roots = trust::known(&plugins_dir, pinned_roots).unwrap_or_else(|problem| {
         problems.push(*problem);
@@ -793,5 +847,5 @@ pub fn load_user_plugins(
             }
         }
     }
-    (taken.split_off(builtins.len()), problems)
+    (taken.split_off(beside.len()), problems)
 }

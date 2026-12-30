@@ -19,7 +19,7 @@ const LATER: &str = "2099-01-01T00:00:00Z";
 fn installer<'a>(data: &'a Path, roots: &'a [&'a str], official: &'a [String]) -> Installer<'a> {
     Installer {
         data_dir: data,
-        builtins: &[],
+        beside: &[],
         cancelled: &|| false,
         allow_this_computer: true,
         pinned_roots: roots,

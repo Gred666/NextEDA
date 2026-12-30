@@ -4,8 +4,8 @@
 //! neither does any plugin.
 
 use crate::data_dir::default_data_dir;
-use crate::plugins::{LoadedPlugin, load_plugins};
-use crate::user_plugins::load_user_plugins;
+use crate::plugins::LoadedPlugin;
+use crate::user_plugins::{load_folder, load_installed};
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::site_auth::SiteLogin;
 use nexteda_plugin_sdk::web::allowed_sites;
@@ -50,13 +50,14 @@ fn helper_in(dir: &Path, data_dir: &Path) -> Result<Command> {
 }
 
 /// `nexteda-host credentials set|status|remove <plugin id>`, run by `nexteda-cred` on this
-/// terminal; its exit code. `--plugins` is where the plugins that ship with the program are, when
-/// that is not next to it.
+/// terminal; its exit code. `--plugins`: a folder of plugins that are not installed, as for `mcp`.
 pub fn run_cli(args: &[&str]) -> Result<i32> {
     // Not `get`: nothing people type prints a key.
-    let (action, id, shipped) = match args {
-        [action @ ("set" | "status" | "remove"), id] => (*action, *id, own_dir()?.join("plugins")),
-        [action @ ("set" | "status"), id, "--plugins", dir] => (*action, *id, PathBuf::from(dir)),
+    let (action, id, folder) = match args {
+        [action @ ("set" | "status" | "remove"), id] => (*action, *id, None),
+        [action @ ("set" | "status"), id, "--plugins", dir] => {
+            (*action, *id, Some(PathBuf::from(dir)))
+        }
         _ => bail!(
             "usage: nexteda-host credentials set|status <plugin id> [--plugins <dir>] | credentials remove <plugin id>"
         ),
@@ -66,7 +67,7 @@ pub fn run_cli(args: &[&str]) -> Result<i32> {
     command.args([action, id]);
     // To remove it the plugin need not be there any more.
     if action != "remove" {
-        let login = login_of(&data_dir, &shipped, id)?;
+        let login = login_of(&data_dir, folder.as_deref(), id)?;
         command.arg(login.purpose());
         if action == "set" {
             println!("{}", what_for(&login));
@@ -77,10 +78,11 @@ pub fn run_cli(args: &[&str]) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
-fn login_of(data_dir: &Path, shipped: &Path, id: &str) -> Result<SiteLogin> {
-    let shipped = load_plugins(shipped)?;
-    let (installed, problems) = load_user_plugins(data_dir, &shipped, crate::trust::PINNED_ROOTS);
-    let mut plugins = shipped.iter().chain(&installed);
+fn login_of(data_dir: &Path, folder: Option<&Path>, id: &str) -> Result<SiteLogin> {
+    let (beside, mut problems) = folder.map(load_folder).unwrap_or_default();
+    let (installed, broken) = load_installed(data_dir, &beside, crate::trust::PINNED_ROOTS);
+    problems.extend(broken);
+    let mut plugins = beside.iter().chain(&installed);
     if let Some(plugin) = plugins.find(|p| p.manifest.id == id) {
         return site_login(plugin).with_context(|| format!("插件 {id} 不用密钥"));
     }
@@ -100,7 +102,7 @@ fn what_for(login: &SiteLogin) -> String {
         login
             .origin
             .split_once(':')
-            .map_or("NextEDA 自带", |(_, from)| from),
+            .map_or("本机文件夹", |(_, from)| from),
     )
 }
 

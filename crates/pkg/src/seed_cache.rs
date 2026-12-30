@@ -120,7 +120,7 @@ fn seed_one(
 /// Whether `version` of `id` goes in: the person has never had it, or has an older one that came
 /// the same way and is in use.
 fn wanted(installer: &Installer, roots: &Roots, id: &str, version: &str) -> Result<bool> {
-    if installer.builtins.iter().any(|p| p.manifest.id == id) {
+    if installer.beside.iter().any(|p| p.manifest.id == id) {
         return Ok(false);
     }
     let plugins_dir = installer.data_dir.join("plugins");

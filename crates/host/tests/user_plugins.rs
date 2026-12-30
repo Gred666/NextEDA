@@ -44,7 +44,7 @@ impl Host {
             .args(["mcp", "--readonly", "--project"])
             .arg(&project)
             .arg("--plugins")
-            .arg(root.join("builtin"))
+            .arg(root.join("folder"))
             .env("NEXTEDA_DATA_DIR", root.join("数据 data"))
             .envs(envs.iter().copied())
             .stdin(Stdio::piped())
@@ -105,16 +105,12 @@ fn write_plugin(dir: &Path, manifest: &Value) {
     fs::write(dir.join("nexteda-plugin.json"), text).unwrap();
 }
 
-fn builtin(root: &Path) {
-    let dir = root.join("builtin/basics");
-    let mut m = manifest("nexteda.basics", "自带基础包");
-    m["signature"]["publisher"] = json!("official");
-    m["contentSha256"] = json!("");
-    write_plugin(&dir, &m);
-    m["contentSha256"] = json!(
-        nexteda_host::compute_plugin_content_sha256(&dir, &["skills/parts.md".into()]).unwrap()
+/// One that runs from a folder, beside the installed ones.
+fn in_folder(root: &Path) {
+    write_plugin(
+        &root.join("folder/basics"),
+        &manifest("li.basics", "写到一半的包"),
     );
-    write_plugin(&dir, &m);
 }
 
 fn store(root: &Path, id: &str) -> PathBuf {
@@ -179,7 +175,7 @@ fn listed(root: &Path) -> (Vec<String>, Vec<Value>) {
 fn a_broken_user_plugin_stops_only_itself_and_says_what_to_fix() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    builtin(root);
+    in_folder(root);
     for (id, name) in [
         ("a.good", "好的"),
         ("b.changed", "会被改的"),
@@ -193,10 +189,10 @@ fn a_broken_user_plugin_stops_only_itself_and_says_what_to_fix() {
     assert_eq!(
         ids,
         [
-            "nexteda.basics builtin",
-            "a.good user",
-            "b.changed user",
-            "c.broken user"
+            "li.basics folder",
+            "a.good installed",
+            "b.changed installed",
+            "c.broken installed"
         ]
     );
     assert_eq!(problems, Vec::<Value>::new());
@@ -212,7 +208,7 @@ fn a_broken_user_plugin_stops_only_itself_and_says_what_to_fix() {
     write_plugin(&store(root, "c.broken"), &broken);
 
     let (ids, problems) = listed(root);
-    assert_eq!(ids, ["nexteda.basics builtin", "a.good user"]);
+    assert_eq!(ids, ["li.basics folder", "a.good installed"]);
     assert_eq!(problems.len(), 2, "{problems:?}");
     assert_eq!(problems[0]["plugin"], "b.changed");
     let file = problems[0]["file"].as_str().unwrap();
@@ -244,15 +240,15 @@ fn a_broken_user_plugin_stops_only_itself_and_says_what_to_fix() {
 }
 
 #[test]
-fn an_unreadable_record_keeps_the_builtins_and_a_broken_builtin_still_fails() {
+fn an_unreadable_record_keeps_those_in_a_folder_and_a_broken_one_there_stops_only_itself() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    builtin(root);
+    in_folder(root);
     let state = root.join("数据 data/plugins/state.json");
     fs::create_dir_all(state.parent().unwrap()).unwrap();
     fs::write(&state, "{\n  not json").unwrap();
     let (ids, problems) = listed(root);
-    assert_eq!(ids, ["nexteda.basics builtin"]);
+    assert_eq!(ids, ["li.basics folder"]);
     assert_eq!(problems[0]["line"], 2);
     assert!(
         problems[0]["file"]
@@ -262,12 +258,11 @@ fn an_unreadable_record_keeps_the_builtins_and_a_broken_builtin_still_fails() {
     );
     assert_eq!(fs::read_to_string(&state).unwrap(), "{\n  not json");
 
-    fs::write(root.join("builtin/basics/skills/parts.md"), "tampered").unwrap();
-    let mut host = Host::start(root);
-    assert!(
-        host.call("plugins_list", json!({})).is_none(),
-        "a broken built-in plugin must still stop the host"
-    );
+    fs::remove_file(root.join("folder/basics/skills/parts.md")).unwrap();
+    let (ids, problems) = listed(root);
+    assert!(ids.is_empty(), "{ids:?}");
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert_eq!(problems[0]["plugin"], "li.basics");
 }
 
 /// Every rule for user plugins, one violation at a time against a manifest that passes.
@@ -509,18 +504,17 @@ fn what_a_user_plugin_may_not_be() {
 }
 
 #[test]
-fn a_user_plugin_cannot_take_the_place_of_another() {
+fn an_installed_plugin_cannot_take_the_place_of_another() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    builtin(root);
-    // Same tool prefix as the built-in (`nexteda_basics`) is already refused by the id rule, so
-    // the clashes left are its name and each other.
+    in_folder(root);
+    // One clashes by its tool prefix, one by its name, however it is spaced.
     write_plugin(&store(root, "a.b"), &manifest("a.b", "第一个"));
     write_plugin(&store(root, "a-b"), &manifest("a-b", "同一个工具前缀"));
-    write_plugin(&store(root, "z.copy"), &manifest("z.copy", "自带 基础包"));
+    write_plugin(&store(root, "z.copy"), &manifest("z.copy", "写到 一半的包"));
     install(root, &["a.b", "a-b", "z.copy"]);
     let (ids, problems) = listed(root);
-    assert_eq!(ids, ["nexteda.basics builtin", "a-b user"]);
+    assert_eq!(ids, ["li.basics folder", "a-b installed"]);
     assert!(
         problems[0]["message"].as_str().unwrap().contains("a-b"),
         "{problems:?}"
@@ -529,12 +523,12 @@ fn a_user_plugin_cannot_take_the_place_of_another() {
         problems[1]["message"]
             .as_str()
             .unwrap()
-            .contains("nexteda.basics"),
+            .contains("li.basics"),
         "{problems:?}"
     );
 }
 
-/// A user's Node plugin runs under the same permission model and pin gate as a built-in one.
+/// An installed Node plugin runs under the permission model and behind the pin gate.
 #[test]
 fn a_user_script_plugin_starts_and_a_broken_script_does_not_affect_it() {
     let Some(node) = node_with_permission() else {
@@ -543,7 +537,7 @@ fn a_user_script_plugin_starts_and_a_broken_script_does_not_affect_it() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    builtin(root);
+    in_folder(root);
     let probe = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe-plugin/probe.mjs");
     for (id, name, source) in [
         ("a.probe", "探针", fs::read_to_string(probe).unwrap()),
@@ -615,7 +609,7 @@ fn node_with_permission() -> Option<PathBuf> {
 fn the_record_is_not_trusted_blindly() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    builtin(root);
+    in_folder(root);
     for id in ["a.off", "b.outside"] {
         write_plugin(&store(root, id), &manifest(id, id));
     }
@@ -627,7 +621,7 @@ fn the_record_is_not_trusted_blindly() {
     state["plugins"]["b.outside"]["dir"] = json!("../store/b.outside");
     fs::write(&path, state.to_string()).unwrap();
     let (ids, problems) = listed(root);
-    assert_eq!(ids, ["nexteda.basics builtin"]);
+    assert_eq!(ids, ["li.basics folder"]);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(problems[0]["plugin"], "b.outside");
 

@@ -59,8 +59,8 @@ pub use plugin_proxy::{
 };
 pub use plugins::{
     LoadedPlugin, McpToolDescriptor, PinnedTools, ToolPinPlan, ToolPinVerification,
-    commit_tool_pin, compute_plugin_content_sha256, compute_tool_pin_sha256, load_plugins,
-    namespace_plugin_tool, plan_tool_pin,
+    commit_tool_pin, compute_plugin_content_sha256, compute_tool_pin_sha256, namespace_plugin_tool,
+    plan_tool_pin,
 };
 pub use runs::{
     RUN_URI_PREFIX, RunArtifact, RunDir, RunIndex, allocate_run_dir, attach_run_artifacts,
@@ -769,61 +769,6 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_plugin_ids_and_symlinked_plugin_dirs_are_rejected() -> Result<()> {
-        let root = tempdir()?;
-        for folder in ["pack-a", "pack-b"] {
-            let d = root.path().join(folder);
-            fs::create_dir_all(&d)?;
-            fs::write(d.join("data.json"), "{}")?;
-            let files = vec!["data.json".to_owned()];
-            let sha = compute_plugin_content_sha256(&d, &files)?;
-            let manifest = PluginManifest {
-                schema_version: 1,
-                id: "nexteda.dup-pack".into(),
-                name: "Dup".into(),
-                version: "0.1.0".into(),
-                kind: PluginKind::Pack,
-                license: "Apache-2.0".into(),
-                entry: None,
-                files,
-                content_sha256: sha,
-                permissions: PluginPermissions {
-                    filesystem: FilesystemScope::None,
-                    output: OutputScope::None,
-                    data: nexteda_plugin_sdk::DataScope::None,
-                    confirm: false,
-                    packs: vec![],
-                    network: "none".into(),
-                    credentials: vec![],
-                    submit: Vec::new(),
-                    site_auth: None,
-                    external_binary: vec![],
-                    programs: Default::default(),
-                    leaves_running: Vec::new(),
-                    devices: Vec::new(),
-                },
-                signature: PluginSignature {
-                    publisher: "official".into(),
-                    status: "unsigned-local".into(),
-                },
-                observation_tools: None,
-                review_first_tools: Vec::new(),
-                script_tools: Vec::new(),
-                output_tools: Vec::new(),
-                views: Vec::new(),
-                project_files: Vec::new(),
-                description: None,
-            };
-            fs::write(
-                d.join("nexteda-plugin.json"),
-                serde_json::to_string_pretty(&manifest)?,
-            )?;
-        }
-        assert!(load_plugins(root.path()).is_err());
-        Ok(())
-    }
-
-    #[test]
     fn display_path_strips_windows_verbatim_prefix() {
         #[cfg(windows)]
         {
@@ -981,15 +926,15 @@ mod tests {
             output_tools: Vec::new(),
             views: Vec::new(),
             project_files: Vec::new(),
-            description: None,
+            description: Some("demo".into()),
         };
         fs::write(
             pack_dir.join("nexteda-plugin.json"),
             serde_json::to_string_pretty(&manifest)?,
         )?;
 
-        let loaded = load_plugins(root.path())?;
-        assert_eq!(loaded.len(), 1);
+        let (loaded, problems) = user_plugins::load_folder(root.path());
+        assert_eq!((loaded.len(), problems.len()), (1, 0), "{problems:?}");
         assert_eq!(
             loaded[0].read_pack_file("rules.json")?,
             r#"{"minTraceMm":0.127}"#
@@ -997,7 +942,8 @@ mod tests {
 
         fs::write(pack_dir.join("rules.json"), r#"{"minTraceMm":0.05}"#)?;
         assert!(loaded[0].read_pack_file("rules.json").is_err());
-        assert!(load_plugins(root.path()).is_err());
+        let (loaded, problems) = user_plugins::load_folder(root.path());
+        assert_eq!((loaded.len(), problems.len()), (0, 1), "{problems:?}");
         Ok(())
     }
 
@@ -1332,58 +1278,6 @@ mod tests {
         fs::create_dir_all(pdir.path().join("sub"))?;
         fs::write(pdir.path().join("sub/a.json"), "{}")?;
         assert!(compute_plugin_content_sha256(pdir.path(), &["sub\\a.json".into()]).is_err());
-
-        // Two plugins with distinct IDs that collide on the same tool slug must be rejected by load_plugins.
-        let root = tempdir()?;
-        for (folder, id) in [("p1", "nexteda.a-b"), ("p2", "nexteda-a.b")] {
-            let d = root.path().join(folder);
-            fs::create_dir_all(&d)?;
-            fs::write(d.join("data.json"), "{}")?;
-            let files = vec!["data.json".to_owned()];
-            let sha = compute_plugin_content_sha256(&d, &files)?;
-            let manifest = PluginManifest {
-                schema_version: 1,
-                id: id.into(),
-                name: id.into(),
-                version: "0.1.0".into(),
-                kind: PluginKind::Pack,
-                license: "Apache-2.0".into(),
-                entry: None,
-                files,
-                content_sha256: sha,
-                permissions: PluginPermissions {
-                    filesystem: FilesystemScope::None,
-                    output: OutputScope::None,
-                    data: nexteda_plugin_sdk::DataScope::None,
-                    confirm: false,
-                    packs: vec![],
-                    network: "none".into(),
-                    credentials: vec![],
-                    submit: Vec::new(),
-                    site_auth: None,
-                    external_binary: vec![],
-                    programs: Default::default(),
-                    leaves_running: Vec::new(),
-                    devices: Vec::new(),
-                },
-                signature: PluginSignature {
-                    publisher: "official".into(),
-                    status: "unsigned-local".into(),
-                },
-                observation_tools: None,
-                review_first_tools: Vec::new(),
-                script_tools: Vec::new(),
-                output_tools: Vec::new(),
-                views: Vec::new(),
-                project_files: Vec::new(),
-                description: None,
-            };
-            fs::write(
-                d.join("nexteda-plugin.json"),
-                serde_json::to_string_pretty(&manifest)?,
-            )?;
-        }
-        assert!(load_plugins(root.path()).is_err());
 
         // Tool pinning must also reject a colliding slug across distinct plugin IDs.
         let pin_dir = tempdir()?;

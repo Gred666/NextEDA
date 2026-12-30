@@ -23,9 +23,9 @@ const PIN_FILE_VERSION: u32 = 2;
 pub struct LoadedPlugin {
     pub dir: PathBuf,
     pub manifest: PluginManifest,
-    /// Who vouches for it; `None` for what ships with the program.
+    /// Who vouches for it; `None` for one that runs from a folder, not installed.
     pub endorsement: Option<VerifiedEndorsement>,
-    /// See [`crate::user_plugins::Installed::origin`]; `None` for what ships with the program.
+    /// See [`crate::user_plugins::Installed::origin`]; `None` for one that is not installed.
     pub origin: Option<String>,
 }
 
@@ -56,81 +56,6 @@ impl LoadedPlugin {
         fs::read_to_string(&path)
             .with_context(|| format!("read pack file {rel_path} from {}", self.manifest.id))
     }
-}
-
-/// Discovers and verifies `nexteda-plugin.json` manifests in a plugins root directory.
-pub fn load_plugins(plugins_root: &Path) -> Result<Vec<LoadedPlugin>> {
-    let mut loaded = Vec::new();
-    let mut seen_ids = BTreeSet::new();
-    let mut seen_slugs: BTreeMap<String, String> = BTreeMap::new();
-    if !plugins_root.exists() {
-        return Ok(loaded);
-    }
-    ensure!(
-        plugins_root.is_dir(),
-        "plugins root is not a directory: {}",
-        plugins_root.display()
-    );
-    let mut entries: Vec<PathBuf> = fs::read_dir(plugins_root)
-        .with_context(|| format!("read plugins directory {}", plugins_root.display()))?
-        .filter_map(|e| e.ok().map(|entry| entry.path()))
-        .filter(|p| {
-            fs::symlink_metadata(p)
-                .map(|m| !is_link_or_reparse(&m) && m.is_dir())
-                .unwrap_or(false)
-        })
-        .collect();
-    entries.sort();
-
-    for dir in entries {
-        let manifest_path = dir.join("nexteda-plugin.json");
-        let Ok(meta) = fs::symlink_metadata(&manifest_path) else {
-            continue;
-        };
-        ensure!(
-            !is_link_or_reparse(&meta),
-            "symlinked manifest rejected at {}",
-            manifest_path.display()
-        );
-        if !meta.is_file() {
-            continue;
-        }
-        let raw = fs::read_to_string(&manifest_path)
-            .with_context(|| format!("read {}", manifest_path.display()))?;
-        let manifest: PluginManifest = serde_json::from_str(&raw)
-            .with_context(|| format!("parse {}", manifest_path.display()))?;
-        manifest.validate()?;
-        ensure!(
-            seen_ids.insert(manifest.id.clone()),
-            "duplicate plugin id {:?} in {}",
-            manifest.id,
-            plugins_root.display()
-        );
-        let slug = plugin_tool_slug(&manifest.id)?;
-        if let Some(other_id) = seen_slugs.insert(slug.clone(), manifest.id.clone()) {
-            bail!(
-                "plugin id {:?} collides on tool namespace slug {:?} with {:?}",
-                manifest.id,
-                slug,
-                other_id
-            );
-        }
-        let actual_sha = compute_plugin_content_sha256(&dir, &manifest.files)?;
-        ensure!(
-            actual_sha == manifest.content_sha256,
-            "plugin {} contentSha256 mismatch: manifest={} actual={}",
-            manifest.id,
-            manifest.content_sha256,
-            actual_sha
-        );
-        loaded.push(LoadedPlugin {
-            dir,
-            manifest,
-            endorsement: None,
-            origin: None,
-        });
-    }
-    Ok(loaded)
 }
 
 /// Deterministic SHA-256 over the sorted `(relative_path, file_sha256)` pairs of declared plugin files.

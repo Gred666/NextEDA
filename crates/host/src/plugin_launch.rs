@@ -1,17 +1,16 @@
 //! How the host starts a `process` plugin: which program, which arguments, which directory.
 //!
-//! Four entry forms exist, and nothing is looked up on `PATH`:
-//! - a bare name (`[A-Za-z0-9_-]+`): the executable of that name next to the host, no arguments;
+//! Three entry forms exist, the same for everyone's plugins, and nothing is looked up on `PATH`:
 //! - a `.mjs`/`.cjs`/`.js` file listed in `files`, with `externalBinary` naming `node`: run by the
 //!   host's Node (`NEXTEDA_NODE`, else `node` next to the host) under `--permission` (plus Windows
-//!   AppContainer when installed);
+//!   AppContainer);
 //! - a `.py` file listed in `files`, with `externalBinary` naming `python`: run by the host's
 //!   Python (`NEXTEDA_PYTHON`, `<data_dir>/runtimes/python/python[.exe]`, or `python` next to the
 //!   host) with `-E -s -B -X utf8 -u` inside Windows AppContainer (no network, no child processes,
 //!   staged inputs only);
 //! - for `kind: wasm`, a `.wasm` file listed in `files`: run by `nexteda-wasm` next to the host, which
 //!   gives it the folders of its permissions and nothing else, on every system; inside the Windows
-//!   AppContainer as well when installed.
+//!   AppContainer as well.
 //!
 //! The working directory is always the plugin directory.
 //!
@@ -38,7 +37,7 @@ use std::path::{Path, PathBuf};
 pub const NODE_NETWORK_DENIED_SINCE: u32 = 25;
 /// Development switch: run Node plugins on a Node that cannot deny the network.
 pub const ALLOW_NODE_NETWORK_ENV: &str = "NEXTEDA_ALLOW_NODE_NETWORK";
-/// Development switch: run installed Python plugins on platforms without an OS container yet.
+/// Development switch: run Python plugins on platforms without an OS container yet.
 pub const ALLOW_UNCONTAINED_PYTHON_ENV: &str = "NEXTEDA_ALLOW_UNCONTAINED_PYTHON";
 
 #[derive(Debug)]
@@ -70,7 +69,7 @@ pub struct PackMount {
 /// Where entries resolve and which paths a script plugin may be granted.
 #[derive(Debug, Clone)]
 pub struct LaunchContext {
-    /// Directory of the host executable: bare-name entries resolve here and nowhere else.
+    /// Directory of the host executable, where its helpers are.
     pub host_dir: PathBuf,
     /// `NEXTEDA_NODE`, else `node[.exe]` next to the host. `PATH` is never searched.
     pub node: Option<PathBuf>,
@@ -89,8 +88,7 @@ pub struct LaunchContext {
     pub allow_node_network: bool,
     /// `NEXTEDA_ALLOW_UNCONTAINED_PYTHON=1` (development only): Python has no limits of its own.
     pub allow_uncontained_python: bool,
-    /// Where installed plugins live. Those run in a container (Windows only), started through
-    /// `host_exe sandbox-exec`.
+    /// Plugins run in a container (Windows only), started through `host_exe sandbox-exec`.
     pub contain: Option<Contain>,
 }
 
@@ -154,46 +152,26 @@ pub fn collect_pack_mounts(plugins: &[LoadedPlugin]) -> BTreeMap<String, PackMou
 
 #[derive(Debug, Clone)]
 pub struct Contain {
-    pub installed: PathBuf,
     /// Which containers exist, for removing those of hosts that were killed.
     pub records: PathBuf,
     pub host_exe: PathBuf,
 }
 
 impl LaunchContext {
-    /// How `plugin_dir` is to be contained; `None` for what came with the application, and
-    /// everywhere but on Windows.
-    pub(crate) fn contains(&self, plugin_dir: &Path) -> Result<Option<&Contain>> {
-        Ok(self.installed(plugin_dir)?.filter(|_| cfg!(windows)))
+    /// How plugins are contained; `None` everywhere but on Windows.
+    pub(crate) fn contains(&self) -> Option<&Contain> {
+        self.contain.as_ref().filter(|_| cfg!(windows))
     }
 
     /// Whether `plugin` gets copies of the files a call names, in place of the project.
-    pub(crate) fn hands_copies(&self, plugin: &LoadedPlugin) -> Result<bool> {
-        Ok(match plugin.manifest.permissions.filesystem {
+    pub(crate) fn hands_copies(&self, plugin: &LoadedPlugin) -> bool {
+        match plugin.manifest.permissions.filesystem {
             FilesystemScope::None => false,
             FilesystemScope::WorkcopyOnly => true,
             FilesystemScope::ProjectReadonly => {
-                plugin.manifest.kind == PluginKind::Wasm || self.contains(&plugin.dir)?.is_some()
+                plugin.manifest.kind == PluginKind::Wasm || self.contains().is_some()
             }
-        })
-    }
-
-    /// The rule for installed plugins, if `plugin_dir` is one. Not being able to tell is an
-    /// error: taking it for one of ours would start it outside.
-    pub(crate) fn installed(&self, plugin_dir: &Path) -> Result<Option<&Contain>> {
-        let Some(contain) = self.contain.as_ref() else {
-            return Ok(None);
-        };
-        let resolve = |dir: &Path| {
-            dir.canonicalize()
-                .with_context(|| format!("resolve {}", dir.display()))
-        };
-        Ok(match contain.installed.try_exists()? {
-            true => resolve(plugin_dir)?
-                .starts_with(resolve(&contain.installed)?)
-                .then_some(contain),
-            false => None,
-        })
+        }
     }
 
     /// Paths the running host uses: its own directory and `NEXTEDA_NODE` / `NEXTEDA_PYTHON`.
@@ -274,43 +252,11 @@ fn parse_node_major(version: &str) -> Option<u32> {
         .ok()
 }
 
-/// The executable next to the host that a bare-name entry stands for.
-fn own_executable(entry: &str, ctx: &LaunchContext) -> Option<PathBuf> {
-    let bare = !entry.is_empty()
-        && entry
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    bare.then(|| {
-        ctx.host_dir
-            .join(format!("{entry}{}", std::env::consts::EXE_SUFFIX))
-    })
-}
-
 /// A program of ours that starts something for plugins: next to the host and nowhere else.
 pub(crate) fn helper_program(name: &str, ctx: &LaunchContext) -> Result<PathBuf> {
-    let program = own_executable(name, ctx).filter(|p| p.is_file());
-    program.with_context(|| format!("{name} is missing next to the host"))
-}
-
-/// What tells one build of a plugin from another. The content hash does not cover an executable
-/// next to the host, so its size and time are part of it.
-pub(crate) fn build_id(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<String> {
-    let manifest = &plugin.manifest;
-    let mut build = format!("{}@{}", manifest.version, manifest.content_sha256);
-    if let Some(program) = manifest
-        .entry
-        .as_deref()
-        .and_then(|entry| own_executable(entry, ctx))
-    {
-        let meta = std::fs::metadata(&program)
-            .with_context(|| format!("inspect {}", program.display()))?;
-        let changed = meta
-            .modified()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        build += &format!(" {} bytes, {} ns", meta.len(), changed.as_nanos());
-    }
-    Ok(build)
+    let program = (ctx.host_dir).join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    ensure!(program.is_file(), "{name} is missing next to the host");
+    Ok(program)
 }
 
 /// How to start a plugin that is a program (see the module docs for the entry forms). A Node entry runs
@@ -347,25 +293,6 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         None
     };
     let is_wasm = manifest.kind == PluginKind::Wasm;
-    if let Some(program) = own_executable(entry, ctx).filter(|_| !is_wasm) {
-        ensure!(
-            program.is_file(),
-            "plugin {} executable {} not found next to the host",
-            manifest.id,
-            program.display()
-        );
-        return Ok(LaunchSpec {
-            program,
-            args: Vec::new(),
-            cwd,
-            extra_env: Vec::new(),
-            warning: None,
-            // Our own program, next to the host: it opens its connections itself.
-            sites: Vec::new(),
-            #[cfg(windows)]
-            container: None,
-        });
-    }
     let is_node = NODE_EXTENSIONS.iter().any(|ext| entry.ends_with(ext));
     let is_python = entry.ends_with(PYTHON_EXTENSION);
     ensure!(
@@ -375,7 +302,7 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
     );
     ensure!(
         is_wasm || is_node || is_python,
-        "plugin {} entry {entry:?} is neither an executable name next to the host nor a Node/Python script",
+        "plugin {} entry {entry:?} is neither a Node nor a Python script",
         manifest.id
     );
     ensure!(
@@ -383,7 +310,7 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         "plugin {} entry {entry:?} is not listed in files, so contentSha256 does not cover it",
         manifest.id
     );
-    // load_plugins checked the hashes at startup; check again right before the code runs.
+    // The hashes were checked when it was loaded; check again right before the code runs.
     let actual = compute_plugin_content_sha256(&plugin.dir, &manifest.files)?;
     ensure!(
         actual == manifest.content_sha256,
@@ -427,7 +354,7 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         )
     })?;
     let mut warning = None;
-    let contained = ctx.contains(&plugin.dir)?;
+    let contained = ctx.contains();
     // What the plugin gets besides its own folder, and whether it may change it.
     let mut folders = Vec::new();
     let mut args = vec![OsString::from("--permission"), grant("read", &cwd)];
@@ -484,7 +411,7 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         }
     }
     args.push(cwd.join(entry).into_os_string());
-    if contained.is_none() && ctx.installed(&plugin.dir)?.is_some() {
+    if contained.is_none() {
         let missing = format!(
             "plugin {} runs without a system container: only Windows has one, so only Node's --permission limits it",
             manifest.id
@@ -556,7 +483,7 @@ fn launch_wasm(
         #[cfg(windows)]
         container: None,
     };
-    match ctx.contains(&plugin.dir)? {
+    match ctx.contains() {
         None => Ok(spec),
         Some(contain) => enclose(spec, contain, &folders, None)
             .with_context(|| format!("contain plugin {}", plugin.manifest.id)),
@@ -564,7 +491,7 @@ fn launch_wasm(
 }
 
 /// A `.py` plugin. Python has no switch like Node's `--permission`: the container is all that limits
-/// it, so an installed one does not start without.
+/// it, so none starts without.
 fn launch_python(
     plugin: &LoadedPlugin,
     entry: &str,
@@ -593,12 +520,12 @@ fn launch_python(
         "NEXTEDA_PYTHON must be the absolute path of the python executable: {}",
         python.display()
     );
-    let contained = ctx.contains(&plugin.dir)?;
+    let contained = ctx.contains();
     let mut warning = None;
-    if contained.is_none() && ctx.installed(&plugin.dir)?.is_some() {
+    if contained.is_none() {
         ensure!(
             ctx.allow_uncontained_python,
-            "plugin {} is an installed Python plugin, which requires an OS sandbox container (Windows AppContainer); set {ALLOW_UNCONTAINED_PYTHON_ENV}=1 to start it anyway during development",
+            "plugin {} is written in Python, which requires an OS sandbox container (Windows AppContainer); set {ALLOW_UNCONTAINED_PYTHON_ENV}=1 to start it anyway during development",
             manifest.id
         );
         warning = Some(format!(
@@ -661,12 +588,7 @@ fn launch_python(
         None => Ok(spec),
         Some(contain) => {
             let home = python_home(python)?;
-            for private in [
-                &ctx.project_root,
-                &ctx.runs_root,
-                &contain.installed,
-                &contain.records,
-            ] {
+            for private in [&ctx.project_root, &ctx.runs_root, &contain.records] {
                 ensure!(
                     !is_inside(private, &home),
                     "the folder of {} also holds {}; plugins may read all of it, so give Python a folder of its own",
@@ -923,7 +845,7 @@ mod tests {
             fs::create_dir_all(dir).unwrap();
         }
         let exe = format!("eda{}", std::env::consts::EXE_SUFFIX);
-        fs::write(host_dir.join(&exe), "").unwrap();
+        fs::write(host_dir.join(exe), "").unwrap();
         fs::write(host_dir.join("node.exe"), "").unwrap();
         fs::write(plug.join("main.mjs"), "").unwrap();
         fs::write(plug.join("eda.exe"), "").unwrap();
@@ -941,19 +863,15 @@ mod tests {
             contain: None,
         };
 
-        let spec = launch_spec(&plugin(&plug, "eda", json!({})), &ctx).unwrap();
-        assert_eq!(spec.program, host_dir.join(&exe));
-        assert!(spec.args.is_empty());
-        assert_eq!(spec.cwd, plain_path(&plug.canonicalize().unwrap()));
         let err = |entry: &str, extra: Value, ctx: &LaunchContext| {
             format!(
                 "{:#}",
                 launch_spec(&plugin(&plug, entry, extra), ctx).unwrap_err()
             )
         };
-        assert!(err("missing", json!({}), &ctx).contains("not found next to the host"));
         let with_files = json!({ "files": ["main.mjs"] });
-        for entry in ["../bin/eda", "bin/eda", "eda.exe", "./eda", "eda.sh"] {
+        // A program next to the host is no plugin's to start.
+        for entry in ["eda", "../bin/eda", "bin/eda", "eda.exe", "./eda", "eda.sh"] {
             assert!(
                 err(entry, with_files.clone(), &ctx).contains("neither"),
                 "{entry}"
@@ -1037,58 +955,6 @@ mod tests {
     }
 
     #[test]
-    fn what_a_plugin_answered_is_kept_for_that_build_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let at = |rel: &str| dir.path().join(rel);
-        fs::create_dir_all(at("plugin")).unwrap();
-        fs::create_dir_all(at("host")).unwrap();
-        fs::write(at("plugin/README.md"), "one").unwrap();
-        let exe = at("host").join(format!("probe-bin{}", std::env::consts::EXE_SUFFIX));
-        fs::write(&exe, "first build").unwrap();
-        let ctx = LaunchContext {
-            host_dir: at("host"),
-            node: None,
-            python: None,
-            allow_uncontained_python: false,
-            project_root: dir.path().to_path_buf(),
-            runs_root: at("runs"),
-            data_dir: None,
-            pack_dirs: BTreeMap::new(),
-            node_major: None,
-            allow_node_network: false,
-            contain: None,
-        };
-        let build = || {
-            let plugin = plugin(
-                &at("plugin"),
-                "probe-bin",
-                json!({ "files": ["README.md"] }),
-            );
-            build_id(&plugin, &ctx).unwrap()
-        };
-        let first = build();
-        let tools = vec![crate::plugins::McpToolDescriptor {
-            name: "probe".into(),
-            description: "reads".into(),
-            input_schema: json!({ "type": "object" }),
-            annotations: Value::Null,
-        }];
-        let seen = crate::seen_tools::SeenTools::new(&at("data"));
-        assert!(seen.recall("test.probe", &first).is_none());
-        seen.remember("test.probe", &first, &tools).unwrap();
-        assert_eq!(build(), first);
-        assert_eq!(seen.recall("test.probe", &first), Some(tools));
-
-        // The manifest and its content hash say nothing about the executable next to the host.
-        fs::write(&exe, "second build, same version").unwrap();
-        let second = build();
-        assert_ne!(second, first);
-        assert!(seen.recall("test.probe", &second).is_none());
-        fs::write(at("plugin/README.md"), "two").unwrap();
-        assert_ne!(build(), second);
-    }
-
-    #[test]
     fn node_entries_run_under_the_permission_model() {
         let Some(node) = node_with_permission() else {
             eprintln!("skipped: needs node 22.13+ on PATH");
@@ -1169,21 +1035,18 @@ console.log(JSON.stringify({
         assert_eq!(seen["spawn"], "ERR_ACCESS_DENIED");
     }
 
-    /// An installed plugin starts through the host, in a container that may read its own folder
+    /// A plugin starts through the host, in a container that may read its own folder
     /// and the copies it is handed and change only its runs; without a container, not at all.
     #[cfg(windows)]
     #[test]
-    fn an_installed_plugin_starts_in_a_container_or_not_at_all() {
+    fn a_plugin_starts_in_a_container_or_not_at_all() {
         let tmp = tempfile::tempdir().unwrap();
         let base = plain_path(&tmp.path().canonicalize().unwrap());
-        let installed = base.join("store").join("p-1");
-        let own = base.join("own");
-        for dir in [&installed, &own, &base.join("project")] {
+        let plug = base.join("plug");
+        for dir in [&plug, &base.join("project")] {
             fs::create_dir_all(dir).unwrap();
         }
-        for dir in [&installed, &own] {
-            fs::write(dir.join("main.mjs"), "").unwrap();
-        }
+        fs::write(plug.join("main.mjs"), "").unwrap();
         let node = base.join("node.exe");
         fs::write(&node, "").unwrap();
         let ctx = LaunchContext {
@@ -1198,7 +1061,6 @@ console.log(JSON.stringify({
             allow_node_network: false,
             allow_uncontained_python: false,
             contain: Some(Contain {
-                installed: base.join("store"),
                 records: base.join("containers"),
                 host_exe: base.join("host.exe"),
             }),
@@ -1207,7 +1069,7 @@ console.log(JSON.stringify({
             "filesystem": "project-readonly", "output": "run-dir", "network": "none",
             "externalBinary": ["node"],
         }});
-        let spec = launch_spec(&plugin(&installed, "main.mjs", extra.clone()), &ctx).unwrap();
+        let spec = launch_spec(&plugin(&plug, "main.mjs", extra.clone()), &ctx).unwrap();
         assert_eq!(spec.program, base.join("host.exe"));
         let args: Vec<_> = spec.args.iter().map(|a| a.to_string_lossy()).collect();
         assert_eq!(args[0], "sandbox-exec");
@@ -1216,21 +1078,17 @@ console.log(JSON.stringify({
         let slug = plugin_tool_slug("test.probe").unwrap();
         let inputs = input_dir(&ctx.runs_root, &slug).unwrap();
         let runs = ctx.runs_root.join(&slug);
-        let folders = [(&installed, false), (&inputs, false), (&runs, true)];
+        let folders = [(&plug, false), (&inputs, false), (&runs, true)];
         let expected = folders.map(|(dir, change)| crate::sandbox::grant(dir, change).unwrap());
         assert_eq!(held, expected);
         assert_eq!(Path::new(args[3].as_ref()), node);
         let project = display_path(&ctx.project_root);
         assert!(!args.iter().any(|a| a.ends_with(&project)), "{args:?}");
 
-        // What came with the application is started as before.
-        let ours = launch_spec(&plugin(&own, "main.mjs", extra.clone()), &ctx).unwrap();
-        assert!(ours.container.is_none() && ours.program == node);
-
         // No container can be made: an error, not a start outside.
         let mut broken = ctx.clone();
         broken.contain.as_mut().unwrap().records = node.join("containers");
-        let refused = launch_spec(&plugin(&installed, "main.mjs", extra), &broken).unwrap_err();
+        let refused = launch_spec(&plugin(&plug, "main.mjs", extra), &broken).unwrap_err();
         assert!(format!("{refused:#}").contains("contain plugin"));
     }
 
@@ -1279,7 +1137,8 @@ console.log(JSON.stringify({
         assert!(!allows_net(&dev));
         for major in [25, 26] {
             let spec = launch_spec(&offline, &ctx(Some(major), false)).unwrap();
-            assert_eq!(spec.warning, None);
+            let warning = spec.warning.as_deref().unwrap_or_default();
+            assert!(!warning.contains(ALLOW_NODE_NETWORK_ENV), "{warning}");
             assert!(
                 !allows_net(&spec),
                 "Node {major} must keep the network denied"

@@ -4,7 +4,7 @@
 mod common;
 
 use common::web::Website;
-use nexteda_host::user_plugins::{PluginProblem, Source, load_user_plugins, read_state};
+use nexteda_host::user_plugins::{PluginProblem, Source, load_installed, read_state};
 use nexteda_pkg::plugin_install::{Installer, Staged};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -62,7 +62,7 @@ fn never() -> bool {
 fn installer<'a>(data: &'a Path, cancelled: &'a dyn Fn() -> bool) -> Installer<'a> {
     Installer {
         data_dir: data,
-        builtins: &[],
+        beside: &[],
         cancelled,
         allow_this_computer: true,
         pinned_roots: &[],
@@ -78,7 +78,7 @@ fn install(data: &Path, source: &str) -> Result<(), Box<PluginProblem>> {
 }
 
 fn loaded(data: &Path) -> Vec<String> {
-    let (plugins, problems) = load_user_plugins(data, &[], &[]);
+    let (plugins, problems) = load_installed(data, &[], &[]);
     assert!(problems.is_empty(), "{problems:?}");
     plugins.into_iter().map(|p| p.manifest.id).collect()
 }

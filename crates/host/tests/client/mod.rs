@@ -128,7 +128,7 @@ pub fn node_plugin(plugins: &Path, id: &str, script: &str, permissions: Value) {
     fs::copy(&source, dir.join(&entry)).unwrap();
     let files = [entry];
     let manifest = json!({
-        "schemaVersion": 1, "id": id, "name": id, "version": "0.0.0", "kind": "process",
+        "schemaVersion": 1, "description": "测试用", "id": id, "name": id, "version": "0.0.0", "kind": "process",
         "license": "MIT", "entry": files[0], "files": files,
         "contentSha256": nexteda_host::compute_plugin_content_sha256(&dir, &files).unwrap(),
         "permissions": permissions,

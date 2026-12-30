@@ -27,8 +27,9 @@ jobs:
       - uses: actions/checkout@v7
       - name: Show pinned Rust version
         run: rustc --version --verbose
+      # All of them, so that one red run names every failure.
       - name: Run Rust tests
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
       - name: The tests left the user's own data folder alone
         shell: bash
         run: test ! -e "$HOME/.nexteda-data" -a ! -e "$HOME/.local/share/nexteda"

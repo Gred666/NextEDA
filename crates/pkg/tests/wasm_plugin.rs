@@ -87,12 +87,12 @@ struct Host {
 }
 
 impl Host {
-    fn start(project: &Path, builtins: &Path, data: &Path) -> Result<Self> {
+    fn start(project: &Path, beside: &Path, data: &Path) -> Result<Self> {
         let mut child = Command::new(program("nexteda-host"))
             .args(["mcp", "--project"])
             .arg(project)
             .arg("--plugins")
-            .arg(builtins)
+            .arg(beside)
             .env("NEXTEDA_DATA_DIR", data)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -168,7 +168,7 @@ impl Host {
 fn install(data: &Path, source: &Path) -> Result<()> {
     let installer = Installer {
         data_dir: data,
-        builtins: &[],
+        beside: &[],
         cancelled: &|| false,
         allow_this_computer: false,
         pinned_roots: &[],
@@ -190,9 +190,9 @@ fn the_example_passes_its_check_and_answers_through_the_host() -> Result<()> {
     let tmp = tempdir()?;
     // As on many a computer here: spaces and Chinese on the way.
     let (source, data) = (tmp.path().join("我的 插件"), tmp.path().join("应用 数据"));
-    let (project, builtins) = (tmp.path().join("工程 一"), tmp.path().join("plugins"));
+    let (project, beside) = (tmp.path().join("工程 一"), tmp.path().join("plugins"));
     fs::create_dir_all(project.join("bom"))?;
-    fs::create_dir_all(&builtins)?;
+    fs::create_dir_all(&beside)?;
     example(&source)?;
 
     programs();
@@ -207,7 +207,7 @@ fn the_example_passes_its_check_and_answers_through_the_host() -> Result<()> {
     install(&data, &source)?;
     let bom = project.join("bom/板子.csv");
     fs::write(&bom, "Comment,Designator\n10k,\"R1,R2\"\n100nF,C1\n")?;
-    let mut host = Host::start(&project, &builtins, &data)?;
+    let mut host = Host::start(&project, &beside, &data)?;
     host.allow(&["example.bom-count-wasm"])?;
     let tool = "example_bom_count_wasm__bom_count";
     let answer = host.call(tool, json!({ "path": bom }))?;
@@ -220,8 +220,8 @@ fn the_example_passes_its_check_and_answers_through_the_host() -> Result<()> {
 fn a_module_reaches_what_a_call_names_and_nothing_else() -> Result<()> {
     let tmp = tempdir()?;
     let at = |name: &str| tmp.path().join(name);
-    let (project, data, builtins) = (at("project"), at("data"), at("plugins"));
-    for dir in [&project, &builtins] {
+    let (project, data, beside) = (at("project"), at("data"), at("plugins"));
+    for dir in [&project, &beside] {
         fs::create_dir_all(dir)?;
     }
     guest(&at("source"))?;
@@ -229,7 +229,7 @@ fn a_module_reaches_what_a_call_names_and_nothing_else() -> Result<()> {
     fs::write(project.join("named.txt"), "named")?;
     fs::write(project.join("other.txt"), "other")?;
     fs::write(at("outside.txt"), "outside")?;
-    let mut host = Host::start(&project, &builtins, &data)?;
+    let mut host = Host::start(&project, &beside, &data)?;
     host.allow(&["c.guest"])?;
     let shown = |name: &Path| name.to_str().unwrap().replace('\\', "/");
     let mut run = |line: String| {

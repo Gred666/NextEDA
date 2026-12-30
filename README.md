@@ -46,7 +46,7 @@ NextEDA 的目标是把一块板子负责到真能用：每个结论都有实测
 ```powershell
 cargo test --locked
 cargo run --locked --quiet -p nexteda-host -- --version
-node scripts/build-plugins.mjs          # 把自带插件拼到 target/plugins
+node scripts/build-plugins.mjs          # 把我们自己的插件拼到 target/plugins
 cargo run --locked --quiet -p nexteda-host -- plugins target/plugins
 node --test plugins/eda-jlceda/tests/single_units.cjs
 ```
@@ -103,7 +103,7 @@ pnpm -C packages/agent-runtime test
 ### 测试用例运行器
 
 ```powershell
-cargo build --locked -p nexteda-host          # 运行器经真实宿主调用插件
+cargo build --locked -p nexteda-host -p nexteda-wasm -p nexteda-run  # 运行器经真实宿主调用插件，插件由它自己编
 node --test "testcases/lib/*.test.mjs"
 node testcases/run.mjs all --offline          # 跑已接入用例的离线部分；有失败项退出码为 1，未验证项不算通过
 ```

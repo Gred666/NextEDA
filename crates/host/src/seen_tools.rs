@@ -6,13 +6,19 @@
 use crate::plugins::{McpToolDescriptor, plugin_tool_slug};
 use crate::workspace::write_json_atomic;
 use anyhow::{Context, Result};
+use nexteda_plugin_sdk::PluginManifest;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// What tells one build of a plugin from another.
+pub(crate) fn build_id(manifest: &PluginManifest) -> String {
+    format!("{}@{}", manifest.version, manifest.content_sha256)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Seen {
-    /// [`crate::plugin_launch::build_id`] of the plugin that answered.
+    /// [`build_id`] of the plugin that answered.
     build: String,
     tools: Vec<McpToolDescriptor>,
 }
@@ -57,5 +63,41 @@ impl SeenTools {
                 tools: tools.to_vec(),
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn what_a_plugin_answered_is_kept_for_that_build_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = SeenTools::new(dir.path());
+        let tools: Vec<McpToolDescriptor> = serde_json::from_value(json!([{
+            "name": "look", "description": "x", "inputSchema": { "type": "object" },
+            "annotations": {}
+        }]))
+        .unwrap();
+        seen.remember("a.b", "1@aa", &tools).unwrap();
+        assert!(seen.recall("a.b", "1@aa").is_some_and(|kept| kept == tools));
+        assert!(seen.recall("a.b", "1@bb").is_none(), "other files");
+        assert!(seen.recall("a.b", "2@aa").is_none(), "other version");
+        assert!(seen.recall("a.c", "1@aa").is_none(), "other plugin");
+
+        let of = |version: &str, sha: &str| {
+            build_id(
+                &serde_json::from_value(json!({
+                    "schemaVersion": 1, "id": "a.b", "name": "x", "version": version,
+                    "kind": "pack", "license": "MIT", "files": [], "contentSha256": sha,
+                    "permissions": { "filesystem": "none", "network": "none" },
+                    "signature": { "publisher": "t", "status": "unsigned" }
+                }))
+                .unwrap(),
+            )
+        };
+        assert_ne!(of("1", "aa"), of("1", "bb"));
+        assert_ne!(of("1", "aa"), of("2", "aa"));
     }
 }

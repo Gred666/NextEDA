@@ -759,7 +759,7 @@ fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
     )?;
     let files = ["probe.mjs".to_owned()];
     let manifest = serde_json::json!({
-        "schemaVersion": 1, "id": "test.probe", "name": "probe", "version": "0.0.0",
+        "schemaVersion": 1, "description": "测试用", "id": "test.probe", "name": "probe", "version": "0.0.0",
         "kind": "process", "license": "Apache-2.0", "entry": "probe.mjs",
         "contentSha256": nexteda_host::compute_plugin_content_sha256(&dir, &files)?,
         "files": files,
@@ -841,7 +841,8 @@ fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
     let listed = answers
         .find(|line| line.as_ref().is_ok_and(|l| l.contains(r#""id":4"#)))
         .expect("plugins_list answered")?;
-    // Below the host: Node, the process that made the container, and the Node in it.
+    // Below the host, for the plugin in the folder and the installed one alike: the process that
+    // made the container, and the Node in it.
     let find = format!(
         "$all = Get-CimInstance Win32_Process | ? Name -in 'node.exe', 'nexteda-host.exe'; \
          $first = $all | ? ParentProcessId -eq {}; \
@@ -856,7 +857,7 @@ fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
         let found = String::from_utf8(found.stdout)?;
         all.truncate(1);
         all.extend(found.lines().filter_map(|l| l.trim().parse::<u32>().ok()));
-        if all.len() == 4 {
+        if all.len() == 5 {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
@@ -867,7 +868,7 @@ fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
     // Closed, not killed: it removes the container it made.
     drop(host.stdin.take());
     let _ = host.wait();
-    assert_eq!(all.len(), 4, "plugin processes: {all:?} {listed}");
+    assert_eq!(all.len(), 5, "plugin processes: {all:?} {listed}");
     for id in &all {
         assert!(
             plain.contains(&format!("{id}: process 5 threads")),
@@ -878,7 +879,7 @@ fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
     for id in &all {
         assert!(said.contains(&format!("{id}: process 0 threads")), "{said}");
     }
-    assert_eq!(said.matches(" opened 0").count(), 4, "{said}");
+    assert_eq!(said.matches(" opened 0").count(), 5, "{said}");
     Ok(())
 }
 

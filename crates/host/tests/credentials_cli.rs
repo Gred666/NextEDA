@@ -51,7 +51,7 @@ fn a_key_is_asked_for_a_plugin_that_is_there_and_never_printed() {
     let shipped = dir.path().join("plugins");
     std::fs::create_dir_all(shipped.join("stock")).unwrap();
     let manifest = serde_json::json!({
-        "schemaVersion": 1, "id": "li.stock", "name": "x", "version": "0.1.0", "kind": "process",
+        "schemaVersion": 1, "description": "测试用", "id": "li.stock", "name": "x", "version": "0.1.0", "kind": "process",
         "license": "MIT", "entry": "main.mjs", "files": ["main.mjs"],
         "contentSha256": content_sha256(&shipped.join("stock")),
         "permissions": { "filesystem": "none", "network": "allowlist:api.example.com",

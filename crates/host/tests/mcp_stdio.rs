@@ -94,12 +94,12 @@ impl McpClient {
     }
 
     /// The server the application installs plugins through.
-    fn spawn_manager(data: &Path, builtins: &Path) -> Result<Self> {
+    fn spawn_manager(data: &Path, beside: &Path) -> Result<Self> {
         Self::ensure_pkg_built();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
         cmd.arg("plugin-manager")
             .arg("--plugins")
-            .arg(builtins)
+            .arg(beside)
             .env("NEXTEDA_DATA_DIR", data);
         Self::start(cmd)
     }
@@ -1445,7 +1445,7 @@ fn write_probe_plugin(plugins: &Path, id: &str, files: &[&str]) -> Result<std::p
     fs::write(dir.join("other.txt"), "x")?;
     let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
     let manifest = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 1, "description": "测试用",
         "id": id,
         "name": id,
         "version": "0.0.0",
@@ -1493,7 +1493,7 @@ fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
     let project = tempdir()?;
     let plugins = tempdir()?;
     let probe_dir = write_probe_plugin(plugins.path(), "test.probe", &["probe.mjs"])?;
-    // Its entry is outside what contentSha256 covers, so it must not start.
+    // Its entry is not among its files, so nothing vouches for it: it does not load.
     write_probe_plugin(plugins.path(), "test.uncovered", &["other.txt"])?;
     let mut envs = node_env(&node, major);
     envs.extend(SECRETS.map(|k| (k, "sk-test-host-secret")));
@@ -1509,8 +1509,6 @@ fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
     );
     let refused = client.call_tool("test_probe__probe", json!({}))?;
     assert_eq!(refused["isError"], true, "{refused}");
-    let uncovered = client.call_tool("test_uncovered__probe", json!({}))?;
-    assert_eq!(uncovered["isError"], true, "{uncovered}");
     let list = client.call_tool("plugins_list", json!({}))?;
     let states: Vec<Value> = list["structuredContent"]["plugins"]
         .as_array()
@@ -1518,14 +1516,10 @@ fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
         .iter()
         .map(|p| p["process"].clone())
         .collect();
+    assert_eq!(states.len(), 1, "{states:?}");
     assert_eq!(states[0]["state"], "running", "{states:?}");
-    assert_eq!(states[1]["state"], "failed", "{states:?}");
-    assert!(
-        states[1]["reason"]
-            .as_str()
-            .is_some_and(|r| r.contains("not listed in files")),
-        "{states:?}"
-    );
+    let problem = &list["structuredContent"]["problems"][0];
+    assert_eq!(problem["plugin"], "test.uncovered", "{problem}");
 
     // The caller's metadata is ignored: the human sees and pins what the host read.
     client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
@@ -1586,7 +1580,9 @@ fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
         assert!(
             nexteda_host::plugin_process::INHERITED_ENV_VARS
                 .iter()
-                .any(|k| k.eq_ignore_ascii_case(key)),
+                .any(|k| k.eq_ignore_ascii_case(key))
+                // Windows gives a contained process its own temp folder.
+                || (cfg!(windows) && key.eq_ignore_ascii_case("TMP")),
             "plugin saw host variable {key}"
         );
     }
@@ -1594,7 +1590,9 @@ fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
         fs::canonicalize(seen["cwd"].as_str().context("cwd")?)?,
         probe_dir.canonicalize()?
     );
-    assert_eq!(seen["execArgv"][0], "--permission");
+    // In a container two other flags of the host come first.
+    let flags = seen["execArgv"].as_array().context("execArgv")?;
+    assert!(flags.contains(&json!("--permission")), "{flags:?}");
     let run_dir = seen["runDir"].as_str().context("runDir")?;
     let runs = project
         .path()
@@ -1730,8 +1728,10 @@ fn mcp_stdio_run_links_in_arguments_reach_the_plugin_as_paths() -> Result<()> {
         assert_eq!(seen["args"]["note"], json!(format!("from {link}")));
 
         // Another plugin gets the path too, but still reads only what its manifest lets it read. A
-        // readonly session keeps its runs in the app cache, outside the project.
-        for (plugin, reads) in [("test_closed", false), ("test_reader", !readonly)] {
+        // readonly session keeps its runs in the app cache, outside the project; a container gets
+        // a copy of what the call names, wherever that is.
+        let reader = !readonly || cfg!(windows);
+        for (plugin, reads) in [("test_closed", false), ("test_reader", reader)] {
             let other = client.call_tool(&format!("{plugin}__read"), json!({ "file": link }))?;
             assert_eq!(
                 other["isError"] == true,
@@ -2638,7 +2638,7 @@ fn installed_versions(client: &mut McpClient) -> Result<Vec<String>> {
         .as_array()
         .context("plugins")?
         .iter()
-        .filter(|p| p["origin"] == "user")
+        .filter(|p| p["origin"] == "installed")
         .map(|p| p["version"].as_str().unwrap_or_default().to_owned())
         .collect())
 }
@@ -2647,10 +2647,10 @@ fn installed_versions(client: &mut McpClient) -> Result<Vec<String>> {
 /// anywhere but on Windows, and there without a Python that plugins may read.
 #[test]
 fn plugin_manager_does_not_offer_a_python_plugin_that_cannot_start() -> Result<()> {
-    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (beside, scratch) = (tempdir()?, tempdir()?);
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/minimal-python");
-    let mut client = McpClient::spawn_manager(&scratch.path().join("data"), builtins.path())?;
+    let mut client = McpClient::spawn_manager(&scratch.path().join("data"), beside.path())?;
     client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     client.elicit = Some(Box::new(|_| {
         ElicitReply::Answer(json!({ "action": "accept", "content": { "approve": true } }))
@@ -2672,13 +2672,13 @@ fn plugin_manager_does_not_offer_a_python_plugin_that_cannot_start() -> Result<(
 /// Installing and updating happen only after the person approves the card (#447).
 #[test]
 fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<()> {
-    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (beside, scratch) = (tempdir()?, tempdir()?);
     let (data, source) = (scratch.path().join("data"), scratch.path().join("常用料"));
     pack_source(&source, "1.0.0", json!({}))?;
     let install = json!({ "source": source });
 
     // A client that cannot ask a person installs nothing.
-    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    let mut client = McpClient::spawn_manager(&data, beside.path())?;
     client.initialize()?;
     let refused = client.call_tool("plugin_install", install.clone())?;
     assert_eq!(
@@ -2688,7 +2688,7 @@ fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<
     assert!(installed_versions(&mut client)?.is_empty());
     client.shutdown()?;
 
-    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    let mut client = McpClient::spawn_manager(&data, beside.path())?;
     client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     for answer in [
         json!({ "action": "decline" }),
@@ -2815,15 +2815,15 @@ fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<
 /// On 2026-07-28 the card comes back as a result and the answer is bound to what it showed.
 #[test]
 fn plugin_manager_binds_the_approval_to_what_the_modern_card_showed() -> Result<()> {
-    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (beside, scratch) = (tempdir()?, tempdir()?);
     let (data, source) = (scratch.path().join("data"), scratch.path().join("src"));
     pack_source(&source, "1.0.0", json!({}))?;
-    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    let mut client = McpClient::spawn_manager(&data, beside.path())?;
     client.use_inline_lifecycle(json!({ "elicitation": { "form": {} } }));
     let args = json!({ "source": source });
 
     // Without the capability no form is handed back to be "answered".
-    let mut silent = McpClient::spawn_manager(&data, builtins.path())?;
+    let mut silent = McpClient::spawn_manager(&data, beside.path())?;
     silent.use_inline_lifecycle(json!({}));
     let declined = silent.call_tool("plugin_install", args.clone())?;
     assert_eq!(
@@ -2868,7 +2868,7 @@ fn pages_with_a_key(
         eprintln!("skipped: needs node 22.13+ on PATH");
         return Ok(None);
     };
-    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (beside, scratch) = (tempdir()?, tempdir()?);
     let (data, project) = (scratch.path().join("data"), scratch.path().join("project"));
     let source = scratch.path().join("web");
     for dir in [&project, &source] {
@@ -2891,7 +2891,7 @@ fn pages_with_a_key(
             json!({ "ask": ["key"], "headers": { "X-API-Key": "{key}" } });
     }
     fs::write(source.join("nexteda-plugin.json"), manifest.to_string())?;
-    let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+    let mut manager = McpClient::spawn_manager(&data, beside.path())?;
     manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
     let done = manager.call_tool("plugin_install", json!({ "source": source }))?;
@@ -2911,7 +2911,7 @@ fn pages_with_a_key(
 
     let mut envs = node_env(&node, major);
     envs.push(("NEXTEDA_DATA_DIR", data.to_str().context("data dir")?));
-    let mut client = McpClient::spawn_with_env(&project, builtins.path(), false, None, &[], &envs)?;
+    let mut client = McpClient::spawn_with_env(&project, beside.path(), false, None, &[], &envs)?;
     approve_probe(&mut client)?;
     let entered = key.filter(|key| !key.is_empty());
     if let Some(key) = entered {
@@ -3104,7 +3104,7 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
         eprintln!("skipped: needs node 22.13+ on PATH");
         return Ok(());
     };
-    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (beside, scratch) = (tempdir()?, tempdir()?);
     let data = scratch.path().join("data");
     // `project-secret` shares a prefix with the granted `project`.
     let project = scratch.path().join("project");
@@ -3157,7 +3157,7 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
             "signature": { "publisher": "test", "status": "unsigned" }
         });
         fs::write(source.join("nexteda-plugin.json"), manifest.to_string())?;
-        let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+        let mut manager = McpClient::spawn_manager(&data, beside.path())?;
         manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
         manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
         let done = manager.call_tool("plugin_install", json!({ "source": source }))?;
@@ -3168,7 +3168,7 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
     let mut envs = node_env(&node, major);
     envs.push(("NEXTEDA_DATA_DIR", data.to_str().context("data dir")?));
     envs.extend(secrets.map(|k| (k, "sk-test-host-secret")));
-    let mut client = McpClient::spawn_with_env(&project, builtins.path(), false, None, &[], &envs)?;
+    let mut client = McpClient::spawn_with_env(&project, beside.path(), false, None, &[], &envs)?;
     client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
     // Something to wake: another Node of the same user, which would announce its debugger.
@@ -3326,7 +3326,7 @@ fn mcp_stdio_a_contained_plugin_leaves_nothing_behind() -> Result<()> {
         eprintln!("skipped: needs node 22.13+ on PATH");
         return Ok(());
     };
-    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (beside, scratch) = (tempdir()?, tempdir()?);
     let data = scratch.path().join("应用 数据");
     let project = scratch.path().join("工程 一");
     let mut files = Vec::new();
@@ -3343,7 +3343,7 @@ fn mcp_stdio_a_contained_plugin_leaves_nothing_behind() -> Result<()> {
     edited["description"] = json!("探针");
     edited["permissions"]["filesystem"] = json!("project-readonly");
     fs::write(&manifest, edited.to_string())?;
-    let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+    let mut manager = McpClient::spawn_manager(&data, beside.path())?;
     manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
     let installed = manager.call_tool("plugin_install", json!({ "source": source }))?;
@@ -3358,7 +3358,7 @@ fn mcp_stdio_a_contained_plugin_leaves_nothing_behind() -> Result<()> {
     let open = |timeout: &str| {
         McpClient::spawn_with_env(
             &project,
-            builtins.path(),
+            beside.path(),
             false,
             Some(&data),
             &["--plugin-call-timeout-secs", timeout],
@@ -3483,7 +3483,7 @@ fn mcp_stdio_a_contained_plugin_leaves_nothing_behind() -> Result<()> {
 /// page whose files changed is not served (#448).
 #[test]
 fn mcp_stdio_serves_a_plugin_page_with_its_policy() -> Result<()> {
-    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (beside, scratch) = (tempdir()?, tempdir()?);
     let (data, source) = (scratch.path().join("data"), scratch.path().join("src"));
     let project = tempdir()?;
     let html = "<!doctype html><title>3D</title><script>document.title='x'</script>";
@@ -3495,7 +3495,7 @@ fn mcp_stdio_serves_a_plugin_page_with_its_policy() -> Result<()> {
                 "projectFiles": [{ "extension": "kicad_pro", "openWith": "KiCad" }] }),
     )?;
     fs::write(source.join("board.html"), html)?;
-    let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+    let mut manager = McpClient::spawn_manager(&data, beside.path())?;
     manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
     let done = manager.call_tool("plugin_install", json!({ "source": source }))?;
@@ -3527,7 +3527,7 @@ fn mcp_stdio_serves_a_plugin_page_with_its_policy() -> Result<()> {
     let data_dir = data.to_str().context("data dir")?;
     let envs = [("NEXTEDA_DATA_DIR", data_dir)];
     let mut client =
-        McpClient::spawn_with_env(project.path(), builtins.path(), false, None, &[], &envs)?;
+        McpClient::spawn_with_env(project.path(), beside.path(), false, None, &[], &envs)?;
     client.initialize_with(LEGACY_PROTOCOL, json!({}))?;
     let uri = "ui://liwei.parts/board3d";
     let list = client.call_tool("plugins_list", json!({}))?;
@@ -3576,7 +3576,7 @@ fn mcp_stdio_serves_a_plugin_page_with_its_policy() -> Result<()> {
 fn a_view_declaration_is_checked() {
     let manifest = |views: Value| {
         serde_json::from_value::<nexteda_plugin_sdk::PluginManifest>(json!({
-            "schemaVersion": 1, "id": "a.b", "name": "n", "version": "1", "kind": "pack",
+            "schemaVersion": 1, "description": "测试用", "id": "a.b", "name": "n", "version": "1", "kind": "pack",
             "license": "MIT", "files": ["a.html", "a.md"], "views": views,
             "permissions": { "filesystem": "none", "network": "none" },
             "signature": { "publisher": "me", "status": "unsigned" }
@@ -3648,7 +3648,7 @@ fn list_in_market(market: &Path, version: &str) -> Result<()> {
 /// follows what the market lists, and removing it leaves the plugin (#449).
 #[test]
 fn plugin_manager_installs_and_updates_from_a_market() -> Result<()> {
-    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (beside, scratch) = (tempdir()?, tempdir()?);
     let (data, market) = (
         scratch.path().join("data"),
         scratch.path().join("公司 目录"),
@@ -3657,7 +3657,7 @@ fn plugin_manager_installs_and_updates_from_a_market() -> Result<()> {
     list_in_market(&market, "1.0.0")?;
     let at = json!({ "location": market });
 
-    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    let mut client = McpClient::spawn_manager(&data, beside.path())?;
     client.initialize()?;
     let refused = client.call_tool("market_add", at.clone())?;
     assert_eq!(
@@ -3666,7 +3666,7 @@ fn plugin_manager_installs_and_updates_from_a_market() -> Result<()> {
     );
     client.shutdown()?;
 
-    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    let mut client = McpClient::spawn_manager(&data, beside.path())?;
     client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     client.elicit = Some(Box::new(|_| {
         ElicitReply::Answer(json!({ "action": "decline" }))
@@ -3748,7 +3748,7 @@ fn plugin_manager_installs_and_updates_from_a_market() -> Result<()> {
     client.shutdown()?;
 
     // The 2026-07-28 protocol: nothing is added until the answered second round.
-    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    let mut client = McpClient::spawn_manager(&data, beside.path())?;
     client.use_inline_lifecycle(json!({ "elicitation": { "form": {} } }));
     let listed = |client: &mut McpClient| -> Result<usize> {
         let listed = client.call_tool("market_list", json!({}))?;
@@ -3773,7 +3773,7 @@ fn plugin_manager_installs_and_updates_from_a_market() -> Result<()> {
 /// when the person asks for it (#449).
 #[test]
 fn plugin_manager_holds_back_a_version_on_its_first_day() -> Result<()> {
-    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (beside, scratch) = (tempdir()?, tempdir()?);
     let (data, market) = (scratch.path().join("data"), scratch.path().join("market"));
     fs::create_dir_all(&market)?;
     let list = |version: &str, hours_ago: i64| -> Result<()> {
@@ -3806,7 +3806,7 @@ fn plugin_manager_holds_back_a_version_on_its_first_day() -> Result<()> {
         fs::write(path, index.to_string())?;
         Ok(())
     };
-    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    let mut client = McpClient::spawn_manager(&data, beside.path())?;
     client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
     list("1.0.0", 0)?;
@@ -3872,7 +3872,7 @@ fn mcp_stdio_an_open_project_follows_disable_update_and_uninstall() -> Result<()
         eprintln!("skipped: needs node 22.13+ on PATH");
         return Ok(());
     };
-    let (builtins, project, scratch) = (tempdir()?, tempdir()?, tempdir()?);
+    let (beside, project, scratch) = (tempdir()?, tempdir()?, tempdir()?);
     let (data, source) = (scratch.path().join("data"), scratch.path().join("src"));
     fs::create_dir_all(&source)?;
     fs::copy(
@@ -3893,14 +3893,14 @@ fn mcp_stdio_an_open_project_follows_disable_update_and_uninstall() -> Result<()
     envs.push(("NEXTEDA_DATA_DIR", data.to_str().context("data dir")?));
     let open = || -> Result<McpClient> {
         let mut client =
-            McpClient::spawn_with_env(project.path(), builtins.path(), false, None, &[], &envs)?;
+            McpClient::spawn_with_env(project.path(), beside.path(), false, None, &[], &envs)?;
         client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
         client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
         Ok(client)
     };
     // The project is open before anything is installed.
     let mut client = open()?;
-    let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+    let mut manager = McpClient::spawn_manager(&data, beside.path())?;
     manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
     let done = manager.call_tool("plugin_install", json!({ "source": source }))?;
@@ -4004,7 +4004,7 @@ fn mcp_stdio_a_withdrawn_version_leaves_the_project() -> Result<()> {
         eprintln!("skipped: needs node 22.13+ on PATH");
         return Ok(());
     };
-    let (builtins, project, scratch) = (tempdir()?, tempdir()?, tempdir()?);
+    let (beside, project, scratch) = (tempdir()?, tempdir()?, tempdir()?);
     let (data, market) = (scratch.path().join("data"), scratch.path().join("market"));
     let source = market.join("probe");
     fs::create_dir_all(&source)?;
@@ -4043,12 +4043,12 @@ fn mcp_stdio_a_withdrawn_version_leaves_the_project() -> Result<()> {
     envs.push(("NEXTEDA_DATA_DIR", data.to_str().context("data dir")?));
     let open = || -> Result<McpClient> {
         let mut client =
-            McpClient::spawn_with_env(project.path(), builtins.path(), false, None, &[], &envs)?;
+            McpClient::spawn_with_env(project.path(), beside.path(), false, None, &[], &envs)?;
         client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
         client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
         Ok(client)
     };
-    let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+    let mut manager = McpClient::spawn_manager(&data, beside.path())?;
     manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
     manager.call_tool("market_add", json!({ "location": market }))?;
@@ -4075,7 +4075,9 @@ fn mcp_stdio_a_withdrawn_version_leaves_the_project() -> Result<()> {
     let mine = manager.call_tool("plugin_list", json!({}))?;
     let row = &mine["structuredContent"]["plugins"][0];
     assert_eq!(row["withdrawn"]["reason"], "读数偏大", "{mine}");
-    // What the list tells apart from what ships with the application.
+    // Where it came from: not a folder, not the installer.
+    assert_eq!(row["origin"], "installed", "{mine}");
+    assert_eq!(row["seeded"], false, "{mine}");
     assert_eq!(row["market"], location, "{mine}");
     assert_eq!(row["license"], "MIT", "{mine}");
     let on = json!({ "id": "d.probe", "enabled": true });
@@ -4135,7 +4137,7 @@ fn mcp_stdio_a_withdrawn_version_leaves_the_project() -> Result<()> {
 
     // The same content installed straight from its folder, not from the market.
     publish(4, json!([]))?;
-    let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+    let mut manager = McpClient::spawn_manager(&data, beside.path())?;
     manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
     manager.call_tool("market_list", json!({}))?;
@@ -4402,7 +4404,7 @@ fn mcp_stdio_lazy_spawns_on_first_use_and_reaps_idle_plugins() -> Result<()> {
 /// does, so passing OS-native Windows backslashes or `.` segments matches the added market.
 #[test]
 fn plugin_manager_installs_from_unnormalized_market_path() -> Result<()> {
-    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (beside, scratch) = (tempdir()?, tempdir()?);
     let (data, market) = (
         scratch.path().join("data"),
         scratch.path().join("公司 目录"),
@@ -4411,7 +4413,7 @@ fn plugin_manager_installs_from_unnormalized_market_path() -> Result<()> {
     list_in_market(&market, "1.0.0")?;
     let at = json!({ "location": market });
 
-    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    let mut client = McpClient::spawn_manager(&data, beside.path())?;
     client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
     let added = client.call_tool("market_add", at.clone())?;

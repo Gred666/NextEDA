@@ -155,6 +155,7 @@ fn write(root: &Path, knowledge: &Value) -> Result<()> {
         "schemaVersion": 1,
         "id": PACK_ID,
         "name": "本机验证过的器件（试用）",
+        "description": "本机经验库里挑出来的器件记录",
         "version": "0.1.0",
         "kind": "pack",
         "license": "LicenseRef-Proprietary",

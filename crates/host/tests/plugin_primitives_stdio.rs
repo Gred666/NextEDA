@@ -218,7 +218,7 @@ fn write_pack(
     let files = vec![file_name.to_owned()];
     let sha = compute_plugin_content_sha256(&dir, &files)?;
     let manifest = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 1, "description": "测试用",
         "id": id,
         "name": id,
         "version": "1.2.3",
@@ -371,7 +371,7 @@ rl.on('line', async (line) => {
     let files = vec!["server.mjs".to_owned()];
     let sha = compute_plugin_content_sha256(&dir, &files)?;
     let manifest = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 1, "description": "测试用",
         "id": "test.prim",
         "name": "通用能力测试插件",
         "version": "0.1.0",

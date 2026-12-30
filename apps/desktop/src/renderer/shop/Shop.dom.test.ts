@@ -1,8 +1,9 @@
+// @vitest-environment jsdom
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import type { ShopState } from "../../shared/plugin-shop";
-import { Shop } from "./Shop";
+import type { ShopPlugin, ShopState } from "../../shared/plugin-shop";
+import { Mine, Shop } from "./Shop";
 
 const AT = "https://m.example.com/marketplace.json";
 const entry = {
@@ -57,4 +58,35 @@ it("忙着时按钮都是灰的；助手没在运行时说清楚", () => {
   for (const words of ["安装", "去掉", "加一个市场"])
     expect(busy).toMatch(new RegExp(`disabled=""[^>]*>${words}<`));
   expect(html(null, false)).toContain("助手没在运行");
+});
+
+it("我的：安装包带来的和自己装的一样能停、能卸；没有装、直接从文件夹运行的只列出来", () => {
+  const mine = (over: Partial<ShopPlugin>): ShopPlugin => ({
+    id: "a.b",
+    name: "甲",
+    version: "1.0",
+    description: "",
+    unpacked: false,
+    seeded: false,
+    enabled: true,
+    badge: "没有人审过",
+    ...over,
+  });
+  const shown = (p: ShopPlugin) => {
+    const page = document.createElement("div");
+    page.innerHTML = renderToStaticMarkup(
+      createElement(Mine, { state: state({ plugins: [p] }), busy: false, act: () => {}, wanted: () => true }),
+    );
+    const group = page.querySelectorAll("section")[1];
+    return [
+      group?.querySelector("h2")?.textContent,
+      ...[...(group?.querySelectorAll("button") ?? [])].map(
+        (b) => b.textContent || b.getAttribute("aria-label"),
+      ),
+    ];
+  };
+  expect(shown(mine({ from: "D:/a" }))).toEqual(["自己加的", "重新取一次", "卸载", "使用「甲」"]);
+  expect(shown(mine({ market: AT }))).toEqual(["市场装的", "卸载", "使用「甲」"]);
+  expect(shown(mine({ seeded: true }))).toEqual(["安装包带来的", "卸载", "使用「甲」"]);
+  expect(shown(mine({ unpacked: true }))).toEqual(["没有装，直接从文件夹运行"]);
 });

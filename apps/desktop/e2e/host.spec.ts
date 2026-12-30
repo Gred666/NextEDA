@@ -1,9 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import {
   chmodSync,
-  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -527,10 +525,9 @@ test("技能包目录进了系统提示词前缀，主程真读了一份包文�
   await app.close();
 });
 
-/** 把一个插件写进宿主自带插件的目录：文件照抄，哈希现算 */
+/** 把一个插件写进宿主直接运行的那个文件夹（`--plugins`）：文件照抄 */
 function writePlugin(dir: string, files: Record<string, string>, manifest: Record<string, unknown>) {
   mkdirSync(dir, { recursive: true });
-  const sum = (data: string) => createHash("sha256").update(data).digest("hex");
   const names = Object.keys(files).sort();
   for (const name of names) writeFileSync(join(dir, name), files[name] ?? "");
   writeFileSync(
@@ -538,10 +535,10 @@ function writePlugin(dir: string, files: Record<string, string>, manifest: Recor
     JSON.stringify({
       schemaVersion: 1,
       version: "0.0.0",
+      description: "测试用",
       kind: "process",
       license: "Apache-2.0",
       files: names,
-      contentSha256: sum(names.map((name) => `${name}\0${sum(files[name] ?? "")}\n`).join("")),
       signature: { publisher: "test", status: "unsigned" },
       ...manifest,
     }),

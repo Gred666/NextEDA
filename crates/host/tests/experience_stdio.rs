@@ -426,7 +426,9 @@ fn experience_pack_publishes_approved_records_without_the_project() -> Result<()
         "{shown}"
     );
     let root = Path::new(out["packDir"].as_str().context("packDir")?);
-    let loaded = nexteda_host::load_plugins(root.parent().context("parent")?)?;
+    let (loaded, problems) =
+        nexteda_host::user_plugins::load_folder(root.parent().context("parent")?);
+    assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].manifest.id, "local.pack-verified-parts");
     let text = loaded[0].read_pack_file("pitfalls/verified-parts.json")?;

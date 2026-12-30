@@ -40,13 +40,13 @@ fn a_login_is_for_the_site_and_the_source_of_the_plugin() {
     ] {
         assert!(said.contains(part), "{said}");
     }
-    let shipped = site_login(&plugin("li.stock", header.clone(), None)).unwrap();
-    assert!(what_for(&shipped).ends_with("插件来自 NextEDA 自带"));
+    let local = site_login(&plugin("li.stock", header.clone(), None)).unwrap();
+    assert!(what_for(&local).ends_with("插件来自 本机文件夹"));
     // Another author's plugin under the same id, or another use of it, is another purpose.
     let query = json!({ "ask": ["key"], "query": { "apiKey": "{key}" } });
     let purposes = std::collections::BTreeSet::from([
         login.purpose(),
-        shipped.purpose(),
+        local.purpose(),
         of("li.stock", &header, "folder:/a").purpose(),
         of("li.stock", &query, "folder:/a").purpose(),
         of("li.other", &header, "folder:/a").purpose(),

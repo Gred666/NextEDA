@@ -6,13 +6,12 @@
 use anyhow::{Context, Result, anyhow, ensure};
 use nexteda_host::plugin_launch::{LaunchContext, launch_spec, node_major, plugin_data_dir};
 use nexteda_host::plugin_process::{HANDSHAKE_TIMEOUT, plugin_env, tree};
-use nexteda_host::plugins::{
-    LoadedPlugin, compute_plugin_content_sha256, compute_tool_pin_sha256, plugin_tool_slug,
-};
+use nexteda_host::plugins::{LoadedPlugin, compute_tool_pin_sha256, plugin_tool_slug};
 use nexteda_host::runs::allocate_run_dir;
 use nexteda_host::sandbox::{Inputs, input_dir};
-use nexteda_host::user_plugins::inspect_plugin;
+use nexteda_host::user_plugins::{inspect_plugin, inspect_to_sign};
 use nexteda_host::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
+use nexteda_plugin_sdk::endorsement::is_nexteda_id;
 use nexteda_plugin_sdk::programs::{PROGRAMS_META_KEY, RUN_METHOD};
 use nexteda_plugin_sdk::web::{HTTP_METHOD, NETWORK_META_KEY};
 use nexteda_plugin_sdk::{
@@ -115,33 +114,14 @@ impl std::fmt::Display for Report {
     }
 }
 
-/// The manifest of the plugin in `dir`, held to the rules that apply to it: the built-in ones for
-/// `nexteda.*`, otherwise those for installing.
+/// The manifest of the plugin in `dir`, held to the rules for installing it. One of our own may call
+/// itself so before it is signed.
 fn check_manifest(dir: &Path) -> Result<PluginManifest> {
-    let path = dir.join(nexteda_host::user_plugins::MANIFEST_FILE);
-    let raw = fs::read_to_string(&path)
-        .with_context(|| format!("读不到 {}", nexteda_host::user_plugins::MANIFEST_FILE))?;
-    let is_builtin = serde_json::from_str::<Value>(&raw)
-        .ok()
-        .and_then(|v| v.get("id")?.as_str().map(|id| id.starts_with("nexteda.")))
-        .unwrap_or(false);
-    if !is_builtin {
-        return Ok(inspect_plugin(dir).map_err(|p| anyhow!("{p}"))?.manifest);
+    let mut found = inspect_to_sign(dir);
+    if !found.as_ref().is_ok_and(|f| is_nexteda_id(&f.manifest.id)) {
+        found = inspect_plugin(dir);
     }
-    let manifest: PluginManifest = serde_json::from_str(&raw).map_err(|e| {
-        anyhow!(
-            "{}",
-            nexteda_host::user_plugins::parse_problem(&display_path(&path), &e)
-        )
-    })?;
-    manifest.validate()?;
-    let actual = compute_plugin_content_sha256(dir, &manifest.files)?;
-    ensure!(
-        actual == manifest.content_sha256,
-        "contentSha256 和文件对不上：清单写的 {}，实际 {actual}",
-        manifest.content_sha256
-    );
-    Ok(manifest)
+    Ok(found.map_err(|p| anyhow!("{p}"))?.manifest)
 }
 
 /// Every file under `dir` with its hash.
@@ -441,6 +421,7 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
         context.python = python_on_path();
     }
     if runs_python(&plugin.manifest) {
+        context.allow_uncontained_python = true;
         report.add(
             Verdict::Warn,
             "系统限制",

@@ -195,7 +195,7 @@ describe("BoardFeed", () => {
       undefined,
       undefined,
     ]);
-    expect(plugins.map((p) => p.vouched)).toEqual(["随应用安装", "随应用安装", "随应用安装"]);
+    expect(plugins.map((p) => p.vouched)).toEqual(Array(3).fill("没有装，直接从文件夹运行"));
 
     // 授权状态变了：reloadPlugins 立刻重取，不等下一次核对
     tools = [{ name: "workspace_status" }];

@@ -103,7 +103,7 @@ fn python_launch_spec_enforces_isolated_flags_openblas_cap_and_safety_checks() -
         pack_dirs: Default::default(),
         node_major: None,
         allow_node_network: false,
-        allow_uncontained_python: false,
+        allow_uncontained_python: true,
         contain: None,
     };
     let loaded = make_python_plugin(&plug, "server.py", json!({}));
@@ -124,6 +124,17 @@ fn python_launch_spec_enforces_isolated_flags_openblas_cap_and_safety_checks() -
     assert_eq!(
         env_map.get("OPENBLAS_NUM_THREADS").map(String::as_str),
         Some("1")
+    );
+
+    // Nothing here to hold it: it does not start unless a developer said so.
+    let unheld = LaunchContext {
+        allow_uncontained_python: false,
+        ..ctx.clone()
+    };
+    let refused = launch_spec(&loaded, &unheld).unwrap_err().to_string();
+    assert!(
+        refused.contains("requires an OS sandbox container"),
+        "{refused}"
     );
 
     // Missing NEXTEDA_PYTHON fails closed.

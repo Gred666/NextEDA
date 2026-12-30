@@ -6,7 +6,7 @@ mod common;
 use anyhow::Result;
 use common::{Keepers, zipped, zipped_by};
 use nexteda_host::plugins::LoadedPlugin;
-use nexteda_host::user_plugins::{Vouch, inspect_vouched, load_user_plugins, read_state};
+use nexteda_host::user_plugins::{Vouch, inspect_vouched, load_installed, read_state};
 use nexteda_pkg::plugin_install::Installer;
 use nexteda_pkg::seed_cache::{SeedReport, seed};
 use nexteda_pkg::trust::{Roots, learn};
@@ -39,7 +39,7 @@ fn bring(dir: &Path, keepers: &Keepers, role: &str, id: &str, version: &str) -> 
 struct Computer<'a> {
     data: tempfile::TempDir,
     pinned: [&'a str; 1],
-    builtins: Vec<LoadedPlugin>,
+    beside: Vec<LoadedPlugin>,
 }
 
 impl<'a> Computer<'a> {
@@ -47,14 +47,14 @@ impl<'a> Computer<'a> {
         Computer {
             data: tempdir().unwrap(),
             pinned: [keepers.root.pubkey_hex()],
-            builtins: Vec::new(),
+            beside: Vec::new(),
         }
     }
 
     fn installer(&self) -> Installer<'_> {
         Installer {
             data_dir: self.data.path(),
-            builtins: &self.builtins,
+            beside: &self.beside,
             cancelled: &|| false,
             allow_this_computer: false,
             pinned_roots: &self.pinned,
@@ -68,7 +68,7 @@ impl<'a> Computer<'a> {
 
     /// `id version` of everything that loads, and what the rest say.
     fn loaded(&self) -> (Vec<String>, Vec<String>) {
-        let (plugins, problems) = load_user_plugins(self.data.path(), &self.builtins, &self.pinned);
+        let (plugins, problems) = load_installed(self.data.path(), &self.beside, &self.pinned);
         let named = |p: LoadedPlugin| format!("{} {}", p.manifest.id, p.manifest.version);
         let problems = problems.iter().map(ToString::to_string).collect();
         (plugins.into_iter().map(named).collect(), problems)
@@ -277,7 +277,7 @@ fn a_newer_program_updates_what_it_brought_and_respects_the_person() -> Result<(
         ("gone", "1.10.0"),
         ("older", "1.2.0"),
         ("manual", "1.10.0"),
-        ("built-in", "1.0.0"),
+        ("in-folder", "1.0.0"),
     ] {
         ours(second.path(), name, version);
     }
@@ -285,16 +285,16 @@ fn a_newer_program_updates_what_it_brought_and_respects_the_person() -> Result<(
         second.path().join("trust-roots.json"),
         keepers.roots(1, LATER, &[]),
     )?;
-    // One of them ships inside this program as well.
-    let builtin = tempdir()?;
-    let (_, entry) = zipped("nexteda.built-in", "nexteda.built-in", "1.0.0", "#");
+    // One of them runs from a folder here as well.
+    let folder = tempdir()?;
+    let (_, entry) = zipped("nexteda.in-folder", "nexteda.in-folder", "1.0.0", "#");
     let manifest = json!({
-        "schemaVersion": 1, "id": entry["id"], "name": "built in", "version": "1.0.0",
+        "schemaVersion": 1, "id": entry["id"], "name": "in folder", "version": "1.0.0",
         "kind": "pack", "license": "MIT", "files": [], "permissions": entry["permissions"],
         "signature": { "publisher": "NextEDA", "status": "unsigned" }
     });
-    computer.builtins = vec![LoadedPlugin {
-        dir: builtin.path().to_owned(),
+    computer.beside = vec![LoadedPlugin {
+        dir: folder.path().to_owned(),
         manifest: serde_json::from_value(manifest)?,
         endorsement: None,
         origin: None,

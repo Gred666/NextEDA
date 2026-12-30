@@ -215,7 +215,7 @@ function Update({
   );
 }
 
-function Mine({ state, busy, act, wanted }: Tab) {
+export function Mine({ state, busy, act, wanted }: Tab) {
   const [address, setAddress] = useState("");
   const pick = async (kind: "folder" | "zip") => {
     const source = await window.nexteda.pickPlugin(kind);
@@ -224,9 +224,10 @@ function Mine({ state, busy, act, wanted }: Tab) {
   const all = (state.plugins ?? []).filter(wanted);
   const listed = state.markets?.flatMap((market) => market.entries) ?? [];
   const groups = [
-    { title: "自己加的", rows: all.filter((p) => !p.builtin && !p.market) },
-    { title: "市场装的", rows: all.filter((p) => !p.builtin && p.market) },
-    { title: "随应用安装", rows: all.filter((p) => p.builtin) },
+    { title: "自己加的", rows: all.filter((p) => !p.unpacked && !p.seeded && !p.market) },
+    { title: "市场装的", rows: all.filter((p) => !p.seeded && p.market) },
+    { title: "安装包带来的", rows: all.filter((p) => p.seeded) },
+    { title: "没有装，直接从文件夹运行", rows: all.filter((p) => p.unpacked) },
   ];
   return (
     <>
@@ -272,7 +273,7 @@ function Mine({ state, busy, act, wanted }: Tab) {
                       <h3>{p.name}</h3>
                       <p className={styles.quiet}>{p.description}</p>
                       <p className={styles.quiet}>
-                        {[p.version, p.badge, !p.market && p.from && `来自 ${p.from}`]
+                        {[p.version, p.badge, !p.market && !p.seeded && p.from && `来自 ${p.from}`]
                           .filter(Boolean)
                           .join(" · ")}
                       </p>
@@ -281,10 +282,10 @@ function Mine({ state, busy, act, wanted }: Tab) {
                         <p>{gone ? "它不能再用了，卸载掉。" : "它停着；看过原因还要用，就再打开。"}</p>
                       )}
                     </div>
-                    {!p.builtin && (
+                    {!p.unpacked && (
                       <span className={styles.actions}>
                         {newer && <Update entry={newer} busy={busy} act={act} />}
-                        {!p.market && (
+                        {!p.market && !p.seeded && (
                           <button
                             type="button"
                             className={styles.link}

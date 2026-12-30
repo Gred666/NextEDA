@@ -175,7 +175,10 @@ const parsePlugins = (
       name: str(p.name),
       version: str(p.version),
       kind,
-      vouched: str((p.endorsement as { badge?: unknown } | null | undefined)?.badge, "随应用安装"),
+      vouched: str(
+        (p.endorsement as { badge?: unknown } | null | undefined)?.badge,
+        "没有装，直接从文件夹运行",
+      ),
     };
     const pages = records(p.views).map((v) => ({ uri: str(v.uri), title: str(v.title) }));
     if (pages.length > 0) base.pages = pages;

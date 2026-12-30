@@ -110,7 +110,7 @@ const worker = new WorkerSupervisor({
       host && {
         ...host,
         privateDirs: [app.getPath("userData")],
-        // 自带插件和宿主程序在安装目录里，用户可写，助手的命令不能改
+        // 宿主程序在安装目录里，用户可写，助手的命令不能改
         readOnlyDirs: app.isPackaged ? [dirname(process.resourcesPath)] : [],
       },
     );
