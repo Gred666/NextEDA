@@ -1783,8 +1783,14 @@ mod tests {
         assert_ne!(result.is_error, Some(true), "{result:?}");
         let receipts = project.join("receipts/nexteda_supply_jlcpcb");
         let receipt = fs::read_dir(receipts).unwrap().next().unwrap().unwrap();
-        let receipt: serde_json::Value =
+        let envelope: serde_json::Value =
             serde_json::from_slice(&fs::read(receipt.path()).unwrap()).unwrap();
+        let signed = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            envelope["payload"].as_str().unwrap(),
+        );
+        let signed: serde_json::Value = serde_json::from_slice(&signed.unwrap()).unwrap();
+        let receipt = &signed["predicate"]["body"];
         let input = &receipt["inputs"][0];
         assert_eq!(input["path"], "board.txt", "{receipt}");
         assert_eq!(
