@@ -110,11 +110,14 @@ pub(crate) fn inventory(root: &Path) -> Result<Hashes> {
 
 /// The files the editor loads with a project: its manifest, sheets, boards, panels, symbols and
 /// footprints. A project may lie among other files (documents, firmware), which are not its own.
-pub(crate) fn design_files(manifest: &Path) -> Vec<String> {
+/// Without `boards`, for what is read off the schematic alone: a new track does not touch that.
+pub(crate) fn design_files(manifest: &Path, boards: bool) -> Vec<String> {
     let of_the_editor = |path: &Path| {
         let ext = path.extension().and_then(|ext| ext.to_str());
         let ext = ext.unwrap_or_default().to_ascii_lowercase();
-        ext == "ecfg" || (ext.starts_with('e') && ext.len() > 3 && ext.ends_with(['2', '3']))
+        (boards || !matches!(ext.as_str(), "epcb2" | "epan2"))
+            && (ext == "ecfg"
+                || (ext.starts_with('e') && ext.len() > 3 && ext.ends_with(['2', '3'])))
     };
     let mut files = Vec::new();
     let mut pending: Vec<_> = manifest

@@ -1029,6 +1029,7 @@ impl ServerHandler for JlcedaMcpServer {
             }
             let args = Value::Object(request.arguments.unwrap_or_default());
             let manifest = args["workcopyManifest"].as_str().map(PathBuf::from);
+            let boards = name != "jlceda_export_schematic";
             let worker = this.clone();
             let outcome =
                 tokio::task::spawn_blocking(move || worker.dispatch_blocking(&name, args, run_dir))
@@ -1041,7 +1042,7 @@ impl ServerHandler for JlcedaMcpServer {
                 Ok(val) => {
                     let mut result = CallToolResult::structured(val);
                     if let Some(manifest) = manifest {
-                        let files = json!(design_files(&manifest));
+                        let files = json!(design_files(&manifest, boards));
                         let meta = [(FILES_READ_META_KEY.to_owned(), files)];
                         result.meta = Some(MetaObject(meta.into_iter().collect()));
                     }

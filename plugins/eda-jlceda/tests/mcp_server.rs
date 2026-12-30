@@ -1117,6 +1117,23 @@ fn a_schematic_is_exported_for_review_as_one_folder() -> Result<()> {
     assert_eq!(mock.count("invoke|review")?, 1);
     assert_eq!(mock.count("invoke|reviewPage")?, 2);
 
+    // What the review reads comes off the sheets: laying out the board later leaves it standing.
+    let design = Path::new(&manifest).parent().context("design")?;
+    for file in ["p1.esch2", "board.epcb2", "panel.epan2"] {
+        std::fs::write(design.join(file), "")?;
+    }
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_export_schematic", "arguments": {
+            "workcopyManifest": manifest, "outputDir": root.join("again").to_string_lossy() } }),
+    )?;
+    let said = resp["result"]["_meta"][nexteda_plugin_sdk::FILES_READ_META_KEY].to_string();
+    assert!(
+        said.contains("p1.esch2") && said.contains(".eprj3"),
+        "{resp}"
+    );
+    assert!(!said.contains("epcb2") && !said.contains("epan2"), "{said}");
+
     // Parts without a number: the editor would change the project, so nothing is read or written.
     std::fs::write(root.join("page/review.json"), r#"{"unnumbered":2}"#)?;
     mock.clear_log()?;
