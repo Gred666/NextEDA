@@ -197,7 +197,7 @@ fn a_tool_need_not_know_pages_or_fields() -> Result<()> {
     assert_eq!(found.page, None, "nobody saw which page");
     let lab = Lab::new();
     let plain = CallToolResult::success(vec![rmcp::model::ContentBlock::text(ROW)]);
-    lab.call(json!({ "file": lab.sheet.link }), plain, |_| {});
+    lab.call(json!({ "file": lab.sheet.link }), plain, |_, _| {});
     assert_eq!(lab.look_up(json!({ "text": ROW }))?.page, None);
     // Where it does tell pages apart, what else it says is not the datasheet's.
     let lab = Lab::new();
