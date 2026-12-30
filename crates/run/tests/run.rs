@@ -157,6 +157,14 @@ fn a_program_runs_in_the_call_folder_and_says_how_it_ended() {
         assert!(why.contains(says), "{want}: {why}");
     }
     call.over();
+
+    let mut call = Call::new(&dir, &scope, &[&bin]);
+    let none = json!({ "program": "none" });
+    for _ in 0..200 {
+        assert!(call.ask(none.clone()).unwrap_err().contains("tool"));
+    }
+    assert!(call.ask(none).unwrap_err().contains("200"));
+    call.over();
 }
 
 #[test]
@@ -235,7 +243,7 @@ fn a_program_is_the_users_or_ours_or_the_first_on_the_path() {
 
 #[cfg(unix)]
 #[test]
-fn a_link_on_the_path_does_not_lead_into_the_project() {
+fn a_link_into_the_project_and_a_file_that_is_no_program_do_not_count() {
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("project");
     let bin = tmp.path().join("bin");
@@ -244,5 +252,15 @@ fn a_link_on_the_path_does_not_lead_into_the_project() {
     let scope = json!({ "programs": { "tool": ["probe"] }, "notIn": [project] });
     let mut call = Call::new(tmp.path(), &scope, &[&bin]);
     call.ask(json!({ "program": "tool" })).unwrap_err();
+    call.over();
+
+    // A file of that name that is no program does not stand in the way of one.
+    let notes = tmp.path().join("notes");
+    fs::create_dir(&notes).unwrap();
+    fs::write(notes.join("probe"), "").unwrap();
+    let ours = tmp.path().join("ours");
+    put(&ours, "probe");
+    let mut call = Call::new(tmp.path(), &scope, &[&notes, &ours]);
+    call.ask(json!({ "program": "tool" })).unwrap();
     call.over();
 }
