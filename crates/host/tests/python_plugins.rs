@@ -422,25 +422,19 @@ for line in sys.stdin:
     )?;
     sess.notify("notifications/initialized")?;
 
-    // A Python seen for the first time can take longer to start than the host lets a call wait.
+    // Pin the plugin's tool surface (auto-approved by our elicitation handler). This starts the
+    // plugin, and a Python seen for the first time can take longer than the host lets a call wait.
     let begun = std::time::Instant::now();
-    while sess
-        .req(
+    let pin = loop {
+        let pin = sess.req(
             "tools/call",
-            json!({ "name": "plugins_list", "arguments": {} }),
-        )?
-        .to_string()
-        .contains(r#""state":"starting""#)
-    {
-        assert!(begun.elapsed().as_secs() < 30, "still starting after 30 s");
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-
-    // Pin the plugin's tool surface (auto-approved by our elicitation handler).
-    let pin = sess.req(
-        "tools/call",
-        json!({ "name": "plugins_verify_tool_pins", "arguments": { "pluginId": id } }),
-    )?;
+            json!({ "name": "plugins_verify_tool_pins", "arguments": { "pluginId": id } }),
+        )?;
+        if !pin.to_string().contains("is still starting") {
+            break pin;
+        }
+        assert!(begun.elapsed().as_secs() < 60, "{pin}");
+    };
     assert_eq!(pin["result"]["isError"], false, "{pin}");
 
     let hidden_unstaged = format!("NOSTAGE:{}", hidden_project.display());
