@@ -147,7 +147,7 @@ fn install(root: &Path, ids: &[&str]) {
     let state = StateFile {
         version: 1,
         plugins,
-        removed: Default::default(),
+        ..Default::default()
     };
     let path = root.join("数据 data/plugins/state.json");
     fs::write(path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();

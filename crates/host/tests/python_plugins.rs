@@ -352,6 +352,7 @@ for line in sys.stdin:
         serde_json::to_vec_pretty(&StateFile {
             version: 1,
             plugins,
+            ..Default::default()
         })?,
     )?;
 
