@@ -703,7 +703,8 @@ fn a_number_no_header_accounts_for_is_unverified() {
 fn a_maker_is_known_by_the_names_in_the_library() {
     let with = |first_page: &str, maker: &str, in_library: &str| {
         let mut sheets = sheet();
-        sheets.0.insert(1, page(&[first_page]));
+        let lines: Vec<&str> = first_page.lines().collect();
+        sheets.0.insert(1, page(&lines));
         let mut r = record();
         r["part"]["manufacturer"] = json!(maker);
         let mut lib = library();
