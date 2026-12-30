@@ -143,7 +143,7 @@ pnpm -C apps/desktop run stage:win --seed-cache ../../dist/official/seed-cache
 - 暂存的最后一步用暂存好的 `nexteda-pkg.exe` 在空的数据目录里真装一遍，少装一个就失败。只认程序里钉的根公钥签的，别的密钥签的过不了，不会发出去一个装不上插件的。
 - `verify-installed.mjs` 等 `seed-cache/` 里的插件都出现、都能启动才算过。
 - 装上的插件和市场装的一样，每个工程第一次用要授权；放在 `plugins/` 里的不用。
-- 7 个原生插件仍然自带，等 #615。所以没有「不带任何插件」的安装包。
+- 6 个原生插件仍然自带，等 #615。所以没有「不带任何插件」的安装包。
 
 ### 3.6 与 Claude Code（`apps/desktop/src`）的协同需求
 

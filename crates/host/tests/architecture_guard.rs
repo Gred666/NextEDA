@@ -315,11 +315,6 @@ fn host_source_excludes_extracted_pkg_cred_and_network_modules() {
 /// and so does one that is here and gone from the source.
 const KNOWN_BY_NAME: &[(&str, &str, &[&str])] = &[
     (
-        "crates/host/src/credentials.rs",
-        "step 2, keys for any plugin",
-        &["nexteda-supply-jlcpcb", "nexteda.supply-jlcpcb"],
-    ),
-    (
         "crates/host/src/evidence_quote.rs",
         "step 3, quotes from any plugin",
         &[

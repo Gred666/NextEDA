@@ -22,7 +22,6 @@
     "filesystem": "none",
     "output": "none",
     "network": "none",
-    "credentials": [],
     "externalBinary": []
   },
   "signature": {

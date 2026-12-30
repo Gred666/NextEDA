@@ -34,7 +34,7 @@ pub fn fetch(data_dir: &Path, login: &SiteLogin) -> Result<Entered, String> {
     let mut command = helper_for(data_dir).map_err(|e| format!("取不到密钥：{e:#}"))?;
     let output = command
         .stdin(Stdio::null())
-        .args(["login", "get", &login.plugin, &login.purpose()])
+        .args(["get", &login.plugin, &login.purpose()])
         .output()
         .map_err(|e| format!("取不到密钥：{e}"))?;
     if !output.status.success() {
@@ -61,7 +61,7 @@ pub fn forget(data_dir: &Path, plugin: &str) {
     if let Ok(mut command) = helper_for(data_dir) {
         let _ = command
             .stdin(Stdio::null())
-            .args(["login", "remove", plugin])
+            .args(["remove", plugin])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
@@ -312,8 +312,7 @@ mod tests {
         );
     }
 
-    /// The scheme of <https://api.jlcpcb.com/docs/api-request-signature>; the expected signature
-    /// was made with Python's `hmac`, not with this code.
+    /// The worked example of <https://api.jlcpcb.com/docs/api-request-signature>, key included.
     #[test]
     fn a_signature_covers_what_the_manifest_says() {
         let auth = json!({
@@ -324,20 +323,20 @@ mod tests {
             },
             "headers": { "Authorization": "JOP appid=\"{appId}\",accesskey=\"{accessKey}\",nonce=\"{nonce}\",timestamp=\"{timestamp}\",signature=\"{signature}\"" }
         });
-        let entries =
-            json!({ "appId": "app", "accessKey": "access-key", "secretKey": "secret-key" });
-        let url = Url::parse("https://open.example.com/a/b").unwrap();
+        let entries = json!({ "appId": "293992070061998081",
+            "accessKey": "b6713a535d56412f805afadd7e818455",
+            "secretKey": "z0BWlikshimuyiwBsH1i2qwnzMb3j3kA" });
         let signed = entered(auth, entries).sign_at(
             "POST",
-            &url,
-            r#"{"a":1}"#,
-            Duration::from_secs(1_700_000_000),
-            "00ff".into(),
+            &Url::parse("https://open.jlcpcb.com/order/v1/createOrder").unwrap(),
+            r#"{"goodsId":100,"quantity":52,"createdTime":"2024-03-21 10:03:20"}"#,
+            Duration::from_secs(1_625_208_260),
+            "IZHEJYNIHYZIE8S0LLC0VWTPJVRRTO50".into(),
         );
-        let headers = signed.unwrap().headers;
+        let header = signed.unwrap().headers[0].1.to_str().unwrap().to_owned();
         assert_eq!(
-            headers[0].1.to_str().unwrap(),
-            r#"JOP appid="app",accesskey="access-key",nonce="00ff",timestamp="1700000000",signature="/A3eLtDCgqkGRWmST3qH5JSSw1X4eib/qPVgNU+13tg=""#
+            header,
+            r#"JOP appid="293992070061998081",accesskey="b6713a535d56412f805afadd7e818455",nonce="IZHEJYNIHYZIE8S0LLC0VWTPJVRRTO50",timestamp="1625208260",signature="sygwKhKBkLwHVv0c7D+a/A7JTEJjGH/kLugFKh16918=""#
         );
     }
 }

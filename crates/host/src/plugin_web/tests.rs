@@ -121,14 +121,13 @@ async fn a_plugin_asks_over_the_connection_it_has() {
     };
     let start = async |web| {
         let env = plugin_env(|key| std::env::var_os(key));
-        PluginProcess::start_redacted(
+        PluginProcess::start_asking(
             "web",
             &node,
             &[fixture("web.mjs").into()],
             &fixture(""),
             &env,
             HANDSHAKE_TIMEOUT,
-            None,
             None,
             web,
             #[cfg(windows)]

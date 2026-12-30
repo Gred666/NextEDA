@@ -22,7 +22,6 @@
     "filesystem": "project-readonly",
     "output": "run-dir",
     "network": "none",
-    "credentials": [],
     "externalBinary": [
       "node"
     ]

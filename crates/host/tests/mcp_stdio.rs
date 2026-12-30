@@ -9,6 +9,8 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 use tempfile::{TempDir, tempdir};
 
+mod built_plugins;
+
 const LEGACY_PROTOCOL: &str = "2025-11-25";
 const MODERN_PROTOCOL: &str = "2026-07-28";
 
@@ -277,10 +279,6 @@ fn wait_for_plugins_to_settle(client: &mut McpClient) -> Result<()> {
     }
 }
 
-fn repo_plugins_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
-}
-
 /// A process plugin may take the whole 15 s start timeout to answer; the client's tool list must
 /// not wait for it.
 #[test]
@@ -333,7 +331,7 @@ fn mcp_stdio_readonly_mode_is_zero_intrusion_browsable_and_caches_evidence() -> 
     fs::write(dir.path().join("hardware/bom.csv"), "R1,10k,0603\n")?;
     let mut client = McpClient::spawn(
         dir.path(),
-        &repo_plugins_dir(),
+        &built_plugins::dir(),
         true,
         Some(cache.path()),
         &[],
@@ -457,7 +455,7 @@ fn mcp_stdio_managed_scoped_workcopy_promote_subscribe_bundle_and_pins() -> Resu
     fs::write(dir.path().join("hardware/board1/board.txt"), "rev1\n")?;
     fs::write(dir.path().join("references/big.pdf"), vec![b'P'; 8192])?;
 
-    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None, &[])?;
+    let mut client = McpClient::spawn(dir.path(), &built_plugins::dir(), false, None, &[])?;
     client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
 
@@ -655,7 +653,7 @@ fn mcp_stdio_pipelined_read_requests_do_not_stall_behind_large_workcopy() -> Res
         )?;
     }
 
-    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None, &[])?;
+    let mut client = McpClient::spawn(dir.path(), &built_plugins::dir(), false, None, &[])?;
     client.initialize()?;
     wait_for_plugins_to_settle(&mut client)?;
 
@@ -711,7 +709,7 @@ fn mcp_stdio_validates_args_subscriptions_and_destructive_annotations() -> Resul
     fs::write(dir.path().join("project.md"), "# Spec\n")?;
     fs::write(dir.path().join("hardware/a.txt"), "hello\n")?;
 
-    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None, &[])?;
+    let mut client = McpClient::spawn(dir.path(), &built_plugins::dir(), false, None, &[])?;
     client.initialize()?;
 
     // Destructive tools must advertise destructiveHint = true so MCP clients ask the user first:
@@ -824,7 +822,7 @@ impl PromoteFixture {
         fs::create_dir_all(dir.path().join("hardware"))?;
         fs::write(dir.path().join("hardware/a.txt"), "R1")?;
         let mut client =
-            McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None, extra_args)?;
+            McpClient::spawn(dir.path(), &built_plugins::dir(), false, None, extra_args)?;
         if protocol == MODERN_PROTOCOL {
             client.use_inline_lifecycle(capabilities);
         } else {
@@ -1150,7 +1148,7 @@ fn handed_over_project(protocol: &str, capabilities: Value) -> Result<(TempDir, 
     let dir = tempdir()?;
     fs::create_dir_all(dir.path().join("hardware"))?;
     fs::write(dir.path().join("hardware/a.txt"), "R1")?;
-    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None, &[])?;
+    let mut client = McpClient::spawn(dir.path(), &built_plugins::dir(), false, None, &[])?;
     if protocol == MODERN_PROTOCOL {
         client.use_inline_lifecycle(capabilities);
     } else {
@@ -1261,7 +1259,7 @@ fn mcp_stdio_tool_pins_need_the_human_on_both_protocols() -> Result<()> {
 
     // Legacy: `approve: true` from the caller does nothing without a human channel.
     let dir = tempdir()?;
-    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None, &[])?;
+    let mut client = McpClient::spawn(dir.path(), &built_plugins::dir(), false, None, &[])?;
     client.initialize_with(LEGACY_PROTOCOL, json!({}))?;
     let refused = client.call_tool("plugins_verify_tool_pins", poisoned.clone())?;
     assert_eq!(refused["isError"], true);
@@ -1271,7 +1269,7 @@ fn mcp_stdio_tool_pins_need_the_human_on_both_protocols() -> Result<()> {
 
     // 2026-07-28: first pin approved; a rug pull is shown in full and declined; the pin stays.
     let dir = tempdir()?;
-    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None, &[])?;
+    let mut client = McpClient::spawn(dir.path(), &built_plugins::dir(), false, None, &[])?;
     client.use_inline_lifecycle(json!({ "elicitation": { "form": {} } }));
     let (shown, pinned) = modern_confirm(
         &mut client,
@@ -1349,7 +1347,7 @@ fn mcp_stdio_serves_plugin_run_files_without_escaping_the_run_dir() -> Result<()
     for (project, is_readonly) in [(managed.path(), false), (readonly.path(), true)] {
         let mut client = McpClient::spawn(
             project,
-            &repo_plugins_dir(),
+            &built_plugins::dir(),
             is_readonly,
             Some(cache.path()),
             &[],
@@ -1921,7 +1919,7 @@ fn live_eda_jlceda_probe_through_the_host_proxy() -> Result<()> {
         plugin.display()
     );
     let project = tempdir()?;
-    let mut client = McpClient::spawn(project.path(), &repo_plugins_dir(), false, None, &[])?;
+    let mut client = McpClient::spawn(project.path(), &built_plugins::dir(), false, None, &[])?;
     client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
     let pinned = client.call_tool(
@@ -1968,7 +1966,7 @@ fn live_an_edit_is_read_back_and_promoted_through_the_host() -> Result<()> {
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .find(|n| n.ends_with(".eprj3"))
         .context("no .eprj3 in the project folder")?;
-    let mut client = McpClient::spawn(project.path(), &repo_plugins_dir(), false, None, &[])?;
+    let mut client = McpClient::spawn(project.path(), &built_plugins::dir(), false, None, &[])?;
     client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
     let pinned = client.call_tool(
@@ -2084,8 +2082,14 @@ fn live_an_export_feeds_the_review_through_the_host() -> Result<()> {
         .find(|n| n.ends_with(".eprj3"))
         .context("no .eprj3 in the project folder")?;
     let envs = node_env(&node, major);
-    let mut client =
-        McpClient::spawn_with_env(project.path(), &repo_plugins_dir(), false, None, &[], &envs)?;
+    let mut client = McpClient::spawn_with_env(
+        project.path(),
+        &built_plugins::dir(),
+        false,
+        None,
+        &[],
+        &envs,
+    )?;
     client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
     for plugin in ["nexteda.eda-jlceda", "nexteda.review-schematic"] {
@@ -2232,7 +2236,7 @@ fn mcp_stdio_evidence_expires_by_object_and_lists_checks_to_rerun() -> Result<()
     let dir = tempfile::tempdir()?;
     let reqs = "## 需求\n\n- [R-1] 传感器 SHT40。\n- [R-2] USB-C 5V，最大 500 mA。\n";
     fs::write(dir.path().join("project.md"), reqs)?;
-    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None, &[])?;
+    let mut client = McpClient::spawn(dir.path(), &built_plugins::dir(), false, None, &[])?;
     client.initialize()?;
     for (subject, key) in [("sensor", "req:R-1"), ("ldo", "req:R-2")] {
         let ev = client.call_tool(
@@ -2287,7 +2291,7 @@ fn mcp_stdio_datasheet_download_asks_first_and_import_takes_a_project_file() -> 
         data.path().to_str().context("data dir")?,
     )];
     let spawn =
-        || McpClient::spawn_with_env(dir.path(), &repo_plugins_dir(), false, None, &[], &envs);
+        || McpClient::spawn_with_env(dir.path(), &built_plugins::dir(), false, None, &[], &envs);
     let wanted = json!({ "url": "https://datasheets.invalid/a.pdf", "purpose": "LDO 限流" });
 
     let mut deaf = spawn()?;

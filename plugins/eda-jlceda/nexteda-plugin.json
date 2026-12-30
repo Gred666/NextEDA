@@ -34,7 +34,6 @@
     "filesystem": "workcopy-only",
     "output": "run-dir",
     "network": "none",
-    "credentials": [],
     "externalBinary": [
       "lceda-pro",
       "easyeda-pro"

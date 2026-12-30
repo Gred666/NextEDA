@@ -16,9 +16,9 @@ const has =
 
 describe("locateHost", () => {
   const debugBin = join("D:", "repo", "target", "debug", "nexteda-host.exe");
-  const plugins = join("D:", "repo", "plugins");
+  const plugins = join("D:", "repo", "target", "plugins");
 
-  it("开发时找仓库的 target/debug 和 plugins", () => {
+  it("开发时找仓库的 target/debug 和 target/plugins", () => {
     expect(locateHost({ ...base, exists: has(debugBin, plugins) })).toEqual({
       bin: debugBin,
       pluginsDir: plugins,

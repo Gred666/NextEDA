@@ -12,6 +12,7 @@ use std::fmt;
 pub mod endorsement;
 pub mod instrument;
 pub mod quote;
+pub mod server;
 pub mod site_auth;
 pub mod tool_surface;
 pub mod web;
@@ -131,7 +132,8 @@ pub struct PluginPermissions {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packs: Vec<String>,
     pub network: String,
-    #[serde(default)]
+    /// Always empty: no plugin is given a key. Manifests published before `site_auth` carry it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credentials: Vec<String>,
     /// Where on the one site in `network` it may send something to, like `POST /v1/path`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -216,6 +218,11 @@ impl PluginManifest {
     /// What is wrong with `permissions.submit` or `siteAuth`, and which, for the plugin's author.
     pub fn site_problem(&self) -> Option<(&'static str, String)> {
         let p = &self.permissions;
+        if !p.credentials.is_empty() {
+            let why =
+                "插件拿不到密钥，改成 []；要用用户在网站上的密钥，写 siteAuth，由 NextEDA 代填";
+            return Some(("credentials", why.to_owned()));
+        }
         if p.submit.is_empty() && p.site_auth.is_none() {
             return None;
         }
@@ -295,9 +302,8 @@ impl PluginManifest {
                     self.id
                 );
                 ensure!(
-                    self.permissions.credentials.is_empty()
-                        && self.permissions.external_binary.is_empty(),
-                    "{:?} plugin {} cannot request credentials or external binaries",
+                    self.permissions.external_binary.is_empty(),
+                    "{:?} plugin {} cannot request external binaries",
                     self.kind,
                     self.id
                 );
@@ -311,9 +317,8 @@ impl PluginManifest {
                 );
                 if self.kind == PluginKind::Wasm {
                     ensure!(
-                        self.permissions.credentials.is_empty()
-                            && self.permissions.external_binary.is_empty(),
-                        "wasm plugin {} cannot request credentials or external binaries",
+                        self.permissions.external_binary.is_empty(),
+                        "wasm plugin {} cannot request external binaries",
                         self.id
                     );
                     ensure!(

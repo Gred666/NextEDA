@@ -47,43 +47,62 @@ fn run(data_dir: &Path, args: &[&str], stdin: &str) -> (bool, String) {
     )
 }
 
+/// What a plugin's site wants is asked for by name, and a bad entry is refused before anything is
+/// saved.
 #[test]
-fn sample_mode_is_switched_on_by_the_user_and_reported_as_such() {
+fn a_key_is_asked_for_a_plugin_that_is_there_and_never_printed() {
     let dir = tempfile::tempdir().unwrap();
-    let (ok, text) = run(dir.path(), &["credentials", "sample", "jlcpcb-openapi"], "");
-    assert!(ok && text.contains("not live data"), "{text}");
-    let (ok, text) = run(dir.path(), &["credentials", "status", "jlcpcb-openapi"], "");
-    assert!(ok && text.contains("sample mode"), "{text}");
-}
-
-#[test]
-fn a_bad_key_or_name_is_refused_and_never_printed() {
-    let dir = tempfile::tempdir().unwrap();
+    let shipped = dir.path().join("plugins");
+    std::fs::create_dir_all(shipped.join("stock")).unwrap();
+    let manifest = serde_json::json!({
+        "schemaVersion": 1, "id": "li.stock", "name": "x", "version": "0.1.0", "kind": "process",
+        "license": "MIT", "entry": "main.mjs", "files": ["main.mjs"],
+        "contentSha256": content_sha256(&shipped.join("stock")),
+        "permissions": { "filesystem": "none", "network": "allowlist:api.example.com",
+                         "externalBinary": ["node"],
+                         "siteAuth": { "ask": ["appId", "secret"],
+                                       "headers": { "X-Id": "{appId}", "X-Key": "{secret}" } } },
+        "signature": { "publisher": "li", "status": "unsigned" },
+    });
+    std::fs::write(
+        shipped.join("stock/nexteda-plugin.json"),
+        manifest.to_string(),
+    )
+    .unwrap();
+    let shipped = shipped.to_str().unwrap();
+    let data = dir.path().join("data");
     let (ok, text) = run(
-        dir.path(),
-        &["credentials", "set", "jlcpcb-openapi"],
-        "app-1\nACCESS-VALUE\nSECRET VALUE\n",
+        &data,
+        &["credentials", "set", "li.stock", "--plugins", shipped],
+        "SHOWN-NOWHERE\nSECRET VALUE\n",
     );
-    assert!(!ok && text.contains("SecretKey"), "{text}");
     assert!(
-        !text.contains("ACCESS-VALUE") && !text.contains("SECRET VALUE"),
+        !ok && text.contains("你在 https://api.example.com 的 appId、secret"),
         "{text}"
     );
-    let (ok, text) = run(dir.path(), &["credentials", "sample", "other"], "");
-    assert!(!ok && text.contains("unknown credential"), "{text}");
-    // Neither a named key nor an installed plugin: the key is not even asked for.
-    let (ok, text) = run(
-        dir.path(),
-        &["credentials", "set", "li.stock"],
-        "SECRET-VALUE\n",
+    assert!(text.contains("secret 是 1 到 512 个英文字符"), "{text}");
+    assert!(
+        !text.contains("SHOWN-NOWHERE") && !text.contains("SECRET VALUE"),
+        "{text}"
     );
-    assert!(!ok && text.contains("没有装着的插件 li.stock"), "{text}");
-    assert!(!text.contains("SECRET-VALUE"), "{text}");
-    // A key is never taken from the command line.
-    let (ok, _) = run(
-        dir.path(),
-        &["credentials", "set", "jlcpcb-openapi", "a-key"],
-        "",
-    );
-    assert!(!ok);
+    for (args, why) in [
+        (
+            &["set", "li.other", "--plugins", shipped][..],
+            "没有插件 li.other",
+        ),
+        (&["set", "li.stock"], "没有插件 li.stock"),
+        // A key is never taken from the command line, nor printed.
+        (&["set", "li.stock", "a-key"], "usage"),
+        (&["get", "li.stock"], "usage"),
+    ] {
+        let args: Vec<&str> = ["credentials"].iter().chain(args).copied().collect();
+        let (ok, text) = run(&data, &args, "SHOWN-NOWHERE\n");
+        assert!(!ok && text.contains(why), "{args:?}: {text}");
+        assert!(!text.contains("SHOWN-NOWHERE"), "{text}");
+    }
+}
+
+fn content_sha256(plugin: &Path) -> String {
+    std::fs::write(plugin.join("main.mjs"), "").unwrap();
+    nexteda_host::plugins::compute_plugin_content_sha256(plugin, &["main.mjs".to_owned()]).unwrap()
 }

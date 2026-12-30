@@ -21,7 +21,7 @@ NextEDA 的目标是把一块板子负责到真能用：每个结论都有实测
 
 ## 当前状态
 
-**v2 四层已接通：桌面端经独立的 Agent Worker 连上运行时，运行时连上工程宿主，宿主拉起并代理 12 个进程插件（嘉立创、审图、手册抽取、制造文件对账、阻抗、仿真、上电清单、两个仪器、库存价格、经验库、助手自写的检查），并加载 5 个数据包和一个 3D 预览页。真实云端模型对话尚未实测（还没有用 API Key 跑过），端到端出板尚未跑通。** 本文件只记录已实测的能力，不虚构未实现的功能：
+**v2 四层已接通：桌面端经独立的 Agent Worker 连上运行时，运行时连上工程宿主，宿主拉起并代理 12 个带工具的插件（嘉立创、审图、手册抽取、制造文件对账、阻抗、仿真、上电清单、两个仪器、库存价格、经验库、助手自写的检查），并加载 5 个数据包和一个 3D 预览页。真实云端模型对话尚未实测（还没有用 API Key 跑过），端到端出板尚未跑通。** 本文件只记录已实测的能力，不虚构未实现的功能：
 
 - **Rust 工程宿主与插件 SDK（`crates/host`、`crates/plugin-sdk`）**：已实现非阻塞标准 MCP stdio 服务、零侵入只读模式（运行态落应用缓存）、`.nexteda/` 排他锁与人机交接球权、`racy-clean` 增量指纹、按范围工作副本四步事务、追加审计与证据日志、交付包导出、插件 `nexteda-plugin.json` 权限约束与 SHA-256 内容防篡改校验、插件工具命名空间与 `tools/list` 哈希钉住；信任类操作（转正工作副本、收回交接权、钉住插件工具）经 MCP elicitation 由人确认（#245、#246）；拉起并代理进程插件（#265、#267、#273）：环境变量只留白名单、整棵进程树随插件回收、钉住相符才暴露和转发、每次调用分配新的运行目录、运行文件在打开后的句柄上核对位置（#248、#269）。
 - **证据（`crates/evidence`、`crates/host`）**：结论和工具回执各自签名，手写或改过的不算数；结论绑着工具当时读的文件，文件变了就过期；每条需求看得到靠什么、缺什么；交付包离开 NextEDA 也能用 Python 核对（#452、#588，见 [证据体系重构](docs/证据体系架构重构.md)）。
@@ -30,7 +30,7 @@ NextEDA 的目标是把一块板子负责到真能用：每个结论都有实测
 - **嘉立创 CLI 原生适配器（`plugins/eda-jlceda`）**：已从 v0 无损迁出并剥离全局 IR 依赖，保留进程探测、会话隔离、副本写后回读、未知写入不重放与制造文件导出核对；新增标准 MCP 入口 `nexteda-eda-jlceda mcp`（含语义 Diff、官方渲染图导出和不开工程的选型搜索；工具清单见 [`tool-surface/eda-jlceda.json`](tool-surface/eda-jlceda.json)），新版 CLI 按能力域比对静态 API：核心域没变就告警放行，其它域变了只停用用到它的工具（#232）。导出、渲染写进宿主分配的运行目录（#266）。一次调用的各步共用一个编辑器会话，设 `NEXTEDA_EDA_WARM_IDLE_SECS=<秒>` 可在调用之间保留（#271）。Windows 国内版 `4.1.123.e61f456f` 与 `4.1.128.eafc08c8` 真机实测；宿主已能拉起并代理该插件（#273，经代理真机调用 `jlceda_probe`），经代理改图再转正的端到端尚未实测。
 - **Electron 桌面工作台（`apps/desktop`）**：已清理旧 v0 mock 核心与孤立核验/能力页，保留「石墨 · 沉金」视觉系统与安全边界（`contextIsolation`、`sandbox`、严格 CSP），落地 v2 外壳（对话为主，右侧图和检查结果），`packages/agent-runtime` 已接入独立的 Agent Worker 进程（崩溃不拖垮窗口、可一键重启）；右侧对话栏能流式对话、停止、崩溃后恢复（#268）；模型与密钥设置，密钥用系统加密保存在本机（#270）；打开项目文件夹，默认只读、显式信任才可写，连接工程宿主，需要人确认的操作出决策卡（#274）。界面显示宿主给的工程状态、证据和插件，助手记证据后推送刷新（#280）；助手回复按 Markdown 渲染，工具调用显示一句话摘要（#285）。转正决策卡附上嘉立创改图的语义 Diff 和改前改后渲染图（#309，用假嘉立创插件验证）；第一次打开时有「开始之前」指引（缺模型密钥、没开项目、嘉立创专业版没装或版本不认识，各给下一步；嘉立创要打开项目后才检查），设置里能看第三方许可声明（#321，用假嘉立创插件验证）。
 - **原理图审查引擎（`plugins/review-schematic`）**：引入嘉立创官方 `easyeda-schematic-review-skill`（`e025efc`，已含我们提交并被合并的 5 项修复）的离线网表审查引擎，叠加本仓库的 11 个补丁（见该目录 `PATCHES.md`）；已封装为 MCP 服务：`schreview_run`（可以直接收嘉立创导出的整个文件夹；默认 `rules` 模式跑标准规则集的全部确定性规则，不要模型；`quick` 是其中 14 条的子集；标准 / 严格模式另出 AI 审查包）与 `schreview_merge`（按运行编号接上一次的运行，合并模型的发现并出报告），在 Node 权限模式下由宿主拉起和代理（#272、#273、#233）；模型逐包审查的真实质量还没有用真实模型跑过。
-- **其他进程插件（`plugins/`）**：器件手册参数抽取 `datasheet-extract`（Rust，SHA-256 锁定的 PDF，双引擎抽表，#292）、制造文件独立对账 `mfg-check`（Gerber / 钻孔 / BOM / CPL / 网表，#290；从 Gerber 还原铜皮查短路、断路，#234）、受控阻抗 `impedance-check`（2D 场求解与嘉立创 4 层叠层，#291）、ngspice 仿真 `sim-ngspice`（静态预检后批处理运行，#294）、首次上电清单与实测比对 `bringup`（#378，见 [上电与实测回填](docs/上电与实测回填.md)）、SCPI 仪器 `dev-scpi`（网口万用表和电源，**真机未验证**，#297，见 [SCPI 仪器插件](docs/SCPI仪器插件.md)）、UT61E+ 万用表 `dev-ut61eplus`（**真机未验证**，#298，见 [UT61E+ 仪器插件](docs/UT61E+仪器插件.md)）、库存和价格 `supply-jlcpcb`（**没有接口密钥，联网调用未验证**，见 [库存价格](docs/库存价格.md)）、运行助手自己写的检查 `script-check`（#627，见 [证据链](docs/证据链.md)）。2026-12-22 在 Linux（Node 26）上经真实宿主钉住并各调用一次，4 个插件都经宿主返回了自己的结果；`sim-ngspice` 在没装 ngspice 的机器上报「找不到 ngspice」，仿真本身在 CI 的真 ngspice 任务里跑。
+- **其他进程插件（`plugins/`）**：器件手册参数抽取 `datasheet-extract`（Rust，SHA-256 锁定的 PDF，双引擎抽表，#292）、制造文件独立对账 `mfg-check`（Gerber / 钻孔 / BOM / CPL / 网表，#290；从 Gerber 还原铜皮查短路、断路，#234）、受控阻抗 `impedance-check`（2D 场求解与嘉立创 4 层叠层，#291）、ngspice 仿真 `sim-ngspice`（静态预检后批处理运行，#294）、首次上电清单与实测比对 `bringup`（#378，见 [上电与实测回填](docs/上电与实测回填.md)）、SCPI 仪器 `dev-scpi`（网口万用表和电源，**真机未验证**，#297，见 [SCPI 仪器插件](docs/SCPI仪器插件.md)）、UT61E+ 万用表 `dev-ut61eplus`（**真机未验证**，#298，见 [UT61E+ 仪器插件](docs/UT61E+仪器插件.md)）、库存和价格 `supply-jlcpcb`（WebAssembly，**没有接口密钥，联网调用未验证**，见 [库存价格](docs/库存价格.md)）、运行助手自己写的检查 `script-check`（#627，见 [证据链](docs/证据链.md)）。2026-12-22 在 Linux（Node 26）上经真实宿主钉住并各调用一次，4 个插件都经宿主返回了自己的结果；`sim-ngspice` 在没装 ngspice 的机器上报「找不到 ngspice」，仿真本身在 CI 的真 ngspice 任务里跑。
 - **数据包（`plugins/pack-*`）**：`pack-jlceda-basics`、`pack-mcu-hardware-skills`（6 份小型 MCU 工程技能、12 条反例）、`pack-stackup-jlcpcb`（嘉立创 4 层叠层）、`pack-schematic-review`（原理图审查方法与上游规则目录、审查清单、提示词，#365）、`pack-scpi-instruments`（SCPI 仪器档案，未经真机验证），经宿主校验加载、`pack_read` 读取（#254、#257）。试用中的经验包放在 `packs-trial/`（`pack-jlceda-behaviors`，嘉立创实际行为），默认不加载，有包/无包对照证明有用后才移进 `plugins/`，见 [经验包](docs/经验包.md)。
 - **Windows 安装包（`apps/desktop/scripts`、`release.yml`）**：NSIS 出包、随带宿主、插件与 Node 26，`windows-latest` 上预演过出包、静默安装与卸载（#293、#295）；干净 Windows 11 真机走查未做。
 - **测试用例（`testcases/`）**：统一运行器 `node testcases/run.mjs` 经真实宿主调用插件，输出逐项对照表与 `result.json`（#302）；7 个真实硬件评测用例（`01`–`07`）的规格在，用例 1（MCU 温湿度小板，合成板，画图一步未验证，#311）、用例 2（降压模块 `ngspice` 仿真，#320）、用例 3（LDO 过热隐患，#304）、用例 5（注入错误，#306）、用例 4（上电清单与模拟读数比对，#378）、用例 6（四层板受控阻抗，#319）的离线部分已接进运行器、在 CI 跑，用例 4 的实板部分没做，用例 7 尚未接入；多厂商运行记录的格式与对照命令已就绪，还没有真实模型记录（#316）；离线多模型适配回归样例 `t1-model-adapter` 在 CI 运行。
@@ -46,7 +46,8 @@ NextEDA 的目标是把一块板子负责到真能用：每个结论都有实测
 ```powershell
 cargo test --locked
 cargo run --locked --quiet -p nexteda-host -- --version
-cargo run --locked --quiet -p nexteda-host -- plugins plugins
+node scripts/build-plugins.mjs          # 把自带插件拼到 target/plugins
+cargo run --locked --quiet -p nexteda-host -- plugins target/plugins
 node --test plugins/eda-jlceda/tests/single_units.cjs
 ```
 
@@ -64,6 +65,7 @@ pnpm -C apps/desktop exec playwright test
 从源码启动桌面窗口：
 
 ```powershell
+node scripts/build-plugins.mjs
 pnpm -C apps/desktop build
 pnpm -C apps/desktop exec electron .
 ```

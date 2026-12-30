@@ -107,9 +107,9 @@ fn bringup_tool_surface_matches_the_snapshot() {
     node_plugin_surface("bringup", "nexteda-bringup");
 }
 
-/// A new `process` plugin must come with a snapshot, and a snapshot must belong to a plugin.
+/// A new plugin with tools must come with a snapshot, and a snapshot must belong to a plugin.
 #[test]
-fn every_process_plugin_has_a_snapshot_and_no_snapshot_is_orphaned() {
+fn every_plugin_with_tools_has_a_snapshot_and_no_snapshot_is_orphaned() {
     let mut expected: Vec<String> = vec!["host".to_owned(), "plugin-manager".to_owned()];
     for entry in std::fs::read_dir(repo_root().join("plugins")).unwrap() {
         let dir = entry.unwrap().path();
@@ -117,7 +117,7 @@ fn every_process_plugin_has_a_snapshot_and_no_snapshot_is_orphaned() {
             continue;
         };
         let manifest: Value = serde_json::from_str(&raw).unwrap();
-        if manifest["kind"] == "process" {
+        if manifest["kind"] != "pack" {
             expected.push(dir.file_name().unwrap().to_string_lossy().into_owned());
         }
     }
@@ -131,7 +131,7 @@ fn every_process_plugin_has_a_snapshot_and_no_snapshot_is_orphaned() {
     present.sort();
     assert_eq!(
         expected, present,
-        "tool-surface/ must hold exactly one <plugin directory>.json per process plugin, plus host.json and plugin-manager.json"
+        "tool-surface/ must hold exactly one <plugin directory>.json per plugin with tools, plus host.json and plugin-manager.json"
     );
 }
 

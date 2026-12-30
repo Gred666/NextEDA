@@ -17,7 +17,6 @@
     "filesystem": "none",
     "output": "run-dir",
     "network": "none",
-    "credentials": [],
     "externalBinary": [],
     "devices": [
       "tcp"

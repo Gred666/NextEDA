@@ -994,23 +994,6 @@ mod tests {
     }
 
     #[test]
-    fn repo_plugins_manifests_are_valid_and_hash_verified() -> Result<()> {
-        let plugins_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        let loaded = load_plugins(&plugins_root)?;
-        assert!(
-            loaded.len() >= 2,
-            "expected at least pack-jlceda-basics and eda-jlceda manifests"
-        );
-        let pack = loaded
-            .iter()
-            .find(|p| p.manifest.id == "nexteda.pack-jlceda-basics")
-            .expect("pack-jlceda-basics present");
-        let skill = pack.read_pack_file("skills/hardware-delivery.md")?;
-        assert!(skill.contains("硬件交付工程工作法"));
-        Ok(())
-    }
-
-    #[test]
     fn reserved_dirs_reject_case_and_trailing_dot_variants() -> Result<()> {
         let dir = tempdir()?;
         fs::create_dir_all(dir.path().join(".git"))?;

@@ -65,7 +65,6 @@ test("manifest matches Layer 1 pack contract and exact contentSha256", () => {
   ]);
   assert.equal(manifest.permissions.filesystem, "none");
   assert.equal(manifest.permissions.network, "none");
-  assert.deepEqual(manifest.permissions.credentials, []);
   assert.deepEqual(manifest.permissions.externalBinary, []);
   assert.match(manifest.contentSha256, /^[0-9a-f]{64}$/);
   assert.equal(computeContentSha256(PACK_DIR, manifest.files), manifest.contentSha256);

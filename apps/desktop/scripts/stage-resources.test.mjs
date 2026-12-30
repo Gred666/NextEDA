@@ -6,19 +6,18 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { buildPlugins } from "../../../scripts/build-plugins.mjs";
+import { computePluginContentSha256, sha256File } from "../../../scripts/plugin-files.mjs";
 import {
   authenticodeEnv,
-  computePluginContentSha256,
   NET_PROBE_SCRIPT,
   parseCliArgs,
   parseHostPluginsOutput,
-  sha256File,
   stageNgspiceMinimal,
   stageResources,
 } from "./stage-resources.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(HERE, "..", "..", "..");
 const NODE_META = JSON.parse(fs.readFileSync(path.join(HERE, "node-runtime.json"), "utf8"));
 const NGSPICE_META = JSON.parse(fs.readFileSync(path.join(HERE, "ngspice-runtime.json"), "utf8"));
 // Sandboxes have fake executables; the real npm/Rust collection has its own tests in third-party.test.mjs.
@@ -409,8 +408,10 @@ test("minimal ngspice-47 staging keeps batch runtime + COPYING, excludes CC-BY-S
   }
 });
 
-test("real repository plugins/ manifests all verify cleanly with computePluginContentSha256", () => {
-  const pluginsRoot = path.join(REPO_ROOT, "plugins");
+test("this repository's plugins, as built, all verify cleanly with computePluginContentSha256", {
+  skip: spawnSync("cargo", ["--version"]).status !== 0 && "cargo is not installed",
+}, () => {
+  const pluginsRoot = buildPlugins();
   const dirs = fs
     .readdirSync(pluginsRoot, { withFileTypes: true })
     .filter((d) => d.isDirectory())

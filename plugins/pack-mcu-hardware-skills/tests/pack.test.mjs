@@ -130,7 +130,7 @@ function validateManifest(manifest, packDir) {
   assert.equal(perms.filesystem, "none", "pack filesystem must be none");
   assert.equal(perms.output ?? "none", "none", "pack output must be none");
   assert.equal(perms.network, "none", "pack network must be none");
-  assert.deepEqual(perms.credentials, [], "pack credentials must be empty");
+  assert.deepEqual(perms.credentials, undefined, "pack credentials must not be declared");
   assert.deepEqual(perms.externalBinary, [], "pack externalBinary must be empty");
 
   assert.match(manifest.contentSha256, /^[0-9a-f]{64}$/, "contentSha256 must be 64 lowercase hex");

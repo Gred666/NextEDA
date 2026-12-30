@@ -7,14 +7,12 @@
 //! this build of it ([`crate::seen_tools`]). A pinned build that has not run here yet is started
 //! with the host once, to learn them.
 
-use crate::credentials::{ApiKey, CREDENTIAL_META_KEY, Credential, credential_for, site_login};
+use crate::credentials::site_login;
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{
     LaunchContext, PackMount, build_id, collect_pack_mounts, launch_spec, plugin_data_dir,
 };
-use crate::plugin_process::{
-    HANDSHAKE_TIMEOUT, PluginConfirmHandler, PluginProcess, Redactor, plugin_env,
-};
+use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginConfirmHandler, PluginProcess, plugin_env};
 use crate::plugin_web::PluginWeb;
 use crate::plugins::{
     LoadedPlugin, McpToolDescriptor, has_pin, namespace_plugin_tool, plan_tool_pin,
@@ -42,7 +40,6 @@ use rmcp::model::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::io::Read;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -100,8 +97,6 @@ struct Witness {
 
 struct Running {
     process: PluginProcess,
-    /// Set for a plugin that is handed a key: its stderr passes through this.
-    redactor: Option<Redactor>,
     /// Set for a plugin that may use some web sites.
     web: Option<Arc<PluginWeb>>,
     /// Active confirmation callback during a client tool call (for `permissions.confirm = true`).
@@ -296,10 +291,6 @@ pub(crate) struct ProcessPlugins {
     /// The pin file of the project, for telling which plugins are worth starting to learn their
     /// tools.
     pin_path: Arc<PathBuf>,
-    /// Test seam; `None` asks `nexteda-cred` for each call that needs a credential.
-    credential: Option<Credential>,
-    /// Test seam for what credentialed plugins write to stderr.
-    stderr: Option<Redactor>,
 }
 
 /// A forwarded call that brought no answer.
@@ -510,8 +501,6 @@ impl ProcessPlugins {
         if let Some(warning) = &spec.warning {
             eprintln!("nexteda-host warning: {warning}");
         }
-        let redactor = credential_for(&plugin.manifest)?
-            .map(|_| self.stderr.clone().unwrap_or_else(Redactor::to_host_stderr));
         let confirm_slot: Arc<Mutex<Option<PluginConfirmHandler>>> = Arc::default();
         let asking: Arc<Mutex<Asking>> = Arc::default();
         let confirm_handler: Option<PluginConfirmHandler> =
@@ -542,14 +531,13 @@ impl ProcessPlugins {
                 login: site_login(plugin),
             })?)),
         };
-        let process = PluginProcess::start_redacted(
+        let process = PluginProcess::start_asking(
             id,
             &spec.program,
             &spec.args,
             &spec.cwd,
             &env,
             HANDSHAKE_TIMEOUT,
-            redactor.clone(),
             confirm_handler,
             web.clone(),
             #[cfg(windows)]
@@ -573,7 +561,6 @@ impl ProcessPlugins {
         });
         Ok(Running {
             process,
-            redactor,
             web,
             confirm_slot,
             asking,
@@ -923,16 +910,6 @@ impl ProcessPlugins {
         Ok((uri, answer))
     }
 
-    /// The credential helper is a child process we wait for, so not on this thread.
-    async fn load_credential(&self, id: &'static str) -> Result<Credential> {
-        if let Some(given) = &self.credential {
-            return Ok(given.clone());
-        }
-        tokio::task::spawn_blocking(move || crate::credentials::load(id))
-            .await
-            .context("read the plugin's credential")
-    }
-
     #[allow(clippy::too_many_arguments)]
     async fn forward(
         &self,
@@ -963,10 +940,6 @@ impl ProcessPlugins {
         } else {
             None
         };
-        let credential = match credential_for(&plugin.manifest)? {
-            Some(id) => Some(self.load_credential(id).await?),
-            None => None,
-        };
         let run = match plugin.manifest.permissions.output {
             OutputScope::RunDir => Some(allocate_run_dir(runs_root, &plugin.manifest)?),
             OutputScope::None => None,
@@ -986,25 +959,6 @@ impl ProcessPlugins {
         if let Some(run) = &run {
             let (key, value) = run.request_meta();
             meta.0.insert(key.to_owned(), value);
-        }
-        if let Some(credential) = &credential {
-            meta.0
-                .insert(CREDENTIAL_META_KEY.to_owned(), credential.meta());
-        }
-        let key = match &credential {
-            Some(Credential::Live(key)) => Some(key),
-            _ => None,
-        };
-        if let (Some(key), Some(redactor)) = (key, &running.redactor) {
-            let mut secrets = redactor
-                .secrets
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            for secret in [&key.access_key, &key.secret_key] {
-                if !secrets.contains(secret) {
-                    secrets.push(secret.clone());
-                }
-            }
         }
         if let Some(instrument) = &instrument {
             meta.0.insert(
@@ -1106,16 +1060,7 @@ impl ProcessPlugins {
             None
         };
         let answer = self
-            .exchange(
-                id,
-                &plugin.dir,
-                tool,
-                &running.0,
-                params,
-                run.as_ref(),
-                key,
-                cancelled,
-            )
+            .exchange(id, &plugin.dir, tool, &running.0, params, cancelled)
             .await;
         drop(_confirm_guard);
         drop(_confirm_gate);
@@ -1179,8 +1124,7 @@ impl ProcessPlugins {
         .await
     }
 
-    /// Send the call and wait for the answer, the timeout or the client's cancellation. Whatever
-    /// comes back is free of the plugin's API key.
+    /// Send the call and wait for the answer, the timeout or the client's cancellation.
     #[allow(clippy::too_many_arguments)]
     async fn exchange(
         &self,
@@ -1189,8 +1133,6 @@ impl ProcessPlugins {
         tool: &str,
         running: &Arc<Running>,
         params: CallToolRequestParams,
-        run: Option<&RunDir>,
-        key: Option<&ApiKey>,
         cancelled: impl Future<Output = ()>,
     ) -> Result<CallToolResult, Unanswered> {
         let failed = |error| Unanswered {
@@ -1228,11 +1170,6 @@ impl ProcessPlugins {
         if matches!(outcome, Some(Err(_))) {
             running.process.shutdown().await;
         }
-        // Run files are served to the client and kept with the project: however the call ended,
-        // none may hold the key.
-        if let (Some(key), Some(run)) = (key, run) {
-            remove_run_holding_key(id, run, key).map_err(failed)?;
-        }
         let Some(outcome) = outcome else {
             return Err(Unanswered {
                 outcome: Outcome::Cancelled,
@@ -1240,25 +1177,14 @@ impl ProcessPlugins {
             });
         };
         match outcome {
-            Ok(Ok(result)) => {
-                if let Some(key) = key {
-                    let text = serde_json::to_string(&result).map_err(|e| failed(e.into()))?;
-                    refuse_echoed_key(id, key, &text).map_err(failed)?;
-                }
-                Ok(result)
-            }
+            Ok(Ok(result)) => Ok(result),
             Ok(Err(err)) => {
                 if self.lock().get(id).is_none_or(|h| h.plugin.dir != dir) {
                     return Err(failed(anyhow!(
                         "plugin {id} was switched off, removed or updated during the call; the call's outcome is unknown"
                     )));
                 }
-                let mut err = err.to_string();
-                if let Some(key) = key
-                    && refuse_echoed_key(id, key, &err).is_err()
-                {
-                    err = "the plugin's error quoted the API key and is withheld".into();
-                }
+                let err = err.to_string();
                 let exited = running.process.exit_status();
                 self.mark_failed(id, running, err.clone());
                 Err(failed(match exited {
@@ -1425,68 +1351,6 @@ fn exposed_tool(name: String, d: &McpToolDescriptor) -> Tool {
     tool
 }
 
-fn remove_run_holding_key(id: &str, run: &RunDir, key: &ApiKey) -> Result<()> {
-    if !holds_key(&run.path, key)? {
-        return Ok(());
-    }
-    std::fs::remove_dir_all(&run.path).with_context(|| {
-        format!(
-            "plugin {id} wrote the API key into {}; delete that directory",
-            run.path.display()
-        )
-    })?;
-    bail!("plugin {id} wrote the API key into its run directory; the run was deleted")
-}
-
-/// Whether any file under `dir` contains the key. Links are not followed.
-fn holds_key(dir: &Path, key: &ApiKey) -> Result<bool> {
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
-                pending.push(entry.path());
-            } else if kind.is_file() && file_holds(&entry.path(), key)? {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
-}
-
-fn file_holds(path: &Path, key: &ApiKey) -> Result<bool> {
-    let needles = [key.access_key.as_bytes(), key.secret_key.as_bytes()];
-    let keep = needles.iter().map(|n| n.len()).max().unwrap_or(0);
-    let mut file = std::fs::File::open(path)?;
-    let mut window = Vec::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            return Ok(false);
-        }
-        window.extend_from_slice(&buffer[..read]);
-        if needles
-            .iter()
-            .any(|n| !n.is_empty() && window.windows(n.len()).any(|w| w == *n))
-        {
-            return Ok(true);
-        }
-        let drop = window.len().saturating_sub(keep);
-        window.drain(..drop);
-    }
-}
-
-/// A key must not reach the model, the session file or a report through a plugin's answer.
-fn refuse_echoed_key(id: &str, key: &ApiKey, text: &str) -> Result<()> {
-    ensure!(
-        !text.contains(&key.access_key) && !text.contains(&key.secret_key),
-        "plugin {id} put the API key into its result; the result is withheld"
-    );
-    Ok(())
-}
-
 /// The plugin saw copies; whoever reads the answer knows the originals.
 fn restore_paths(result: &mut CallToolResult, inputs: &Inputs) {
     if let Some(structured) = &mut result.structured_content {
@@ -1505,7 +1369,6 @@ fn restore_paths(result: &mut CallToolResult, inputs: &Inputs) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::credentials::{ApiKey, JLCPCB_OPENAPI};
     use crate::plugins::compute_plugin_content_sha256;
     use crate::plugins::{commit_tool_pin, load_plugins};
     use std::fs;
@@ -1551,23 +1414,12 @@ mod tests {
         Ok(())
     }
 
-    const ACCESS: &str = "ACCESS-VALUE-0456";
-    const SECRET: &str = "SECRET-VALUE-0123";
-    const ID: &str = "nexteda.supply-jlcpcb";
+    const ID: &str = "test.probe";
 
-    fn key() -> ApiKey {
-        ApiKey {
-            app_id: "app".into(),
-            access_key: ACCESS.into(),
-            secret_key: SECRET.into(),
-        }
-    }
-
-    /// The probe example, installed under the name of the one plugin that gets a key.
+    /// The probe example as a plugin next to the host.
     struct Rig {
         dir: tempfile::TempDir,
         plugins: ProcessPlugins,
-        stderr: Arc<Mutex<String>>,
     }
 
     async fn probe() -> Rig {
@@ -1582,48 +1434,43 @@ mod tests {
             .and_then(Path::parent)
             .unwrap()
             .join("examples")
-            .join(format!("credential_probe{}", std::env::consts::EXE_SUFFIX));
+            .join(format!("plugin_probe{}", std::env::consts::EXE_SUFFIX));
         assert!(
             built.is_file(),
             "build it first: cargo build -p nexteda-host --examples"
         );
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| -> PathBuf { dir.path().join(name) };
-        for name in ["bin", "plugins/supply", "project", "data"] {
+        for name in ["bin", "plugins/probe", "project", "data"] {
             fs::create_dir_all(at(name)).unwrap();
         }
-        let plugin = at("bin").join(format!(
-            "nexteda-supply-jlcpcb{}",
-            std::env::consts::EXE_SUFFIX
-        ));
+        let plugin = at("bin").join(format!("nexteda-probe{}", std::env::consts::EXE_SUFFIX));
         // A copy is still open for writing in whatever another test starts at that moment, and
         // Linux does not run such a file ("Text file busy").
         #[cfg(unix)]
         std::os::unix::fs::symlink(&built, plugin).unwrap();
         #[cfg(windows)]
         fs::copy(&built, plugin).unwrap();
-        fs::write(at("plugins/supply/README.md"), "probe").unwrap();
+        fs::write(at("plugins/probe/README.md"), "probe").unwrap();
         let files = vec!["README.md".to_owned()];
         let manifest = json!({
             "schemaVersion": 1, "id": ID, "name": "probe", "version": "0.1.0",
-            "kind": "process", "license": "Apache-2.0", "entry": "nexteda-supply-jlcpcb",
+            "kind": "process", "license": "Apache-2.0", "entry": "nexteda-probe",
             "files": files,
-            "contentSha256": compute_plugin_content_sha256(&at("plugins/supply"), &files).unwrap(),
+            "contentSha256": compute_plugin_content_sha256(&at("plugins/probe"), &files).unwrap(),
             "permissions": {
                 "filesystem": filesystem, "output": "run-dir",
-                "network": "allowlist:open.jlcpcb.com", "credentials": [JLCPCB_OPENAPI],
+                "network": "none",
                 "externalBinary": [],
             },
             "signature": { "publisher": "official", "status": "unsigned-local" },
         });
         fs::write(
-            at("plugins/supply/nexteda-plugin.json"),
+            at("plugins/probe/nexteda-plugin.json"),
             manifest.to_string(),
         )
         .unwrap();
 
-        let stderr = Arc::new(Mutex::new(String::new()));
-        let sink = stderr.clone();
         // As the host names it, or the receipt takes its files for outside the project.
         let project = at("project").canonicalize().unwrap();
         let own = nexteda_evidence::Identity::load_or_create(&at("data")).unwrap();
@@ -1631,11 +1478,6 @@ mod tests {
         let receipts = crate::receipts::Receipts::new(project.join("runs"), notary);
         let seeded = ProcessPlugins {
             receipts: Some(Arc::new(ReceiptBook::new(&project, receipts))),
-            credential: Some(Credential::Live(key())),
-            stderr: Some(Redactor {
-                secrets: Arc::default(),
-                sink: Arc::new(move |text| sink.lock().unwrap().push_str(text)),
-            }),
             seen: Some(Arc::new(SeenTools::new(&at("data")))),
             ..Default::default()
         };
@@ -1670,101 +1512,7 @@ mod tests {
         let pins = at("project/mcp-pins.json");
         let plan = plan_tool_pin(&pins, ID, &tools).unwrap();
         commit_tool_pin(&pins, ID, &tools, &plan.approval_digest, &|| false).unwrap();
-        Rig {
-            dir,
-            plugins,
-            stderr,
-        }
-    }
-
-    impl Rig {
-        /// Everything the client would see of one call.
-        async fn call(&self, mode: &str) -> String {
-            let project = self.dir.path().join("project");
-            let outcome = self
-                .plugins
-                .call(
-                    &self
-                        .plugins
-                        .target("nexteda_supply_jlcpcb__probe")
-                        .expect("hosted tool"),
-                    CallArguments {
-                        handed: Some(rmcp::object!({ "mode": mode })),
-                        ..CallArguments::default()
-                    },
-                    None,
-                    None,
-                    &project.join("mcp-pins.json"),
-                    &project.join("runs"),
-                    std::future::pending(),
-                )
-                .await;
-            match outcome {
-                Ok(result) => serde_json::to_string(&result).unwrap(),
-                Err(err) => format!("error: {err:#}\n{err:?}"),
-            }
-        }
-
-        /// The client's view, what `plugins_list` shows and what reached the host's stderr.
-        async fn seen(&self, mode: &str, stderr_has: Option<&str>) -> String {
-            let answer = self.call(mode).await;
-            if let Some(marker) = stderr_has {
-                for _ in 0..100 {
-                    if self.stderr.lock().unwrap().contains(marker) {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                let logged = self.stderr.lock().unwrap().clone();
-                assert!(logged.contains(marker), "{mode}: {logged}");
-            }
-            let all = format!(
-                "{answer}\n{:?}\n{}",
-                self.plugins.status(ID),
-                self.stderr.lock().unwrap()
-            );
-            assert!(
-                !all.contains(ACCESS) && !all.contains(SECRET),
-                "{mode}: {all}"
-            );
-            answer
-        }
-
-        fn assert_no_file_holds_the_key(&self) {
-            let receipts = self
-                .dir
-                .path()
-                .join("project/receipts/nexteda_supply_jlcpcb");
-            assert!(fs::read_dir(receipts).unwrap().next().is_some());
-            assert!(!holds_key(&self.dir.path().join("project"), &key()).unwrap());
-            assert!(!holds_key(&self.dir.path().join("data"), &key()).unwrap());
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_plugin_gets_the_key_and_no_answer_log_or_file_carries_it() {
-        let probe = probe().await;
-        assert!(probe.seen("ok", None).await.contains("mode live"));
-        for mode in ["result", "toolError"] {
-            let answer = probe.seen(mode, None).await;
-            assert!(answer.contains("result is withheld"), "{mode}: {answer}");
-        }
-        let answer = probe.seen("rpcError", None).await;
-        assert!(answer.contains("quoted the API key"), "{answer}");
-        // Either half of the key alone is withheld too.
-        for mode in [
-            "result:access",
-            "result:secret",
-            "toolError:secret",
-            "rpcError:secret",
-        ] {
-            let answer = probe.seen(mode, None).await;
-            assert!(
-                answer.contains("result is withheld") || answer.contains("quoted the API key"),
-                "{mode}: {answer}"
-            );
-        }
-        probe.assert_no_file_holds_the_key();
+        Rig { dir, plugins }
     }
 
     /// The receipt hashes what a call names before the plugin's copy of it is made, so a file
@@ -1782,7 +1530,7 @@ mod tests {
             .plugins
             .call(
                 &rig.plugins
-                    .target("nexteda_supply_jlcpcb__probe")
+                    .target("test_probe__probe")
                     .expect("hosted tool"),
                 CallArguments {
                     asked: Some(arguments.clone()),
@@ -1798,7 +1546,7 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(result.is_error, Some(true), "{result:?}");
-        let receipts = project.join("receipts/nexteda_supply_jlcpcb");
+        let receipts = project.join("receipts/test_probe");
         let receipt = fs::read_dir(receipts).unwrap().next().unwrap().unwrap();
         let envelope: serde_json::Value =
             serde_json::from_slice(&fs::read(receipt.path()).unwrap()).unwrap();
@@ -1822,23 +1570,6 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn stderr_and_crash_output_are_redacted() {
-        let probe = probe().await;
-        probe
-            .seen("stderr", Some("starting request with key [redacted]"))
-            .await;
-        probe
-            .seen(
-                "stderr:secret",
-                Some("starting request with key [redacted]"),
-            )
-            .await;
-        let answer = probe.seen("crash", Some("lost key [redacted]")).await;
-        assert!(answer.contains("error:"), "{answer}");
-        probe.assert_no_file_holds_the_key();
-    }
-
     /// The gate is in `mcp/instrument_call.rs`; these hold should another path reach an output tool.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_output_tool_is_not_forwarded_around_the_gate() {
@@ -1846,7 +1577,7 @@ mod tests {
         let at = |p: &str| rig.dir.path().join(p);
         let mut target = rig
             .plugins
-            .target("nexteda_supply_jlcpcb__probe")
+            .target("test_probe__probe")
             .expect("hosted tool");
         target.output = true;
         let err = rig
@@ -1884,41 +1615,11 @@ mod tests {
         assert!(err.to_string().contains("is an output tool"), "{err:#}");
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_run_file_with_the_key_is_deleted() {
-        let probe = probe().await;
-        for mode in ["file", "file:access", "file:secret"] {
-            let answer = probe.seen(mode, None).await;
-            assert!(answer.contains("run was deleted"), "{mode}: {answer}");
-        }
-        probe.assert_no_file_holds_the_key();
-    }
-
-    #[test]
-    fn a_long_line_and_a_key_split_between_reads_are_both_redacted() {
-        let seen = Arc::new(Mutex::new(String::new()));
-        let sink = seen.clone();
-        let redactor = Redactor {
-            secrets: Arc::new(Mutex::new(vec![SECRET.into()])),
-            sink: Arc::new(move |text| sink.lock().unwrap().push_str(text)),
-        };
-        // No newline for far longer than a chunk, with a key across a read boundary.
-        let mut noise = "x".repeat(4096 * 17 - 8);
-        noise.push_str(SECRET);
-        noise.push_str(&"y".repeat(9000));
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(redactor.forward(noise.as_bytes()));
-        let seen = seen.lock().unwrap();
-        assert!(seen.contains("[redacted]") && !seen.contains("VALUE"));
-        assert_eq!(seen.len(), noise.len() - SECRET.len() + "[redacted]".len());
-    }
-
     /// The host opened again on the same project, with a short idle time.
     fn reopened(rig: &Rig, data: &str, pins: &Path) -> ProcessPlugins {
         let at = |name: &str| rig.dir.path().join(name);
         let project = at("project").canonicalize().unwrap();
         ProcessPlugins {
-            credential: rig.plugins.credential.clone(),
             seen: Some(Arc::new(SeenTools::new(&at(data)))),
             pin_path: Arc::new(pins.to_path_buf()),
             ..Default::default()
@@ -1956,7 +1657,7 @@ mod tests {
     async fn ask(plugins: &ProcessPlugins, rig: &Rig, pins: &Path, mode: &str) -> Result<()> {
         plugins
             .call(
-                &plugins.target("nexteda_supply_jlcpcb__probe").unwrap(),
+                &plugins.target("test_probe__probe").unwrap(),
                 CallArguments {
                     handed: Some(rmcp::object!({ "mode": mode })),
                     ..CallArguments::default()
@@ -1988,7 +1689,7 @@ mod tests {
         assert_eq!(state(&plugins), "idle");
         let listed = plugins.exposed_tools(&pins);
         assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].name, "nexteda_supply_jlcpcb__probe");
+        assert_eq!(listed[0].name, "test_probe__probe");
         // A pin that kept only the digest is as good.
         let digest_only = file("v1.json", pinned["pins"][ID]["sha256"].clone());
         assert_eq!(plugins.exposed_tools(&digest_only).len(), 1);
@@ -2016,7 +1717,7 @@ mod tests {
         let plugins = reopened(&rig, "elsewhere", &rig.dir.path().join("none.json"));
         assert_eq!(state(&plugins), "idle");
         assert!(plugins.exposed_tools(&pins).is_empty());
-        let manifest = rig.dir.path().join("plugins/supply/nexteda-plugin.json");
+        let manifest = rig.dir.path().join("plugins/probe/nexteda-plugin.json");
         let text = fs::read_to_string(&manifest).unwrap();
         fs::write(&manifest, text.replace("\"0.1.0\"", "\"0.1.1\"")).unwrap();
         for _ in 0..2 {
@@ -2073,7 +1774,7 @@ mod tests {
         plugins.shutdown_all().await;
 
         // One that keeps something between calls stays.
-        fs::write(rig.dir.path().join("plugins/supply/keep-running"), "").unwrap();
+        fs::write(rig.dir.path().join("plugins/probe/keep-running"), "").unwrap();
         let plugins = reopened(&rig, "data", &pins);
         ask(&plugins, &rig, &pins, "plain").await.unwrap();
         tokio::time::sleep(IDLE * 2).await;

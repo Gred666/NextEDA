@@ -312,7 +312,6 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         "plugin {} is not a program",
         manifest.id
     );
-    crate::credentials::credential_for(manifest)?;
     let entry = manifest
         .entry
         .as_deref()
@@ -944,8 +943,6 @@ mod tests {
             )
         };
         assert!(err("missing", json!({}), &ctx).contains("not found next to the host"));
-        let greedy = json!({ "permissions": { "credentials": ["jlcpcb-openapi"] } });
-        assert!(err("eda", greedy, &ctx).contains("does not give it"));
         let with_files = json!({ "files": ["main.mjs"] });
         for entry in ["../bin/eda", "bin/eda", "eda.exe", "./eda", "eda.sh"] {
             assert!(

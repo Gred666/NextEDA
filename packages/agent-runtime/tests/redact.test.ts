@@ -182,12 +182,8 @@ describe("createRedactor", () => {
       const after = clean(lines.join("\n")).split("\n");
       return after.flatMap((line, i) => (line === lines[i] ? [] : [file]));
     });
-    // Key-shaped on purpose: the two keys of JLC's published signature example, and a leak sentinel.
-    expect(hits).toEqual([
-      "plugins/supply-jlcpcb/tests/stock_check.rs",
-      "plugins/supply-jlcpcb/tests/stock_check.rs",
-      "testcases/lib/records.test.mjs",
-    ]);
+    // Key-shaped on purpose: a leak sentinel.
+    expect(hits).toEqual(["testcases/lib/records.test.mjs"]);
   });
 
   it("keeps tool arguments valid when a value sits after an escaped newline", () => {

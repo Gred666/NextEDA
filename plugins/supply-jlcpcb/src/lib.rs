@@ -1,30 +1,23 @@
-//! Layer 2 MCP server for `nexteda.supply-jlcpcb`: stock and price of LCSC codes from the
-//! official JLCPCB component interface (#370). The key arrives from the host with each call.
+//! `nexteda.supply-jlcpcb`: stock and price of LCSC codes from the official JLCPCB component
+//! interface (#370). A WebAssembly plugin like any other: the host sends its requests, and the
+//! user's key with them, so the key never gets here.
 
 pub mod bom;
 pub mod check;
 pub mod source;
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
-use nexteda_plugin_sdk::RUN_DIR_META_KEY;
-use rmcp::handler::server::ServerHandler;
-use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
-};
-use rmcp::service::{RequestContext, RoleServer, ServiceExt};
-use rmcp::{ErrorData as McpError, object};
+use anyhow::{Context, Result, bail, ensure};
+use nexteda_plugin_sdk::server::{Call, serve};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const CREDENTIAL_META_KEY: &str = "io.nexteda/credential";
 /// BOM codes and candidates together.
 const MAX_CODES: usize = 1000;
 const MAX_BOARDS: u64 = 1_000_000;
 const SUPPLY_FILE: &str = "supply.json";
+const SOURCE: &str = "jlcpcb-openapi";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,10 +30,12 @@ struct Item {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Arguments {
     items: Option<Vec<Item>>,
-    bom_file: Option<PathBuf>,
+    bom_text: Option<String>,
     boards: Option<u64>,
     #[serde(default)]
     candidates: Vec<String>,
+    #[serde(default)]
+    previous_unit_prices_usd: BTreeMap<String, f64>,
 }
 
 fn code_of(text: &str) -> Result<String> {
@@ -50,35 +45,6 @@ fn code_of(text: &str) -> Result<String> {
             text.chars().take(40).collect::<String>()
         )
     })
-}
-
-/// What the request's `_meta` says about the source.
-enum Access {
-    Live(source::Key),
-    Sample,
-    None(String),
-}
-
-fn access(credential: Option<&Value>) -> Access {
-    let text = |key: &str| {
-        credential
-            .and_then(|c| c.get(key))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    };
-    match text("mode").as_deref() {
-        Some("sample") => Access::Sample,
-        Some("live") => match (text("appId"), text("accessKey"), text("secretKey")) {
-            (Some(app_id), Some(access_key), Some(secret_key)) => Access::Live(source::Key {
-                app_id,
-                access_key,
-                secret_key,
-            }),
-            _ => Access::None("the host passed an incomplete key".into()),
-        },
-        _ => Access::None(text("reason").unwrap_or_else(|| "the host passed no credential".into())),
-    }
 }
 
 /// UTC, `YYYY-MM-DDTHH:MM:SSZ`.
@@ -110,27 +76,27 @@ fn supply_entries<'a>(
     found
         .iter()
         .filter_map(|(code, part)| {
-            let entry =
-                json!({ "stock": part.stock?, "queriedAt": date, "source": "jlcpcb-openapi" });
+            let entry = json!({ "stock": part.stock?, "queriedAt": date, "source": SOURCE });
             Some((code.as_str(), entry))
         })
         .collect()
 }
 
 /// The whole call. A failed query is an error result that names no stock at all.
-pub fn stock_check(
-    arguments: Value,
-    credential: Option<&Value>,
-    run_dir: Option<&Path>,
-    endpoint: &str,
-) -> Result<(Value, bool)> {
+pub fn stock_check(arguments: Value, call: &mut Call) -> Result<Value, Value> {
+    let refused = |err: anyhow::Error| json!({ "error": format!("{err:#}") });
+    let (report, failed) = checked(arguments, call).map_err(refused)?;
+    if failed { Err(report) } else { Ok(report) }
+}
+
+fn checked(arguments: Value, call: &mut Call) -> Result<(Value, bool)> {
     let arguments: Arguments = serde_json::from_value(arguments).context("arguments")?;
     let boards = arguments.boards.unwrap_or(1);
     ensure!(
         (1..=MAX_BOARDS).contains(&boards),
         "boards must be 1 to {MAX_BOARDS}"
     );
-    let lines = match (arguments.items, arguments.bom_file) {
+    let lines = match (arguments.items, arguments.bom_text) {
         (Some(items), None) => {
             ensure!(!items.is_empty(), "items is empty");
             ensure!(
@@ -150,9 +116,13 @@ pub fn stock_check(
                 })
                 .collect::<Result<Vec<_>>>()?
         }
-        (None, Some(path)) => bom::read(&path)?,
-        _ => bail!("give exactly one of items or bomFile"),
+        (None, Some(text)) => bom::parse(&text)?,
+        _ => bail!("give exactly one of items or bomText"),
     };
+    let previous = arguments.previous_unit_prices_usd.iter();
+    let previous = previous
+        .map(|(code, price)| Ok((code_of(code)?, *price)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
     let order = check::order(&lines);
     let mut asked: Vec<String> = order.parts.iter().map(|p| p.code.clone()).collect();
     for candidate in &arguments.candidates {
@@ -170,94 +140,44 @@ pub fn stock_check(
         "at most {MAX_CODES} different codes per check"
     );
 
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let access = access(credential);
-    let (name, outcome, note) = match &access {
-        Access::Live(key) => (
-            "jlcpcb-openapi",
-            source::live_parts(endpoint, key, &asked),
-            "live answer of the JLCPCB component interface".to_owned(),
-        ),
-        Access::Sample => (
-            "sample",
-            source::sample_parts(&asked),
-            format!(
-                "RECORDED SAMPLE DATA of {}, NOT current stock or prices; do not decide an order from it",
-                source::sample_date()
-            ),
-        ),
-        Access::None(reason) => (
-            "none",
-            Ok(BTreeMap::new()),
-            format!("stock and price are unknown: {reason}"),
-        ),
-    };
-    let (found, error) = match outcome {
+    let now = utc(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs());
+    let (found, error) = match source::parts(&asked, |want| call.http(want)) {
         Ok(found) => (found, None),
         Err(err) => (BTreeMap::new(), Some(format!("{err:#}"))),
     };
-    // Prices are compared only between answers of the same kind.
-    let earlier = match run_dir {
-        Some(dir) if !found.is_empty() => check::earlier_prices(dir, name),
-        _ => BTreeMap::new(),
-    };
-    let mut report = check::report(&order, boards, &found, &asked, &earlier);
-    let head = [
-        ("source", json!(name)),
-        ("note", json!(note)),
-        ("checkedAt", json!(utc(now))),
-        ("checkedAtUnix", json!(now)),
-        ("boards", json!(boards)),
-        (
-            "notProvided",
-            json!({
-                "lifecycle": "unknown: the interface has no discontinued or end-of-life field",
-                "domesticStock": "unknown: this is JLCPCB assembly stock, not LCSC domestic stock",
-            }),
-        ),
-    ];
+    let mut report = check::report(&order, boards, &found, &asked, &previous);
+    report["source"] = json!(SOURCE);
+    report["checkedAt"] = json!(now);
+    report["boards"] = json!(boards);
+    report["notProvided"] = json!({
+        "lifecycle": "unknown: the interface has no discontinued or end-of-life field",
+        "domesticStock": "unknown: this is JLCPCB assembly stock, not LCSC domestic stock",
+    });
     let failed = error.is_some();
-    if let Some(object) = report.as_object_mut() {
-        for (key, value) in head {
-            object.insert(key.to_owned(), value);
-        }
-        if let Some(error) = error {
-            object.insert("error".to_owned(), json!(error));
-        }
+    if let Some(error) = error {
+        report["error"] = json!(error);
     }
-    if let Some(dir) = run_dir {
+    if let Some(dir) = call.run_dir() {
         std::fs::write(dir.join("report.json"), serde_json::to_vec_pretty(&report)?)
             .context("write report.json")?;
-        // Only live answers: recorded samples would read as a current query to the check.
-        let supply = match &access {
-            Access::Live(_) => supply_entries(&found, &utc(now)[..10]),
-            _ => BTreeMap::new(),
-        };
+        let supply = supply_entries(&found, &now[..10]);
         if !supply.is_empty() {
             std::fs::write(dir.join(SUPPLY_FILE), serde_json::to_vec_pretty(&supply)?)
                 .context("write supply.json")?;
-            if let Some(object) = report.as_object_mut() {
-                object.insert("supplyFile".to_owned(), json!(SUPPLY_FILE));
-                object.insert("pathsRelativeToRunDir".to_owned(), json!(true));
-            }
+            report["supplyFile"] = json!(SUPPLY_FILE);
+            report["pathsRelativeToRunDir"] = json!(true);
         }
-    }
-    // The stored price tiers are for the next comparison, not for the reader.
-    if let Some(object) = report.as_object_mut() {
-        object.remove("quotes");
-        object.remove("checkedAtUnix");
     }
     Ok((report, failed))
 }
 
-#[derive(Clone, Default)]
-pub struct SupplyServer;
-
-fn tool() -> Tool {
-    let mut tool = Tool::new(
-        "stock_check",
-        "Stock and USD unit price of LCSC parts at JLCPCB, for single codes or a whole BOM. Run it before an order. Lists short, out-of-stock, price-increased and unknown parts; never read unknown or sample data as in stock. A live answer also writes supply.json (`supplyFile`), which datasheet_check_selection takes as supplyPath: pass that file (under a host, its nexteda://run/ link from the result), never retype stock numbers.",
-        object!({
+pub fn tools() -> Value {
+    json!([{
+        "name": "stock_check",
+        "title": "查库存和价格",
+        "description": "Stock and USD unit price of LCSC parts at JLCPCB, for single codes or a whole BOM. Run it before an order. Lists short, out-of-stock, price-increased and unknown parts; never read unknown as in stock. It also writes supply.json (`supplyFile`), which datasheet_check_selection takes as supplyPath: pass that file (under a host, its nexteda://run/ link from the result), never retype stock numbers.",
+        "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true },
+        "inputSchema": {
             "type": "object",
             "properties": {
                 "items": {
@@ -273,97 +193,37 @@ fn tool() -> Tool {
                         "additionalProperties": false
                     }
                 },
-                "bomFile": { "type": "string", "description": "absolute path of an exported BOM (CSV/TSV), instead of items" },
+                "bomText": { "type": "string", "description": "the text of an exported BOM (CSV/TSV) with its header row, instead of items; this plugin reads no files" },
                 "boards": { "type": "integer", "minimum": 1 },
                 "candidates": {
                     "type": "array",
                     "items": { "type": "string" },
                     "description": "other LCSC codes of the same model, offered when a part is short"
+                },
+                "previousUnitPricesUsd": {
+                    "type": "object",
+                    "additionalProperties": { "type": "number" },
+                    "description": "unit prices of an earlier check by LCSC code; higher ones now are listed"
                 }
             },
             "additionalProperties": false
-        }),
-    );
-    tool.annotations = Some(
-        ToolAnnotations::with_title("查库存和价格")
-            .read_only(true)
-            .destructive(false)
-            .open_world(true),
-    );
-    tool
-}
-
-impl ServerHandler for SupplyServer {
-    fn get_info(&self) -> ServerConfig {
-        let capabilities = ServerCapabilities::builder().enable_tools().build();
-        ServerConfig::new(capabilities).with_server_info(Implementation::new(
-            "nexteda-supply-jlcpcb",
-            env!("CARGO_PKG_VERSION"),
-        ))
-    }
-
-    async fn list_tools(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(vec![tool()]))
-    }
-
-    fn get_tool(&self, name: &str) -> Option<Tool> {
-        (name == "stock_check").then(tool)
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, McpError> {
-        if request.name != "stock_check" {
-            return Err(McpError::invalid_params("unknown tool", None));
         }
-        let arguments = Value::Object(request.arguments.unwrap_or_default());
-        let credential = context.meta.get(CREDENTIAL_META_KEY).cloned();
-        let run_dir = context
-            .meta
-            .get(RUN_DIR_META_KEY)
-            .and_then(Value::as_str)
-            .map(PathBuf::from);
-        let outcome = tokio::task::spawn_blocking(move || {
-            stock_check(
-                arguments,
-                credential.as_ref(),
-                run_dir.as_deref(),
-                source::ENDPOINT,
-            )
-        })
-        .await
-        .map_err(|e| McpError::internal_error(format!("stock check failed: {e}"), None))?;
-        Ok(match outcome {
-            Ok((report, false)) => CallToolResult::structured(report),
-            Ok((report, true)) => CallToolResult::structured_error(report),
-            Err(err) => CallToolResult::structured_error(json!({ "error": format!("{err:#}") })),
-        }
-        .into())
-    }
+    }])
 }
 
 pub fn serve_stdio() -> Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("create the Tokio runtime")?;
-    runtime.block_on(async {
-        let service = SupplyServer
-            .serve(rmcp::transport::stdio())
-            .await
-            .map_err(|e| anyhow!("start the MCP stdio server: {e}"))?;
-        service
-            .waiting()
-            .await
-            .map_err(|e| anyhow!("the MCP stdio server failed: {e}"))?;
-        Ok(())
-    })
+    let call = |tool: &str, arguments: Value, call: &mut Call| match tool {
+        "stock_check" => stock_check(arguments, call),
+        _ => Err(json!({ "error": format!("unknown tool {tool}") })),
+    };
+    let me = ("nexteda-supply-jlcpcb", env!("CARGO_PKG_VERSION"));
+    serve(
+        me,
+        &tools(),
+        call,
+        std::io::stdin().lock(),
+        std::io::stdout().lock(),
+    )
 }
 
 #[cfg(test)]

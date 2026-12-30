@@ -15,9 +15,10 @@ cargo test --locked
 # MCP 工具面快照门禁（#235，随 cargo test 跑；要 PATH 上有 node；有意改工具面时更新见 插件规范.md「工具面快照门禁」）：
 # cargo test --locked -p nexteda-host --test tool_surface   以及各 Rust 插件的 --test tool_surface
 cargo run --locked --quiet -p nexteda-host -- --version
-cargo run --locked --quiet -p nexteda-host -- plugins plugins
+node scripts/build-plugins.mjs   # 把自家插件按发布时的样子拼到 target/plugins，用 Rust 写的 WASM 插件在这时编译
+cargo run --locked --quiet -p nexteda-host -- plugins target/plugins
 # 跨进程标准 MCP stdio 服务（集成测试 mcp_stdio 会自动拉起真实二进制验证）：
-# nexteda-host mcp --project <dir> [--plugins plugins] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] [--plugin-idle-secs <n>] [--eager-plugins]
+# nexteda-host mcp --project <dir> [--plugins target/plugins] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] [--plugin-idle-secs <n>] [--eager-plugins]
 # 转正、收回交接权、钉住工具的人工确认（#243）新旧两条协议路径都在 mcp_stdio 里跑：
 cargo test --locked -p nexteda-host --test mcp_stdio promote
 cargo test --locked -p nexteda-host --test mcp_stdio need_the_human
@@ -147,14 +148,14 @@ cargo run --locked -q -p nexteda-host -- plugins packs-trial   # 试用包清单
 # 纯 Rust 双引擎手册参数抽取进程插件（pdfplumber + hayro，零外部 DLL，含跨进程 MCP stdio 与冲突/扫描/坏字形切图测试）：
 cargo test --locked -p nexteda-datasheet
 # 器件选型检查（#372，docs/器件选型.md）在上一条里：tests/selection_tests.rs 覆盖四类选型错误与正确记录不误报
-# 库存和价格插件（样例和本地假服务器，不联网）；经真宿主走一遍是宿主的 --test supply_stdio（自己先编插件）
+# 库存和价格插件（测试替宿主回答，不联网）；编成 WASM 经真宿主走一遍是宿主的 --test supply_stdio
 cargo test --locked -p nexteda-supply-jlcpcb
 ```
 
 ### 验收测试用例运行器（#255，`ci-core` 的 `testcases` 任务）
 
 ```bash
-cargo build --locked -p nexteda-host -p nexteda-sim-ngspice  # 运行器经真实宿主调用插件（含用例 2 的原生仿真插件）
+cargo build --locked -p nexteda-host -p nexteda-wasm -p nexteda-sim-ngspice  # 运行器经真实宿主调用插件（含用例 2 的原生仿真插件）
 node --test "testcases/lib/*.test.mjs"                       # 运行器自身：判定口径、退出码、宿主确认只放行点名的插件
 node --test "testcases/*/*.test.mjs"                         # 各用例自带的判定逻辑与回归/变异测试
 # 用例 1 审仓库里那份真实导出的双层板（#234）：10 PASS + 3 FAIL + 6 UNVERIFIED，退出码 1；没过的 3 项和原因见用例 1 的 README；case.test.mjs 在上一行里就会核对这个结果
@@ -312,7 +313,7 @@ node plugins/review-schematic/scripts/review.mjs run --netlist <design.enet> --b
 
 ```powershell
 node --test "plugins/mfg-check/tests/*.test.mjs" "plugins/mfg-check/mcp/*.test.mjs"
-cargo run --locked --quiet -p nexteda-host -- plugins plugins
+cargo run --locked --quiet -p nexteda-host -- plugins target/plugins
 ```
 
 - CI 在 Ubuntu、Windows 与 Node 24、26 上各跑一次，零第三方依赖（仅 `node:` 内置模块）。
@@ -333,7 +334,7 @@ node --test "plugins/bringup/tests/*.test.mjs"
 node --test "plugins/impedance-check/tests/*.test.mjs" "plugins/impedance-check/mcp/*.test.mjs"
 # 叠层与工艺限值数据包（清单哈希、每条限值的出处和适用条件，#515）：
 node --test "plugins/pack-stackup-jlcpcb/tests/*.test.mjs"
-cargo run --locked --quiet -p nexteda-host -- plugins plugins
+cargo run --locked --quiet -p nexteda-host -- plugins target/plugins
 ```
 
 - CI 在 Ubuntu、Windows 与 Node 24、26 上各跑一次，零第三方依赖（仅 `node:` 内置模块）。
@@ -349,6 +350,6 @@ $env:NEXTEDA_REQUIRE_LIVE_NGSPICE = "1"
 cargo test --locked -p nexteda-sim-ngspice --test live_ngspice -- --nocapture
 ```
 
-- 清单 `plugins/sim-ngspice/nexteda-plugin.json` 由 `cargo run --locked --quiet -p nexteda-host -- plugins plugins` 统一校验 SHA-256。
+- 清单 `plugins/sim-ngspice/nexteda-plugin.json` 由 `cargo run --locked --quiet -p nexteda-host -- plugins target/plugins` 统一校验 SHA-256。
 - 离线 9 项 + 真机 6 项覆盖：SPICE 安全静态预检（含 `.control\t`/`;`、`\shell`/引号命令、反引号替换、`alias`、`$var`、`set rawfile`、`.inc`、引号绕过重定向、`filesource` 与已审批 `modelPaths` 递归扫描）、Linux `ngspice revision` 解析与非零探活拒载、Latin-1 非 UTF-8 日志/管道恢复、PADS/SPICE 网表盘点、一阶 RC 低通 `-3.0103 dB / -45.000°`（守死 `set units=degrees` + 直接 `cph()`）、用例 2 12V→5V/2A Buck 瞬态 + Middlebrook AC + 4 角点（行为模型强制 `verdict: "unverified"` 且全部 15 项落盘产物纳入 `report.files`）、真实 `ngspice-47` 失败 `.meas` 捕获、超时强杀与 Windows 运行目录立即解锁（无 `WinError 32`）、双理想电压源短路不收敛（`convergence_failed` / `unverified`）、跨进程 MCP stdio `_meta["io.nexteda/runDir"]` 真机往返。
 - 变异对照：初版 7 处 + Verifier 5 轮打磨新增 8 处（共 15 处）全部被对应测试捕获，详查 [docs/ngspice仿真插件.md](ngspice仿真插件.md) 与 [docs/REVIEWS/2026-12-20-sim-ngspice.md](REVIEWS/2026-12-20-sim-ngspice.md)。

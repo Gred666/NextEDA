@@ -1,10 +1,8 @@
-//! Read the order lines of a BOM exported as CSV or tab-separated text (嘉立创EDA writes UTF-16).
-//! Errors never quote the file, which may not be a BOM at all.
+//! Read the order lines of a BOM exported as CSV or tab-separated text. Errors never quote the
+//! text, which may not be a BOM at all.
 
 use anyhow::{Context, Result, bail, ensure};
-use std::path::Path;
 
-const MAX_BOM_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_LINES: usize = 1000;
 
 /// One line to be ordered; `code` is `None` when the line names no LCSC part.
@@ -23,42 +21,8 @@ pub fn lcsc_code(text: &str) -> Option<String> {
         .then_some(code)
 }
 
-fn decode(bytes: &[u8]) -> Result<String> {
-    let utf16 = |data: &[u8], read: fn([u8; 2]) -> u16| -> Result<String> {
-        ensure!(
-            data.len().is_multiple_of(2),
-            "the BOM is not complete UTF-16"
-        );
-        let units: Vec<u16> = data.chunks_exact(2).map(|c| read([c[0], c[1]])).collect();
-        String::from_utf16(&units)
-            .ok()
-            .context("the BOM is not valid UTF-16")
-    };
-    match bytes {
-        [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
-        [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
-        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8(rest.to_vec())
-            .ok()
-            .context("the BOM is not valid UTF-8"),
-        _ => String::from_utf8(bytes.to_vec())
-            .ok()
-            .context("the BOM must be UTF-8 or UTF-16; save it again in one of those"),
-    }
-}
-
-pub fn read(path: &Path) -> Result<Vec<Line>> {
-    ensure!(path.is_absolute(), "bomFile must be an absolute path");
-    let meta = std::fs::metadata(path)
-        .with_context(|| format!("cannot read the BOM {}", path.display()))?;
-    ensure!(
-        meta.is_file() && meta.len() <= MAX_BOM_BYTES,
-        "the BOM must be a file of at most 2 MiB"
-    );
-    parse(&std::fs::read(path).context("read the BOM")?)
-}
-
-pub fn parse(bytes: &[u8]) -> Result<Vec<Line>> {
-    let text = decode(bytes)?;
+pub fn parse(text: &str) -> Result<Vec<Line>> {
+    let text = text.trim_start_matches('\u{feff}');
     let header = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     let delimiter = [b'\t', b';', b',']
         .into_iter()

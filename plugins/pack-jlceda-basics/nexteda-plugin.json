@@ -14,7 +14,6 @@
   "permissions": {
     "filesystem": "none",
     "network": "none",
-    "credentials": [],
     "externalBinary": []
   },
   "signature": {

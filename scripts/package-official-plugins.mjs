@@ -2,8 +2,8 @@
 /**
  * Deterministic official portable plugin packager for NextEDA's zero-server static registry (#587).
  *
- * Packages the OS-independent plugins under `plugins/` (all `pack-*` data/skill packs and portable
- * Node `process` plugins) into byte-reproducible `.zip` archives using only Node.js built-ins:
+ * Packages the OS-independent plugins (`pack-*` data/skill packs, Node `process` plugins and
+ * WebAssembly ones), as `build-plugins.mjs` puts them together, into byte-reproducible `.zip` archives using only Node.js built-ins:
  *   - Whitelists `nexteda-plugin.json` plus every file declared in `manifest.files` (no tests or
  *     extra files leaked into release archives).
  *   - Verifies UTF-8 (no BOM), no symlinks, strict equal-plugin manifest limits (`name <= 40`,
@@ -21,6 +21,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
+import { buildPlugins } from "./build-plugins.mjs";
 
 export const PORTABLE_OFFICIAL_PLUGINS = Object.freeze([
   "bringup",
@@ -33,6 +34,7 @@ export const PORTABLE_OFFICIAL_PLUGINS = Object.freeze([
   "pack-stackup-jlcpcb",
   "review-schematic",
   "script-check",
+  "supply-jlcpcb",
   "view-3d",
 ]);
 
@@ -47,7 +49,6 @@ export const HOST_PAIRED_NATIVE_PLUGINS = Object.freeze([
   "eda-jlceda",
   "experience-library",
   "sim-ngspice",
-  "supply-jlcpcb",
 ]);
 
 export const DEFAULT_RELEASE_BASE_URL =
@@ -157,7 +158,7 @@ export function inspectPortablePlugin(pluginDir) {
   if (!manifest.version || charCount(manifest.version) > MAX_VERSION_CHARS) {
     throw new Error(`${manifest.id}: version must be 1..=${MAX_VERSION_CHARS} chars`);
   }
-  if (manifest.kind !== "pack" && manifest.kind !== "process") {
+  if (!["pack", "process", "wasm"].includes(manifest.kind)) {
     throw new Error(`${manifest.id}: unsupported portable plugin kind ${manifest.kind}`);
   }
   if (manifest.kind === "process") {
@@ -429,7 +430,7 @@ export function packageOfficialPlugins({
 
 export function parseCliArgs(argv) {
   const args = {
-    pluginsRoot: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "plugins"),
+    pluginsRoot: null,
     outDir: null,
     releaseBaseUrl: DEFAULT_RELEASE_BASE_URL,
     mirrorBaseUrls: [],
@@ -511,6 +512,7 @@ export function parseCliArgs(argv) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const opts = parseCliArgs(process.argv.slice(2));
+  opts.pluginsRoot ??= buildPlugins();
   const result = packageOfficialPlugins(opts);
   for (const item of result.packaged) {
     console.log(

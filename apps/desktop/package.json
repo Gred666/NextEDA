@@ -7,7 +7,7 @@
   "license": "Apache-2.0",
   "main": "./out/main/index.js",
   "scripts": {
-    "dev": "electron-vite dev",
+    "dev": "node ../../scripts/build-plugins.mjs && electron-vite dev",
     "build": "electron-vite build",
     "dist": "electron-vite build && electron-builder --win nsis --x64 --publish never",
     "stage:win": "node scripts/stage-resources.mjs --target-dir ../../target/release --out .stage/resources",

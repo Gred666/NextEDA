@@ -478,7 +478,7 @@ fn a_signature_decides_what_a_plugin_may_call_itself_and_nothing_more() -> Resul
     for change in [
         json!({ "permissions": { "filesystem": "none", "network": "allowlist:a.example" } }),
         json!({ "permissions": { "filesystem": "none", "network": "none",
-            "credentials": ["jlcpcb-openapi"] } }),
+            "credentials": ["a-key"] } }),
         json!({ "kind": "process", "entry": "tool.exe" }),
         json!({ "kind": "wasm" }),
     ] {
