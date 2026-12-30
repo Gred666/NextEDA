@@ -667,11 +667,22 @@ impl<'a> Deck<'a> {
         // `ako:` takes the parameters of another model, before the type.
         let at = 1 + usize::from(word(1).is_some_and(|w| w.starts_with("ako:")));
         let kind = word(at).ok_or_else(|| refused(".model without a type"))?;
-        if all[..=at].iter().any(|t| t.quoted) {
-            return Err(refused("a quote in the name or type of a model"));
+        let odd = |t: &Token| t.quoted || t.text(rest).contains('{');
+        if all[..=at].iter().any(odd) {
+            return Err(refused("a quote or brace in the name or type of a model"));
         }
         if let Some((_, param)) = FILE_MODELS.iter().find(|(name, _)| *name == kind) {
-            return self.with_files(rest, &[param], false);
+            let copied = self.with_files(rest, &[param], false)?;
+            let named = all
+                .iter()
+                .filter(|t| t.text(rest).eq_ignore_ascii_case(param));
+            // ngspice puts the value of a `.param` for braces, which may be the name of this one.
+            if rest.contains('{') || named.count() != 1 {
+                return Err(outside(format!(
+                    "a {kind} model names its file once, as {param}=\"...\", and has no braces"
+                )));
+            }
+            return Ok(copied);
         }
         if !MODEL_TYPES.contains(&kind.as_str()) {
             return Err(refused(format!(
@@ -847,7 +858,8 @@ fn ensure_settings(text: &str, allowed: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// A part of a card as ngspice takes it apart: blanks, `=`, `,` and brackets lie between.
+/// A part of a card as ngspice takes it apart: blanks, `=`, `,` and brackets of any kind but
+/// braces lie between.
 struct Token {
     /// With its quotes.
     whole: Range<usize>,
@@ -865,7 +877,7 @@ impl Token {
 }
 
 fn tokens(line: &str) -> Vec<Token> {
-    let between = |c: char| c.is_whitespace() || matches!(c, '=' | ',' | '(' | ')');
+    let between = |c: char| c.is_whitespace() || matches!(c, '=' | ',' | '(' | ')' | '[' | ']');
     let mut found = Vec::new();
     let mut at = 0;
     while let Some(next) = line[at..].find(|c| !between(c)) {
