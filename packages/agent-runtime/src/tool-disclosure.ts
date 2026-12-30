@@ -98,7 +98,11 @@ export function toolGroupOf(name: string): string | undefined {
   return sep > 0 ? name.slice(0, sep) : undefined;
 }
 
-/** Tokenize English identifiers (snake_case, kebab-case, camelCase) and Chinese unigrams + bigrams. */
+/**
+ * English identifiers (snake_case, kebab-case, camelCase) by word, Chinese by pairs of characters.
+ * One character two words share, as in 规格书 and 规则, is no match: it would load the wrong tools
+ * where saying that nothing matched shows the model all of them.
+ */
 export function tokenizeForSearch(text: string): string[] {
   const out: string[] = [];
   // Insert space on camelCase boundaries before lowercasing.
@@ -113,12 +117,8 @@ export function tokenizeForSearch(text: string): string[] {
   if (cjkRuns) {
     for (const run of cjkRuns) {
       const chars = [...run];
-      for (let i = 0; i < chars.length; i++) {
-        out.push(chars[i] as string);
-        if (i + 1 < chars.length) {
-          out.push(`${chars[i]}${chars[i + 1]}`);
-        }
-      }
+      if (chars.length === 1) out.push(run);
+      for (let i = 0; i + 1 < chars.length; i++) out.push(`${chars[i]}${chars[i + 1]}`);
     }
   }
   return out;
@@ -227,10 +227,7 @@ function scoreTool(
     const freq = doc.tf.get(tok);
     if (!freq) continue;
     const termIdf = idf.get(tok) ?? 0.5;
-    // Slight bonus for 2-char CJK bigrams over single CJK characters so exact phrases rank higher.
-    const ngramBoost = tok.length === 2 && /[\u4e00-\u9fff]{2}/.test(tok) ? 1.6 : 1.0;
-    score +=
-      ngramBoost * termIdf * ((freq * (k1 + 1)) / (freq + k1 * (1 - b + b * (doc.docLen / avgDocLen))));
+    score += termIdf * ((freq * (k1 + 1)) / (freq + k1 * (1 - b + b * (doc.docLen / avgDocLen))));
   }
   return score;
 }

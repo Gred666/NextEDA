@@ -237,7 +237,7 @@ describe("ToolDisclosureSession: progressive disclosure & BM25/CJK search", () =
     // Does NOT dump unrelated JLCEDA tools
     expect(route.matched).not.toContain("nexteda_eda_jlceda__jlceda_render");
 
-    // Two characters in a row count for more than the same ones scattered.
+    // Two characters in a row count, the same ones scattered do not.
     const withDecoy = [
       ...all,
       makeTool("a_decoy__x", "分热散析"),
@@ -245,8 +245,9 @@ describe("ToolDisclosureSession: progressive disclosure & BM25/CJK search", () =
     ];
     const ranked = new ToolDisclosureSession()
       .plan(withDecoy, { autoGroupMaxSize: 0 })
-      .search({ query: "散热分析", limit: 1 });
-    expect(ranked.matched).toEqual(["z_thermal__y"]);
+      .search({ query: "散热分析" });
+    expect(ranked.matched[0]).toBe("z_thermal__y");
+    expect(ranked.matched).not.toContain("a_decoy__x");
 
     // Subsequent search for already-loaded tools does not re-mark as newlyActivated
     const repeat = plan.search({ names: ["nexteda_review_schematic__schreview_run"] });
@@ -271,6 +272,8 @@ describe("ToolDisclosureSession: progressive disclosure & BM25/CJK search", () =
     const missed = plan.search({ query: "zzz" });
     expect(missed.matched).toEqual([]);
     expect(missed.text).toContain("acme_harness__route");
+    // One shared character, as in 线路 and 线束, is no find: it would hide that nothing fits.
+    expect(plan.search({ query: "线路" }).matched).toEqual([]);
   });
 
   it("keeps the host's own tools loaded, whatever they are called", () => {
