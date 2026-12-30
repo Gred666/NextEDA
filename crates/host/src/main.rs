@@ -178,6 +178,7 @@ fn run_guarded(_args: &[&str]) -> Result<i32> {
 }
 
 fn run_mcp(args: &[&str]) -> Result<()> {
+    nexteda_sandbox::keep_own_streams();
     let mut project: Option<PathBuf> = None;
     let mut plugins: Option<PathBuf> = None;
     let mut readonly = false;

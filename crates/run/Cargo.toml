@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 nexteda-plugin-sdk = { path = "../plugin-sdk" }
+nexteda-sandbox = { path = "../sandbox" }
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
