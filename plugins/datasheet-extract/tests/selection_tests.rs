@@ -742,6 +742,8 @@ fn a_maker_is_known_by_the_names_in_the_library() {
     assert_eq!(with(ti, "UMW(TI)", "TI").1, fail);
     assert_eq!(with(ti, "UMW(TI)", "").0, unknown);
     assert_eq!(with(ams, "AMS", "AMS"), (unknown, pass));
+    let lines = "Second source: AMS\nTexas Instruments Incorporated";
+    assert_eq!(with(lines, "AMS", "AMS").0, unknown, "two lines");
     assert_eq!(with(words, "ON(安森美)", "ON(安森美)").0, unknown);
     assert_eq!(with(words, "Linear", "Linear").0, unknown);
     assert_eq!(
