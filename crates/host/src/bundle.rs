@@ -20,7 +20,7 @@ use nexteda_evidence::{Kind, Subject};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -217,6 +217,7 @@ pub fn export_bundle(
     }
     let mut left_out: Vec<LeftOut> = left_out.into_values().collect();
     links_under(session.root(), "", &mut left_out)?;
+    left_out.sort_by(|a, b| a.path.cmp(&b.path));
 
     let manifest = BundleManifest {
         schema_version: 2,
@@ -259,6 +260,14 @@ pub fn export_bundle(
         let bytes = fs::read(path).with_context(|| format!("read {name}"))?;
         if local.named_in(&bytes) || payload_of(&bytes).is_some_and(|p| local.named_in(&p)) {
             names_local_folders.push(name.clone());
+        }
+    }
+
+    for rel in selected.keys() {
+        validate_no_symlink_components(session.root(), rel)?;
+        // A build leaves such names in what it wrote, and nobody reads through those files.
+        if local.named_in_file(&session.root().join(rel))? {
+            names_local_folders.push(rel.clone());
         }
     }
 
@@ -384,9 +393,6 @@ fn links_under(root: &Path, rel: &str, left_out: &mut Vec<LeftOut>) -> Result<()
     for entry in fs::read_dir(root.join(rel))? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
         let meta = fs::symlink_metadata(entry.path())?;
         let path = format!("{rel}{name}");
         if is_link_or_reparse(&meta) {
@@ -395,7 +401,7 @@ fn links_under(root: &Path, rel: &str, left_out: &mut Vec<LeftOut>) -> Result<()
                 files: 1,
                 why: "a link".to_owned(),
             });
-        } else if meta.is_dir() {
+        } else if meta.is_dir() && !name.starts_with('.') {
             links_under(root, &format!("{path}/"), left_out)?;
         }
     }
@@ -415,6 +421,8 @@ fn payload_of(bytes: &[u8]) -> Option<Vec<u8>> {
 /// The folders of this computer whose names say something about it or its user: the one the project
 /// is in, and the user's own.
 struct LocalFolders(Vec<String>);
+
+const PIECE: u64 = 1 << 20;
 
 impl LocalFolders {
     fn of(project: &Path) -> Self {
@@ -437,6 +445,25 @@ impl LocalFolders {
     fn named_in(&self, bytes: &[u8]) -> bool {
         let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
         self.0.iter().any(|form| text.contains(form))
+    }
+
+    /// In pieces: a project may hold files larger than the memory to spare.
+    fn named_in_file(&self, path: &Path) -> Result<bool> {
+        let read = || format!("read {}", path.display());
+        let mut file = fs::File::open(path).with_context(read)?;
+        let overlap = self.0.iter().map(String::len).max().unwrap_or(0);
+        let mut seen = Vec::new();
+        loop {
+            // What lies across two pieces is whole in the second.
+            seen.drain(..seen.len().saturating_sub(overlap));
+            let more = (&mut file).take(PIECE).read_to_end(&mut seen);
+            if more.with_context(read)? == 0 {
+                return Ok(false);
+            }
+            if self.named_in(&seen) {
+                return Ok(true);
+            }
+        }
     }
 }
 

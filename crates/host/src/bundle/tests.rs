@@ -113,7 +113,9 @@ fn the_whole_project_goes_in_and_what_does_not_is_told() -> Result<()> {
         fs::write(path, file)?;
     }
     #[cfg(unix)]
-    std::os::unix::fs::symlink(data.path(), project.path().join("firmware/lib"))?;
+    for link in ["firmware/lib", ".secrets"] {
+        std::os::unix::fs::symlink(data.path(), project.path().join(link))?;
+    }
     let mut session = WorkspaceSession::open(project.path(), false, data.path())?;
     let mut export = |include: &[&str], exclude: &[&str]| -> Result<(Vec<String>, Vec<String>)> {
         let named = |paths: &[&str]| paths.iter().map(|p| (*p).to_owned()).collect();
@@ -144,7 +146,8 @@ fn the_whole_project_goes_in_and_what_does_not_is_told() -> Result<()> {
         "references/ 1 manuals, left out unless included",
     ];
     if cfg!(unix) {
-        told.push("firmware/lib 1 a link");
+        told.extend([".secrets 1 a link", "firmware/lib 1 a link"]);
+        told.sort_unstable();
     }
     let whole = [
         "README",
@@ -279,5 +282,25 @@ fn no_folder_of_this_computer_goes_out_unsaid() -> Result<()> {
         panic!("{:?}", loud.report);
     };
     assert!(named.starts_with("evidence/receipts/") && named.ends_with(".result.json"));
+    Ok(())
+}
+
+/// The same of the project's own files, wherever in them it stands.
+#[test]
+fn a_file_of_the_project_that_names_a_folder_of_this_computer_is_told() -> Result<()> {
+    let project = tempdir()?;
+    let data = tempdir()?;
+    let out = tempdir()?;
+    let home = std::env::home_dir().context("home")?;
+    let home = home.join("sdk").display().to_string();
+    fs::create_dir(project.path().join("firmware"))?;
+    let across = format!("{}{home}", "x".repeat(PIECE as usize - 3));
+    fs::write(project.path().join("firmware/app.map"), across)?;
+    fs::write(project.path().join("firmware/main.c"), "int main;")?;
+    fs::write(project.path().join("firmware/empty.h"), "")?;
+    let mut session = WorkspaceSession::open(project.path(), false, data.path())?;
+    let zip = out.path().join("delivery.zip");
+    let report = export_bundle(&mut session, &zip, &BundleExportOptions::default())?;
+    assert_eq!(report.names_local_folders, ["firmware/app.map"]);
     Ok(())
 }
