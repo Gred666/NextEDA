@@ -34,6 +34,7 @@ pub(crate) fn scope(manifest: &PluginManifest, ctx: &LaunchContext) -> Result<Pr
     };
     Ok(ProgramScope {
         programs: manifest.permissions.programs.clone(),
+        leaves_running: manifest.permissions.leaves_running.clone(),
         at: chosen.remove(&manifest.id).unwrap_or_default(),
         shipped: Some(ctx.host_dir.join(SHIPPED)),
         not_in: vec![ctx.project_root.clone()],

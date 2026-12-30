@@ -798,6 +798,7 @@ mod tests {
                     site_auth: None,
                     external_binary: vec![],
                     programs: Default::default(),
+                    leaves_running: Vec::new(),
                     devices: Vec::new(),
                 },
                 signature: PluginSignature {
@@ -965,6 +966,7 @@ mod tests {
                 site_auth: None,
                 external_binary: vec![],
                 programs: Default::default(),
+                leaves_running: Vec::new(),
                 devices: Vec::new(),
             },
             signature: PluginSignature {
@@ -1358,6 +1360,7 @@ mod tests {
                     site_auth: None,
                     external_binary: vec![],
                     programs: Default::default(),
+                    leaves_running: Vec::new(),
                     devices: Vec::new(),
                 },
                 signature: PluginSignature {

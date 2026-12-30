@@ -277,7 +277,7 @@ pub fn tools() -> Value {
         tool(
             "jlceda_self_test",
             "试一遍嘉立创的各项功能",
-            "After an upgrade of the JLCEDA client: say which capabilities still work, by using them. Without a project it checks the client's API and the part library; with workcopyManifest also reading, DRC, export and an edit read back after a reopen. Nothing it does is kept in the work copy. Takes a minute or two.",
+            "After an upgrade of the JLCEDA client: say which capabilities still work, by using them. Without a project it checks the client's API and the part library; with workcopyManifest also reading, DRC, export and an edit read back after a reopen. Nothing it does is kept in the work copy. Takes a minute or two. The first time with a new build it only compares the API: call it again for the rest.",
             json!({
                 "type": "object",
                 "properties": { "workcopyManifest": { "type": "string" } },
@@ -339,6 +339,7 @@ pub(crate) fn answer(name: &str, args: &Value, call: &mut Call) -> Result<Value>
                 answer["endpoint"] = json!(cli.endpoint());
                 answer["compatibility"] = json!(cli.compatibility());
                 answer["capabilities"] = json!(cli.capabilities());
+                answer["comparedNow"] = json!(cli.compared_now);
                 Ok(answer)
             })
         }

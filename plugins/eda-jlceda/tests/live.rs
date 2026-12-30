@@ -1,4 +1,5 @@
-//! With the installed client in half-offline mode (`docs/VERIFICATION.md`):
+//! With the installed client in half-offline mode (`docs/VERIFICATION.md`). All of it, with a
+//! report: `node scripts/live-jlceda.mjs`. By hand:
 //!
 //!   cargo test -p nexteda-eda-jlceda --test live -- --ignored --nocapture --test-threads 1
 //!
@@ -164,7 +165,8 @@ fn many_changes_go_in_one_edit() -> Result<()> {
 }
 
 /// Testcase 1 drawn, laid out in one guarded edit, and exported as a 3D model. Then a short: that
-/// edit must not be kept. `NEXTEDA_KEEP` names a folder to copy the outcome to.
+/// edit must not be kept. `NEXTEDA_KEEP` names a folder to copy the outcome to,
+/// the project as `project`.
 #[test]
 #[ignore = "requires the JLCEDA Pro client and NEXTEDA_EDA_SEED"]
 fn testcase_1_is_drawn_and_laid_out() -> Result<()> {
@@ -251,6 +253,10 @@ fn testcase_1_is_drawn_and_laid_out() -> Result<()> {
 
     // A GND track across the board on top, along with changes of every other kind.
     let files = bench.files()?;
+    if let Some(to) = std::env::var_os("NEXTEDA_KEEP") {
+        let folder = bench.manifest.parent().context("folder")?;
+        copy_dir(folder, &Path::new(&to).join("project"))?;
+    }
     let short = json!({
         "rollbackOnDrcRegression": true,
         "remove": {"ids": [], "nets": ["GND"]},

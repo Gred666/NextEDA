@@ -984,7 +984,7 @@
     },
     {
       "name": "jlceda_self_test",
-      "description": "After an upgrade of the JLCEDA client: say which capabilities still work, by using them. Without a project it checks the client's API and the part library; with workcopyManifest also reading, DRC, export and an edit read back after a reopen. Nothing it does is kept in the work copy. Takes a minute or two.",
+      "description": "After an upgrade of the JLCEDA client: say which capabilities still work, by using them. Without a project it checks the client's API and the part library; with workcopyManifest also reading, DRC, export and an edit read back after a reopen. Nothing it does is kept in the work copy. Takes a minute or two. The first time with a new build it only compares the API: call it again for the rest.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,

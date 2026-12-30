@@ -7,6 +7,7 @@
 //                   edited, which shows in the project's own files
 //   calls.log       a line per process, `<first argument>|<action>`
 //   events.log      a line per script, open or close, `<action>|<session>`
+//   beats, stop     written by the service of mode `own_service`; what ends it
 //   sessions.tsv    an editor session per line, `id, renderId, origin, status, path`
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -42,6 +43,14 @@ fn save(rows: &[Vec<String>]) {
 
 fn is_open(id: &str) -> bool {
     sessions().iter().any(|r| r[0] == id && r[3] == "open")
+}
+
+/// Whether the service of mode `own_service` runs.
+fn serving() -> bool {
+    let beats = || fs::metadata(here("beats")).map_or(0, |meta| meta.len());
+    let before = beats();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    beats() > before
 }
 
 fn doc_answer(argv: &[String]) -> String {
@@ -163,6 +172,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        ["doctor"] if mode.contains("own_service") && !serving() => ok(r#"{"connected":false}"#),
         ["doctor"] => {
             // A service that only `mode query` starts: the first look finds nothing.
             let looked = here("looked");
@@ -178,6 +188,22 @@ fn main() {
             }
         }
         ["mode", "query"] if mode.contains("online_mode") => ok(r#"{"mode":"ONLINE"}"#),
+        // As the real one does: it starts a service that stays, unless there is one.
+        ["mode", "query"] if mode.contains("own_service") && !serving() => {
+            let mut service = std::process::Command::new(std::env::current_exe().unwrap());
+            let none = std::process::Stdio::null;
+            service.arg("service").stdin(none()).stdout(none()).stderr(none());
+            drop(service.spawn().unwrap());
+            while !serving() {}
+            ok(r#"{"mode":"HALF_OFFLINE"}"#)
+        }
+        ["service"] => {
+            let began = std::time::Instant::now();
+            while began.elapsed().as_secs() < 60 && !here("stop").exists() {
+                append("beats", "");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
         ["mode", "query"] => ok(r#"{"mode":"HALF_OFFLINE"}"#),
         ["session", "list"] => {
             let rows: Vec<String> = sessions()

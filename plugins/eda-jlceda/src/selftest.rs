@@ -14,9 +14,9 @@ const PART: &str = "C25804";
 
 type Use = fn(&str, &mut Call) -> Result<String>;
 
-const CLIENT: [(&str, Use); 2] = [("api", api), ("library", library)];
 /// The edit comes last: the others read the project as the user has it.
-const ON_A_PROJECT: [(&str, Use); 4] = [
+const OTHERS: [(&str, Use); 5] = [
+    ("library", library),
     ("read", read),
     ("drc", drc),
     ("export", export),
@@ -24,36 +24,37 @@ const ON_A_PROJECT: [(&str, Use); 4] = [
 ];
 
 pub(crate) fn run(manifest: Option<&str>, call: &mut Call) -> Result<Value> {
-    let mut checks = Vec::new();
-    let mut check = |id: &str, run: Use, at: &str| {
-        let start = Instant::now();
-        let (status, detail) = match run(at, call) {
-            Ok(detail) => ("works", detail),
-            Err(error) => ("fails", format!("{error:#}")),
+    let start = Instant::now();
+    let probe = answer("jlceda_probe", &json!({}), call);
+    let compared = matches!(&probe, Ok(probe) if probe["comparedNow"] == true);
+    let mut checks = vec![outcome("api", start, probe.and_then(|probe| api(&probe)))];
+    for (id, run) in OTHERS {
+        let why = match manifest {
+            _ if compared => {
+                "comparing the API of this new build took most of what one call may run; call again"
+            }
+            None if id != "library" => "needs workcopyManifest",
+            _ => {
+                let start = Instant::now();
+                checks.push(outcome(id, start, run(manifest.unwrap_or_default(), call)));
+                continue;
+            }
         };
-        checks.push(json!({ "id": id, "status": status, "detail": detail,
-            "seconds": start.elapsed().as_secs() }));
-    };
-    for (id, run) in CLIENT {
-        check(id, run, "");
-    }
-    for (id, run) in ON_A_PROJECT {
-        if let Some(manifest) = manifest {
-            check(id, run, manifest);
-        }
-    }
-    if manifest.is_none() {
-        let left = ON_A_PROJECT.map(|(id, _)| {
-            json!({ "id": id, "status": "not_tried", "detail": "needs workcopyManifest" })
-        });
-        checks.extend(left);
+        checks.push(json!({ "id": id, "status": "not_tried", "detail": why }));
     }
     call.files_changed.clear();
     Ok(json!({ "source": EvidenceSource::Tool, "checks": checks }))
 }
 
-fn api(_: &str, call: &mut Call) -> Result<String> {
-    let probe = answer("jlceda_probe", &json!({}), call)?;
+fn outcome(id: &str, start: Instant, tried: Result<String>) -> Value {
+    let (status, detail) = match tried {
+        Ok(detail) => ("works", detail),
+        Err(error) => ("fails", format!("{error:#}")),
+    };
+    json!({ "id": id, "status": status, "detail": detail, "seconds": start.elapsed().as_secs() })
+}
+
+fn api(probe: &Value) -> Result<String> {
     let capabilities = probe["capabilities"].as_object().context("none listed")?;
     let lost: Vec<_> = (capabilities.iter())
         .filter(|(_, state)| state["state"] != "available")

@@ -53,6 +53,7 @@ fn an_edit_goes_through_the_host_into_the_work_copy_alone() {
     let point = json!({ "pluginId": ID, "program": "lceda-pro", "path": editor });
     let pointed = host.call("plugins_set_program", point);
     assert_ne!(pointed["isError"], true, "{pointed}");
+    mock.mode("own_service").unwrap();
     let probe = host.call(&tool("jlceda_probe"), json!({}));
     let found = &probe["structuredContent"];
     assert_eq!(found["build"], NEWER, "{probe}");
@@ -69,11 +70,11 @@ fn an_edit_goes_through_the_host_into_the_work_copy_alone() {
         "part": { "supplier_refs": [{ "supplier": "LCSC", "part": "C25804" }] } }]);
     let edit = json!({ "workcopyManifest": manifest, "changes": change, "render": true });
 
-    mock.mode("lose_reply").unwrap();
+    mock.mode("own_service lose_reply").unwrap();
     let failed = host.call(&tool("jlceda_apply_changes"), edit.clone());
     assert_eq!(failed["isError"], true, "{failed}");
     assert_eq!(fs::read_dir(&copy).unwrap().count(), 1);
-    mock.mode("").unwrap();
+    mock.mode("own_service").unwrap();
     let done = host.call(&tool("jlceda_apply_changes"), edit);
     assert_eq!(done["structuredContent"]["status"], "verified", "{done}");
     assert!(copy.join("edited.esch2").is_file());
@@ -86,4 +87,11 @@ fn an_edit_goes_through_the_host_into_the_work_copy_alone() {
     );
     assert!(mock.open_sessions().is_empty());
     host.close();
+    // The editor's service outlives the calls, and with it a window the user may have open.
+    let beats = || fs::metadata(mock.dir.join("beats")).unwrap().len();
+    let before = beats();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(beats() > before);
+    fs::write(mock.dir.join("stop"), "").unwrap();
+    assert_eq!(mock.count("service|"), 1);
 }

@@ -71,12 +71,15 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 
 - 查询失败不是「没有这个方法」。按失败报，保留官方错误码，下次从没比完的地方接着比；当成空答案，会把好好的工具停掉。
 - 连接检查里的 `mode query` 会拉起常驻编辑器服务（`--owner` 和它的子进程），用完不会自己退出；单独跑 `doctor` 不会拉起。测试机要恢复原状，先用 `session list` 确认没有用户窗口，再用官方 `lceda-pro stop` 停掉。
+- 所以清单要写 `leavesRunning`。没写时宿主在调用结束时把服务一起结束：每次调用都要重新拉起，用户在这个服务上开着的窗口也可能跟着没了（窗口这一条是推断）。
 
 守它的测试：`plugins/eda-jlceda/tests/connecting.rs` 的 `a_comparison_that_fails_is_not_called_drift_and_goes_on_from_there`（查询失败）
 
 守它的测试：`plugins/eda-jlceda/tests/connecting.rs` 的 `a_changed_method_turns_off_only_what_calls_it_and_before_a_project_is_opened`（按域拒绝）
 
-没有测试守：常驻编辑器服务不自己退出，要装着嘉立创 EDA 的机器。
+守它的测试：`crates/run/tests/run.rs` 的 `what_a_program_is_known_to_leave_running_goes_on`；`crates/host/tests/jlceda_stdio.rs` 的 `an_edit_goes_through_the_host_into_the_work_copy_alone`（假的命令行也留一个服务）
+
+没有测试守：真的编辑器服务不自己退出，要装着嘉立创 EDA 的机器；`node scripts/live-jlceda.mjs` 最后一步会看它还在不在。
 
 ## 会话开着时别动工作副本目录
 

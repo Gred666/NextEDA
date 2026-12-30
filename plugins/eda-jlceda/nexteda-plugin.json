@@ -22,7 +22,10 @@
         "lceda-pro",
         "easyeda-pro"
       ]
-    }
+    },
+    "leavesRunning": [
+      "lceda-pro"
+    ]
   },
   "observationTools": [
     "jlceda_check_design",

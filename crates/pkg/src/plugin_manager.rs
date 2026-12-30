@@ -86,9 +86,15 @@ fn sites(m: &PluginManifest) -> Vec<String> {
 
 /// The programs it may have run, each with the commands it goes by when they are others.
 fn programs(m: &PluginManifest) -> Vec<String> {
-    let entry = |(name, commands): (&String, &Vec<String>)| match commands.as_slice() {
-        [one] if one == name => name.clone(),
-        _ => format!("{name}（{}）", commands.join("、")),
+    let entry = |(name, commands): (&String, &Vec<String>)| {
+        let called = match commands.as_slice() {
+            [one] if one == name => name.clone(),
+            _ => format!("{name}（{}）", commands.join("、")),
+        };
+        match m.permissions.leaves_running.contains(name) {
+            true => format!("{called}，用完它的后台服务还开着"),
+            false => called,
+        }
     };
     m.permissions.programs.iter().map(entry).collect()
 }
@@ -1104,6 +1110,10 @@ mod tests {
             "{more:?}"
         );
         assert_eq!(added(&one, &two), ["运行你电脑上的 git"]);
+        let mut stays = two.clone();
+        stays.permissions.leaves_running = vec!["git".to_owned()];
+        let stay = "运行你电脑上的 git，用完它的后台服务还开着";
+        assert_eq!(added(&two, &stays), [stay]);
         let other = runs(json!({ "ngspice": ["sh"] }));
         assert_eq!(added(&one, &other), ["运行你电脑上的 ngspice（sh）"]);
         assert!(added(&two, &one).is_empty());

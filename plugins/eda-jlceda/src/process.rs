@@ -43,6 +43,8 @@ pub struct Adapter<'a> {
     pub(crate) build: String,
     pub(crate) endpoint: String,
     compatibility: CompatibilityStatus,
+    /// This call compared the API of a new build, which takes most of the runs a call may ask for.
+    pub(crate) compared_now: bool,
     /// The session that the call's steps share until it writes.
     pub(crate) shared: Option<(Lease, PathBuf)>,
     pub(crate) share_sessions: bool,
@@ -176,6 +178,7 @@ impl<'a> Adapter<'a> {
             compatibility: CompatibilityStatus::ExactMatch {
                 build: String::new(),
             },
+            compared_now: false,
             shared: None,
             share_sessions: true,
         }
@@ -243,14 +246,17 @@ impl<'a> Adapter<'a> {
         let mut scan = Scan::kept(&self.data_dir, header);
         let drift = match scan.drift.clone() {
             Some(drift) => drift,
-            None => self.api_drift(&mut scan).with_context(|| {
-                format!(
-                    "could not compare the API of CLI {} with the reviewed {TESTED}, so nothing \
-                     was run; try again, it goes on from the {} queries already answered",
-                    self.build,
-                    scan.answered()
-                )
-            })?,
+            None => {
+                self.compared_now = true;
+                self.api_drift(&mut scan).with_context(|| {
+                    format!(
+                        "could not compare the API of CLI {} with the reviewed {TESTED}, so nothing \
+                         was run; try again, it goes on from the {} queries already answered",
+                        self.build,
+                        scan.answered()
+                    )
+                })?
+            }
         };
         // Every project tool runs the core scripts; any other capability can be refused alone.
         if let CapabilityState::Degraded { reasons } = drift.state_of(Capability::CoreSession) {

@@ -409,8 +409,22 @@ fn the_self_test_uses_the_tools_and_leaves_the_project_as_it_was() -> Result<()>
     };
     let changed = MockCli::new(NEWER)?;
     changed.drift_at(&["PCB_Document.getRatlines"])?;
-    let tried = Host::with_mock(&changed)?.ok("jlceda_self_test", &json!({}))?;
+    let mut upgraded = Host::with_mock(&changed)?;
+    let on_it = changed.on_project(json!({}));
+    let tried = upgraded.ok("jlceda_self_test", &on_it)?;
     assert_eq!(states(&tried.said)[0], "api fails");
+    // A call may run 200 programs, and the comparison took 118 of them.
+    assert!(
+        states(&tried.said)[1..]
+            .iter()
+            .all(|s| s.ends_with("not_tried"))
+    );
+    assert_eq!(changed.count("open|"), 0);
+    changed.forget()?;
+    let tried = upgraded.ok("jlceda_self_test", &on_it)?;
+    assert_eq!(states(&tried.said)[2], "read works");
+    let ran = std::fs::read_to_string(changed.dir.join("calls.log"))?;
+    assert!(ran.lines().count() < 100, "{}", ran.lines().count());
     let part = json!({"lcsc": "C25804", "mpn": "0603WAF1002T5E", "pins": [{"pinNumber": "1"}]});
     mock.answers("parts", &json!({"parts": [part]}))?;
     let alone = host.ok("jlceda_self_test", &json!({}))?;

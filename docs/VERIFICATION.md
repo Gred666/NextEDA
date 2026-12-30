@@ -137,7 +137,7 @@ cargo test --locked -p nexteda-host --test mcp_stdio -- proxies cancels refuses_
 # 通用插件宿主三原语（#595）：plugin-data 跨项目持久目录、confirm 宿主代转人工确认、packs 只读资料包挂载（跨进程真宿主 + Node --permission）：
 cargo test --locked -p nexteda-host --test plugin_primitives_stdio
 # 经宿主代理真实调用 eda-jlceda（要本机嘉立创，先编好的东西同上一条）：
-cargo test --locked -p nexteda-host --test mcp_stdio live_eda -- --ignored --nocapture
+cargo test --locked -p nexteda-host --test mcp_stdio live_an_edit -- --ignored --nocapture
 # 嘉立创插件：对着假命令行跑每个工具（不需要嘉立创）；再经真宿主跑编成 WASM 的那个：
 cargo test --locked -p nexteda-eda-jlceda
 cargo test --locked -p nexteda-host --test jlceda_stdio
@@ -178,9 +178,15 @@ node testcases/run.mjs all --offline --out testcases/.out    # 全部用例的�
 
 ### 嘉立创真机测试（本机装嘉立创EDA 专业版 4.x，设成半离线）
 
-2026-12-30 改成 WASM 之后这些还没跑过。
+一条命令跑完，2026-12-30 改成 WASM 之后还没在真机上跑过：
 
-工程都先抄到临时目录再用，原来的不动。测试替宿主起 `lceda-pro`：在 `PATH` 上的，或 `NEXTEDA_EDA_CLI` 指的那个。用的是本机编译的插件；加上 `NEXTEDA_TEST_WASM=<nexteda-wasm 的路径>` 就用编成 WASM 的那个（先 `node scripts/build-plugins.mjs`）。
+```bash
+node scripts/live-jlceda.mjs                       # lceda-pro 不在 PATH 上时加 --cli <它的完整路径>
+```
+
+要先装好 Rust（`rust-toolchain.toml` 那一版）和 Node 22.13+，嘉立创设成半离线，联网（查料）。不用准备工程：它自己在编辑器的工程目录里建一份空白的，抄走就删；画好的用它画的用例 1。以前光画和布用例 1 就要 7 分多钟，整套更久。跑完打印一份结果，也写在 `target/live-jlceda.md`，没过的带原话，整份贴回来就行。最后一步看宿主走了以后嘉立创的后台服务还在不在。多页工程那一条要一份多页的工程，不在里面。
+
+单独跑某一条：工程都先抄到临时目录再用，原来的不动。测试替宿主起 `lceda-pro`：在 `PATH` 上的，或 `NEXTEDA_EDA_CLI` 指的那个。用的是本机编译的插件；加上 `NEXTEDA_TEST_WASM=<nexteda-wasm 的路径>` 就用编成 WASM 的那个（先 `node scripts/build-plugins.mjs`）。
 
 ```bash
 # 全部真机测试：NEXTEDA_EDA_SEED 是一份空白工程的文件夹，NEXTEDA_EDA_PROJECT 是一份画好的（单图页）
