@@ -28,6 +28,8 @@ pub enum Kind {
     Activity,
     /// Something was concluded.
     Conclusion,
+    /// A package was handed over: these files, as they left this computer.
+    Delivery,
 }
 
 impl Kind {
@@ -35,6 +37,7 @@ impl Kind {
         match self {
             Self::Activity => "activity",
             Self::Conclusion => "conclusion",
+            Self::Delivery => "delivery",
         }
     }
 }

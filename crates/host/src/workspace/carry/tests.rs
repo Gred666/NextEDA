@@ -244,7 +244,7 @@ fn what_was_found_on_a_discarded_copy_is_set_aside() {
     let why = "work copy r1 was discarded";
     assert_eq!((tried.stale, tried.archived.as_deref()), (true, Some(why)));
     let views = f.ws.list_evidence().unwrap();
-    let plan = judge::recheck_plan(&views, f.ws.receipts());
+    let plan = judge::recheck_plan(&views, f.ws.receipts(), "/p");
     assert_eq!((plan.stale_count, plan.items.len()), (0, 0));
 
     // A new copy of that name is another one, and what was promoted is part of the project.

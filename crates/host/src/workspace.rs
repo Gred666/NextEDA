@@ -1872,7 +1872,12 @@ impl WorkspaceSession {
     /// The checks to run again: stale evidence grouped by the source and reference it came from.
     pub fn recheck_plan(&mut self) -> Result<RecheckPlan> {
         let views = self.list_evidence()?;
-        Ok(judge::recheck_plan(&views, self.kept_runs().receipts()))
+        let root = display_path(self.root());
+        Ok(judge::recheck_plan(
+            &views,
+            self.kept_runs().receipts(),
+            &root,
+        ))
     }
 
     /// `None` for `name`: what the key signed no longer counts.
@@ -3247,7 +3252,7 @@ mod tests {
         );
         assert!(!view(&views, "sensor range").stale);
 
-        let plan = judge::recheck_plan(&views, ws.receipts());
+        let plan = judge::recheck_plan(&views, ws.receipts(), "/p");
         assert_eq!(plan.evidence_count, 3);
         assert_eq!(plan.stale_count, 2);
         let refs: Vec<&str> = plan.items.iter().map(|i| i.reference.as_str()).collect();
@@ -3259,7 +3264,7 @@ mod tests {
         again.reference = "check ldo thermal".into();
         ws.record_evidence(again)?;
         rewrite(dir.path(), "project.md", &relaid.replace("500 mA", "1 A"))?;
-        let plan = judge::recheck_plan(&ws.list_evidence()?, ws.receipts());
+        let plan = judge::recheck_plan(&ws.list_evidence()?, ws.receipts(), "/p");
         assert_eq!(plan.stale_count, 3);
         assert_eq!(plan.items.len(), 2);
         assert_eq!(plan.items[0].evidence_ids, [1, 4]);

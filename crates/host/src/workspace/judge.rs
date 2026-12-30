@@ -5,7 +5,7 @@ use super::*;
 use crate::chain::Integrity;
 use crate::evidence_deps::{Docs, check_objects, files_spoken_for, is_label};
 use crate::evidence_run::files_behind;
-use crate::receipts::{Outcome, Receipt, ReceiptInput};
+use crate::receipts::{Outcome, PROJECT, Receipt, ReceiptInput};
 use crate::runs::{RunUri, parse_run_uri};
 use nexteda_plugin_sdk::EvidenceSource::{
     Datasheet, Inference, Measurement, Tool, Unverified, User,
@@ -568,7 +568,8 @@ pub struct RecheckPlan {
     pub steps: Vec<RecheckStep>,
 }
 
-pub(super) fn recheck_plan(views: &[EvidenceView], receipts: &Receipts) -> RecheckPlan {
+/// `root` is put where the recorded arguments name the project's folder.
+pub(super) fn recheck_plan(views: &[EvidenceView], receipts: &Receipts, root: &str) -> RecheckPlan {
     let mut groups: BTreeMap<(String, String), RecheckItem> = BTreeMap::new();
     for view in to_do(views) {
         let r = &view.record;
@@ -599,6 +600,9 @@ pub(super) fn recheck_plan(views: &[EvidenceView], receipts: &Receipts) -> Reche
         {
             steps.steps[step - 1].evidence_ids.push(view.record.id);
         }
+    }
+    for arguments in steps.steps.iter_mut().filter_map(|s| s.arguments.as_mut()) {
+        replace_text(arguments, PROJECT, root);
     }
     RecheckPlan {
         evidence_count: views.len(),

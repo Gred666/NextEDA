@@ -8,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 use nexteda_host::workspace::{create_unique_temp_file, is_link_or_reparse};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -28,8 +29,9 @@ pub struct ZipPackEntry {
 #[serde(rename_all = "camelCase")]
 pub struct ZipPackRequest {
     pub output_path: String,
-    pub manifest_json: String,
     pub entries: Vec<ZipPackEntry>,
+    /// What the host wrote for the package itself, by name; packed last.
+    pub texts: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,7 +54,7 @@ pub fn pack_zip_from_stdin() -> Result<()> {
     Ok(())
 }
 
-/// Pack `req.entries` + `MANIFEST.json` into `req.output_path` atomically (unique temp + fsync +
+/// Pack `req.entries` and `req.texts` into `req.output_path` atomically (unique temp + fsync +
 /// rename), re-verifying regular-file status and SHA-256 of every source file while streaming.
 pub fn pack_zip(req: &ZipPackRequest) -> Result<ZipPackResponse> {
     let final_path = Path::new(&req.output_path);
@@ -118,10 +120,11 @@ pub fn pack_zip(req: &ZipPackRequest) -> Result<ZipPackResponse> {
             );
         }
 
-        zip.start_file("MANIFEST.json", zip_opts)?;
-        let manifest_bytes = req.manifest_json.as_bytes();
-        zip.write_all(manifest_bytes)?;
-        total_bytes += manifest_bytes.len() as u64;
+        for (name, text) in &req.texts {
+            zip.start_file(name, zip_opts)?;
+            zip.write_all(text.as_bytes())?;
+            total_bytes += text.len() as u64;
+        }
 
         let file = zip.finish()?;
         file.sync_data()?;
@@ -144,6 +147,10 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    fn only_manifest(text: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([("MANIFEST.json".to_owned(), text.to_owned())])
+    }
+
     #[test]
     fn pack_zip_verifies_sha256_writes_manifest_and_cleans_up_on_mismatch() -> Result<()> {
         let dir = tempdir()?;
@@ -154,7 +161,7 @@ mod tests {
 
         let resp = pack_zip(&ZipPackRequest {
             output_path: out.to_string_lossy().into_owned(),
-            manifest_json: "{\"schemaVersion\":1}\n".to_owned(),
+            texts: only_manifest("{\"schemaVersion\":1}\n"),
             entries: vec![ZipPackEntry {
                 archive_path: "hardware/board.txt".to_owned(),
                 source_path: src.to_string_lossy().into_owned(),
@@ -178,7 +185,7 @@ mod tests {
         let bad_out = dir.path().join("bad.zip");
         let err = pack_zip(&ZipPackRequest {
             output_path: bad_out.to_string_lossy().into_owned(),
-            manifest_json: "{}\n".to_owned(),
+            texts: only_manifest("{}\n"),
             entries: vec![ZipPackEntry {
                 archive_path: "hardware/board.txt".to_owned(),
                 source_path: src.to_string_lossy().into_owned(),

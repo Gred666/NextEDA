@@ -11,8 +11,8 @@ use crate::runs::{
     read_run_resource,
 };
 use crate::workspace::{
-    ALLOWED_VERDICTS, PROJECT_DOCS, hash_file_streaming, hash_settled, is_link_or_reparse,
-    is_reserved_dir_name, validate_no_symlink_components, write_atomic,
+    ALLOWED_VERDICTS, PROJECT_DOCS, display_path, hash_file_streaming, hash_settled,
+    is_link_or_reparse, is_reserved_dir_name, validate_no_symlink_components, write_atomic,
 };
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_evidence::{Kind, Notary, Standing, Subject};
@@ -72,8 +72,9 @@ pub struct Receipt {
     /// What the host told the plugin about the workbench instrument it was to read (#296).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrument: Option<InstrumentCall>,
-    /// The arguments as the client gave them, before the host puts local paths for run links: the
-    /// same call has the same hash wherever the project lies.
+    /// Of the arguments as the client gave them, before the host puts local paths for run links and
+    /// with [`PROJECT`] for the project's folder: the same call has the same hash wherever the
+    /// project lies, and a receipt handed on names no folder of this computer.
     pub arguments_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments: Option<Value>,
@@ -169,6 +170,43 @@ pub struct ReportedFailure {
     /// particular (a check that was left out), only the result as a whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depends_on: Option<Vec<String>>,
+}
+
+/// Stands for the project's folder in recorded arguments.
+pub(crate) const PROJECT: &str = "<project>";
+
+/// Every argument that is a path in the project, with [`PROJECT`] for the project's folder.
+fn movable(mut arguments: Value, root: &str) -> Value {
+    match &mut arguments {
+        Value::String(text) => {
+            let path = display_path(Path::new(&*text));
+            let same = |a: &str| {
+                if cfg!(windows) {
+                    a.eq_ignore_ascii_case(root)
+                } else {
+                    a == root
+                }
+            };
+            if let Some(start) = path.get(..root.len())
+                && same(start)
+                && matches!(path.as_bytes().get(root.len()), None | Some(b'/'))
+            {
+                *text = format!("{PROJECT}{}", &path[root.len()..]);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                *item = movable(item.take(), root);
+            }
+        }
+        Value::Object(map) => {
+            for value in map.values_mut() {
+                *value = movable(value.take(), root);
+            }
+        }
+        _ => {}
+    }
+    arguments
 }
 
 /// The receipts beside one `runs/` folder, and who may have signed them.
@@ -277,6 +315,7 @@ impl ReceiptBook {
         let mut found = HashMap::new();
         let mut inputs_skipped = Vec::new();
         self.find_inputs(&arguments, links, &mut found, &mut inputs_skipped);
+        let arguments = movable(arguments, &display_path(&self.project_root));
         let mut read = Vec::with_capacity(found.len());
         for (path, Found { place, meta }) in found {
             match self.hashes.hash(&path, &meta) {
@@ -705,6 +744,10 @@ pub(crate) fn receipts_root(runs_root: &Path) -> PathBuf {
 impl Receipts {
     pub(crate) fn new(runs_root: PathBuf, notary: Notary) -> Self {
         Self { runs_root, notary }
+    }
+
+    pub(crate) fn notary(&self) -> &Notary {
+        &self.notary
     }
 
     pub(crate) fn runs_root(&self) -> &Path {

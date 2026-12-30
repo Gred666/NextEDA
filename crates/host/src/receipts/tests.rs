@@ -197,6 +197,30 @@ fn work_copies_and_runs_are_told_apart_and_outside_files_are_only_named() -> Res
     Ok(())
 }
 
+#[test]
+fn the_project_s_own_folder_is_not_written_down() -> Result<()> {
+    let p = Project::new(&["a/a.sch"])?;
+    // Another folder that begins alike is another folder.
+    let beside = format!("{}-old/a.sch", p.root.display());
+    let arguments = json!({
+        "project": p.root.join("a").join("a.sch"),
+        "folders": [p.root, format!("{}/a", display_path(&p.root))],
+        "beside": beside,
+        "link": "a/a.sch",
+    });
+    let receipt = p.open(arguments)?.receipt;
+    assert_eq!(receipt.inputs[0].path, "a/a.sch");
+    let kept = json!({
+        "project": "<project>/a/a.sch",
+        "folders": ["<project>", "<project>/a"],
+        "beside": beside,
+        "link": "a/a.sch",
+    });
+    assert_eq!(receipt.arguments_sha256, canonical_sha256(&kept)?);
+    assert_eq!(receipt.arguments, Some(kept));
+    Ok(())
+}
+
 /// The plugin gets a local path for a run link; the receipt keeps the link, so the same call hashes
 /// the same wherever the project lies, and says what each linked file held.
 #[test]

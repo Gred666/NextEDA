@@ -241,6 +241,7 @@ fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Activity => "activities",
         Kind::Conclusion => "conclusions",
+        Kind::Delivery => "deliveries",
     }
 }
 

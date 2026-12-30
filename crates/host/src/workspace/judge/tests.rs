@@ -52,7 +52,7 @@ fn a_fixed_fault_is_set_aside_by_the_check_that_shows_it() -> Result<()> {
     assert_eq!(archived(&views), [Some("#2 took its place"), None]);
     assert!(views[0].stale && !views[1].stale);
     assert_eq!(views[0].stale_reasons[0], "#2 took its place");
-    let plan = recheck_plan(&views, lab.ws.receipts());
+    let plan = recheck_plan(&views, lab.ws.receipts(), "/p");
     assert_eq!(
         (plan.stale_count, plan.items, plan.steps),
         (0, vec![], vec![])
@@ -240,7 +240,7 @@ fn a_check_of_an_export_holds_while_the_same_export_comes_out() -> Result<()> {
         (false, &vec![again.clone()])
     );
     assert_eq!(view.files_changed_objects_unchanged, A);
-    let plan = recheck_plan(&lab.list()?, lab.ws.receipts());
+    let plan = recheck_plan(&lab.list()?, lab.ws.receipts(), "/p");
     assert_eq!(plan.stale_count, 0);
 
     // One more change, and it is open again.
@@ -317,16 +317,19 @@ fn the_plan_exports_before_it_checks() -> Result<()> {
     let (export, _) = lab.export("NET")?;
     let link = format!("{export}a.net");
     let review = lab.run_linked(json!({ "netlist": link, "rules": ["short"] }))?;
-    let direct = lab.run(json!({ "project": "hw/b.sch" }))?;
+    let direct = lab.run(json!({ "project": lab.root.join("hw").join("b.sch") }))?;
     lab.pass(&review, A, &[])?;
     // The same check made twice is one step.
     let twice = lab.run_linked(json!({ "netlist": link, "rules": ["short"] }))?;
     lab.record("fail", Some(&twice), A, &[])?;
     lab.pass(&direct, &["hw/b.sch"], &[])?;
-    assert_eq!(recheck_plan(&lab.list()?, lab.ws.receipts()).steps, []);
+    assert_eq!(
+        recheck_plan(&lab.list()?, lab.ws.receipts(), "/p").steps,
+        []
+    );
     lab.change("hw/a.sch", "R1 22k")?;
     lab.change("hw/b.sch", "R2 47k")?;
-    let plan = recheck_plan(&lab.list()?, lab.ws.receipts());
+    let plan = recheck_plan(&lab.list()?, lab.ws.receipts(), "/p");
     let step = |step, tool: &str, arguments, ids: &[u64]| RecheckStep {
         step,
         tool: format!("acme_check__{tool}"),
@@ -343,7 +346,7 @@ fn the_plan_exports_before_it_checks() -> Result<()> {
                 json!({ "netlist": "<step 1>/a.net", "rules": ["short"] }),
                 &[1, 2]
             ),
-            step(3, "check", json!({ "project": "hw/b.sch" }), &[3]),
+            step(3, "check", json!({ "project": "/p/hw/b.sch" }), &[3]),
         ]
     );
     Ok(())
