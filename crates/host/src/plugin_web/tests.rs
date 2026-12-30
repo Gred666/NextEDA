@@ -38,6 +38,11 @@ async fn pages_come_only_while_the_call_lasts() {
     };
     let web = web(&node);
     let call = web.open().unwrap();
+    // Told, not left out: the plugin would think that it was sent along.
+    let mut extra = ask(&call, "https://a.example/").unwrap();
+    extra["headers"] = json!({ "Accept": "text/csv" });
+    let why = web.answer(Some(extra)).await.unwrap_err();
+    assert!(why.contains("headers"), "{why}");
     let page = web.answer(ask(&call, "https://a.example/")).await.unwrap();
     assert_eq!(page["body"], "for-a-call");
     let why = web.answer(ask(&call, "https://a.example/no")).await;

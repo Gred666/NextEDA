@@ -5,7 +5,6 @@
 use crate::pkg_helper::pkg_exe;
 use anyhow::{Context, Result};
 use nexteda_plugin_sdk::web::{WebAsk, WebLine, WebRequest, WebScope, WebWant};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -47,13 +46,6 @@ struct Helper {
     child: Child,
     stdin: ChildStdin,
     reader: JoinHandle<()>,
-}
-
-#[derive(Deserialize)]
-struct Ask {
-    call: String,
-    #[serde(flatten)]
-    want: WebWant,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -99,16 +91,18 @@ impl PluginWeb {
 
     /// Answer one `HTTP_METHOD` request. The error is for the plugin's author and the model.
     pub(crate) async fn answer(&self, params: Option<Value>) -> Answer {
-        let ask: Ask = serde_json::from_value(params.unwrap_or_default()).map_err(|e| {
+        let mut want = params.unwrap_or_default();
+        let call = want.as_object_mut().and_then(|p| p.remove("call"));
+        // On its own, for serde refuses no unknown field in a flattened struct.
+        let want: WebWant = serde_json::from_value(want).map_err(|e| {
             format!("参数是 {{ call, url }}，提交时再加 method、body、contentType：{e}")
         })?;
-        let traffic = lock(&self.calls)
-            .get(&ask.call)
-            .cloned()
+        let traffic = (call.as_ref().and_then(Value::as_str))
+            .and_then(|call| lock(&self.calls).get(call).cloned())
             .ok_or("只有工具被调用的时候能联网，call 填这次调用 _meta 里给的")?;
         let mut ended = traffic.ended.subscribe();
         tokio::select! {
-            answer = self.pass_on(&traffic, ask.want) => answer,
+            answer = self.pass_on(&traffic, want) => answer,
             _ = ended.wait_for(|ended| *ended) => Err("这次调用已经结束".to_owned()),
         }
     }
