@@ -492,6 +492,12 @@ fn whose(record: &EvidenceRecord) -> (&'static str, &str, &str) {
     let review = record.review.as_ref();
     match (review, &record.run, record.source) {
         (Some(review), ..) => ("review", &review.role, &review.model),
+        // Two scripts are two checks, though one tool ran both.
+        (None, Some(run), _) if run.script => (
+            "script",
+            &run.tool,
+            run.check.as_deref().unwrap_or(&run.uri),
+        ),
         (None, Some(run), _) => ("tool", &run.plugin, &run.tool),
         (None, None, Tool) => ("tool", "", &record.reference),
         (None, None, Datasheet) => ("datasheet", "", ""),

@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.script-check",
+  "name": "跑助手写的检查",
+  "description": "在隔离环境里跑助手自己写的检查脚本，记下脚本、读过的文件和结果",
+  "version": "0.1.0",
+  "kind": "process",
+  "license": "Apache-2.0",
+  "entry": "mcp/server.mjs",
+  "files": [
+    "lib/run.mjs",
+    "mcp/server.mjs"
+  ],
+  "contentSha256": "76b34d6b968fc25ea80633a953754fc3b04acb8767b0b3d8082caad4151887fc",
+  "permissions": {
+    "filesystem": "project-readonly",
+    "output": "run-dir",
+    "network": "none",
+    "credentials": [],
+    "externalBinary": [
+      "node"
+    ]
+  },
+  "observationTools": [
+    "script_check"
+  ],
+  "scriptTools": [
+    "script_check"
+  ],
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}

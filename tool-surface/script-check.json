@@ -1,0 +1,42 @@
+{
+  "server": "nexteda-script-check",
+  "tools": [
+    {
+      "name": "script_check",
+      "title": "Run a check you wrote",
+      "description": "Run a check you wrote as JavaScript, over project files, where no other tool checks what you need. The host keeps the script, the files it opened and what came out, so the conclusion can be recorded with source \"tool\" and this run; people see that the check is your own. In the script: `files` (the paths given); text(file, encoding?), json(file) and bytes(file) open one; print(...) writes to the output; check(name, holds, detail) records one thing that has to hold, with holds true or false. There is no import, network, timer or other file. Every file named in `files` must be opened, and at least one check made, or the call fails. Compute from the files: a check that is true whatever they hold shows nothing.",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "files": {
+            "description": "Absolute paths of the files the check reads, or nexteda://run/... links to files of earlier runs. Files, not folders.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "script": {
+            "description": "JavaScript source, run once from top to bottom.",
+            "maxLength": 49152,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "script",
+          "files"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}

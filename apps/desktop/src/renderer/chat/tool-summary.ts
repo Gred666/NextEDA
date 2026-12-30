@@ -73,6 +73,7 @@ const PLUGIN_ACTIONS: Record<string, string | ((a: Args) => string)> = {
   jlceda_diff_snapshots: "对比改前和改后",
   schreview_run: "按清单评审原理图",
   schreview_merge: "汇总评审结果",
+  script_check: "跑一段自己写的检查",
   bringup_checklist: "列出首次上电要量什么",
   bringup_check_readings: "比对实测读数",
   mfg_inspect_pack: "查看生产文件",

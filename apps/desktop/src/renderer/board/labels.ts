@@ -37,11 +37,12 @@ export const SOURCE_LABEL: Record<string, string> = {
 
 const two = (n: number) => String(n).padStart(2, "0");
 
-/** 谁说的：工具写明哪个插件的哪个工具、哪个版本、什么时候 */
+/** 谁说的：工具写明哪个插件的哪个工具、哪个版本、什么时候；助手写的脚本不能看着像插件的检查 */
 export function sourceLabel(e: Pick<BoardEvidence, "source" | "by">): string {
   if (!e.by) return SOURCE_LABEL[e.source] ?? e.source;
   const at = new Date(e.by.at);
   const when = `${at.getMonth() + 1}-${at.getDate()} ${two(at.getHours())}:${two(at.getMinutes())}`;
+  if (e.by.script) return `助手自己写的脚本查的（${e.by.plugin} ${e.by.version} 跑的），${when}`;
   return `${e.by.plugin} ${e.by.version} 的 ${e.by.tool} 查的，${when}`;
 }
 
