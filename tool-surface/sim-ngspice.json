@@ -7,7 +7,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "仿真降压电路"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -119,7 +120,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "核对仿真模型"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -146,7 +148,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "检查仿真器"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -160,7 +163,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "跑电路仿真"
       },
       "inputSchema": {
         "additionalProperties": false,

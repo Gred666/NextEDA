@@ -157,7 +157,7 @@ export function newest(evidence: BoardEvidence[], max: number): BoardEvidence[] 
   return evidence.filter((e) => kept.has(e));
 }
 
-/** 宿主给插件工具加的前缀：插件 id 里的 `.`、`-` 换成 `_`（`nexteda.eda-jlceda` → `nexteda_eda_jlceda__…`） */
+/** 宿主给插件工具加的前缀：插件 id 里的 `.`、`-` 换成 `_`（`acme.my-tool` → `acme_my_tool__…`） */
 export const toolPrefix = (pluginId: string) => `${pluginId.replace(/[.-]/g, "_")}__`;
 
 const parsePlugins = (
@@ -172,10 +172,10 @@ const parsePlugins = (
       name: str(p.name),
       version: str(p.version),
       kind,
-      signature: str((p.signature as { status?: unknown } | undefined)?.status, "unknown"),
+      vouched: str((p.endorsement as { badge?: unknown } | null | undefined)?.badge, "随应用安装"),
     };
-    // 独立进程插件的工具要先经人授权才会出现在宿主的工具列表里；列表取不到时不下结论
-    return kind === "process" && toolNames
+    // 能跑的插件，工具要先经人授权才会出现在宿主的工具列表里；列表取不到时不下结论
+    return kind !== "pack" && toolNames
       ? { ...base, authorized: toolNames.some((n) => n.startsWith(toolPrefix(id))) }
       : base;
   });

@@ -1,5 +1,5 @@
-// #313: let the model look at the pictures its own tools rendered. A host tool such as
-// `jlceda_render_visuals` returns the files it wrote as `resource_link` blocks; the runtime lists
+// #313: let the model look at the pictures its own tools rendered. A plugin tool that
+// draws returns the files it wrote as `resource_link` blocks; the runtime lists
 // them in the tool result and offers `open_image`, which reads one through the host's
 // `resources/read`. Only links the host itself returned in this conversation can be opened, so the
 // tool cannot be pointed at any other file. Nothing is attached until the model asks, and a large
@@ -35,7 +35,7 @@ const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp
 export const OPEN_IMAGE_SPEC: ToolSpec = {
   name: OPEN_IMAGE_TOOL_NAME,
   description:
-    "Look at a picture a tool rendered in this conversation (for example a schematic PNG from jlceda_render_visuals). " +
+    "Look at a picture a tool rendered in this conversation (for example a drawing of a schematic page). " +
     "`uri` must be one of the nexteda://run/... links listed under [linked files] in an earlier tool result; no other file can be opened. " +
     `The picture is shrunk so its longer side is at most \`maxSide\` pixels (default ${DEFAULT_IMAGE_MAX_SIDE}). ` +
     "To read small text such as designators, pass `region` (pixels of the original picture, which the result reports) to see that part at full detail. " +
@@ -126,7 +126,7 @@ export class LinkedRunFiles {
   }
 }
 
-/** `nexteda_eda_jlceda` for `nexteda_eda_jlceda__jlceda_render_visuals`; undefined for a host tool. */
+/** `acme_viewer` for `acme_viewer__draw`; undefined for a host tool. */
 function pluginSlugOf(toolName: string): string | undefined {
   const at = toolName.indexOf("__");
   return at > 0 ? toolName.slice(0, at) : undefined;

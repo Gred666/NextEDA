@@ -55,7 +55,7 @@ function engineIdentity() {
 export const TOOLS = [
   {
     name: 'schreview_run',
-    title: 'Schematic review (offline)',
+    title: '按清单审查原理图',
     description:
       'Review a schematic offline with the official easyeda-schematic-review rules. ' +
       'Give exportDir, the folder jlceda_export_schematic wrote: then no-connect marks and names that lead nowhere are judged and the report shows each finding on the drawing. ' +
@@ -88,7 +88,7 @@ export const TOOLS = [
   },
   {
     name: 'schreview_merge',
-    title: 'Schematic review: merge model findings into a standard / strict run',
+    title: '汇总审查结果',
     description:
       'Finish a standard or strict review started by schreview_run. previousRunId is the runId it returned. ' +
       'The plugin copies that run into this call\'s run directory, adds your findings per packet, merges them with the rule findings and writes the report. ' +

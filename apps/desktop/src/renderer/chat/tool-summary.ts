@@ -50,80 +50,15 @@ const ACTIONS: Record<string, (a: Args) => string> = {
   run_tool_script: (a) => `跑一段脚本${text(a.purpose) ? `：${shorten(text(a.purpose) as string)}` : ""}`,
 };
 
-/** 官方插件的工具（插件清单和插件源码里的名字） */
-const PLUGIN_ACTIONS: Record<string, string | ((a: Args) => string)> = {
-  experience_query: "查经验库",
-  experience_write: (a) =>
-    a.action === "revoke" ? "撤下经验库里的内容" : a.action === "export" ? "导出经验库备份" : "记进经验库",
-  jlceda_probe: "检查嘉立创EDA 装好没有",
-  jlceda_inspect_api_drift: "核对嘉立创的接口有没有变",
-  jlceda_read_board: "读嘉立创里的原理图和 PCB",
-  jlceda_check_design: "跑嘉立创的规则检查",
-  jlceda_apply_changes: "在嘉立创里改原理图",
-  jlceda_plan_schematic: "排原理图怎么画",
-  jlceda_apply_schematic: "在嘉立创里画原理图",
-  jlceda_read_ratlines: "看哪些线还没布",
-  jlceda_apply_pcb: "在嘉立创里摆放和布线",
-  jlceda_export_manufacturing: "导出生产文件",
-  jlceda_export_schematic: "导出原理图准备审查",
-  jlceda_export_3d: "导出 3D 模型",
-  jlceda_render_visuals: "出图",
-  jlceda_search_parts: "在嘉立创查料",
-  jlceda_read_parts: "按编号读嘉立创元件库",
-  jlceda_diff_snapshots: "对比改前和改后",
-  schreview_run: "按清单评审原理图",
-  schreview_merge: "汇总评审结果",
-  script_check: "跑一段自己写的检查",
-  bringup_checklist: "列出首次上电要量什么",
-  bringup_check_readings: "比对实测读数",
-  mfg_inspect_pack: "查看生产文件",
-  mfg_cross_check: "核对生产文件和板子",
-  mfg_pad_copper: "量焊盘连着的铜",
-  mfg_draw_board: "画出板子的样子",
-  mfg_dfm_check: "按板厂工艺限值预检生产文件",
-  imp_solve: "算走线阻抗",
-  imp_check_board: "检查板子的阻抗和回流路径",
-  ngspice_probe: "检查仿真器",
-  ngspice_run: "跑电路仿真",
-  ngspice_buck_analyze: "仿真降压电路",
-  ngspice_check_netlist_models: "核对仿真模型",
-  datasheet_check_selection: "核对选型",
-  datasheet_extract: "从器件手册里抽参数",
-  datasheet_read_text: "读器件手册",
-  datasheet_scan: "扫一遍器件手册",
-  datasheet_crop: "截取手册里的图表",
-  stock_check: "查库存和价格",
-  meter_read: "读万用表的数",
-  device_identify: "认一认台面上的仪器",
-  device_read: "读仪器的数",
-  device_capture: "用示波器采一次波形",
-  device_apply: "改电源的输出",
-};
-
-/** 插件工具在宿主里叫 `<插件>__<工具>`；不认识的说是插件做的一步，保留工具名 */
-function pluginAction(name: string, args: Args): string | undefined {
+/** 插件工具（`<插件>__<工具>`）用它自己起的名字；没起的说是插件做的一步，保留工具名 */
+function pluginAction({ name, title }: Pick<Tool, "name" | "title">): string | undefined {
   const at = name.indexOf("__");
   if (at <= 0) return undefined;
-  const tool = name.slice(at + 2);
-  const label = PLUGIN_ACTIONS[tool];
-  if (typeof label === "function") return label(args);
-  return label ?? `用插件做一步（${tool}）`;
+  return title ?? `用插件做一步（${name.slice(at + 2)}）`;
 }
 
-export function summarizeCall(tool: Pick<Tool, "name" | "args">): string {
-  const args = tool.args ?? {};
-  return ACTIONS[tool.name]?.(args) ?? pluginAction(tool.name, args) ?? `调用 ${tool.name}`;
-}
-
-/** 这几步合起来在做什么：有画图、改图、摆放的就说它，只是查东西就说查 */
-export function stepsVerb(tools: readonly Pick<Tool, "name">[]): string {
-  const names = tools.map((t) => t.name.split("__").at(-1));
-  if (names.includes("jlceda_apply_schematic")) return "画图";
-  if (names.includes("jlceda_apply_changes")) return "改图";
-  if (names.includes("jlceda_apply_pcb")) return "布板";
-  if (names.some((n) => n === "jlceda_check_design" || n === "mfg_cross_check" || n === "schreview_run"))
-    return "检查";
-  return "";
+export function summarizeCall(tool: Pick<Tool, "name" | "title" | "args">): string {
+  return ACTIONS[tool.name]?.(tool.args ?? {}) ?? pluginAction(tool) ?? `调用 ${tool.name}`;
 }
 
 /** 毫秒写成人话；不到 1 秒不写 */

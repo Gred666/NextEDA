@@ -293,14 +293,18 @@ pub fn call_tool(
 fn tools() -> Vec<Tool> {
     let mut tool = Tool::new(
         "meter_read",
-        "Read a UNI-T UT61E+ listed in workbench.json through its USB cable (10c4:ea80): the display, several times over, with its unit and the HOLD/REL/MIN/MAX/battery flags, after the range has held still for 3 s. It first asks the meter for its model and refuses another one. The protocol table matches the vendor's document but was never tried on a meter, so every result is verdict \"unverified\": ask the person what the meter shows, unit included, before recording anything. It sends no key presses.",
+        "Read a UNI-T UT61E+ multimeter listed in workbench.json through its USB cable (10c4:ea80): the display, several times over, with its unit and the HOLD/REL/MIN/MAX/battery flags, after the range has held still for 3 s. It first asks the meter for its model and refuses another one. The protocol table matches the vendor's document but was never tried on a meter, so every result is verdict \"unverified\": ask the person what the meter shows, unit included, before recording anything. It sends no key presses.",
         object!({ "type": "object", "additionalProperties": false, "required": ["instrument"],
                   "properties": {
                       "instrument": { "type": "string", "description": "Name in workbench.json" },
                       "samples": { "type": "integer", "minimum": 1, "maximum": MAX_SAMPLES }
                   } }),
     );
-    tool.annotations = Some(ToolAnnotations::new().read_only(true).open_world(false));
+    tool.annotations = Some(
+        ToolAnnotations::with_title("读万用表的数")
+            .read_only(true)
+            .open_world(false),
+    );
     vec![tool]
 }
 

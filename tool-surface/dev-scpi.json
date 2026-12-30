@@ -7,7 +7,8 @@
       "annotations": {
         "destructiveHint": true,
         "openWorldHint": false,
-        "readOnlyHint": false
+        "readOnlyHint": false,
+        "title": "改电源的输出"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -48,7 +49,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": false
+        "readOnlyHint": false,
+        "title": "用示波器采一次波形"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -154,7 +156,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "认一认台面上的仪器"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -176,7 +179,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "读仪器的数"
       },
       "inputSchema": {
         "additionalProperties": false,

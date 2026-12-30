@@ -57,7 +57,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       name: "workspace_status",
       description: "Return workspace status",
       inputSchema: { type: "object", properties: {} },
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      annotations: { title: "看状态", readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
   ],
 }));
@@ -105,6 +105,7 @@ await server.connect(transport);
       const tools = await client.listTools();
       expect(tools.map((t) => t.name)).toEqual(["workspace_status"]);
       expect(tools[0]?.annotations).toEqual({
+        title: "看状态",
         readOnlyHint: true,
         destructiveHint: false,
         openWorldHint: false,

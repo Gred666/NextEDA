@@ -10,7 +10,6 @@ import {
   objectLabel,
   requirementState,
   reviewLabel,
-  signatureLabel,
   sourceLabel,
   staleReason,
 } from "./labels";
@@ -213,9 +212,6 @@ describe("看板的人话", () => {
     expect(evidenceMark({ verdict: "pass", stale: true })).toBe("none");
     expect(evidenceMark({ verdict: "fail", stale: false })).toBe("fail");
     expect(evidenceMark({ verdict: "unverified", stale: false })).toBe("none");
-    expect(signatureLabel("unsigned-local")).toBe("本机自带，未签名");
-    expect(signatureLabel("unsigned")).toBe("未签名");
-    expect(signatureLabel("something-new")).toBe("签名状态未知"); // 不把没见过的英文原样给人看
   });
 });
 

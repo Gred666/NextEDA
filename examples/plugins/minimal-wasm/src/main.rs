@@ -6,6 +6,7 @@ use std::io::{Write, stdin, stdout};
 fn tools() -> Value {
     json!([{
         "name": "bom_count",
+        "title": "数 BOM 里有几颗料",
         "description": "Count the lines and parts of a BOM CSV that has a Designator column.",
         "inputSchema": {
             "type": "object",

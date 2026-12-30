@@ -7,7 +7,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "核对选型"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -38,7 +39,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "截取手册里的图表"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -81,7 +83,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "从器件手册里抽参数"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -124,7 +127,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "读器件手册"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -158,7 +162,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "扫一遍器件手册"
       },
       "inputSchema": {
         "additionalProperties": false,

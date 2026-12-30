@@ -220,7 +220,6 @@ export {
   type TranscriptEntry,
 } from "./session.js";
 export {
-  CORE_HOST_TOOLS,
   estimateToolsTokens,
   type ProgressiveToolsOptions,
   SEARCH_TOOLS_SPEC,

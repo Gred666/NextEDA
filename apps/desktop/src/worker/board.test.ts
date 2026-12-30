@@ -32,9 +32,10 @@ function fakeHost() {
         name: "插件一",
         version: "0.1.0",
         kind: "process",
-        signature: { status: "unsigned-local" },
+        endorsement: { tier: "audited", badge: "社区已审" },
+        signature: { publisher: "p1", status: "official" },
       },
-    ],
+    ] as Record<string, unknown>[],
     failStatus: false,
     delayMs: 0,
   };
@@ -106,7 +107,7 @@ describe("BoardFeed", () => {
           staleReasons: [],
         },
       ],
-      plugins: [{ id: "p1", name: "插件一", version: "0.1.0", kind: "process", signature: "unsigned-local" }],
+      plugins: [{ id: "p1", name: "插件一", version: "0.1.0", kind: "process", vouched: "社区已审" }],
       requirements: [],
       logProblems: [],
     });
@@ -148,7 +149,7 @@ describe("BoardFeed", () => {
     expect(calls.filter((c) => c === "plugins_list")).toHaveLength(1); // 插件只取一次
   });
 
-  it("独立进程插件的授权状态：工具在宿主列表里才算授权；知识包不判断；列表取不到不下结论", async () => {
+  it("插件的授权状态：工具在宿主列表里才算授权；知识包不判断；列表取不到不下结论", async () => {
     const { feed, host, world, out } = make();
     world.plugins = [
       {
@@ -156,21 +157,21 @@ describe("BoardFeed", () => {
         name: "嘉立创",
         version: "0.1.0",
         kind: "process",
-        signature: { status: "unsigned-local" },
+        endorsement: null,
       },
       {
         id: "nexteda.pack-x",
         name: "包",
         version: "0.1.0",
         kind: "pack",
-        signature: { status: "unsigned-local" },
+        endorsement: null,
       },
       {
         id: "other",
         name: "别的",
         version: "0.1.0",
-        kind: "process",
-        signature: { status: "unsigned-local" },
+        kind: "wasm",
+        endorsement: null,
       },
     ];
     let tools: { name: string }[] | undefined = [
@@ -188,6 +189,7 @@ describe("BoardFeed", () => {
       ["nexteda.pack-x", undefined],
       ["other", false],
     ]);
+    expect(plugins.map((p) => p.vouched)).toEqual(["随应用安装", "随应用安装", "随应用安装"]);
 
     // 授权状态变了：reloadPlugins 立刻重取，不等下一次核对
     tools = [{ name: "workspace_status" }];

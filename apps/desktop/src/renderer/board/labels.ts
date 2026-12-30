@@ -166,9 +166,4 @@ export function reviewLabel(review: NonNullable<BoardEvidence["review"]>): strin
   return `${review.independent ? "另一个助手独立复核" : "复核"}${review.model ? `（${review.model}）` : ""}：${outcome}`;
 }
 
-/** 清单里的签名状态：不把 `unsigned` 之类的英文原样给人看 */
-export const signatureLabel = (status: string) =>
-  ({ "unsigned-local": "本机自带，未签名", unsigned: "未签名", official: "官方签名" })[status] ??
-  "签名状态未知";
-export const kindLabel = (kind: string) =>
-  kind === "process" ? "功能插件" : kind === "pack" ? "知识包" : "插件";
+export const kindLabel = (kind: string) => (kind === "pack" ? "知识包" : "功能插件");

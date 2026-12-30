@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -38,6 +38,7 @@ function makeTool(
     input: { type: "string", description: "Primary parameter value for the engineering operation." },
   },
   readOnlyHint = true,
+  title?: string,
 ): ToolSpec {
   return {
     name,
@@ -48,7 +49,7 @@ function makeTool(
       properties: props,
       additionalProperties: false,
     },
-    annotations: { readOnlyHint, destructiveHint: !readOnlyHint, openWorldHint: false },
+    annotations: { title, readOnlyHint, destructiveHint: !readOnlyHint, openWorldHint: false },
   };
 }
 
@@ -193,23 +194,28 @@ describe("ToolDisclosureSession: progressive disclosure & BM25/CJK search", () =
     expect(plan.activeTools().map((t) => t.name)).toEqual(small.map((t) => t.name));
   });
 
-  it("defers plugin and secondary host tools above threshold, cutting tool schema tokens by >65%", () => {
-    const all = realisticNextEdaToolSurface();
-    const session = new ToolDisclosureSession();
-    const plan = session.plan(all, { contextWindowTokens: 128_000 });
+  it("defers every plugin tool above the threshold; on the real tool set that saves over 65%", () => {
+    const surface = path.resolve(import.meta.dirname, "../../../tool-surface");
+    const read = (file: string): ToolSpec[] =>
+      JSON.parse(readFileSync(path.join(surface, file), "utf8")).tools.map(
+        (t: { name: string; description: string; inputSchema: Record<string, unknown> }) => ({
+          name: file === "host.json" ? t.name : `${file.replace(/\W/g, "_")}__${t.name}`,
+          description: t.description,
+          input_schema: t.inputSchema,
+        }),
+      );
+    const all = readdirSync(surface)
+      .filter((file) => file !== "plugin-manager.json")
+      .flatMap(read);
+    const plan = new ToolDisclosureSession().plan(all, { contextWindowTokens: 128_000 });
     expect(plan.active).toBe(true);
-
-    const beforeTokens = estimateToolsTokens(all);
-    const activeTokens = estimateToolsTokens(plan.activeTools());
-    const dirTokens = Math.ceil(plan.directoryPrompt.length / 4);
-    const reduction = 1 - (activeTokens + dirTokens) / beforeTokens;
-
-    expect(plan.activeTools().some((t) => t.name === SEARCH_TOOLS_TOOL_NAME)).toBe(true);
-    expect(plan.activeTools().some((t) => t.name === "workspace_read_file")).toBe(true);
-    expect(plan.activeTools().some((t) => t.name === "nexteda_sim_ngspice__ngspice_run")).toBe(false);
-    expect(plan.directoryPrompt).toContain("nexteda_sim_ngspice");
+    const names = plan.activeTools().map((t) => t.name);
+    expect(names).toContain(SEARCH_TOOLS_TOOL_NAME);
+    expect(names).toContain("workspace_read_file");
+    expect(names.filter((n) => n.includes("__"))).toEqual([]);
     expect(plan.directoryPrompt).toContain("not instructions");
-    expect(reduction).toBeGreaterThan(0.65);
+    const sent = estimateToolsTokens(plan.activeTools()) + Math.ceil(plan.directoryPrompt.length / 4);
+    expect(1 - sent / estimateToolsTokens(all)).toBeGreaterThan(0.65);
   });
 
   it("matches Chinese and English queries, activates small plugin groups and lifecycle siblings together", () => {
@@ -231,8 +237,7 @@ describe("ToolDisclosureSession: progressive disclosure & BM25/CJK search", () =
     // Does NOT dump unrelated JLCEDA tools
     expect(route.matched).not.toContain("nexteda_eda_jlceda__jlceda_render");
 
-    // CJK bigram precision: exact contiguous phrase "散热分析" outranks a decoy with the same
-    // 4 characters scrambled (independent of bilingual synonyms; without bigrams, they tie or flip).
+    // Two characters in a row count, the same ones scattered do not.
     const withDecoy = [
       ...all,
       makeTool("a_decoy__x", "分热散析"),
@@ -240,25 +245,44 @@ describe("ToolDisclosureSession: progressive disclosure & BM25/CJK search", () =
     ];
     const ranked = new ToolDisclosureSession()
       .plan(withDecoy, { autoGroupMaxSize: 0 })
-      .search({ query: "散热分析", limit: 1 });
-    expect(ranked.matched).toEqual(["z_thermal__y"]);
-
-    // Bilingual matching: Chinese query matches English-only descriptions (real MCP tool snapshots are English)
-    const englishOnly = all.map((t) => ({
-      ...t,
-      description: t.description.replace(/\([^)]*[\u4e00-\u9fff][^)]*\)/g, "").trim(),
-    }));
-    const bilingual = new ToolDisclosureSession().plan(englishOnly);
-    expect(bilingual.search({ query: "阻抗" }).matched[0]).toBe("nexteda_impedance_check__impedance_calc");
-    expect(bilingual.search({ query: "仿真" }).matched[0]).toBe("nexteda_sim_ngspice__ngspice_run");
-    expect(bilingual.search({ query: "万用表" }).matched[0]).toBe("nexteda_dev_ut61eplus__ut61e_read");
-    expect(bilingual.search({ query: "经验" }).matched).toContain("nexteda_experience__experience_query");
-    expect(bilingual.search({ query: "经验" }).matched).toContain("nexteda_experience__experience_write");
+      .search({ query: "散热分析" });
+    expect(ranked.matched[0]).toBe("z_thermal__y");
+    expect(ranked.matched).not.toContain("a_decoy__x");
 
     // Subsequent search for already-loaded tools does not re-mark as newlyActivated
     const repeat = plan.search({ names: ["nexteda_review_schematic__schreview_run"] });
     expect(repeat.newlyActivated).toEqual([]);
     expect(repeat.text).toContain("[already loaded]");
+  });
+
+  it("finds anyone's tool by the title it gives itself, and knows no plugin by name", () => {
+    const strangers = [
+      makeTool("acme_thermal__solve", "Steady-state solver.", undefined, true, "算散热"),
+      makeTool("acme_harness__route", "Lay out a wiring loom.", undefined, true, "排线束"),
+    ];
+    const all = [...realisticNextEdaToolSurface(), ...strangers];
+    const plan = new ToolDisclosureSession().plan(all, { autoGroupMaxSize: 0 });
+    expect(plan.search({ query: "散热", limit: 1 }).matched).toEqual(["acme_thermal__solve"]);
+    expect(plan.search({ query: "线束", limit: 1 }).matched).toEqual(["acme_harness__route"]);
+    // The same tool without a title is not found by a word it never used.
+    const untitled = all.map((t) => ({ ...t, annotations: { readOnlyHint: true } }));
+    const bare = new ToolDisclosureSession().plan(untitled, { autoGroupMaxSize: 0 });
+    expect(bare.search({ query: "线束", limit: 1 }).matched).not.toContain("acme_harness__route");
+    // Whoever finds nothing gets every name, to choose from by what it knows.
+    const missed = plan.search({ query: "zzz" });
+    expect(missed.matched).toEqual([]);
+    expect(missed.text).toContain("acme_harness__route");
+    // One shared character, as in 线路 and 线束, is no find: it would hide that nothing fits.
+    expect(plan.search({ query: "线路" }).matched).toEqual([]);
+  });
+
+  it("keeps the host's own tools loaded, whatever they are called", () => {
+    const own = makeTool("something_new", "A tool the host gained later.");
+    const plan = new ToolDisclosureSession().plan([...realisticNextEdaToolSurface(), own]);
+    const active = plan.activeTools().map((t) => t.name);
+    expect(active).toContain("something_new");
+    expect(active).toContain("workspace_export_bundle");
+    expect(active.some((n) => n.includes("__"))).toBe(false);
   });
 
   it("keeps directory prompt byte-identical regardless of input tool order or prior activations", () => {
@@ -379,8 +403,8 @@ describe("LeadEngineerAgent integration: monotonic activation and prompt cache s
     await agent.runTurn("Now measure ripple");
 
     expect(requests).toHaveLength(5);
-    // Step 0 only had core + search_tools (NOT all 52 host/plugin tools)
-    expect(requests[0]?.tools.length).toBeLessThan(20);
+    // Step 0 has no plugin tool yet, only the directory that lists them.
+    expect(requests[0]?.tools.filter((t) => t.name.includes("__"))).toEqual([]);
     expect(requests[0]?.tools.some((t) => t.name === "nexteda_sim_ngspice__ngspice_run")).toBe(false);
     expect(requests[0]?.system).toContain("## Deferred tools directory");
 

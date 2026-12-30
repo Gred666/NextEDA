@@ -23,7 +23,7 @@ const facts = {
 export const TOOLS = [
   {
     name: 'bringup_checklist',
-    title: 'First power-up checklist',
+    title: '列出首次上电要量什么',
     description:
       'Write the first power-up checklist of a board: resistance to ground before power, supply current limit, power order, and a pass range per test point, from the netlist and the sourced facts. What cannot be derived is 待定, never guessed. Writes checklist.md and checklist.json into the run directory.',
     inputSchema: { type: 'object', required: ['netlist'], properties: { netlist, facts }, additionalProperties: false },
@@ -31,7 +31,7 @@ export const TOOLS = [
   },
   {
     name: 'bringup_check_readings',
-    title: 'Compare readings with the checklist',
+    title: '比对实测读数',
     description:
       'Compare readings off a prototype with the checklist of the same netlist and facts; each failure names the net, its pins, the deciding parts and the requirements. ' +
       'readings is a JSON file: {"simulated":false,"prototype":"P1","instrument":{"model":"...","serial":"...","firmware":"..."},"readings":[{"item":"V:+3V3","value":3.29,"unit":"V","statistic":"single"}]}; value may be "open" or "short" for resistance. ' +

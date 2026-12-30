@@ -285,7 +285,7 @@ fn tool() -> Tool {
         }),
     );
     tool.annotations = Some(
-        ToolAnnotations::new()
+        ToolAnnotations::with_title("查库存和价格")
             .read_only(true)
             .destructive(false)
             .open_world(true),
