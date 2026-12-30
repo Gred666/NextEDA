@@ -228,6 +228,9 @@ jobs:
       # The runner drives the real host and built-in native plugins over MCP, so the binaries have to exist.
       - name: Build the host, package helper, and native simulation plugin
         run: cargo build --locked -p nexteda-host -p nexteda-pkg -p nexteda-wasm -p nexteda-sim-ngspice
+      # Otherwise the first test case that needs them does it, against its own time limit.
+      - name: Put the plugins together
+        run: node scripts/build-plugins.mjs
       - name: Plugin conformance command and the example plugin
         run: cargo test --locked -p nexteda-pkg --test plugin_test -- --nocapture
       # What an installed plugin can and cannot reach; only Node 25+ can prove the network part.
