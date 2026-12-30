@@ -227,7 +227,10 @@ mod tests {
     fn a_change_that_does_not_fit_leaves_the_work_copy_as_it_was() {
         let mut rig = rig(&[("a.txt", "a"), ("b.txt", "b"), ("node_modules", "a file")]);
         // Outside what the work copy is of, though the plugin was given all of it.
-        let (_inputs, edit, given) = rig.call();
+        let (inputs, edit, given) = rig.call();
+        // A file the call did not name is told by the caller's path all the same.
+        let other = inputs.restore_text(&format!("{}/other.txt", edit.given));
+        assert_eq!(other, format!("{}/other.txt", display_path(&rig.copy)));
         fs::write(given.join("../other.txt"), "x").unwrap();
         fs::write(given.join("a.txt"), "A").unwrap();
         let why = rig.refuses(&edit, given.parent().unwrap());
