@@ -65,6 +65,9 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      # 下一步的几个测试文件同时要用 cargo；让它们各自去装工具链会互相踩坏。
+      - run: rustup toolchain install
+        working-directory: .
       - run: pnpm run verify:stage
       - run: pnpm build
       # 真窗口只在 Windows 上跑：首发平台，也省掉 Linux 上的虚拟显示。
