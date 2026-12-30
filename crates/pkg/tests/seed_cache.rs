@@ -206,14 +206,14 @@ fn our_portable_plugins_go_from_the_release_script_to_an_offline_computer() -> R
     let report = computer.seed(&at("out/seed-cache"))?;
     assert_eq!(
         (report.installed.len(), report.failed.len()),
-        (9, 0),
+        (10, 0),
         "{report:?}"
     );
     for seeded in &report.installed {
         assert_eq!(seeded.endorsement.tier, EndorsementTier::Official);
     }
     let (loaded, problems) = computer.loaded();
-    assert_eq!(loaded.len(), 9, "{problems:?}");
+    assert_eq!(loaded.len(), 10, "{problems:?}");
 
     // The market file signed in the same run is one a program would take, with the number asked for.
     let index: Value = serde_json::from_slice(&fs::read(at("out/marketplace.json"))?)?;
