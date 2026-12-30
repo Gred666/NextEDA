@@ -93,6 +93,8 @@ function ExportLine({ status }: { status: ExportStatus }) {
         <span>
           {`交付包已导出：${status.path}（${status.fileCount} 个文件，${mb(status.totalBytes)}）`}
           {status.keyId && `。密钥编号 ${status.keyId}，打电话或当面告诉收的人，对方才能确认是你给的`}
+          {status.leftOut &&
+            `。没放进去：${status.leftOut.slice(0, 3).join("、")}${status.leftOut.length > 3 ? ` 等 ${status.leftOut.length} 处` : ""}`}
           {status.namesLocalFolders &&
             `。有 ${status.namesLocalFolders.length} 个文件提到你电脑上的文件夹，给外人之前先看看：${status.namesLocalFolders.slice(0, 3).join("、")}`}
         </span>

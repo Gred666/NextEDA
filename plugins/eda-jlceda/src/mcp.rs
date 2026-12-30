@@ -15,18 +15,20 @@
 use crate::diff::compute_semantic_diff;
 use crate::output::Output;
 use crate::process::DriftCacheEntry;
-use crate::project::PageChoice;
+use crate::project::{PageChoice, design_files};
 use crate::warm::{IDLE_ENV, Warm, parse_idle};
 use crate::{
     Adapter, AdapterError, Capability, CapabilityState, Change, CompatibilityStatus, LayoutEdit,
     Observation, Project, SchematicEdit,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use nexteda_plugin_sdk::{EvidenceSource, KEEP_RUNNING_CAPABILITY, RUN_DIR_META_KEY};
+use nexteda_plugin_sdk::{
+    EvidenceSource, FILES_READ_META_KEY, KEEP_RUNNING_CAPABILITY, RUN_DIR_META_KEY,
+};
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    ListToolsResult, MetaObject, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
     ToolAnnotations,
 };
 use rmcp::service::{RequestContext, RoleServer, ServiceExt};
@@ -1026,6 +1028,8 @@ impl ServerHandler for JlcedaMcpServer {
                 ));
             }
             let args = Value::Object(request.arguments.unwrap_or_default());
+            let manifest = args["workcopyManifest"].as_str().map(PathBuf::from);
+            let boards = name != "jlceda_export_schematic";
             let worker = this.clone();
             let outcome =
                 tokio::task::spawn_blocking(move || worker.dispatch_blocking(&name, args, run_dir))
@@ -1035,7 +1039,15 @@ impl ServerHandler for JlcedaMcpServer {
                     })?;
 
             match outcome {
-                Ok(val) => Ok(CallToolResult::structured(val).into()),
+                Ok(val) => {
+                    let mut result = CallToolResult::structured(val);
+                    if let Some(manifest) = manifest {
+                        let files = json!(design_files(&manifest, boards));
+                        let meta = [(FILES_READ_META_KEY.to_owned(), files)];
+                        result.meta = Some(MetaObject(meta.into_iter().collect()));
+                    }
+                    Ok(result.into())
+                }
                 Err(err) => Ok(tool_error_result(err).into()),
             }
         }

@@ -108,6 +108,39 @@ pub(crate) fn inventory(root: &Path) -> Result<Hashes> {
     Ok(hashes)
 }
 
+/// The files the editor loads with a project: its manifest, sheets, boards, panels, symbols and
+/// footprints. A project may lie among other files (documents, firmware), which are not its own.
+/// Without `boards`, for what is read off the schematic alone: a new track does not touch that.
+pub(crate) fn design_files(manifest: &Path, boards: bool) -> Vec<String> {
+    let of_the_editor = |path: &Path| {
+        let ext = path.extension().and_then(|ext| ext.to_str());
+        let ext = ext.unwrap_or_default().to_ascii_lowercase();
+        (boards || !matches!(ext.as_str(), "epcb2" | "epan2"))
+            && (ext == "ecfg"
+                || (ext.starts_with('e') && ext.len() > 3 && ext.ends_with(['2', '3'])))
+    };
+    let mut files = Vec::new();
+    let mut pending: Vec<_> = manifest
+        .parent()
+        .map(Path::to_path_buf)
+        .into_iter()
+        .collect();
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => pending.push(path),
+                Ok(kind) if kind.is_file() && of_the_editor(&path) => {
+                    files.extend(cli_path(&path).ok());
+                }
+                _ => {}
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
 fn copy_project(src: &Path, dst: &Path, hashes: &Hashes) -> Result<()> {
     let mut remaining = MAX_PROJECT_BYTES;
     for (rel, hash) in hashes {

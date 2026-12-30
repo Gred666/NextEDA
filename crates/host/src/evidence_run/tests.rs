@@ -4,7 +4,7 @@ use crate::receipts::tests::manifest;
 use crate::receipts::{CallEnd, OpenReceipt};
 use crate::runs::{RunDir, allocate_run_dir};
 use crate::workspace::{EvidenceRecord, ManagedWorkspace, RequirementState};
-use nexteda_plugin_sdk::{OutputScope, PluginManifest};
+use nexteda_plugin_sdk::{FILES_READ_META_KEY, OutputScope, PluginManifest};
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -274,9 +274,9 @@ fn a_file_edited_after_the_check_is_not_covered() -> Result<()> {
         "changed after check read it",
     );
     refused(lab.pass(&run, &[], &[]), "changed after check read it");
-    // The neighbour is as the tool saw it.
-    lab.pass(&run, &["hw/b.sch"], &[])?;
     let again = lab.run(json!({ "project": "hw/a.sch" }))?;
+    // What only lay beside it is no concern of the check.
+    fs::write(lab.root.join("hw/b.sch"), "R2 47k")?;
     lab.pass(&again, &["hw/a.sch"], &[])?;
     Ok(())
 }
@@ -326,6 +326,83 @@ fn files_the_tool_was_not_given_are_named() -> Result<()> {
     refused(lab.pass(&sums, &[], &[]), "shows nothing about the project");
     let kept = lab.record("insufficient", Some(&sums), &[], &[])?;
     assert!(kept.run.expect("run").read_no_project_file);
+    Ok(())
+}
+
+/// An answer that says what the tool read.
+fn says(files: Value) -> CallToolResult {
+    let mut meta = serde_json::Map::new();
+    meta.insert(FILES_READ_META_KEY.to_owned(), files);
+    let mut result = CallToolResult::structured(json!({ "ok": true }));
+    result.meta = Some(rmcp::model::MetaObject(meta));
+    result
+}
+
+/// A folder comes along with a file the call names, and nothing says the tool looked at it.
+#[test]
+fn a_file_that_only_lay_beside_what_was_checked_is_not_checked() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let run = lab.run(json!({ "project": "hw/a.sch" }))?;
+    refused(lab.pass(&run, &["hw/b.sch"], &[]), "was not given hw/b.sch");
+    let both = &["hw/a.sch", "hw/b.sch"];
+    refused(lab.pass(&run, both, &[]), "lay beside");
+    // Named in the call, or in the tool's own answer: then it was read.
+    let named = lab.run(json!({ "project": "hw/a.sch", "sheets": ["hw/b.sch"] }))?;
+    lab.pass(&named, both, &[])?;
+    for files in [json!(["hw/b.sch"]), json!([lab.root.join("hw")])] {
+        let call = lab.start(true, json!({ "project": "hw/a.sch" }))?;
+        let run = lab.answer(call, &says(files))?;
+        lab.pass(&run, both, &[])?;
+    }
+    // It can only speak of files the host saw when the call began.
+    let call = lab.start(true, json!({ "project": "hw/a.sch" }))?;
+    let run = lab.answer(call, &says(json!(["notes.md", "/", 3])))?;
+    refused(lab.pass(&run, &["notes.md"], &[]), "was not given notes.md");
+    Ok(())
+}
+
+/// The conclusion rests on all the check read, whether or not the client says so.
+#[test]
+fn a_pass_goes_stale_with_any_file_the_tool_read() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let call = lab.start(true, json!({ "project": "hw/a.sch" }))?;
+    let run = lab.answer(call, &says(json!(["hw/b.sch"])))?;
+    let record = lab.pass(&run, &["hw/a.sch"], &[])?;
+    assert_eq!(
+        record.bound_files.keys().collect::<Vec<_>>(),
+        ["hw/a.sch", "hw/b.sch"]
+    );
+    // Nothing named: exactly what it read, not the whole project.
+    lab.pass(&run, &[], &[])?;
+    let stale = |lab: &mut Lab| -> Result<Vec<bool>> {
+        Ok(lab.ws.list_evidence()?.iter().map(|v| v.stale).collect())
+    };
+    fs::write(lab.root.join("notes.md"), "other notes")?;
+    assert_eq!(stale(&mut lab)?, [false, false]);
+    fs::write(lab.root.join("hw/b.sch"), "R2 47k")?;
+    assert_eq!(stale(&mut lab)?, [true, true]);
+    refused(lab.pass(&run, &["hw/a.sch"], &[]), "hw/b.sch changed after");
+    Ok(())
+}
+
+/// A sheet the check read and that is gone since was part of what it said.
+#[test]
+fn a_file_removed_after_the_check_is_not_covered() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let call = lab.start(true, json!({ "project": "hw/a.sch" }))?;
+    let run = lab.answer(call, &says(json!(["hw/b.sch"])))?;
+    let record = lab.pass(&run, &["hw/a.sch"], &[])?;
+    fs::remove_file(lab.root.join("hw/b.sch"))?;
+    let views = lab.ws.list_evidence()?;
+    assert!(views.iter().any(|v| v.record.id == record.id && v.stale));
+    refused(lab.pass(&run, &["hw/a.sch"], &[]), "hw/b.sch");
+    refused(lab.pass(&run, &[], &[]), "hw/b.sch");
+    // Unless the tool took it away: that is how it left the project.
+    fs::write(lab.root.join("hw/b.sch"), "R2 22k")?;
+    let call = lab.start(false, json!({ "project": "hw/a.sch" }))?;
+    fs::remove_file(lab.root.join("hw/b.sch"))?;
+    let run = lab.answer(call, &says(json!(["hw"])))?;
+    lab.pass(&run, &["hw/a.sch"], &[])?;
     Ok(())
 }
 
