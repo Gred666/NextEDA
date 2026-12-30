@@ -45,7 +45,7 @@ fn sign_roots(body: &str, flags: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Signs the file in place: what is published next has to go on from this number.
+/// Signs the file in place, so that renewing it later goes on from this number.
 fn sign_index(file: &str, flags: &[&str]) -> Result<()> {
     let flags = Flags::parse(flags, &["--key", "--expires"])?;
     let raw = fs::read(file).with_context(|| format!("read {file}"))?;

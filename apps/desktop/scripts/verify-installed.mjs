@@ -83,6 +83,16 @@ function readExpectedInstalledPlugins(pluginsDir) {
   return expected;
 }
 
+/** Ids the installer brings in `seed-cache/`: the host installs them after it has started. */
+function readSeededIds(resourcesDir) {
+  const packagesDir = path.join(resourcesDir, "seed-cache", "packages");
+  if (!fs.existsSync(packagesDir)) return [];
+  return fs
+    .readdirSync(packagesDir)
+    .filter((name) => name.endsWith(".endorsement.json"))
+    .map((name) => JSON.parse(fs.readFileSync(path.join(packagesDir, name), "utf8")).claim.id);
+}
+
 function startHostMcp(command, argsPrefix, projectDir, pluginsDir, dataDir) {
   const child = spawn(
     command,
@@ -249,6 +259,7 @@ export async function verifyInstalled(opts) {
   }
 
   const expectedInstalled = readExpectedInstalledPlugins(pluginsDir);
+  const seededIds = readSeededIds(resourcesDir);
   const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "nexteda-install-smoke-")));
   const tmpProject = path.join(tmp, "project");
   fs.mkdirSync(tmpProject);
@@ -260,6 +271,7 @@ export async function verifyInstalled(opts) {
   const client = startHostMcp(spawnCmd, spawnArgsPrefix, tmpProject, pluginsDir, path.join(tmp, "data"));
   const deadline = Date.now() + opts.timeoutMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
+  const POLL_MS = 250;
 
   try {
     const init = await client.request(
@@ -281,13 +293,18 @@ export async function verifyInstalled(opts) {
       plugins = extractPluginsList(resp);
       const processPlugins = plugins.filter((p) => String(p.kind).toLowerCase() === "process");
       const anyStarting = processPlugins.some((p) => !p.process || p.process.state === "starting");
-      if (!anyStarting) break;
-      if (Date.now() >= deadline) {
+      const missing = seededIds.filter((id) => !plugins.some((p) => p.id === id));
+      if (!anyStarting && missing.length === 0) break;
+      // Time for one more look has to be left, or a late answer would hide what is missing.
+      if (deadline - Date.now() < 2 * POLL_MS) {
+        if (missing.length > 0) {
+          throw new Error(`the host did not install from seed-cache: ${missing.join(", ")}`);
+        }
         throw new Error(
           `timed out waiting for process plugins to finish starting: ${JSON.stringify(processPlugins)}`,
         );
       }
-      await sleep(Math.min(250, remainingMs()));
+      await sleep(POLL_MS);
     }
     const pluginsStartedMs = sinceSpawn();
 

@@ -98,7 +98,7 @@ impl Website {
 }
 
 impl Keepers {
-    /// Put `entries` on the website as file number `sequence` (2 or more: signing adds one).
+    /// Put `entries` on the website as file number `sequence`.
     fn publish(&self, site: &Website, sequence: u64, entries: &[Value]) {
         self.publish_until(site, sequence, LATER, entries, json!([]));
     }
@@ -111,7 +111,7 @@ impl Keepers {
         entries: &[Value],
         withdrawn: Value,
     ) {
-        let draft = json!({ "schemaVersion": 3, "sequence": sequence - 1, "plugins": entries,
+        let draft = json!({ "schemaVersion": 3, "sequence": sequence, "plugins": entries,
             "withdrawn": withdrawn });
         let (_, text) = sign_index(draft.to_string().as_bytes(), &self.index, expires).unwrap();
         site.put("/marketplace.json", text);
@@ -439,7 +439,7 @@ fn nothing_is_installed_from_a_copy_whose_signing_key_was_revoked() -> Result<()
     let evil = pack(&site, "/evil.zip", "a.evil", "坏的", "# evil\n");
     site.put("/trust-roots.json", keepers.roots(1, LATER, &[]));
     // The key was stolen: this file is signed, and its number leaves no room above it.
-    keepers.publish(&site, u64::MAX - 1, &[evil]);
+    keepers.publish(&site, u64::MAX, &[evil]);
     let root = keepers.root.pubkey_hex().to_owned();
     let pinned = [root.as_str()];
     let installer = installer(data.path(), &pinned);

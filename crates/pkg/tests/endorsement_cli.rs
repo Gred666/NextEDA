@@ -288,7 +288,7 @@ fn cli_signs_an_index_in_place_and_market_check_holds_it_to_the_root_key() {
         "a refused signing leaves the file as it was"
     );
     // Renewing it is signing it again: a new date under the old number would be refused.
-    for (sequence, expires) in [(5, "2098-01-01T00:00:00Z"), (6, "2099-01-01T00:00:00Z")] {
+    for (sequence, expires) in [(4, "2098-01-01T00:00:00Z"), (5, "2099-01-01T00:00:00Z")] {
         let (ok, said) = sign(expires);
         assert!(ok, "{said}");
         assert_eq!(

@@ -120,6 +120,9 @@ rl.on("line", (line) => {
         { id: "nexteda.pack-jlceda-basics", kind: "pack", process: null },
       ];
     }
+    if (mode === "seeds" && callCount >= 3) {
+      plugins.push({ id: "nexteda.pack-brought-along", kind: "pack", process: null });
+    }
     process.stdout.write(JSON.stringify({
       jsonrpc: "2.0",
       id: msg.id,
@@ -248,6 +251,29 @@ test("verifyInstalled enforces timeout when host hangs on initialize or plugins_
         }),
       /exited early.*simulated host crash/,
     );
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("verifyInstalled waits for what the installer brings in seed-cache, and says when it does not come", async () => {
+  const box = makeFakeInstall();
+  try {
+    writeFile(
+      path.join(box.resourcesDir, "seed-cache/packages/nexteda.pack-brought-along.endorsement.json"),
+      JSON.stringify({ claim: { id: "nexteda.pack-brought-along", version: "0.1.0" } }),
+    );
+    const verify = (timeoutMs) =>
+      verifyInstalled({
+        installDir: box.installDir,
+        timeoutMs,
+        expectNgspice: false,
+        hostCommand: { command: process.execPath, argsPrefix: [box.hostScript] },
+      });
+    writeFakeHost(box.hostScript, "seeds");
+    assert.equal((await verify(20_000)).totalPlugins, 4);
+    writeFakeHost(box.hostScript, "ok");
+    await assert.rejects(() => verify(1_500), /did not install from seed-cache: nexteda\.pack-brought-along/);
   } finally {
     box.cleanup();
   }

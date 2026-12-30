@@ -927,12 +927,14 @@ fn accept(installer: &Installer, location: &str, fetched: IndexBytes) -> Result<
     Ok((index, judged))
 }
 
-/// Sign the index in `raw` for publishing until `expires`. Its number goes up by one, because
-/// programs that have seen the old file refuse a changed one with the same number.
+/// Sign the index in `raw` for publishing until `expires`. A draft keeps the number its keeper
+/// gave it. One that was signed before goes up by one, because programs that have seen it refuse
+/// a changed file with the same number.
 pub fn sign_index(raw: &[u8], signer: &Ed25519Signer, expires: &str) -> Result<(u64, String)> {
     let failed = |e: anyhow::Error| problem(MARKET_FILE, format!("签不了：{e:#}"), "检查这个文件");
     let (mut value, index) = read_index(".", raw)?;
-    let sequence = index.sequence.checked_add(1).ok_or_else(|| {
+    let up = u64::from(index.sig.is_some());
+    let sequence = index.sequence.checked_add(up).ok_or_else(|| {
         problem(
             MARKET_FILE,
             "sequence 到头了，不能再加",

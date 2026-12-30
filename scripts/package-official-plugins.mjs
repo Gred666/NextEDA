@@ -11,6 +11,8 @@
  *   - Computes the exact host package `digest = sha256(manifestHash + "\n" + contentSha256 + "\n")`.
  *   - Writes `assets/<id>-<version>.zip`, `assets/SHA256SUMS.txt`, and `marketplace.unsigned.json`
  *     (`schemaVersion: 3`) ready for `nexteda-pkg plugin sign-endorsement` and `sign-index` (#579).
+ *   - With `--trust-roots`, also writes `seed-cache/`, which an installer brings along for computers
+ *     that never go online (`stage-resources.mjs --seed-cache`, `nexteda-pkg plugin seed`).
  */
 
 import { execFileSync } from "node:child_process";
@@ -294,7 +296,11 @@ export function packageOfficialPlugins({
   officialKeyPath = null,
   officialRole = "nexteda-official",
   indexKeyPath = null,
+  trustRootsPath = null,
 }) {
+  if (trustRootsPath && !(signBin && officialKeyPath)) {
+    throw new Error("a seed cache holds signed packages only: --trust-roots needs --sign-bin and --official-key");
+  }
   const assetsDir = path.join(outDir, "assets");
   // A package left from an earlier run would be uploaded with the rest, missing from the checksums.
   fs.rmSync(assetsDir, { recursive: true, force: true });
@@ -385,11 +391,29 @@ export function packageOfficialPlugins({
   let signedIndexPath = null;
   if (signBin && indexKeyPath) {
     signedIndexPath = path.join(outDir, "marketplace.json");
+    fs.copyFileSync(unsignedPath, signedIndexPath);
     execFileSync(
       signBin,
-      ["plugin", "sign-index", unsignedPath, "--key", indexKeyPath, "--out", signedIndexPath],
+      ["plugin", "sign-index", signedIndexPath, "--key", indexKeyPath, "--expires", expires],
       { encoding: "utf8" },
     );
+  }
+
+  const seedCacheDir = trustRootsPath ? path.join(outDir, "seed-cache") : null;
+  if (seedCacheDir) {
+    fs.rmSync(seedCacheDir, { recursive: true, force: true });
+    const packages = path.join(seedCacheDir, "packages");
+    fs.mkdirSync(packages, { recursive: true });
+    fs.copyFileSync(trustRootsPath, path.join(seedCacheDir, "trust-roots.json"));
+    for (const { id, zipPath } of packaged) {
+      const { endorsement } = entries.find((entry) => entry.id === id);
+      fs.copyFileSync(zipPath, path.join(packages, `${id}.zip`));
+      fs.writeFileSync(
+        path.join(packages, `${id}.endorsement.json`),
+        `${JSON.stringify(endorsement, null, 2)}\n`,
+        "utf8",
+      );
+    }
   }
 
   return {
@@ -397,6 +421,7 @@ export function packageOfficialPlugins({
     sumsPath,
     unsignedPath,
     signedIndexPath,
+    seedCacheDir,
   };
 }
 
@@ -413,6 +438,7 @@ export function parseCliArgs(argv) {
     officialKeyPath: null,
     officialRole: "nexteda-official",
     indexKeyPath: null,
+    trustRootsPath: null,
   };
 
   const given = new Set();
@@ -463,6 +489,9 @@ export function parseCliArgs(argv) {
       case "--index-key":
         args.indexKeyPath = path.resolve(next());
         break;
+      case "--trust-roots":
+        args.trustRootsPath = path.resolve(next());
+        break;
       default:
         throw new Error(`Unknown argument: ${flag}`);
     }
@@ -489,5 +518,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   console.log(`wrote ${result.unsignedPath}`);
   if (result.signedIndexPath) {
     console.log(`wrote ${result.signedIndexPath}`);
+  }
+  if (result.seedCacheDir) {
+    console.log(`wrote ${result.seedCacheDir}`);
   }
 }

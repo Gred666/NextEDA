@@ -156,6 +156,81 @@ fn signed_packages_go_in_and_nothing_else_does() -> Result<()> {
     Ok(())
 }
 
+/// From this repository's own plugins to a computer that has never been online: packaged and signed
+/// by the release script, installed the way the application does it.
+#[test]
+fn our_portable_plugins_go_from_the_release_script_to_an_offline_computer() -> Result<()> {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: needs node on PATH");
+        return Ok(());
+    }
+    let (keepers, work) = (Keepers::new(), tempdir()?);
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let at = |name: &str| work.path().join(name);
+    let pkg = env!("CARGO_BIN_EXE_nexteda-pkg");
+    // The script signs with key files, so these are made by the command that makes them.
+    let key = |name: &str| -> Result<String> {
+        let out = Command::new(pkg)
+            .args(["plugin", "keygen"])
+            .arg(at(name))
+            .output()?;
+        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    };
+    let (official, index) = (key("official.key")?, key("index.key")?);
+    let mut roots: Value = serde_json::from_slice(&keepers.roots(1, LATER, &[]))?;
+    roots["body"]["delegations"][0]["pubkeys"] = json!([official]);
+    roots["body"]["indexPubkeys"] = json!([index]);
+    let body = serde_json::from_value(roots["body"].clone())?;
+    let roots = nexteda_pkg::endorsement::sign_trust_roots(body, &keepers.root)?;
+    fs::write(at("trust-roots.json"), serde_json::to_vec(&roots)?)?;
+    let out = Command::new("node")
+        .arg(repo.join("scripts/package-official-plugins.mjs"))
+        .args(["--sequence", "3", "--expires", LATER, "--sign-bin", pkg])
+        .arg("--out")
+        .arg(at("out"))
+        .arg("--official-key")
+        .arg(at("official.key"))
+        .arg("--index-key")
+        .arg(at("index.key"))
+        .arg("--trust-roots")
+        .arg(at("trust-roots.json"))
+        .output()?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let computer = Computer::new(&keepers);
+    let report = computer.seed(&at("out/seed-cache"))?;
+    assert_eq!(
+        (report.installed.len(), report.failed.len()),
+        (9, 0),
+        "{report:?}"
+    );
+    for seeded in &report.installed {
+        assert_eq!(seeded.endorsement.tier, EndorsementTier::Official);
+    }
+    let (loaded, problems) = computer.loaded();
+    assert_eq!(loaded.len(), 9, "{problems:?}");
+
+    // The market file signed in the same run is one a program would take, with the number asked for.
+    let index: Value = serde_json::from_slice(&fs::read(at("out/marketplace.json"))?)?;
+    assert_eq!(index["sequence"], 3);
+    fs::copy(at("trust-roots.json"), at("out/trust-roots.json"))?;
+    let place = at("out").display().to_string();
+    let market = nexteda_pkg::market::Market::load(&computer.installer(), &place).unwrap();
+    assert!(market.signed);
+    let badge = |id: &str| market.endorsement(id).tier;
+    assert!(
+        market
+            .entries
+            .iter()
+            .all(|e| badge(&e.id) == EndorsementTier::Official)
+    );
+    Ok(())
+}
+
 #[test]
 fn a_newer_program_updates_what_it_brought_and_respects_the_person() -> Result<()> {
     let (keepers, first) = (Keepers::new(), tempdir()?);

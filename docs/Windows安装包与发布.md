@@ -128,13 +128,29 @@
 | 4. 干净环境安装后烟雾校验 | 在同一干净 Windows Runner 上静默安装（`/S`）到临时目录 → 检查 `resources/` 全部文件存在 → 用安装目录内的 `nexteda-host.exe mcp --project <tmp> --plugins <inst>/resources/plugins` 发起真实 stdio MCP `initialize` + `plugins_list`，断言所有 Node 插件（`review-schematic` 等）的 `process.state == "running"` 且无 `warning`、`eda-jlceda` 的 `process.state == "running"` → 卸载并确认清理干净 | **硬门禁**：任一内置插件非 `running` 则阻断发布 |
 | 5. 校验和与 GitHub Release | 生成 `SHA256SUMS.txt`；仅在 `refs/tags/v*` 时通过 `softprops/action-gh-release`（或 `gh release create`）自动发布 Release（附安装包、`SHA256SUMS.txt`、自动生成的变更说明与未签名 SmartScreen 提示） | Release 资产上传；`workflow_dispatch` 仅上传 Actions Artifact |
 
-### 3.5 与 Claude Code（`apps/desktop/src`）的协同需求
+### 3.5 带签名插件的安装包（#586）
+
+默认的安装包把自带插件放在 `resources/plugins/`，跟着应用走，不能单独更新、卸载。`--seed-cache` 换一种放法：能移植的 9 个插件签了名放在 `resources/seed-cache/`，第一次打开工程时装上，之后和市场装的一样。
+
+```powershell
+cargo build --release --locked --workspace
+node scripts/package-official-plugins.mjs --out dist/official --sign-bin target/release/nexteda-pkg.exe --official-key <官方密钥文件> --trust-roots <trust-roots.json>
+pnpm -C apps/desktop run stage:win --seed-cache ../../dist/official/seed-cache
+```
+
+- 放进 `seed-cache/` 的插件不再放进 `plugins/`，两处不会各有一份。版本和源码不一样、源码里没有、要用宿主旁边程序的，暂存直接失败。
+- 暂存的最后一步用暂存好的 `nexteda-pkg.exe` 在空的数据目录里真装一遍，少装一个就失败。所以程序里没有根公钥（#587）时做不出这种安装包，不会发出去一个装不上插件的。
+- `verify-installed.mjs` 等 `seed-cache/` 里的插件都出现、都能启动才算过。
+- 装上的插件和市场装的一样，每个工程第一次用要授权；放在 `plugins/` 里的不用。
+- 7 个原生插件仍然自带，等 #615。所以没有「不带任何插件」的安装包。
+
+### 3.6 与 Claude Code（`apps/desktop/src`）的协同需求
 
 已在 #259 评论中向 Claude Code 说明两项属于 `apps/desktop/src` 的配套 UI 需求（不影响安装包打包本身，但属于 #259 完整用户体验）：
 1. **首次启动探测嘉立创专业版并给出指引**：当前 `agent-worker.ts` 仅在打开项目后才连接 `nexteda-host`，建议 Claude Code 在桌面端设置/欢迎区增加嘉立创专业版探测状态与安装指引（提示半离线模式与支持版本）；
 2. **第三方开源声明入口**：在桌面端「关于 / 设置」弹窗中增加读取 `resources/THIRD-PARTY-NOTICES.txt` 的只读入口（对应 `docs/原理图审查规则包.md` §3.6）。
 
-### 3.6 PR 拆分（严控单 PR ≤ 400 行）
+### 3.7 PR 拆分（严控单 PR ≤ 400 行）
 
 | 步 | PR 内容 | 估算增量 | 依赖 |
 |---|---|---|---|

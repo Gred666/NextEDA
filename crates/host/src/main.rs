@@ -83,30 +83,35 @@ fn forward_pkg(args: &[String]) -> Result<i32> {
     }
 }
 
-/// Refresh added markets in the background via `nexteda-pkg market-refresh`, only when the user
-/// has actually configured markets (`<data_dir>/plugins/markets.json`).
-fn spawn_market_refresh(data_dir: &std::path::Path) {
-    if !data_dir.join("plugins").join("markets.json").is_file() {
-        return;
-    }
+/// What `nexteda-pkg` does in the background as a project opens: install what the installer brought
+/// along (`seed-cache/` beside the programs), then look at the markets the person added again.
+/// The session does not wait for it, and follows the records as soon as they are written.
+fn spawn_plugin_upkeep(data_dir: &std::path::Path, plugins: Option<&std::path::Path>) {
     let Ok(exe) = nexteda_host::pkg_helper::pkg_exe() else {
         return;
     };
-    let mut cmd = Command::new(exe);
-    cmd.arg("market-refresh")
-        .env("NEXTEDA_DATA_DIR", data_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+    let jobs = nexteda_host::pkg_helper::upkeep(&exe, data_dir, plugins);
+    if jobs.is_empty() {
+        return;
     }
+    let data_dir = data_dir.to_path_buf();
     std::thread::spawn(move || {
-        if let Ok(mut child) = cmd.spawn() {
-            let _ = child.wait();
+        for args in jobs {
+            let mut cmd = Command::new(&exe);
+            cmd.args(args)
+                .env("NEXTEDA_DATA_DIR", &data_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            if let Ok(mut child) = cmd.spawn() {
+                let _ = child.wait();
+            }
         }
     });
 }
@@ -228,9 +233,7 @@ fn run_mcp(args: &[&str]) -> Result<()> {
     }
     let project = project.ok_or_else(|| anyhow::anyhow!("mcp requires --project <dir>"))?;
     let data_dir = user_data_dir()?;
-    // What a market has withdrawn since the last time takes effect as the project opens; the
-    // session does not wait for it, and follows the record as soon as it is written.
-    spawn_market_refresh(&data_dir);
+    spawn_plugin_upkeep(&data_dir, plugins.as_deref());
     nexteda_host::serve_stdio(
         &project,
         plugins.as_deref(),
