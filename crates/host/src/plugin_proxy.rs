@@ -57,7 +57,8 @@ pub const DEFAULT_PLUGIN_CALL_TIMEOUT: Duration = Duration::from_secs(600);
 /// A hosted process plugin with no in-flight calls is stopped after being idle for this long and
 /// returns to `idle` (transparently restarted on the next call). `0` disables idle shutdown.
 pub const DEFAULT_PLUGIN_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
-/// A plugin that crashed or timed out is restarted this many times, on the next call.
+/// A plugin that ended or timed out is started again on the next call. One that does not start is
+/// tried again this many times.
 const MAX_RESTARTS: u32 = 1;
 /// Calls and pin checks wait this long for plugins that are still starting.
 const STARTUP_WAIT: Duration = Duration::from_secs(15);
@@ -488,6 +489,7 @@ impl ProcessPlugins {
                 {
                     if let State::Running(running) = &state {
                         h.tools = Some(running.tools.clone());
+                        h.restarts = 0;
                     }
                     h.state = state;
                     None
@@ -652,8 +654,6 @@ impl ProcessPlugins {
                 if matches!(&h.state, State::Running(r) if r.idle_elapsed() >= timeout)
                     && let Some(stopping) = h.take_unused(0)
                 {
-                    // Clean idle shutdown is not a failure; restore full crash-restart budget.
-                    h.restarts = 0;
                     stale.push(stopping);
                 }
             }
@@ -1224,7 +1224,7 @@ impl ProcessPlugins {
         }
     }
 
-    /// Acquire a live lease on plugin `id`, booting it lazily on first use (or restarting once if
+    /// Acquire a live lease on plugin `id`, booting it lazily on first use (or restarting it if
     /// it crashed or was stopped after a timeout). Concurrent callers share a single startup; the
     /// boot runs on a detached task so cancelling one caller never strands the plugin in `Starting`.
     async fn ensure_running(&self, id: &str) -> Result<ActiveCall> {
