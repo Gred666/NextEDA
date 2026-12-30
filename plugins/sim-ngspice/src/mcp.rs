@@ -47,6 +47,7 @@ impl NgspiceMcpServer {
         vec![
             tool_def(
                 "ngspice_probe",
+                "检查仿真器",
                 "Probe external ngspice installation (bundled, standard install dir, or safe absolute PATH excluding cwd/project) and report version and KLU status without writing files.",
                 object!({
                     "type": "object",
@@ -56,6 +57,7 @@ impl NgspiceMcpServer {
             ),
             tool_def(
                 "ngspice_run",
+                "跑电路仿真",
                 "Run a supervised batch ngspice simulation (ngspice -b -n) after static SPICE security pre-checks (blocks shell/!/system/rusage/path traversal/encrypted models), writing result.json, sim.log, downsampled waveform.csv and offline waveform.svg into the host run directory.",
                 object!({
                     "type": "object",
@@ -80,6 +82,7 @@ impl NgspiceMcpServer {
             ),
             tool_def(
                 "ngspice_buck_analyze",
+                "仿真降压电路",
                 "Run parameterized Apache-2.0 Buck transient switching (ripple, load step, conduction efficiency via 0V Vout_sense) and Middlebrook AC average loop stability (set units=degrees, direct cph()) analyses with optional <=4 tolerance corners. Always returns verdict='unverified' with limitations[] when using behavioral models or missing user thresholds.",
                 object!({
                     "type": "object",
@@ -117,6 +120,7 @@ impl NgspiceMcpServer {
             ),
             tool_def(
                 "ngspice_check_netlist_models",
+                "核对仿真模型",
                 "Parse a PADS .asc or SPICE .cir netlist and report model availability per component (available, missing_model, or encrypted_vendor_model -> unverified).",
                 object!({
                     "type": "object",
@@ -362,10 +366,15 @@ pub fn serve_stdio() -> Result<()> {
     })
 }
 
-fn tool_def(name: &'static str, description: &'static str, schema: JsonObject) -> Tool {
+fn tool_def(
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+    schema: JsonObject,
+) -> Tool {
     let mut tool = Tool::new(name, description, schema);
     tool.annotations = Some(
-        ToolAnnotations::new()
+        ToolAnnotations::with_title(title)
             .read_only(true)
             .destructive(false)
             .open_world(false),

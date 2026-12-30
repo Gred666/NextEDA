@@ -239,6 +239,7 @@ fn tool_error(message: String) -> CallToolResponse {
 
 fn tool_def(
     name: &'static str,
+    title: &'static str,
     description: &'static str,
     schema: rmcp::model::JsonObject,
     read_only: bool,
@@ -246,7 +247,7 @@ fn tool_def(
 ) -> Tool {
     let mut tool = Tool::new(name, description, schema);
     tool.annotations = Some(
-        ToolAnnotations::new()
+        ToolAnnotations::with_title(title)
             .read_only(read_only)
             .destructive(destructive)
             .open_world(false),
@@ -258,6 +259,7 @@ pub fn tools_catalog() -> Vec<Tool> {
     vec![
         tool_def(
             QUERY_TOOL,
+            "查经验库",
             "Search the user's local library of parts verified on real boards and preferences they stated, shared across projects. Check it before choosing parts. A level only holds within its `conditions`; still compare critical parts with one outside the library. Preferences never override safety or electrical requirements. Without `query` it lists everything.",
             object!({
                 "type": "object",
@@ -274,6 +276,7 @@ pub fn tools_catalog() -> Vec<Tool> {
         ),
         tool_def(
             WRITE_TOOL,
+            "改经验库",
             "Change the experience library. The host shows the user every entry and writes only what they approve. `record`: facts with evidence (the level follows from the evidence given) and preferences the user actually said, quoted verbatim; draft a whole tested board in one call. Never record prices, stock or your own conclusions. `revoke`: retire part records (kept, hidden) or delete preferences. `export`: back up the library. `pack`: turn the recordIds the user picked into an experience pack without their project names, for them to review and share.",
             object!({
                 "type": "object",

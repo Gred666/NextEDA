@@ -22,12 +22,12 @@ const steps = (tools: Tool[], live = false) =>
   renderToStaticMarkup(createElement(Steps, { tools, live, asking: false }));
 
 describe("挨着的工具调用", () => {
-  it("做完收成一行：做什么、用了多久、几步；默认收着", () => {
+  it("做完收成一行：用了多久、几步；默认收着", () => {
     const out = steps([
       tool(0, { startedAt: 1_000, endedAt: 20_000 }),
       tool(1, { startedAt: 20_000, endedAt: 66_000 }),
     ]);
-    expect(out).toContain("改图用了 1 分 5 秒，共 2 步");
+    expect(out).toContain("用了 1 分 5 秒，共 2 步");
     expect(out).toContain("<details");
     expect(out).not.toContain("<details open");
     expect(out).not.toContain("步没做成");

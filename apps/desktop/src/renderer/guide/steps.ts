@@ -1,5 +1,5 @@
 // 第一次使用的指引：还差哪几步、每一步一句话说明和能点的下一步。纯函数，不碰界面，好单测。
-// 数据都是现成的：设置页的密钥状态、打开的项目、宿主连接状态、Worker 报上来的嘉立创检查结果（`jlceda_probe`）。
+// 数据都是现成的：设置页的密钥状态、打开的项目、宿主连接状态、Worker 报上来的嘉立创检查结果。
 
 import type { EdaStatus } from "../../shared/agent-protocol";
 import { explainProblem } from "../../shared/problem";

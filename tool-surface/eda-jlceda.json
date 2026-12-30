@@ -7,7 +7,8 @@
       "annotations": {
         "destructiveHint": true,
         "openWorldHint": false,
-        "readOnlyHint": false
+        "readOnlyHint": false,
+        "title": "在嘉立创里改原理图"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -41,7 +42,8 @@
       "annotations": {
         "destructiveHint": true,
         "openWorldHint": false,
-        "readOnlyHint": false
+        "readOnlyHint": false,
+        "title": "在嘉立创里摆放和布线"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -352,7 +354,8 @@
       "annotations": {
         "destructiveHint": true,
         "openWorldHint": false,
-        "readOnlyHint": false
+        "readOnlyHint": false,
+        "title": "在嘉立创里画原理图"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -514,7 +517,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "跑嘉立创的规则检查"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -538,7 +542,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "对比改前和改后"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -563,7 +568,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": false
+        "readOnlyHint": false,
+        "title": "导出 3D 模型"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -596,7 +602,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": false
+        "readOnlyHint": false,
+        "title": "导出生产文件"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -623,7 +630,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": false
+        "readOnlyHint": false,
+        "title": "导出原理图准备审查"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -650,7 +658,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "核对嘉立创的接口有没有变"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -664,7 +673,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "排原理图怎么画"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -820,7 +830,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "检查嘉立创EDA 装好没有"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -834,7 +845,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "读嘉立创里的原理图和 PCB"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -864,7 +876,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": true,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "按编号读嘉立创元件库"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -893,7 +906,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "看哪些线还没布"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -920,7 +934,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": false
+        "readOnlyHint": false,
+        "title": "出图"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -947,7 +962,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": true,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "在嘉立创查料"
       },
       "inputSchema": {
         "additionalProperties": false,

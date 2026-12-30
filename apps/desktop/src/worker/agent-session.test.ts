@@ -84,6 +84,13 @@ describe("AgentSession", () => {
     ]);
   });
 
+  it("插件工具带着它自己起的名字，一直到屏幕上", () => {
+    const { session, sent, emit } = setup();
+    session.handle(start("t1"));
+    emit({ ...called("a", "acme_thermal__solve"), title: "算散热" });
+    expect(stepsOnScreen(sent).map((p) => summarizeTool(p).action)).toEqual(["算散热"]);
+  });
+
   it("子助手读 a.sch、主程同时读 b.sch：结果各回各的步，子助手的步写明是它的", () => {
     const { session, sent, emit } = setup();
     session.handle(start("t1"));

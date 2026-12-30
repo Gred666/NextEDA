@@ -125,6 +125,8 @@ export interface ProviderConfig {
 }
 
 export interface ToolAnnotations {
+  /** What people are shown instead of the name, in the words of whoever made the tool. */
+  title?: string;
   readOnlyHint?: boolean;
   destructiveHint?: boolean;
   idempotentHint?: boolean;

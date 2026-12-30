@@ -70,7 +70,7 @@ struct Record {
 pub struct Datasheet {
     pub sha256: String,
     pub path: PathBuf,
-    /// What `datasheet_check_selection` takes as `datasheetDir`.
+    /// The folder to hand to a tool that looks several datasheets up by their hash.
     pub datasheet_dir: PathBuf,
     pub bytes: u64,
     /// The addresses it has been fetched from; empty for a file the user supplied.

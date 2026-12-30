@@ -7,7 +7,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "查经验库"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -38,7 +39,8 @@
       "annotations": {
         "destructiveHint": true,
         "openWorldHint": false,
-        "readOnlyHint": false
+        "readOnlyHint": false,
+        "title": "改经验库"
       },
       "inputSchema": {
         "additionalProperties": false,

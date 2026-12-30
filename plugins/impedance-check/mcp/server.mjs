@@ -21,7 +21,7 @@ const { writeSolveReports, writeBoardReports } = await import('../lib/report.mjs
 export const TOOLS = [
   {
     name: 'imp_solve',
-    title: 'Solve or synthesize PCB controlled impedance (2D FVM)',
+    title: '算走线阻抗',
     description:
       'Compute characteristic impedance (or synthesize trace width for a target impedance) using a half-domain graded-mesh 2D FVM Laplace solver ' +
       'with trapezoidal copper etch and conformal solder mask modeling on JLCPCB 4-layer pressed stackups (JLC04161H-3313/2116/7628) or a custom stackup. ' +
@@ -47,7 +47,7 @@ export const TOOLS = [
   },
   {
     name: 'imp_check_board',
-    title: 'Check PCB controlled impedance, return-path continuity, and antenna keepout (SI-000..SI-005)',
+    title: '检查板子的阻抗和回流路径',
     description:
       'Check high-speed traces on plane layers (SI-000), reference plane splits/voids (SI-001), layer-transition stitching GND vias (SI-002), ' +
       'all-layer antenna keepout copper clearance via pcbGeometry or Gerber ZIP (SI-003), impedance tolerance via 2D FVM (SI-004), and fab TDR coupon calibration (SI-005). ' +

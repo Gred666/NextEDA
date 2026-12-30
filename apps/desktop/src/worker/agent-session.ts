@@ -275,6 +275,7 @@ export class AgentSession {
           kind: "tool",
           callId,
           name: event.name,
+          ...(event.title ? { title: event.title } : {}),
           input: clip(redacted),
           ...(sendable ? { args: event.args } : {}),
           ...(run ? { helper: this.helpers.get(run) as number } : {}),

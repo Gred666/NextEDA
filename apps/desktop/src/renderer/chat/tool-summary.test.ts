@@ -69,10 +69,9 @@ describe("summarizeCall：做了什么、对哪个文件", () => {
     );
   });
 
-  it("插件工具（<插件>__<工具>）和不认识的工具", () => {
-    expect(summarizeCall(tool("nexteda.eda-jlceda__jlceda_semantic_diff"))).toBe(
-      "用插件做一步（jlceda_semantic_diff）",
-    );
+  it("插件工具用它自己起的名字，谁的都一样；没起的保留工具名", () => {
+    expect(summarizeCall(tool("acme_thermal__solve", { title: "算散热" }))).toBe("算散热");
+    expect(summarizeCall(tool("acme_thermal__solve"))).toBe("用插件做一步（solve）");
     expect(summarizeCall(tool("something_new"))).toBe("调用 something_new");
   });
 });
@@ -148,16 +147,7 @@ it("授权没成功：认得出的原因说人话并带原话，认不出的只�
   expect(explainProblem("boom (os error 5)").text).toContain("没有权限");
 });
 
-it("经验库的步骤用普通话；用户不同意不算出错", () => {
-  expect(summarizeCall(tool("nexteda_experience__experience_query", { args: { query: "SHT40" } }))).toBe(
-    "查经验库",
-  );
-  expect(summarizeCall(tool("nexteda_experience__experience_write", { args: { action: "record" } }))).toBe(
-    "记进经验库",
-  );
-  expect(summarizeCall(tool("nexteda_experience__experience_write", { args: { action: "revoke" } }))).toBe(
-    "撤下经验库里的内容",
-  );
+it("用户不同意不算出错", () => {
   const declined = summarizeTool(
     tool("nexteda_experience__experience_write", {
       result: { isError: true, text: "not written: the user did not approve the change" },
@@ -166,31 +156,30 @@ it("经验库的步骤用普通话；用户不同意不算出错", () => {
   expect(declined).toMatchObject({ outcome: "你没有同意，没有执行", state: "done" });
 });
 
+// tool-surface/ 是宿主和各插件对外的工具清单（CI 拿它和实际工具比对）
 describe("工具清单里的每个工具都有一句普通话", () => {
-  // tool-surface/ 是宿主和各插件对外的工具清单（CI 拿它和实际工具比对）；新增工具没配话就会落到兜底的「调用 …」
   const dir = join(__dirname, "../../../../../tool-surface");
-  const surfaces = readdirSync(dir)
-    // plugin-manager.json 是应用自己调的插件管理服务，不接给模型，对话里不会出现
-    .filter((f) => f.endsWith(".json") && f !== "plugin-manager.json")
-    .map((f) => ({
-      file: f,
-      tools: (JSON.parse(readFileSync(join(dir, f), "utf8")) as { tools: { name: string }[] }).tools,
-    }));
+  type Listed = { name: string; title?: string; annotations?: { title?: string } };
+  const listed = (file: string) =>
+    (JSON.parse(readFileSync(join(dir, file), "utf8")) as { tools: Listed[] }).tools;
 
-  it("读到了宿主和插件的清单", () => {
-    expect(surfaces.map((s) => s.file)).toContain("host.json");
-    expect(surfaces.length).toBeGreaterThan(1);
+  it("宿主的工具写在这里", () => {
+    const tools = listed("host.json");
+    expect(tools.length).toBeGreaterThan(1);
+    expect(tools.map((t) => summarizeCall(tool(t.name))).filter((said) => said.startsWith("调用 "))).toEqual(
+      [],
+    );
   });
 
-  it("宿主工具不落到兜底，插件工具不落到「用插件做一步」", () => {
-    const fallback: string[] = [];
-    for (const { file, tools } of surfaces)
-      for (const { name } of tools) {
-        const host = file === "host.json";
-        const said = summarizeCall(tool(host ? name : `plugin__${name}`));
-        if (host ? said.startsWith("调用 ") : said.startsWith("用插件做一步"))
-          fallback.push(`${file}: ${name}`);
-      }
-    expect(fallback).toEqual([]);
+  it("插件的工具自己起中文名字", () => {
+    // plugin-manager.json 是应用自己调的插件管理服务，不接给模型，对话里不会出现
+    const files = readdirSync(dir).filter((f) => f !== "plugin-manager.json" && f !== "host.json");
+    expect(files.length).toBeGreaterThan(1);
+    const unnamed = files.flatMap((f) =>
+      listed(f)
+        .filter((t) => !/[\u4e00-\u9fff]/.test(t.title ?? t.annotations?.title ?? ""))
+        .map((t) => `${f}: ${t.name}`),
+    );
+    expect(unnamed).toEqual([]);
   });
 });

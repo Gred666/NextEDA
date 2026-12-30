@@ -40,7 +40,10 @@ const FORBIDDEN_DIRECT_DEPS: &[&str] = &[
     "wasmi",
     "wasmtime",
     "wasmer",
-    // ML / embedding inference runtimes (belong in isolated plugins, e.g. experience plugin)
+    // Databases (the host's records are plain files; a library with one is a plugin)
+    "rusqlite",
+    "libsqlite3-sys",
+    // ML / embedding inference runtimes (belong in isolated plugins)
     "rten",
     "ort",
     "candle-core",
@@ -71,15 +74,15 @@ const FORBIDDEN_TRANSITIVE_NORMAL_DEPS: &[&str] = &[
     "zip",
     "wasmi",
     "wasmtime",
+    "libsqlite3-sys",
     "rten",
     "ort",
     "candle-core",
 ];
 
-/// Transitive normal crate ceiling for `nexteda-host` (baseline before #595 was 257; after
-/// extracting `nexteda-cred`, `nexteda-pkg`, and HTTPS fetching it is 119 on Windows). Leaves
-/// small headroom for #588 `nexteda-crypto-ed25519` while blocking accidental network/git/ML bloat.
-const MAX_HOST_NORMAL_CRATES: usize = 135;
+/// Ceiling for the crates `nexteda-host` builds on, all platforms together: 111 now (257 before
+/// #595). The few to spare are for updates of what is there, not for a new feature.
+const MAX_HOST_NORMAL_CRATES: usize = 115;
 
 /// Extracted modules that must not creep back into `crates/host/src/`.
 const FORBIDDEN_HOST_SRC_FILES: &[&str] = &[
@@ -304,5 +307,192 @@ fn host_source_excludes_extracted_pkg_cred_and_network_modules() {
         violations.is_empty(),
         "crates/host/src violates kernel boundary (#595):\n  {}",
         violations.join("\n  ")
+    );
+}
+
+/// Where the program still knows a plugin by name, and which step of #579 takes it out. The names
+/// a file may hold are listed, so the list can only get shorter: a name that is not here fails,
+/// and so does one that is here and gone from the source.
+const KNOWN_BY_NAME: &[(&str, &str, &[&str])] = &[
+    (
+        "crates/host/src/credentials.rs",
+        "step 2, keys for any plugin",
+        &["nexteda-supply-jlcpcb", "nexteda.supply-jlcpcb"],
+    ),
+    (
+        "crates/host/src/evidence_quote.rs",
+        "step 3, quotes from any plugin",
+        &[
+            "datasheet_crop",
+            "datasheet_read_text",
+            "nexteda.datasheet-extract",
+        ],
+    ),
+    (
+        "apps/desktop/src/worker/diff-card.ts",
+        "step 5, board edits",
+        &[
+            "jlceda_apply_changes",
+            "jlceda_apply_pcb",
+            "jlceda_apply_schematic",
+            "nexteda_eda_jlceda",
+        ],
+    ),
+    (
+        "apps/desktop/src/renderer/App.tsx",
+        "step 7, plugin pages",
+        &["nexteda.eda-jlceda"],
+    ),
+    (
+        "apps/desktop/src/worker/eda-probe.ts",
+        "step 7, plugin pages",
+        &["jlceda_probe", "nexteda.eda-jlceda", "nexteda_eda_jlceda"],
+    ),
+    (
+        "apps/desktop/src/worker/design-facts.ts",
+        "step 7, checks page",
+        &[
+            "datasheet_check_selection",
+            "imp_check_board",
+            "jlceda_check_design",
+            "jlceda_read_board",
+            "mfg_cross_check",
+            "nexteda_datasheet_extract",
+            "nexteda_eda_jlceda",
+            "nexteda_impedance_check",
+            "nexteda_mfg_check",
+            "nexteda_review_schematic",
+            "nexteda_sim_ngspice",
+            "ngspice_buck_analyze",
+            "ngspice_run",
+            "schreview_run",
+        ],
+    ),
+    (
+        "apps/desktop/src/shared/agent-protocol.ts",
+        "step 8, experience library",
+        &["nexteda.experience"],
+    ),
+    (
+        "apps/desktop/src/renderer/chat/host-confirm.ts",
+        "step 8, experience library",
+        &["experience_write", "nexteda_experience"],
+    ),
+    (
+        "apps/desktop/src/worker/experience.ts",
+        "step 8, experience library",
+        &["experience_query", "nexteda_experience"],
+    ),
+];
+
+/// Every plugin in this repository, by its id, the two ways the id is written in other names, and
+/// its tools. A new plugin joins by being there.
+fn plugin_names(root: &Path) -> BTreeSet<String> {
+    let json = |path: &Path| -> Value {
+        serde_json::from_slice(&fs::read(path).expect("read JSON")).expect("parse JSON")
+    };
+    let mut names = BTreeSet::new();
+    for entry in fs::read_dir(root.join("plugins")).expect("plugins/") {
+        let path = entry.unwrap().path().join("nexteda-plugin.json");
+        if path.is_file() {
+            let id = json(&path)["id"].as_str().expect("plugin id").to_owned();
+            names.insert(id.replace(['.', '-'], "_"));
+            names.insert(id.replace('.', "-"));
+            names.insert(id);
+        }
+    }
+    for entry in fs::read_dir(root.join("tool-surface")).expect("tool-surface/") {
+        let path = entry.unwrap().path();
+        if !path.ends_with("host.json") && !path.ends_with("plugin-manager.json") {
+            for tool in json(&path)["tools"].as_array().expect("tools") {
+                names.insert(tool["name"].as_str().expect("tool name").to_owned());
+            }
+        }
+    }
+    names
+}
+
+fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("read source directory") {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if name != "tests" {
+                source_files(&path, out);
+            }
+        } else if name != "tests.rs"
+            && !name.contains(".test.")
+            && [".rs", ".ts", ".tsx", ".css", ".html"]
+                .iter()
+                .any(|end| name.ends_with(end))
+        {
+            out.push(path);
+        }
+    }
+}
+
+/// The names in one file, comments included: an example that names our own plugin is how the next
+/// special case starts. The tests at the end of a Rust file may name what they like.
+fn names_in(source: &str, names: &BTreeSet<String>) -> BTreeSet<String> {
+    let program = source.split("#[cfg(test)]").next().unwrap_or_default();
+    program
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+        .map(|word| word.trim_matches(['.', '-']))
+        .flat_map(|word| std::iter::once(word).chain(word.split("__")))
+        .filter(|word| names.contains(*word))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// #579: every plugin is equal, so the program knows none of them. What a plugin may do comes from
+/// its manifest and from what the user agreed to, never from who made it.
+#[test]
+fn the_program_knows_no_plugin_by_name() {
+    let root = host_dir().join("../..").canonicalize().expect("repo root");
+    let names = plugin_names(&root);
+    assert!(names.contains("jlceda_probe") && names.contains("nexteda_sim_ngspice"));
+
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root.join("crates")).expect("crates/") {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            source_files(&src, &mut files);
+        }
+    }
+    source_files(&root.join("packages/agent-runtime/src"), &mut files);
+    source_files(&root.join("apps/desktop/src"), &mut files);
+
+    let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for path in files {
+        let source = fs::read_to_string(&path).expect("read source");
+        let hits = names_in(&source, &names);
+        if !hits.is_empty() {
+            let path = path.strip_prefix(&root).unwrap().to_string_lossy();
+            found.insert(path.replace('\\', "/"), hits);
+        }
+    }
+    let mut wrong = Vec::new();
+    for (file, step, allowed) in KNOWN_BY_NAME {
+        let allowed: BTreeSet<String> = allowed.iter().map(|n| (*n).to_owned()).collect();
+        let hits = found.remove(*file).unwrap_or_default();
+        for name in hits.difference(&allowed) {
+            wrong.push(format!(
+                "{file} names {name}, which is not on its list ({step})"
+            ));
+        }
+        for name in allowed.difference(&hits) {
+            wrong.push(format!(
+                "{file} no longer names {name}: take it off the list"
+            ));
+        }
+    }
+    for (file, hits) in found {
+        wrong.push(format!("{file} names {hits:?}"));
+    }
+    assert!(
+        wrong.is_empty(),
+        "The host, the assistant and the desktop must not know a plugin or its tools by name (#579):\n  {}\n\
+         Let the plugin say it in its manifest or its tool's MCP fields, so that anyone's plugin can.",
+        wrong.join("\n  ")
     );
 }

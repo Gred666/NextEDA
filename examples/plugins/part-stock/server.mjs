@@ -29,6 +29,7 @@ async function lookUp(call, code) {
 
 const tools = {
   part_stock: {
+    title: '查几颗料的库存',
     description:
       'Stock and unit price of JLCPCB parts by LCSC code (C25804), from the public jlcsearch catalogue. For a whole BOM pass every code at once. The figures are as old as checkedAt says.',
     inputSchema: {

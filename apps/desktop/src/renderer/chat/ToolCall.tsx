@@ -52,6 +52,13 @@ export function ToolCall({
     <details className={styles.tool}>
       <summary className={`${styles.line} ${styles.toolHead}`}>{head}</summary>
       <div className={styles.toolDetail}>
+        {/* 上面那句话是插件自己写的；这里写明是哪个插件的哪个工具 */}
+        {tool.title && (
+          <>
+            <span className={styles.detailLabel}>工具</span>
+            <pre className={styles.detailBody}>{tool.name}</pre>
+          </>
+        )}
         {tool.input.trim() !== "" && tool.input.trim() !== "{}" && (
           <>
             <span className={styles.detailLabel}>参数</span>

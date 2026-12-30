@@ -32,18 +32,18 @@ const call = (id: string, name: string, args: Record<string, unknown> = {}): Too
   arguments: args,
 });
 const read = (id: string, file: string) => call(id, "read", { path: file });
-const readOnly = (name: string): ToolSpec => ({
+const readOnly = (name: string, title?: string): ToolSpec => ({
   name,
   description: name,
   input_schema: { type: "object" },
-  annotations: { readOnlyHint: true },
+  annotations: { title, readOnlyHint: true },
 });
 
 /** `read` answers with the path after `delays[path]` ms (10 by default), and gives up when stopped. */
 function host(delays: Record<string, number> = {}): HostMcpGateway {
   return {
     async listTools() {
-      return [readOnly("read")];
+      return [readOnly("read", "读\n文件\u202e"), readOnly("untitled")];
     },
     async callTool(_name, args, options) {
       const file = String(args.path);
@@ -166,6 +166,12 @@ describe("tool events", () => {
     expect(ended[1]?.durationMs).toBeGreaterThanOrEqual(180);
     expect(results(agent).map((r) => r.call_id)).toEqual(["a", "b"]);
     expectPaired(events);
+  });
+
+  it("says the title a tool gives itself, on one line; none when it gives none", async () => {
+    const { agent, events } = setup([[read("a", "x"), call("b", "untitled", { path: "y" })]]);
+    await agent.runTurn("x");
+    expect(of(events, "tool_called").map((e) => e.title)).toEqual(["读 文件", undefined]);
   });
 
   it("gives its own id to each call, however the vendor numbers them", async () => {

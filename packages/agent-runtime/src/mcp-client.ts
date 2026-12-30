@@ -245,6 +245,7 @@ export class StdioMcpClient implements HostMcpGateway {
       const ann = tool.annotations;
       const annotations = ann
         ? {
+            ...(typeof ann.title === "string" ? { title: ann.title } : {}),
             ...(typeof ann.readOnlyHint === "boolean" ? { readOnlyHint: ann.readOnlyHint } : {}),
             ...(typeof ann.destructiveHint === "boolean" ? { destructiveHint: ann.destructiveHint } : {}),
             ...(typeof ann.idempotentHint === "boolean" ? { idempotentHint: ann.idempotentHint } : {}),

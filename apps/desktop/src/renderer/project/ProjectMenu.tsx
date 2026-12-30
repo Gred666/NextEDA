@@ -1,7 +1,7 @@
 import type { BoardPlugin, BoardSnapshot, ChatBoard } from "../../shared/agent-protocol";
 import { explainProblem } from "../../shared/problem";
 import type { ProjectView } from "../../shared/project";
-import { type HostView, handoverLabel, kindLabel, modeLabel, signatureLabel } from "../board/labels";
+import { type HostView, handoverLabel, kindLabel, modeLabel } from "../board/labels";
 import { chevronRight } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
@@ -196,7 +196,7 @@ function Plugins({
               {p.name} <span className={styles.quiet}>{p.version}</span>
             </p>
             <p className={styles.quiet}>
-              {kindLabel(p.kind)} · {signatureLabel(p.signature)}
+              {kindLabel(p.kind)} · {p.vouched}
               {p.authorized === true ? " · 已授权" : ""}
             </p>
             {p.authorized === false && <p className={styles.quiet}>还没有授权：授权后助手才能用它的工具。</p>}

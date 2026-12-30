@@ -3,9 +3,10 @@
 import fs from 'node:fs';
 import readline from 'node:readline';
 
-// Each tool: what the model is told about it, and the function that does the work.
+// Each tool: its title for people, what the model is told about it, and the function that does the work.
 const tools = {
   bom_count: {
+    title: '数 BOM 里有几颗料',
     description: 'Count the lines and parts of a BOM CSV that has a Designator column.',
     inputSchema: {
       type: 'object',
