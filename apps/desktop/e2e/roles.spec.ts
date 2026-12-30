@@ -122,7 +122,8 @@ test("主程能派内置复核，复核用的是设置里的复核模型，交�
   // 真的留下一条独立复核记录，绑定了 project.md 的指纹
   // 每条结论是一个签了名的文件，签的内容在 payload 里
   const folder = join(project, ".nexteda", "evidence");
-  const records = readdirSync(folder).map((name) => {
+  const files = readdirSync(folder).filter((name) => name !== "project.json");
+  const records = files.map((name) => {
     const { payload } = JSON.parse(readFileSync(join(folder, name), "utf8")) as { payload: string };
     const signed = JSON.parse(Buffer.from(payload, "base64").toString("utf8")) as {
       predicate: { body: Record<string, unknown> };
