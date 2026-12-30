@@ -23,7 +23,6 @@ fn plugin() -> PluginManifest {
         "permissions": { "filesystem": "project-readonly", "network": "none",
                          "externalBinary": [], "output": "run-dir" },
         "signature": { "publisher": "official", "status": "unsigned-local" },
-        "observationTools": ["read"]
     }))
     .expect("manifest")
 }
@@ -69,7 +68,7 @@ impl Lab {
     /// One call, as the host makes it: room first, then the answer and the receipt.
     fn call(&self, arguments: Value, written: &str) -> Result<RunDir> {
         let runs = self.ws.runs_dir();
-        let book = ReceiptBook::with_dag(self.ws.root(), &runs, self.ws.evidence_dag());
+        let book = ReceiptBook::new(self.ws.root(), self.ws.kept_runs().receipts().clone());
         let dir = allocate_run_dir(&runs, &self.plugin)?;
         self.ws.kept_runs().clean_up(SLUG);
         let mut arguments = arguments.as_object().cloned().unwrap_or_default();
@@ -213,6 +212,7 @@ fn outdated_conclusions_keep_their_runs() -> Result<()> {
 /// written by hand keeps what it names too.
 #[test]
 fn damage_to_the_log_frees_no_cited_run() -> Result<()> {
+    let _before = crate::conclusions::tests::BeforeSigning::begin();
     type Harm = fn(&Path, &str) -> Result<()>;
     let harms: [(&str, Harm); 5] = [
         ("a line nobody can read", |log, _| {
@@ -325,8 +325,8 @@ fn a_log_that_cannot_be_read_keeps_everything_old() -> Result<()> {
         fs::create_dir_all(runs.join(format!("{:013}-00000000", 1_000 + i)))?;
     }
     let vault = crate::chain::Vault::open(&lab.dir.path().join("data"), &elsewhere)?;
-    let log = LogFile::new("evidence.jsonl", &elsewhere, &vault);
-    KeptRuns::new(elsewhere.join("runs"), log, None).clean_up(SLUG);
+    let conclusions = Conclusions::open(&elsewhere, &lab.dir.path().join("data"), &vault)?;
+    KeptRuns::new(elsewhere.join("runs"), conclusions, None).clean_up(SLUG);
     assert_eq!(fs::read_dir(&runs)?.count(), 40);
     assert!(lab.nothing_left(&old) && newest <= MAX_RUNS_KEPT_PER_PLUGIN + CLEANED_AT_ONCE);
     Ok(())
@@ -369,7 +369,7 @@ fn a_deleted_or_changed_original_is_said() -> Result<()> {
             |lab, run| {
                 let path = lab.receipts().join(format!("{}.json", run.run_id));
                 let text = fs::read_to_string(&path)?;
-                Ok(fs::write(path, text.replace("1.0.0", "1.0.1"))?)
+                Ok(fs::write(path, text.replace(r#""sig":""#, r#""sig":"A"#))?)
             },
             Changed,
             "调用记录",
@@ -529,6 +529,7 @@ fn a_delivery_carries_the_originals() -> Result<()> {
 /// Or a line put into the log by hand could have any run of the project sent along.
 #[test]
 fn a_delivery_leaves_out_what_only_a_made_up_line_names() -> Result<()> {
+    let _before = crate::conclusions::tests::BeforeSigning::begin();
     let mut lab = Lab::new(false)?;
     let (cited, private) = (
         lab.call(json!({}), "3.31 V")?,

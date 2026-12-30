@@ -8,6 +8,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { discoverCases, parseArgs, selectCases } from '../run.mjs';
+import { hostEnv } from './host.mjs';
 
 const RUN = fileURLToPath(new URL('../run.mjs', import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nexteda-runner-test-'));
@@ -138,6 +139,11 @@ export const offline = async ctx => {
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.deepEqual(r.result.plugins.map(p => p.id), ['nexteda.review-schematic']);
   assert.match(r.result.plugins[0].contentSha256, /^[0-9a-f]{64}$/);
+});
+
+test('the host, and so the plugins under it, is not handed the keys in this shell', () => {
+  const env = hostEnv({ PATH: 'p', ANTHROPIC_API_KEY: 'k', GH_TOKEN: 't', CLIENT_SECRET: 's', DB_PASSWORD: 'w', AWS_CREDENTIAL_FILE: 'c' });
+  assert.deepEqual(Object.keys(env).filter(name => !name.startsWith('NEXTEDA_')), ['PATH']);
 });
 
 test('a missing host binary fails with the build command, never a silent skip', () => {

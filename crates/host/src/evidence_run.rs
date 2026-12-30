@@ -4,8 +4,8 @@
 //! content the conclusion is bound to (#430). Bad news is never held back: anything but a "pass"
 //! is recorded without a run too, and shown as not checked.
 
-use crate::evidence_dag::EvidenceDag;
-use crate::receipts::{Outcome, Receipt, ReceiptInput, activity_input_slot, load_receipt};
+use crate::evidence_deps::{files_spoken_for, is_label};
+use crate::receipts::{Outcome, Receipt, ReceiptInput, Receipts};
 use crate::runs::{RunUri, index_run, is_valid_run_id, locate, parse_run_uri};
 use crate::workspace::{EvidenceInput, hash_file_streaming};
 use anyhow::{Context, Result, bail, ensure};
@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 
 /// How many recent calls an error message offers.
 const RECENT_RUNS: usize = 5;
@@ -41,9 +40,6 @@ pub struct EvidenceRun {
     /// The tool was given no project file at all, only what stands in its arguments.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_no_project_file: bool,
-    /// DSSE Ed25519-signed Activity node ID in the Evidence DAG backing this run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity_node_id: Option<String>,
 }
 
 /// Project files one run was given, by path.
@@ -54,16 +50,15 @@ struct Reads {
     read_only: bool,
 }
 
-/// The run `input` cites, checked against both the host's DSSE Ed25519-signed DAG Activity and
-/// its on-disk receipt. `current` holds the content hashes of the tree the conclusion is recorded
-/// on (the project, or a work copy over it), `bound` those of the files it is about.
+/// The run `input` cites, checked. `current` holds the content hashes of the tree the conclusion is
+/// recorded on (the project, or a work copy over it), `bound` those of the files it is about.
 pub(crate) fn cited_run(
-    runs_root: &Path,
-    dag: Option<&Arc<Mutex<EvidenceDag>>>,
+    receipts: &Receipts,
     input: &EvidenceInput,
     bound: &BTreeMap<String, String>,
     current: &BTreeMap<String, String>,
 ) -> Result<Option<EvidenceRun>> {
+    let runs_root = receipts.runs_root();
     let tool = input.source == EvidenceSource::Tool;
     ensure!(
         tool || input.run.is_none(),
@@ -81,27 +76,24 @@ pub(crate) fn cited_run(
         ensure!(
             !must_hold,
             "a \"pass\" with source \"tool\" must name the plugin call it came from: set `run` to the nexteda://run/... link in that call's result. {} If no plugin made this check, use source \"inference\" and verdict \"unverified\"; a script or command you ran yourself is inference too, since the host cannot see what it did.",
-            recent_runs(runs_root)
+            recent_runs(receipts)
         );
         return Ok(None);
     };
     let uri = run.index_uri();
-    let Some((receipt, receipt_sha256)) = load_receipt(runs_root, &run)? else {
+    let Some(read) = receipts.load(&run)? else {
         ensure!(
             input.run.is_none() && !must_hold,
             "the host has no record of a finished plugin call {uri}. {} If the call you mean is not there, run the tool again and use the link in its result.",
-            recent_runs(runs_root)
+            recent_runs(receipts)
         );
         return Ok(None);
     };
-    let mut verified_activity_id = receipt.activity_node_id.clone();
-    let mut dag_produces_observations = receipt.produces_observations;
     if must_hold {
-        if let Some(dag_arc) = dag {
-            let (act_id, act) = verify_receipt_against_dag(dag_arc, &uri, &receipt)?;
-            verified_activity_id = Some(act_id);
-            dag_produces_observations |= act.produces_observations;
-        }
+        read.must_count()?;
+    }
+    let (receipt, receipt_sha256) = (read.receipt, read.sha256);
+    if must_hold {
         ensure!(
             receipt.outcome == Outcome::Ok,
             "{} did not succeed ({}), so it cannot carry a \"pass\". Fix the cause, run the tool again and cite the new run.",
@@ -113,37 +105,26 @@ pub(crate) fn cited_run(
     }
     let mut reads = Vec::new();
     let origin = files_read(
-        runs_root,
-        dag,
+        receipts,
         &receipt,
         &mut BTreeSet::from([uri.clone()]),
         &mut reads,
     );
     let given = |path: &String| reads.iter().any(|r| r.files.contains_key(path));
     let files_not_read: Vec<String> = bound.keys().filter(|p| !given(p)).cloned().collect();
-    let read_no_project_file = reads.iter().all(|r| r.files.is_empty());
     if must_hold {
         origin?;
-        // 100% file coverage: every single file bound to a `pass` must have been read by the tool
-        // (directly or via a verified upstream run). Partial 1-of-N reads cannot pass all N files.
+        // The host itself looks after `project.md` for a requirement, and the like.
+        let spoken_for = files_spoken_for(&input.depends_on, bound);
+        let unread: Vec<_> = (files_not_read.iter())
+            .filter(|f| !spoken_for.contains(*f))
+            .collect();
         ensure!(
-            files_not_read.is_empty(),
-            "{} was not given {}. {}Name only files the tool actually read in `files`, or run a tool that reads all of them.",
+            unread.is_empty(),
+            "{} was not given {}. {}Name only files the tool read in `files`, or run a tool that reads these.",
             named(&receipt),
-            list(files_not_read.iter()),
+            list(unread),
             left_out(&receipt)
-        );
-        // Non-observation calls (such as `probe` or bare metadata tools) that read no project file
-        // and emitted no structured observations cannot be laundered into a `pass`.
-        ensure!(
-            !receipt.manifest_declares_observation_tools || dag_produces_observations,
-            "{} is not listed in the plugin's `observationTools` and emitted no structured observations, so it cannot carry a \"pass\". Cite a verification/check tool instead.",
-            named(&receipt)
-        );
-        ensure!(
-            !read_no_project_file || dag_produces_observations,
-            "{} read no project file and emitted no structured observations, so it cannot carry a \"pass\". Run a check tool that reads the target files or emits structured observations.",
-            named(&receipt)
         );
         for read in &reads {
             read.matches(bound, current, input.run_id.as_deref())?;
@@ -152,9 +133,8 @@ pub(crate) fn cited_run(
     Ok(Some(EvidenceRun {
         uri,
         receipt_sha256,
-        read_no_project_file,
+        read_no_project_file: reads.iter().all(|r| r.files.is_empty()),
         files_not_read,
-        activity_node_id: verified_activity_id,
         plugin: receipt.plugin.id,
         plugin_version: receipt.plugin.version,
         plugin_content_sha256: receipt.plugin.content_sha256,
@@ -163,68 +143,6 @@ pub(crate) fn cited_run(
         outcome: receipt.outcome,
         ended_unix_ms: receipt.ended_unix_ms,
     }))
-}
-
-/// Cryptographically verify an on-disk receipt against the host's DSSE Ed25519-signed Activity
-/// node in [`EvidenceDag`]. Rejects forged, unsealed, or hand-edited `.nexteda/receipts/*.json`.
-fn verify_receipt_against_dag(
-    dag_arc: &Arc<Mutex<EvidenceDag>>,
-    uri: &str,
-    receipt: &Receipt,
-) -> Result<(String, crate::evidence_dag::model::ActivityBody)> {
-    let dag = dag_arc
-        .lock()
-        .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
-    let Some((act_id, act, trust)) = dag.find_activity_by_run_uri(uri)? else {
-        bail!(
-            "the host has no cryptographically signed activity record for {uri}; an unsealed or forged receipt file cannot carry a \"pass\". Run the tool again and cite the new run."
-        );
-    };
-    ensure!(
-        trust.is_cryptographically_valid(),
-        "the signed activity record for {uri} failed Ed25519 signature verification ({trust:?}) and cannot carry a \"pass\""
-    );
-    ensure!(
-        act.plugin_id == receipt.plugin.id
-            && act.plugin_version == receipt.plugin.version
-            && act.plugin_content_sha256 == receipt.plugin.content_sha256
-            && act.tool == receipt.tool
-            && act.arguments_sha256 == receipt.arguments_sha256
-            && act.result_sha256 == receipt.result.as_ref().map(|r| r.sha256.clone()),
-        "receipt {uri} does not match the host's signed Ed25519 activity record; refusing tampered receipt"
-    );
-    let expected_outcome = match receipt.outcome {
-        Outcome::Ok => "ok",
-        Outcome::ToolError => "tool_error",
-        Outcome::Cancelled => "cancelled",
-        Outcome::Timeout => "timeout",
-        Outcome::Failed => "failed",
-    };
-    ensure!(
-        act.outcome == expected_outcome,
-        "receipt {uri} outcome does not match the host's signed Ed25519 activity record"
-    );
-    let receipt_inputs: BTreeMap<String, String> = receipt
-        .inputs
-        .iter()
-        .map(|i| {
-            let sha = match (&i.sha256_after, receipt.read_only) {
-                (Some(after), false) => after.clone(),
-                _ => i.sha256.clone(),
-            };
-            (activity_input_slot(i), sha)
-        })
-        .collect();
-    let receipt_outputs: BTreeMap<String, String> = receipt
-        .outputs
-        .iter()
-        .map(|o| (o.path.clone(), o.sha256.clone()))
-        .collect();
-    ensure!(
-        act.inputs == receipt_inputs && act.outputs == receipt_outputs,
-        "receipt {uri} inputs or outputs do not match the host's signed Ed25519 activity record"
-    );
-    Ok((act_id, act))
 }
 
 pub(crate) fn outputs_unchanged(runs_root: &Path, run: &RunUri, receipt: &Receipt) -> Result<()> {
@@ -260,7 +178,10 @@ pub(crate) fn outputs_unchanged(runs_root: &Path, run: &RunUri, receipt: &Receip
 /// A tool that found something wrong cannot vouch for the whole; only for objects its findings
 /// demonstrably do not touch.
 fn nothing_reported_against(receipt: &Receipt, input: &EvidenceInput) -> Result<()> {
-    let about: BTreeSet<&str> = input.depends_on.iter().map(|k| k.trim()).collect();
+    // Only its own labels tell which findings are meant: a requirement or a datasheet named beside
+    // them narrows nothing down.
+    let labels = input.depends_on.iter().map(|k| k.trim());
+    let about: BTreeSet<&str> = labels.filter(|k| is_label(k)).collect();
     let against: Vec<String> = receipt
         .reported_failures
         .iter()
@@ -283,8 +204,7 @@ fn nothing_reported_against(receipt: &Receipt, input: &EvidenceInput) -> Result<
 /// Collects the project files behind `receipt`: those it was given, and those behind the files of
 /// earlier runs it was given (a review reads an exported netlist, not the board).
 fn files_read(
-    runs_root: &Path,
-    dag: Option<&Arc<Mutex<EvidenceDag>>>,
+    receipts: &Receipts,
     receipt: &Receipt,
     visited: &mut BTreeSet<String>,
     out: &mut Vec<Reads>,
@@ -299,7 +219,7 @@ fn files_read(
                 .push(input.clone());
             continue;
         };
-        origin = origin.and(from_run(runs_root, dag, receipt, input, from, visited, out));
+        origin = origin.and(from_run(receipts, receipt, input, from, visited, out));
     }
     out.push(Reads {
         run: receipt.run.clone(),
@@ -311,8 +231,7 @@ fn files_read(
 }
 
 fn from_run(
-    runs_root: &Path,
-    dag: Option<&Arc<Mutex<EvidenceDag>>>,
+    receipts: &Receipts,
     receipt: &Receipt,
     input: &ReceiptInput,
     from: &str,
@@ -320,16 +239,16 @@ fn from_run(
     out: &mut Vec<Reads>,
 ) -> Result<()> {
     let again = "make that file again, then run the tool on the new one";
-    let Some((earlier, _)) = load_receipt(runs_root, &parse_run_uri(from)?)? else {
+    let Some(earlier) = receipts.load(&parse_run_uri(from)?)? else {
         bail!(
             "{} read {} of {from}, and the host has no record of where that came from; {again}",
             named(receipt),
             input.path
         );
     };
-    if let Some(dag_arc) = dag {
-        verify_receipt_against_dag(dag_arc, from, &earlier)?;
-    }
+    // Its files are still to be told when the conclusion is no "pass".
+    let counts = earlier.must_count();
+    let earlier = earlier.receipt;
     let made = earlier
         .outputs
         .iter()
@@ -345,7 +264,7 @@ fn from_run(
         segments: input.path.split('/').map(str::to_owned).collect(),
         ..parse_run_uri(from)?
     };
-    if let Some((path, _)) = locate(runs_root, &file, from)? {
+    if let Some((path, _)) = locate(receipts.runs_root(), &file, from)? {
         ensure!(
             hash_file_streaming(&path)? == input.sha256,
             "{} of {from} was edited after {} read it, so nobody can see any more what was checked; {again}",
@@ -354,9 +273,27 @@ fn from_run(
         );
     }
     if visited.insert(earlier.run.clone()) {
-        files_read(runs_root, dag, &earlier, visited, out)?;
+        files_read(receipts, &earlier, visited, out)?;
     }
-    Ok(())
+    counts
+}
+
+/// The project files a run was asked about, itself or through the runs whose files it read.
+/// `None` when the host has no record of the run any more.
+pub(crate) fn files_behind(receipts: &Receipts, uri: &str) -> Option<BTreeSet<String>> {
+    let run = parse_run_uri(uri).ok()?;
+    let receipt = receipts.load(&run).ok()??.receipt;
+    let mut reads = Vec::new();
+    let mut visited = BTreeSet::from([run.index_uri()]);
+    // What can still be told is told: here it only makes the comparison stricter.
+    let _ = files_read(receipts, &receipt, &mut visited, &mut reads);
+    let files = reads.into_iter().flat_map(|r| r.files);
+    Some(
+        files
+            .filter(|(_, inputs)| inputs.iter().any(|i| i.named))
+            .map(|(path, _)| path)
+            .collect(),
+    )
 }
 
 impl Reads {
@@ -382,28 +319,21 @@ impl Reads {
                 }
                 continue;
             };
-            if !inputs.iter().any(|i| self.content_read(i) == Some(wanted)) {
+            if !inputs
+                .iter()
+                .any(|i| i.content_read(self.read_only) == Some(wanted))
+            {
                 bail!("{}", self.differs(&inputs[0], workcopy));
             }
         }
         Ok(())
     }
 
-    /// `None` when the file changed under a tool that only reads: no telling which content it saw.
-    /// A tool that writes is taken to have left the content it vouches for.
-    fn content_read<'a>(&self, input: &'a ReceiptInput) -> Option<&'a String> {
-        match &input.sha256_after {
-            None => Some(&input.sha256),
-            Some(_) if self.read_only => None,
-            Some(after) => Some(after),
-        }
-    }
-
     /// `workcopy`: the one the conclusion is recorded on.
     fn differs(&self, input: &ReceiptInput, workcopy: Option<&str>) -> String {
         let Self { run, tool, .. } = self;
         let path = &input.path;
-        if self.content_read(input).is_none() {
+        if input.content_read(self.read_only).is_none() {
             return format!(
                 "{path} changed while {tool} was running ({run}), so the result may be about neither version; run the tool again and cite the new run"
             );
@@ -452,10 +382,10 @@ fn list<T: AsRef<str>>(items: impl IntoIterator<Item = T>) -> String {
 }
 
 /// The newest successful calls, to pick the right link from.
-fn recent_runs(runs_root: &Path) -> String {
-    let receipts = runs_root.with_file_name(crate::receipts::RECEIPTS_DIR);
+fn recent_runs(receipts: &Receipts) -> String {
+    let dir = (receipts.runs_root()).with_file_name(crate::receipts::RECEIPTS_DIR);
     let mut runs: Vec<RunUri> = Vec::new();
-    for plugin in fs::read_dir(&receipts).into_iter().flatten().flatten() {
+    for plugin in fs::read_dir(&dir).into_iter().flatten().flatten() {
         let slug = plugin.file_name().to_string_lossy().into_owned();
         for entry in fs::read_dir(plugin.path()).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -472,10 +402,12 @@ fn recent_runs(runs_root: &Path) -> String {
     let recent: Vec<String> = runs
         .iter()
         .take(4 * RECENT_RUNS)
-        .filter_map(|run| load_receipt(runs_root, run).ok().flatten())
-        .filter(|(receipt, _)| receipt.outcome == Outcome::Ok)
+        .filter_map(|run| receipts.load(run).ok().flatten())
+        .filter(|read| read.must_count().is_ok())
+        .map(|read| read.receipt)
+        .filter(|receipt| receipt.outcome == Outcome::Ok)
         .take(RECENT_RUNS)
-        .map(|(receipt, _)| format!("{} {}", receipt.tool, receipt.run))
+        .map(|receipt| format!("{} {}", receipt.tool, receipt.run))
         .collect();
     if recent.is_empty() {
         return "No plugin call has succeeded in this project recently.".to_owned();
@@ -484,4 +416,4 @@ fn recent_runs(runs_root: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

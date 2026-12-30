@@ -8,13 +8,15 @@ mod instrument_call;
 use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::confirm::{self, HumanConfirmer, Refusal};
 use crate::datasheets::{self, DatasheetCache};
-use crate::evidence_dag::EvidenceDag;
-use crate::evidence_dag::model::RtmStatus;
 use crate::evidence_quote::{self, Found};
-use crate::experience_tools::{self, QUERY_TOOL, WRITE_TOOL};
+
+/// How long a listing, recheck plan, bundle or record waits for plugins to answer for objects
+/// before judging the rest by whole files (marked `objectsPending`).
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{Contain, LaunchContext};
-use crate::plugin_proxy::{CallArguments, PLUGIN_POLL, ProcessPlugins, blocking};
+use crate::plugin_proxy::{
+    CallArguments, PLUGIN_POLL, PluginRuntimeOptions, ProcessPlugins, blocking,
+};
 use crate::plugin_set::PluginSet;
 use crate::plugins::{commit_tool_pin, plan_tool_pin};
 use crate::receipts::read_run;
@@ -53,6 +55,7 @@ const RECORD_TOOL: &str = "workspace_record_evidence";
 /// Request `_meta` key under which a client states that an independent review is behind the record.
 const REVIEW_META_KEY: &str = "io.nexteda/review";
 const RECLAIM_TOOL: &str = "workspace_reclaim_from_user";
+const SIGNER_TOOL: &str = "workspace_confirm_signer";
 const PINS_TOOL: &str = "plugins_verify_tool_pins";
 const FETCH_TOOL: &str = "datasheet_fetch";
 /// Tool `_meta` key telling clients the host asks the human itself, so a client-side
@@ -104,7 +107,6 @@ pub struct HostMcpServer {
     /// `runs/` under `.nexteda/` (managed) or the app cache (readonly); fixed for the session.
     runs_root: Arc<PathBuf>,
     kept: Arc<KeptRuns>,
-    dag: Arc<Mutex<EvidenceDag>>,
     workspace: Arc<Mutex<WorkspaceSession>>,
     plugins: PluginSet,
     /// Set when the plugins changed and the client has not been told yet.
@@ -133,7 +135,6 @@ impl HostMcpServer {
         let project_root = Arc::new(workspace.root().to_path_buf());
         let runs_root = Arc::new(workspace.runs_dir());
         let kept = workspace.kept_runs();
-        let dag = workspace.evidence_dag();
         let pin_path = Arc::new(workspace.pin_path()?);
         let plugins = PluginSet::open(plugins_dir, data_dir)?;
         #[cfg(windows)]
@@ -162,27 +163,17 @@ impl HostMcpServer {
             project_root,
             runs_root,
             kept,
-            dag,
             workspace: Arc::new(Mutex::new(workspace)),
             plugins,
             plugins_changed: Arc::default(),
             processes: ProcessPlugins::default(),
             pin_path,
-            tools: Arc::new(
-                Self::tools_catalog()
-                    .into_iter()
-                    .chain(experience_tools::tools())
-                    .collect(),
-            ),
+            tools: Arc::new(Self::tools_catalog()),
             subscriptions: Arc::new(Mutex::new(BTreeSet::new())),
             confirmer: Arc::new(HumanConfirmer::new(review_timeout)?),
             datasheets: Arc::new(DatasheetCache::new(data_dir)),
             instruments_seen: Arc::default(),
         })
-    }
-
-    pub(crate) fn project_root(&self) -> &Path {
-        &self.project_root
     }
 
     /// Take up what was installed, switched off or removed since the last look.
@@ -400,12 +391,8 @@ impl HostMcpServer {
                                         "additionalProperties": false
                                     },
                                     "dependsOn": { "type": "array", "items": { "type": "string" } },
-                                    "quotes": quotes_schema("As above, for this conclusion."),
-                                    "supersedes": { "type": "array", "items": { "type": "string" }, "description": "Older claim nodeId or #<id> superseded by this conclusion." },
-                                    "waives": { "type": "array", "items": { "type": "string" }, "description": "Human-attested waiver target nodeId or #<id> (source user only)." },
-                                    "supports": { "type": "array", "items": { "type": "string" }, "description": "Explicit DAG nodeId, req:R-N, or decision:D-N supported." },
-                                    "defeats": { "type": "array", "items": { "type": "string" }, "description": "Explicit DAG nodeId or req:R-N defeated." },
-                                    "observationId": { "type": "string", "description": "Optional host-recorded Observation DAG nodeId." }
+                                    "supersedes": { "type": "array", "items": { "type": "string" } },
+                                    "quotes": quotes_schema("As above, for this conclusion.")
                                 },
                                 "additionalProperties": false
                             }
@@ -418,38 +405,20 @@ impl HostMcpServer {
                         "dependsOn": {
                             "type": "array",
                             "maxItems": 256,
-                            "description": "Domain-agnostic objects the conclusion rests on, as kind:name: req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256>, unit:<prototype>:<test point>, or slice:<source file>:<selector> (content-addressed deterministic slice from a plugin SliceManifest for Early Cutoff). Numbered requirements automatically link into the Requirement Traceability Matrix (workspace_requirements_matrix).",
+                            "description": "What the conclusion rests on besides `files`, as kind:name. The host keeps an eye on req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256> and unit:<prototype>:<test point>. Any other kind:name is the label a tool gave a part of the design (copy it from the tool's own suggestion): it says which of that tool's findings the conclusion is about, and changes nothing about when it goes stale.",
                             "items": { "type": "string" }
                         },
                         "run": {
                             "type": "string",
-                            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host verifies the call's Ed25519-signed DAG Activity, checks that it succeeded, reported nothing against the conclusion, emitted observations or read 100% of the bound files as they are now. A script or command you ran yourself is source inference, not tool."
+                            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host checks that the call succeeded, reported nothing against the conclusion and read every one of `files` as they are now. A script or command you ran yourself is source inference, not tool."
                         },
-                        "quotes": quotes_schema("The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host reads that page of the PDF itself and refuses words that are not on it. Copy a whole table row or sentence from datasheet_read_text. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import)."),
                         "supersedes": {
                             "type": "array",
-                            "items": { "type": "string" },
-                            "description": "Older claim nodeId(s) or legacy #<id> that this conclusion replaces, archiving them from active stale counts and recheck plans."
+                            "maxItems": 50,
+                            "description": "Conclusions this one takes the place of, by `recordId` (or `id` where only one has it) from workspace_list_evidence: after a fault is fixed and the check run again, the old `fail`. They are kept, marked `archived`, and no longer asked for. Only for the same check: a new run of the same tool on the same files, a datasheet for a datasheet. What the user or a measurement said is replaced only by the user or a measurement, and they see it on the card.",
+                            "items": { "type": "string" }
                         },
-                        "waives": {
-                            "type": "array",
-                            "items": { "type": "string" },
-                            "description": "Claim or defeater nodeId(s) explicitly waived by the human (allowed only when source is \"user\")."
-                        },
-                        "supports": {
-                            "type": "array",
-                            "items": { "type": "string" },
-                            "description": "Explicit DAG targets (nodeId, req:R-N, decision:D-N) positively supported by this conclusion."
-                        },
-                        "defeats": {
-                            "type": "array",
-                            "items": { "type": "string" },
-                            "description": "Explicit DAG targets (nodeId, req:R-N) challenged/defeated by this conclusion."
-                        },
-                        "observationId": {
-                            "type": "string",
-                            "description": "Optional 64-hex SHA-256 nodeId of a host-recorded Observation node backing this conclusion."
-                        }
+                        "quotes": quotes_schema("The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host reads that page of the PDF itself and refuses words that are not on it. Copy a whole table row or sentence from datasheet_read_text. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import).")
                     },
                     "additionalProperties": false
                 }),
@@ -458,59 +427,33 @@ impl HostMcpServer {
             )),
             tool_def(
                 "workspace_recheck_plan",
-                "List the checks to run again after a change: active stale evidence grouped by source and reference, plus topologically ordered incremental DAG re-execution steps (excluding superseded, waived, and discarded-workcopy claims).",
+                "List the checks to run again after a change: stale evidence grouped by the source and reference it came from, each with the reasons it went stale. `steps` are the plugin calls among them in the order to make them, exports before the checks that read them, with the arguments used then; `<step N>/` stands for the run link in the result of step N. After an export, list the evidence again: where it made the same files as before, the checks that read them still hold (`madeAgainBy`) and need no rerun.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
                 false,
             ),
             tool_def(
-                "workspace_requirements_matrix",
-                "Compute the live Requirement Traceability Matrix (RTM) over numbered requirements in project.md and signed Evidence DAG Supports/Defeats edges: shows verified, defeated, stale, and unverified requirements without invalidating unrelated requirements when a new one is added.",
-                object!({
-                    "type": "object",
-                    "properties": {
-                        "branchRef": {
-                            "type": "string",
-                            "description": "Branch ref to evaluate (default \"main\", or \"workcopy/<runId>\")."
-                        }
-                    },
-                    "additionalProperties": false
-                }),
-                true,
-                false,
-            ),
-            tool_def(
-                "workspace_evidence_graph",
-                "Inspect the Content-Addressed Evidence DAG: trace a node's full provenance subgraph (`mode: \"trace\"`), compute downstream impact blast radius (`mode: \"blast_radius\"`), or view DAG status, Ed25519 signers, and topological recheck steps (`mode: \"overview\"`).",
-                object!({
-                    "type": "object",
-                    "properties": {
-                        "nodeId": {
-                            "type": "string",
-                            "description": "Optional 64-hex SHA-256 DAG node ID to trace or analyze blast radius for."
-                        },
-                        "mode": {
-                            "type": "string",
-                            "enum": ["overview", "trace", "blast_radius"],
-                            "description": "Query mode: \"trace\" (default when nodeId is given), \"blast_radius\", or \"overview\" (default when nodeId is omitted)."
-                        },
-                        "branchRef": {
-                            "type": "string",
-                            "description": "Branch ref to evaluate (default \"main\")."
-                        }
-                    },
-                    "additionalProperties": false
-                }),
-                true,
-                false,
-            ),
-            tool_def(
                 "workspace_list_evidence",
-                "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. With `runId`, staleness is what it would be after promoting that work copy: conclusions checked on the copy hold, ones about content it changes do not. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), and `logProblems` names lines changed, removed or unreadable. `originals` says whether the files a plugin left for an entry are still there as they were; if not, nobody can check it again. Tell the user about them.",
+                "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. With `runId`, staleness is what it would be after promoting that work copy: conclusions checked on the copy hold, ones about content it changes do not. `archived` entries were replaced or belong to a discarded work copy: leave them alone. `requirements` says for each numbered requirement of project.md where it stands; tell the user about those that are `unchecked`, `failed` or `outdated`. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), `signer` on one recorded on another computer, and `logProblems` names records changed, removed or unreadable. `originals` says whether the files a plugin left for an entry are still there as they were; if not, nobody can check it again. Tell the user about them.",
                 object!({ "type": "object", "properties": { "runId": { "type": "string" } }, "additionalProperties": false }),
                 true,
                 false,
             ),
+            human_confirmed(tool_def(
+                SIGNER_TOOL,
+                "Let evidence that somebody else signed on their computer count here as if recorded here, or stop it counting. Such entries of workspace_list_evidence have `integrity: \"unconfirmed\"` and a `signer` with its `publicKey` and `keyId`. Only when the user says whose key it is: the host asks them itself (MCP elicitation) and shows the `keyId` to compare with what that person sees as `signerKeyId` in their own workspace_status. Applies to every project of this user.",
+                object!({
+                    "type": "object",
+                    "required": ["publicKey"],
+                    "properties": {
+                        "publicKey": { "type": "string" },
+                        "name": { "type": "string", "description": "What the user calls this person or computer. Leave out to stop counting what the key signed." }
+                    },
+                    "additionalProperties": false
+                }),
+                false,
+                false,
+            )),
             tool_def(
                 "workspace_audit_log",
                 "Read the append-only audit.jsonl timeline (.nexteda/ or readonly app cache). `integrity` and `logProblems` as in workspace_list_evidence.",
@@ -520,7 +463,7 @@ impl HostMcpServer {
             ),
             tool_def(
                 "plugins_list",
-                "List verified 2-layer plugins (pack + process; wasm reserved) with manifest kind, contentSha256, permissions, and signature status.",
+                "List verified plugins (pack, process and wasm) with manifest kind, contentSha256, permissions, and signature status.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
                 false,
@@ -608,7 +551,6 @@ impl HostMcpServer {
     fn dispatch_tool_blocking(&self, name: &str, args: Value) -> Result<(Value, bool)> {
         // Lock-free path for pure read-only metadata / file browsing / verified packs.
         match name {
-            QUERY_TOOL => return Ok((self.query_experience(args)?, false)),
             "workspace_list_files" => {
                 let prefix = optional_str(&args, "prefix")?;
                 let max_entries = optional_usize_in_range(
@@ -643,6 +585,7 @@ impl HostMcpServer {
                             "name": p.manifest.name,
                             "description": p.manifest.description,
                             "source": if loaded.user_ids.contains(&p.manifest.id) { "user" } else { "builtin" },
+                            "endorsement": p.endorsement,
                             "version": p.manifest.version,
                             "kind": p.manifest.kind,
                             "license": p.manifest.license,
@@ -732,76 +675,6 @@ impl HostMcpServer {
                 Ok((json!(ws.evidence_list_on(run_id)?), false))
             }
             "workspace_recheck_plan" => Ok((serde_json::to_value(ws.recheck_plan()?)?, false)),
-            "workspace_requirements_matrix" => {
-                let branch_ref = optional_str(&args, "branchRef")?.unwrap_or("main");
-                let rows = ws.requirements_matrix(branch_ref)?;
-                let mut verified = 0usize;
-                let mut defeated = 0usize;
-                let mut stale = 0usize;
-                let mut unverified = 0usize;
-                for r in &rows {
-                    match r.status {
-                        RtmStatus::Verified => verified += 1,
-                        RtmStatus::Defeated => defeated += 1,
-                        RtmStatus::Stale => stale += 1,
-                        RtmStatus::Unverified => unverified += 1,
-                    }
-                }
-                Ok((
-                    json!({
-                        "branchRef": branch_ref,
-                        "requirements": rows,
-                        "summary": {
-                            "total": rows.len(),
-                            "verified": verified,
-                            "defeated": defeated,
-                            "stale": stale,
-                            "unverified": unverified,
-                        }
-                    }),
-                    false,
-                ))
-            }
-            "workspace_evidence_graph" => {
-                let branch_ref = optional_str(&args, "branchRef")?.unwrap_or("main");
-                let node_id = optional_str(&args, "nodeId")?;
-                let mode = optional_str(&args, "mode")?.unwrap_or(if node_id.is_some() {
-                    "trace"
-                } else {
-                    "overview"
-                });
-                match mode {
-                    "trace" => {
-                        let nid = node_id
-                            .context("parameter \"nodeId\" is required for mode \"trace\"")?;
-                        let subgraph = ws.dag_trace(nid)?;
-                        Ok((serde_json::to_value(subgraph)?, false))
-                    }
-                    "blast_radius" => {
-                        let nid = node_id.context(
-                            "parameter \"nodeId\" is required for mode \"blast_radius\"",
-                        )?;
-                        let report = ws.dag_blast_radius(nid, branch_ref)?;
-                        Ok((serde_json::to_value(report)?, false))
-                    }
-                    "overview" => {
-                        let status = ws.dag_status(branch_ref)?;
-                        let signers = ws.dag_signers()?;
-                        let recheck_steps = ws.topological_recheck_steps(branch_ref)?;
-                        Ok((
-                            json!({
-                                "status": status,
-                                "signers": signers,
-                                "recheckSteps": recheck_steps,
-                            }),
-                            false,
-                        ))
-                    }
-                    other => bail!(
-                        "invalid mode {other:?}: expected \"overview\", \"trace\", or \"blast_radius\""
-                    ),
-                }
-            }
             "workspace_audit_log" => Ok((json!(ws.audit_list()?), false)),
             other => anyhow::bail!("unknown tool {other:?}"),
         }
@@ -846,7 +719,7 @@ impl HostMcpServer {
                 &self.processes,
                 sheet,
                 &self.pin_path,
-                &self.runs_root,
+                self.kept.receipts(),
                 ctx.ct.cancelled(),
             );
             read.insert(sha256, pages.await?);
@@ -937,8 +810,8 @@ impl HostMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let args = Value::Object(request.arguments.clone().unwrap_or_default());
-        let prepared = (|| {
-            let cache = &self.datasheets;
+        let cache = Arc::clone(&self.datasheets);
+        let prepared = blocking(move || {
             let url = cache.check_url(required_str(&args, "url")?)?;
             let purpose = required_str(&args, "purpose")?.to_owned();
             let expected = optional_str(&args, "sha256")?
@@ -950,7 +823,8 @@ impl HostMcpServer {
                 (false, None) => cache.from_url(&url)?,
             };
             Ok::<_, anyhow::Error>((url, purpose, expected, cached))
-        })();
+        })
+        .await;
         let (url, purpose, expected, cached) = match prepared {
             Ok(prepared) => prepared,
             Err(err) => return Ok(tool_error(format!("{err:#}"))),
@@ -971,7 +845,7 @@ impl HostMcpServer {
         let message = format!(
             "NextEDA 宿主请求确认：联网下载一份器件手册。\n网址：{}\n域名：{}\n用途（模型填写，未核实）：{}\n只接收公网 https 上的 PDF，跳转后的地址同样检查；最大 {} MB，最长 {} 秒。文件存进本机缓存，不写入工程。",
             confirm::escape_for_prompt(url.as_str()),
-            confirm::escape_for_prompt(url.host_str().unwrap_or_default()),
+            confirm::escape_for_prompt(url.host_str()),
             confirm::escape_for_prompt(&purpose.chars().take(200).collect::<String>()),
             datasheets::MAX_PDF_BYTES / 1024 / 1024,
             datasheets::FETCH_TIMEOUT.as_secs(),
@@ -1111,6 +985,68 @@ impl HostMcpServer {
             |ws, digest, cancelled| {
                 let report = ws.managed_mut()?.reclaim_from_user(digest, cancelled)?;
                 Ok(serde_json::to_value(report)?)
+            },
+        )
+        .await
+    }
+
+    /// Whose signed records count here: only the user can say.
+    async fn call_confirm_signer(
+        &self,
+        request: CallToolRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let args = Value::Object(request.arguments.clone().unwrap_or_default());
+        let parsed = (|| -> Result<(String, Option<String>, String)> {
+            let key = required_str(&args, "publicKey")?.trim().to_owned();
+            let name = optional_str(&args, "name")?
+                .map(|name| nexteda_evidence::Trusted::check_name(name).map(str::to_owned))
+                .transpose()?;
+            let key_id = nexteda_evidence::key_id(&key)?;
+            Ok((key, name, key_id))
+        })();
+        let (key, name, key_id) = match parsed {
+            Ok(parsed) => parsed,
+            Err(err) => return Ok(tool_error(format!("{err:#}"))),
+        };
+        let message = match &name {
+            Some(name) => format!(
+                "NextEDA 宿主请求确认：以后「{}」签名的结论在你这里算数，和你自己记的一样，每个工程都算。\n密钥编号：{key_id}\n请和本人核对这个编号（对方的 NextEDA 里问「我的签名编号是多少」）。对不上就不要同意：名字是谁都能填的。\n公钥：{key}",
+                confirm::escape_for_prompt(name)
+            ),
+            None => format!(
+                "NextEDA 宿主请求确认：密钥 {key_id} 签名的结论以后在你这里不再算数，已有的也变回「没确认」。\n公钥：{key}"
+            ),
+        };
+        let confirmed = Confirmed {
+            tool: SIGNER_TOOL,
+            audit_action: "confirm_signer",
+            audit_target: match &name {
+                Some(name) => format!("{key_id} counts, as {name}"),
+                None => format!("{key_id} no longer counts"),
+            },
+            include_docs: Some(false),
+            refusal_note: None,
+        };
+        let prompt = confirm::ConfirmationPrompt {
+            digest: format!("{key} {}", name.as_deref().unwrap_or_default()),
+            message,
+            card: None,
+        };
+        let target = confirmed.audit_target.clone();
+        self.run_confirmed(
+            confirmed,
+            request,
+            ctx,
+            move |_| Ok(Preflight::Ask(prompt)),
+            move |ws, digest, _| {
+                anyhow::ensure!(
+                    digest == format!("{key} {}", name.as_deref().unwrap_or_default()),
+                    "not written: what was approved is not what was asked; call again"
+                );
+                ws.confirm_signer(&key, name.as_deref())?;
+                ws.append_host_audit("confirm_signer", &target, "done")?;
+                Ok(json!({ "keyId": key_id, "name": name, "counts": name.is_some() }))
             },
         )
         .await
@@ -1484,9 +1420,9 @@ impl ServerHandler for HostMcpServer {
             match name.as_str() {
                 PROMOTE_TOOL => return this.call_promote(request, context).await,
                 RECLAIM_TOOL => return this.call_reclaim(request, context).await,
+                SIGNER_TOOL => return this.call_confirm_signer(request, context).await,
                 PINS_TOOL => return this.call_verify_pins(request, context).await,
                 FETCH_TOOL => return this.call_fetch(request, context).await,
-                WRITE_TOOL => return this.call_experience_write(request, context).await,
                 _ => {}
             }
             let args = Value::Object(request.arguments.clone().unwrap_or_default());
@@ -1673,7 +1609,7 @@ impl ServerHandler for HostMcpServer {
                     .into());
                 }
                 if uri.starts_with(RUN_URI_PREFIX) {
-                    let contents = read_run(&this.runs_root, &uri)
+                    let contents = read_run(this.kept.receipts(), &uri)
                         .map_err(|e| McpError::invalid_params(format!("{e:#}"), None))?
                         .ok_or_else(|| {
                             McpError::resource_not_found(
@@ -1725,8 +1661,8 @@ impl ServerHandler for HostMcpServer {
     }
 }
 
-/// Notice plugin changes while nothing is being called, and tell the client when the tools it
-/// was shown are no longer the tools there are.
+/// Notice plugin changes while nothing is being called, reap idle plugin processes, and tell the
+/// client when the tools it was shown are no longer the tools there are.
 async fn watch_plugins(server: HostMcpServer, peer: Peer<RoleServer>) {
     let names = |server: &HostMcpServer| -> Vec<String> {
         let tools = server.processes.exposed_tools(&server.pin_path);
@@ -1738,6 +1674,7 @@ async fn watch_plugins(server: HostMcpServer, peer: Peer<RoleServer>) {
         if peer.is_transport_closed() {
             return;
         }
+        server.processes.reap_idle().await;
         server.follow_plugin_changes();
         let current = names(&server);
         // The names alone would miss a change that came and went between two looks, or a tool
@@ -1756,11 +1693,12 @@ pub fn serve_stdio(
     data_dir: &Path,
     readonly: bool,
     review_timeout: Duration,
-    plugin_call_timeout: Duration,
+    plugin_options: PluginRuntimeOptions,
 ) -> Result<()> {
     let mut server =
         HostMcpServer::open(project_dir, plugins_dir, data_dir, readonly, review_timeout)?;
     let mut launch = LaunchContext::from_host_env(&server.project_root, &server.runs_root)?;
+    launch.with_data_dir(data_dir);
     launch.contain = Some(Contain {
         installed: data_dir.join("plugins").join("store"),
         records: data_dir.join("plugins").join("containers"),
@@ -1779,14 +1717,22 @@ pub fn serve_stdio(
             }
         });
     }
+    let data_dir = data_dir.to_path_buf();
+    let inputs_root = server.runs_root.join(".input");
+    rt.spawn_blocking(move || {
+        if let Err(err) = crate::sandbox::sweep_all_inputs(&inputs_root) {
+            eprintln!("nexteda-host warning: remove old plugin inputs: {err:#}");
+        }
+    });
     rt.block_on(async move {
         let loaded = server.plugins.get();
         server.processes = ProcessPlugins::start_all(
             &loaded.plugins,
             launch,
             server.kept.clone(),
-            server.dag.clone(),
-            plugin_call_timeout,
+            &data_dir,
+            server.pin_path.clone(),
+            plugin_options,
         )?;
         let processes = server.processes.clone();
         let pin_path = server.pin_path.clone();

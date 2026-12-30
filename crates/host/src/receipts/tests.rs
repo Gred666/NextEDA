@@ -21,7 +21,10 @@ impl Project {
         for file in files {
             put(&root.join(file), file)?;
         }
-        let book = ReceiptBook::new(&root, &root.join(".nexteda/runs"));
+        let own = nexteda_evidence::Identity::load_or_create(&dir.path().join("data"))?;
+        let notary = Notary::new(own, Default::default(), "p");
+        let receipts = Receipts::new(root.join(".nexteda/runs"), notary);
+        let book = ReceiptBook::new(&root, receipts);
         Ok(Self { dir, root, book })
     }
 
@@ -51,7 +54,21 @@ impl Project {
                 files: None,
             },
         )?;
-        Ok(load_receipt(&self.runs(), &run)?.context("receipt")?.0)
+        Ok(self.load(&run)?.receipt)
+    }
+
+    fn load(&self, run: &RunUri) -> Result<ReadReceipt> {
+        self.book.receipts.load(run)?.context("receipt")
+    }
+}
+
+impl Receipts {
+    /// The same project on the computer of somebody else.
+    pub(crate) fn of_another(&self, seed: u8) -> Result<(Self, String)> {
+        let other = nexteda_evidence::Identity::from_seed(&[seed; 32])?;
+        let key = other.public_key().to_owned();
+        let notary = Notary::new(other, Default::default(), self.notary.project());
+        Ok((Self::new(self.runs_root.clone(), notary), key))
     }
 }
 
@@ -75,6 +92,9 @@ pub(crate) fn manifest() -> PluginManifest {
         permissions: PluginPermissions {
             filesystem: FilesystemScope::ProjectReadonly,
             output: OutputScope::None,
+            data: nexteda_plugin_sdk::DataScope::None,
+            confirm: false,
+            packs: vec![],
             network: "none".into(),
             credentials: vec![],
             external_binary: vec![],
@@ -86,7 +106,6 @@ pub(crate) fn manifest() -> PluginManifest {
         },
         object_fingerprints: None,
         output_tools: Vec::new(),
-        observation_tools: Vec::new(),
         views: Vec::new(),
     }
 }
@@ -122,6 +141,12 @@ fn a_named_file_brings_its_folder_and_a_named_folder_brings_all_of_it() -> Resul
         "top.sch*",
     ];
     assert_eq!(seen(&top), all, "a design may lie at the top");
+    // The project's own documents lie at its root and are no manifest of anything (#588, 4).
+    for doc in PROJECT_DOCS {
+        put(&p.root.join(doc), "x")?;
+        assert_eq!(seen(&p.open(json!({ "text": doc }))?), [format!("{doc}*")]);
+        fs::remove_file(p.root.join(doc))?;
+    }
     let word = p.open(json!({ "kind": "rules", "folder": "./b" }))?;
     assert_eq!(seen(&word), ["b/b.sch*"], "a word is not a folder");
     let whole = p.open(json!({ "root": p.abs("") }))?;
@@ -272,7 +297,11 @@ fn the_receipt_says_who_ran_what_and_what_came_out() -> Result<()> {
         },
     )?;
     let run = parse_run_uri(&uri)?;
-    let (receipt, sha) = load_receipt(&p.runs(), &run)?.context("receipt")?;
+    let ReadReceipt {
+        receipt,
+        sha256: sha,
+        ..
+    } = p.load(&run)?;
     assert_eq!(receipt.run, uri);
     assert_eq!(receipt.plugin.id, "acme.check");
     assert_eq!(receipt.plugin.version, "1.2.3");
@@ -302,7 +331,7 @@ fn the_receipt_says_who_ran_what_and_what_came_out() -> Result<()> {
 
     // The index of a run without a directory still opens, with the receipt and the answer in it.
     let read = |uri: &str| -> Result<Value> {
-        match read_run(&p.runs(), uri)?.context("index")? {
+        match read_run(&p.book.receipts, uri)?.context("index")? {
             ResourceContents::TextResourceContents { text, .. } => Ok(serde_json::from_str(&text)?),
             other => panic!("{other:?}"),
         }
@@ -319,7 +348,7 @@ fn the_receipt_says_who_ran_what_and_what_came_out() -> Result<()> {
     assert!(read(&uri)?.get("result").is_none());
     assert!(
         read_run(
-            &p.runs(),
+            &p.book.receipts,
             "nexteda://run/acme_check/0000000001000-00000000/"
         )?
         .is_none()
@@ -350,7 +379,7 @@ fn failures_and_oversized_data_are_recorded_as_such() -> Result<()> {
         let run = parse_run_uri(open.run())?;
         let error = "why".to_owned();
         p.book.close(open, CallEnd::Unanswered { outcome, error })?;
-        let (receipt, _) = load_receipt(&p.runs(), &run)?.context("receipt")?;
+        let receipt = p.load(&run)?.receipt;
         assert_eq!(
             (receipt.outcome, receipt.error.as_deref()),
             (outcome, Some("why"))
@@ -399,49 +428,25 @@ fn a_whole_result_the_tool_does_not_vouch_for_is_noted() {
 
 #[test]
 fn a_folder_over_the_limit_is_left_out_and_said_so() -> Result<()> {
-    let p = Project::new(&["a/1.sch", "a/2", "a/3"])?;
+    let p = Project::new(&["a/1", "a/2", "a/3"])?;
     let place = p.book.place(&p.root.join("a")).context("place")?;
     let list = |files, bytes| {
         let mut out = Vec::new();
-        list_folder(
-            &p.root.join("a"),
-            &place,
-            false,
-            &mut (files, bytes),
-            &mut out,
-        )
-        .map(|()| out.len())
+        list_folder(&p.root.join("a"), &place, &mut (files, bytes), &mut out).map(|()| out.len())
     };
-    assert_eq!(list(3, 13)?, 3);
-    assert!(list(2, 13).is_err() && list(3, 12).is_err());
+    assert_eq!(list(3, 9)?, 3);
+    assert!(list(2, 9).is_err() && list(3, 8).is_err());
 
     for i in 0..MAX_FOLDER_FILES {
         fs::write(p.root.join(format!("a/f{i}")), "")?;
     }
-    let open = p.open(json!({ "project": "a/1.sch" }))?;
+    let open = p.open(json!({ "project": "a/1" }))?;
     assert_eq!(
         seen(&open),
-        ["a/1.sch*"],
+        ["a/1*"],
         "the named file itself is always there"
     );
     assert_eq!(open.receipt.inputs_skipped[0].path, "a/");
-    Ok(())
-}
-
-#[test]
-fn reading_root_markdown_does_not_hash_unrelated_references_folder() -> Result<()> {
-    let p = Project::new(&[
-        "project.md",
-        "references/ds1.pdf",
-        "references/ds2.pdf",
-        "artifacts/out.gbr",
-    ])?;
-    let open = p.open(json!({ "path": "project.md" }))?;
-    assert_eq!(
-        seen(&open),
-        ["project.md*"],
-        "standalone root document must not recursively hash references/ or artifacts/"
-    );
     Ok(())
 }
 

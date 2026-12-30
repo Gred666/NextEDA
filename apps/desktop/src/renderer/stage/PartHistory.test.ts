@@ -12,6 +12,7 @@ const html = (over: Partial<Props>) =>
       experience: undefined,
       stale: false,
       offline: false,
+      onAuthorize: () => {},
       ...over,
     }),
   );
@@ -32,6 +33,12 @@ describe("一颗料的选型和经验", () => {
     expect(failed).toContain("经验库没查成：出了没有料到的错");
     expect(failed).toContain("<pre>unknown tool</pre>");
     expect(failed).not.toContain("经验库里没有");
+  });
+
+  it("插件没授权：说清楚怎么办，不说成出错", () => {
+    const out = html({ experience: { error: "plugin tools are not pinned", unauthorized: true } });
+    expect(out).toContain("授权经验库</button>");
+    expect(out).not.toContain("没查成");
   });
 
   it("助手没在运行：不装作在查", () => {

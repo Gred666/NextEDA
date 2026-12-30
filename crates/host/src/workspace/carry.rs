@@ -65,6 +65,27 @@ impl ManagedWorkspace {
         })
     }
 
+    /// The work copies that were discarded and not made anew, from the audit log.
+    pub(super) fn discarded_workcopies(&self) -> Result<BTreeSet<String>> {
+        let mut discarded = BTreeSet::new();
+        for r in self.read_audit_log()? {
+            if r.status != "done" || r.integrity.problem().is_some() {
+                continue;
+            }
+            match r.action.as_str() {
+                "discard_workcopy" => {
+                    discarded.insert(r.target);
+                }
+                "create_workcopy" => {
+                    let id = r.target.split(" (scope=").next().unwrap_or_default();
+                    discarded.remove(id);
+                }
+                _ => {}
+            }
+        }
+        Ok(discarded)
+    }
+
     /// Why `run_id` has no work copy, from the audit log. It never falls back to the project.
     fn gone_workcopy(&self, run_id: &str) -> Result<anyhow::Error> {
         let scoped = format!("{run_id} (scope=");
@@ -91,15 +112,16 @@ impl ManagedWorkspace {
     /// project now holds the content it was checked on.
     pub(super) fn audit_carried_evidence(&mut self, run_id: &str, first_id: u64) -> Result<()> {
         let records: Vec<EvidenceRecord> = self
-            .read_evidence()?
+            .conclusions
+            .read()?
             .entries
             .into_iter()
-            .filter(|(r, integrity)| {
-                r.id >= first_id
-                    && r.workcopy.as_deref() == Some(run_id)
-                    && integrity.problem().is_none()
+            .filter(|c| {
+                c.record.id >= first_id
+                    && c.record.workcopy.as_deref() == Some(run_id)
+                    && c.integrity.problem().is_none()
             })
-            .map(|(r, _)| r)
+            .map(|c| c.record)
             .collect();
         if records.is_empty() {
             return Ok(());

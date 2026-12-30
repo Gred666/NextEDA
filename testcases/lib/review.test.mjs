@@ -1,5 +1,6 @@
 // #437 across processes: the built agent runtime, the real host and a scripted model. A reviewing
-// subagent's verdict lands in the host's evidence, later sessions rely on it, and it goes stale by object.
+// subagent's verdict lands in the host's evidence, later sessions rely on it, and it goes
+// stale when what it rests on changes.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -73,7 +74,7 @@ async function setup(t) {
     hosts.splice(hosts.indexOf(host), 1);
     return { reminders: events.filter(e => e.type === 'review_recommended'), evidence, events, history: agent.getHistory() };
   }
-  return { session, project, runtime, plugins: path.join(tmp, 'plugins') };
+  return { session, project, runtime };
 }
 
 const delegate = (agent = 'reviewer') => ['delegate_subagent', { agent, brief: 'Find counterexamples.' }];
@@ -106,20 +107,18 @@ test('a recorded review holds across sessions until what it rests on changes', {
   assert.match(reminder.records[0], /主控选型.*\[R-1\] changed/);
 });
 
-test('a review that rests on a requirement stays valid when an unrelated requirement is added (#588)', { skip: blocked ?? false }, async t => {
+test('a review that names a part goes stale with the file, whichever part changed', { skip: blocked ?? false }, async t => {
   const { session, project } = await setup(t);
-  const reviewed = await session([delegate()], { verdict: clean });
-  assert.match(reviewed.evidence[0]?.boundObjects?.['req:R-1'] ?? '', /^[0-9a-f]{64}$/, JSON.stringify(reviewed.history));
-
-  // Adding a new requirement [R-3] must NOT mass-invalidate unrelated [R-1] reviews (roster_key removed in #588).
-  fs.writeFileSync(path.join(project, 'project.md'), `${DOC}- [R-3] 增加状态指示 LED。\n`);
+  const board = parts => fs.writeFileSync(path.join(project, 'main.board'), JSON.stringify(parts));
+  board({ R5: '10k', R6: '5.1k' });
+  const verdict = { ...clean, files: ['main.board'], dependsOn: ['part:R5'] };
+  const reviewed = await session([delegate()], { verdict });
+  assert.equal(reviewed.evidence.length, 1, JSON.stringify(reviewed.history));
   assert.deepEqual((await session([exportBundle])).reminders, []);
 
-  // Editing [R-1] itself invalidates the review resting on req:R-1.
-  fs.writeFileSync(path.join(project, 'project.md'), `${DOC.replace('ESP32-C3', 'ESP32-S3')}- [R-3] 增加状态指示 LED。\n`);
+  board({ R5: '10k', R6: '4.7k' });
   const [reminder] = (await session([exportBundle])).reminders;
   assert.equal(reminder?.reason, 'changed_since_review');
-  assert.match(reminder.records[0], /主控选型.*\[R-1\] changed/);
 });
 
 test('found issues are cleared only after a change and a new review covering the same scope', { skip: blocked ?? false }, async t => {

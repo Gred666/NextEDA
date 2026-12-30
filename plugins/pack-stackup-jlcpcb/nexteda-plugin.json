@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "id": "nexteda.pack-stackup-jlcpcb",
   "name": "嘉立创 4 层受控阻抗叠层与工艺限值数据包",
+  "description": "提供嘉立创 4 层受控阻抗叠层参数与 DFM 工艺限值数据",
   "version": "0.2.0",
   "kind": "pack",
   "license": "CC-BY-4.0",

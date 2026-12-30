@@ -1,18 +1,10 @@
-//! Zero-IR fine-grained evidence dependencies (#357, #588).
+//! What a conclusion rests on besides whole files (`dependsOn`, #357).
 //!
-//! A piece of evidence can name the domain-agnostic objects it rests on (`dependsOn`), next to or
-//! instead of whole files. At record time the host stores what each object looked like; at list
-//! time it compares again and expires only the evidence whose objects changed. Whenever an object
-//! cannot be resolved, the evidence falls back to the whole-file check, so a change is never
-//! missed.
-//!
-//! The host supports five strictly domain-agnostic kinds (zero hardcoded EDA pseudo-IR):
-//! - `req:R-N` / `decision:D-N`: numbered paragraphs in `project.md` / `decisions.md`.
-//! - `datasheet:<sha256>`: immutable datasheet PDF identified by content SHA-256.
-//! - `unit:<prototype>:<test point>`: physical prototype test point (a design edit marks
-//!   `fromEarlierDesign` instead of expiring the measurement).
-//! - `slice:<source file>:<selector>`: content-addressed deterministic slice recorded in the
-//!   Evidence DAG frontier from a plugin's verified [`SliceManifest`] (true Early Cutoff).
+//! The host itself looks after four kinds: numbered requirement and decision paragraphs in
+//! `project.md` / `decisions.md`, datasheets by content hash, and prototype test points (which a
+//! design change never expires). Any other `kind:name` is the tool's own label for a part of the
+//! design. The host does not know what it means (#588): it only tells which of a tool's findings a
+//! conclusion is about, and the conclusion goes stale with the whole files it is bound to.
 
 use anyhow::{Result, bail, ensure};
 use nexteda_plugin_sdk::hex_sha256;
@@ -20,22 +12,29 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-/// Domain-agnostic dependency kinds resolved by the host.
 const REQUIREMENT: &str = "req";
 const DECISION: &str = "decision";
 const DATASHEET: &str = "datasheet";
 const UNIT: &str = "unit";
-const SLICE: &str = "slice";
 /// Stands in a record for a datasheet that was in the cache, not in the project.
 const CACHED: &str = "cache";
 
 /// The largest requirement or decision document the host reads for paragraphs.
 const MAX_DOC_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_KEY_LEN: usize = 200;
+const MAX_KIND_LEN: usize = 32;
 pub const MAX_DEPENDS_ON: usize = 256;
+const MAX_TITLE_CHARS: usize = 120;
 
-/// Number → paragraph fingerprint (`None` when the number appears more than once).
-type Paragraphs = BTreeMap<String, Option<String>>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Paragraph {
+    fingerprint: String,
+    /// Its first line, for people.
+    pub(crate) title: String,
+}
+
+/// Number → paragraph (`None` when the number appears more than once).
+type Paragraphs = BTreeMap<String, Option<Paragraph>>;
 
 /// Where a numbered paragraph kind lives and what its numbers look like.
 struct NumberedDoc {
@@ -66,28 +65,7 @@ fn numbered_doc(kind: &str) -> Option<&'static NumberedDoc> {
     }
 }
 
-/// Shared parsed-document cache for one evidence evaluation pass so `project.md` and
-/// `decisions.md` are read and sliced at most ONCE instead of once per record (#588).
-#[derive(Default)]
-pub(crate) struct DocCache {
-    docs: BTreeMap<&'static str, Result<Option<Paragraphs>, String>>,
-}
-
-impl DocCache {
-    fn get<'r>(
-        &mut self,
-        doc: &'static NumberedDoc,
-        root_of: &RootOf<'_, 'r>,
-    ) -> &Result<Option<Paragraphs>, String> {
-        self.docs.entry(doc.kind).or_insert_with(|| {
-            read_doc(root_of(doc.file), doc.file)
-                .map(|text| text.map(|t| numbered_paragraphs(&t, doc.prefix)))
-                .map_err(|err| format!("{err:#}"))
-        })
-    }
-}
-
-/// Split a `kind:name` key; reject unknown kinds and malformed names.
+/// Split a `kind:name` key; reject malformed ones.
 pub fn parse_object_key(key: &str) -> Result<(&str, &str)> {
     ensure!(
         key.len() <= MAX_KEY_LEN,
@@ -98,9 +76,7 @@ pub fn parse_object_key(key: &str) -> Result<(&str, &str)> {
         "dependsOn key contains a control character: {key:?}"
     );
     let Some((kind, name)) = key.split_once(':') else {
-        bail!(
-            "dependsOn key {key:?} must look like kind:name, for example req:R-3 or slice:hardware/board.eprj3:gerber:F.Cu"
-        );
+        bail!("dependsOn key {key:?} must look like kind:name, for example req:R-3");
     };
     ensure!(
         !name.trim().is_empty() && name.trim() == name,
@@ -128,33 +104,21 @@ pub fn parse_object_key(key: &str) -> Result<(&str, &str)> {
                 .is_some_and(|(unit, point)| !unit.is_empty() && !point.is_empty()),
             "dependsOn key {key:?}: a test point looks like unit:<prototype>:<test point>"
         ),
-        SLICE => {
-            parse_slice_name(key, name)?;
-        }
-        other => bail!(
-            "dependsOn key {key:?}: unknown kind {other:?} (known: req, decision, datasheet, unit, slice)"
+        label => ensure!(
+            (1..=MAX_KIND_LEN).contains(&label.len())
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b)),
+            "dependsOn key {key:?}: the part before the colon is a short lowercase word"
         ),
     }
     Ok((kind, name))
 }
 
-/// Split `<source file>:<selector>` of a `slice:` key and validate the project-relative path.
-pub(crate) fn parse_slice_name<'a>(key: &str, name: &'a str) -> Result<(&'a str, &'a str)> {
-    let Some((source_slot, selector)) = name.split_once(':') else {
-        bail!("dependsOn key {key:?}: a slice looks like slice:<source file>:<selector>");
-    };
-    ensure!(
-        !source_slot.is_empty()
-            && !selector.is_empty()
-            && source_slot.trim() == source_slot
-            && selector.trim() == selector
-            && !source_slot.contains('\\')
-            && !source_slot
-                .split('/')
-                .any(|seg| seg.is_empty() || seg == "." || seg == ".."),
-        "dependsOn key {key:?}: slice source must be a clean project-relative path and selector must be non-empty"
-    );
-    Ok((source_slot, selector))
+/// Whether the key is a tool's own label, which means nothing to the host.
+pub(crate) fn is_label(key: &str) -> bool {
+    parse_object_key(key)
+        .is_ok_and(|(kind, _)| !matches!(kind, REQUIREMENT | DECISION | DATASHEET | UNIT))
 }
 
 fn is_number(name: &str, prefix: char) -> bool {
@@ -190,18 +154,28 @@ pub fn normalize_depends_on(keys: &[String]) -> Result<Vec<String>> {
 /// up to the next heading at its own level or above. Text before the first number is in no
 /// paragraph.
 ///
-/// Returns number → fingerprint of the paragraph with all whitespace and the leading marker
+/// The fingerprint is of the paragraph with all whitespace and the leading marker
 /// removed, so reflowing a line or turning a list item into a paragraph changes nothing. A number
 /// that appears twice maps to `None`: which paragraph is meant cannot be told.
 fn numbered_paragraphs(text: &str, prefix: char) -> Paragraphs {
     let mut out: Paragraphs = BTreeMap::new();
-    // (number, body, heading level of the numbered line; 0 when it is not a heading)
-    let mut current: Option<(String, String, usize)> = None;
-    let mut close = |current: &mut Option<(String, String, usize)>| {
-        if let Some((number, body, _)) = current.take() {
-            out.entry(number)
+    struct Open {
+        number: String,
+        title: String,
+        body: String,
+        /// Of the numbered line; 0 when it is not a heading.
+        level: usize,
+    }
+    let mut current: Option<Open> = None;
+    let mut close = |current: &mut Option<Open>| {
+        if let Some(open) = current.take() {
+            let paragraph = Paragraph {
+                fingerprint: hex_sha256(open.body.as_bytes()),
+                title: open.title,
+            };
+            out.entry(open.number)
                 .and_modify(|seen| *seen = None)
-                .or_insert_with(|| Some(hex_sha256(body.as_bytes())));
+                .or_insert(Some(paragraph));
         }
     };
     // Inside a fenced code block (``` or ~~~) nothing is a number or a heading: a `# comment` in
@@ -215,28 +189,35 @@ fn numbered_paragraphs(text: &str, prefix: char) -> Paragraphs {
             {
                 fence = None;
             }
-            if let Some((_, body, _)) = current.as_mut() {
-                body.push_str(&squash(line));
+            if let Some(open) = current.as_mut() {
+                open.body.push_str(&squash(line));
             }
             continue;
         }
-        if let Some(open) = fence_marker(trimmed) {
-            fence = Some(open);
-            if let Some((_, body, _)) = current.as_mut() {
-                body.push_str(&squash(line));
+        if let Some(opened) = fence_marker(trimmed) {
+            fence = Some(opened);
+            if let Some(open) = current.as_mut() {
+                open.body.push_str(&squash(line));
             }
             continue;
         }
         if let Some((number, rest)) = numbered_line(trimmed, prefix) {
             close(&mut current);
-            current = Some((number, squash(rest), heading_level(trimmed)));
+            current = Some(Open {
+                number,
+                title: rest.trim().chars().take(MAX_TITLE_CHARS).collect(),
+                body: squash(rest),
+                level: heading_level(trimmed),
+            });
         } else if let Some(level) = Some(heading_level(trimmed)).filter(|l| *l > 0) {
             match current.as_mut() {
-                Some((_, body, own)) if *own > 0 && level > *own => body.push_str(&squash(line)),
+                Some(open) if open.level > 0 && level > open.level => {
+                    open.body.push_str(&squash(line));
+                }
                 _ => close(&mut current),
             }
-        } else if let Some((_, body, _)) = current.as_mut() {
-            body.push_str(&squash(line));
+        } else if let Some(open) = current.as_mut() {
+            open.body.push_str(&squash(line));
         }
     }
     close(&mut current);
@@ -316,37 +297,67 @@ fn read_doc(root: &Path, file: &str) -> Result<Option<String>> {
 }
 
 /// Where each project file's content is read from: the project, or a work copy laid over it.
-pub(crate) type RootOf<'a, 'r> = dyn Fn(&str) -> &'r Path + 'a;
+pub(crate) type RootOf<'r> = dyn Fn(&str) -> &'r Path + 'r;
 
-/// What the evidence's objects look like now: key → fingerprint. `cached` are the datasheets in
-/// the cache; `slice_frontier` is the branch's verified DAG frontier (`slot -> content_sha256`).
-/// Fails when an object the caller named cannot be found or when a `slice:` manifest is outdated
-/// relative to the current source file, so typos and stale slices are caught at record time.
-pub(crate) fn bind_objects<'r>(
-    root_of: &RootOf<'_, 'r>,
+/// The numbered documents of one tree, each read at most once however many records name it.
+pub(crate) struct Docs<'r> {
+    root_of: &'r RootOf<'r>,
+    read: BTreeMap<&'static str, Result<Option<Paragraphs>, String>>,
+}
+
+impl<'r> Docs<'r> {
+    pub(crate) fn new(root_of: &'r RootOf<'r>) -> Self {
+        Self {
+            root_of,
+            read: BTreeMap::new(),
+        }
+    }
+
+    /// `None`: there is no such file.
+    fn paragraphs(&mut self, doc: &NumberedDoc) -> Result<Option<&Paragraphs>, String> {
+        let root = (self.root_of)(doc.file);
+        let read = self.read.entry(doc.kind).or_insert_with(|| {
+            read_doc(root, doc.file)
+                .map(|text| text.map(|t| numbered_paragraphs(&t, doc.prefix)))
+                .map_err(|err| format!("{err:#}"))
+        });
+        read.as_ref().map(Option::as_ref).map_err(Clone::clone)
+    }
+
+    /// The numbered requirements in `project.md`; empty when it has none or cannot be read.
+    pub(crate) fn requirements(&mut self) -> Vec<(String, Option<Paragraph>)> {
+        let read = self.paragraphs(&REQUIREMENTS).ok().flatten();
+        let all = read.into_iter().flatten();
+        let mut all: Vec<_> = all.map(|(n, p)| (n.clone(), p.clone())).collect();
+        // R-2 before R-10.
+        all.sort_by_key(|(n, _)| (n.len(), n.clone()));
+        all
+    }
+}
+
+/// What the host's own objects look like now: key → fingerprint. `cached` are the datasheets in the
+/// cache. Fails when an object the caller named cannot be found, so a typo is caught when the
+/// conclusion is recorded.
+pub(crate) fn bind_objects(
+    docs: &mut Docs<'_>,
     depends_on: &[String],
     current_fp: &BTreeMap<String, String>,
     cached: &BTreeSet<String>,
-    slice_frontier: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
     let mut bound = BTreeMap::new();
-    let mut docs: BTreeMap<&str, Paragraphs> = BTreeMap::new();
     for key in depends_on {
         let (kind, name) = parse_object_key(key)?;
         if let Some(doc) = numbered_doc(kind) {
-            if !docs.contains_key(kind) {
-                let Some(text) = read_doc(root_of(doc.file), doc.file)? else {
-                    bail!(
-                        "dependsOn {key}: {} does not exist; bind the file with `files` instead",
-                        doc.file
-                    );
-                };
-                docs.insert(kind, numbered_paragraphs(&text, doc.prefix));
-            }
-            let paragraphs = &docs[kind];
+            let paragraphs = docs.paragraphs(doc).map_err(anyhow::Error::msg)?;
+            let Some(paragraphs) = paragraphs else {
+                bail!(
+                    "dependsOn {key}: {} does not exist; bind the file with `files` instead",
+                    doc.file
+                );
+            };
             match paragraphs.get(name) {
-                Some(Some(fp)) => {
-                    bound.insert(key.clone(), fp.clone());
+                Some(Some(paragraph)) => {
+                    bound.insert(key.clone(), paragraph.fingerprint.clone());
                 }
                 Some(None) => bail!(
                     "dependsOn {key}: [{name}] appears more than once in {}",
@@ -368,22 +379,6 @@ pub(crate) fn bind_objects<'r>(
             bound.insert(key.clone(), place.to_owned());
         } else if kind == UNIT {
             bound.insert(key.clone(), String::new());
-        } else if kind == SLICE {
-            let (source_slot, _selector) = parse_slice_name(key, name)?;
-            let Some(slice_sha) = slice_frontier.get(key) else {
-                bail!(
-                    "dependsOn {key}: no verified SliceManifest entry exists for this slice on the current branch; run the exporter/slicer tool on {source_slot:?} first"
-                );
-            };
-            if let Some(live_file_sha) = current_fp.get(source_slot) {
-                let source_key = format!("slice-source:{source_slot}");
-                ensure!(
-                    slice_frontier.get(&source_key).map(String::as_str)
-                        == Some(live_file_sha.as_str()),
-                    "dependsOn {key}: slice manifest for {source_slot:?} is outdated relative to the current file; re-run the exporter/slicer tool first"
-                );
-            }
-            bound.insert(key.clone(), slice_sha.clone());
         }
     }
     Ok(bound)
@@ -391,68 +386,57 @@ pub(crate) fn bind_objects<'r>(
 
 /// The outcome of comparing a record's objects with the project as it is now.
 #[derive(Debug, Default)]
-pub struct ObjectCheck {
-    /// Why the evidence is stale, one line per changed object.
-    pub stale_reasons: Vec<String>,
-    /// Why some objects could not be compared; when non-empty the caller judges by whole files.
-    pub fallback: Vec<String>,
+pub(crate) struct ObjectCheck {
+    /// One line per object that changed or can no longer be compared.
+    pub(crate) stale_reasons: Vec<String>,
     /// Whether the evidence names a prototype test point.
-    pub names_unit: bool,
-    /// Source files whose slices were freshly compared against the live file hash (excuses the
-    /// coarse file-modified warning when Early Cutoff applies).
-    pub vouched_slice_files: BTreeSet<String>,
-    /// Source files that had at least one slice change or disappear (so we do not also list the
-    /// file in `files_changed_objects_unchanged`).
-    pub changed_slice_files: BTreeSet<String>,
+    pub(crate) names_unit: bool,
+    /// Whether nothing but the bound files, or the whole project, tells when it is outdated.
+    pub(crate) whole_files: bool,
 }
 
-pub(crate) fn check_objects<'r>(
-    root_of: &RootOf<'_, 'r>,
+pub(crate) fn check_objects(
+    docs: &mut Docs<'_>,
     depends_on: &[String],
     bound: &BTreeMap<String, String>,
     current_fp: &BTreeMap<String, String>,
-    slice_frontier: &BTreeMap<String, String>,
-    doc_cache: &mut DocCache,
 ) -> ObjectCheck {
-    let mut check = ObjectCheck::default();
+    let mut check = ObjectCheck {
+        whole_files: depends_on.is_empty(),
+        ..ObjectCheck::default()
+    };
+    let mut say = |reason: String| {
+        // Once per document, however many of its numbers the evidence cites.
+        if !check.stale_reasons.contains(&reason) {
+            check.stale_reasons.push(reason);
+        }
+    };
     for key in depends_on {
         let Ok((kind, name)) = parse_object_key(key) else {
-            check.fallback.push(format!("{key}: not a valid key"));
+            say(format!("{key} is not a valid dependsOn key"));
             continue;
         };
         if let Some(doc) = numbered_doc(kind) {
-            let paragraphs = match doc_cache.get(doc, root_of) {
-                Ok(Some(p)) => p,
+            let paragraphs = match docs.paragraphs(doc) {
+                Ok(Some(paragraphs)) => paragraphs,
                 Ok(None) => {
-                    // Once per document, however many of its numbers the evidence cites.
-                    let reason = format!("{} removed", doc.file);
-                    if !check.stale_reasons.contains(&reason) {
-                        check.stale_reasons.push(reason);
-                    }
+                    say(format!("{} removed", doc.file));
                     continue;
                 }
                 Err(err) => {
-                    check.fallback.push(format!("{key}: {err}"));
+                    say(format!("cannot compare {key}: {err}"));
                     continue;
                 }
             };
-            let Some(then) = bound.get(key) else {
-                check
-                    .fallback
-                    .push(format!("{key}: no fingerprint was recorded"));
-                continue;
-            };
             match paragraphs.get(name) {
-                None => check
-                    .stale_reasons
-                    .push(format!("{} [{name}] removed from {}", doc.noun, doc.file)),
-                Some(None) => check.stale_reasons.push(format!(
+                None => say(format!("{} [{name}] removed from {}", doc.noun, doc.file)),
+                Some(None) => say(format!(
                     "{} [{name}] now appears more than once in {}",
                     doc.noun, doc.file
                 )),
-                Some(Some(now)) if now != then => check
-                    .stale_reasons
-                    .push(format!("{} [{name}] changed in {}", doc.noun, doc.file)),
+                Some(Some(now)) if Some(&now.fingerprint) != bound.get(key) => {
+                    say(format!("{} [{name}] changed in {}", doc.noun, doc.file));
+                }
                 Some(Some(_)) => {}
             }
         } else if kind == DATASHEET {
@@ -460,60 +444,25 @@ pub(crate) fn check_objects<'r>(
             if bound.get(key).is_none_or(|b| b != CACHED)
                 && !current_fp.values().any(|fp| fp == name)
             {
-                check.stale_reasons.push(format!(
+                say(format!(
                     "datasheet {} is no longer in the project",
                     &name[..12]
                 ));
             }
         } else if kind == UNIT {
             check.names_unit = true;
-        } else if kind == SLICE {
-            let Ok((source_slot, _selector)) = parse_slice_name(key, name) else {
-                check.fallback.push(format!("{key}: invalid slice key"));
-                continue;
-            };
-            let Some(then) = bound.get(key) else {
-                check
-                    .fallback
-                    .push(format!("{key}: no slice fingerprint was recorded"));
-                continue;
-            };
-            if let Some(live_file_sha) = current_fp.get(source_slot) {
-                let source_key = format!("slice-source:{source_slot}");
-                if slice_frontier.get(&source_key) != Some(live_file_sha) {
-                    // The source file changed (or has no matching SliceManifest for this content):
-                    // MUST expire until re-sliced to prevent false negatives.
-                    let reason = format!("slice source changed; re-export needed: {source_slot}");
-                    if !check.stale_reasons.contains(&reason) {
-                        check.stale_reasons.push(reason);
-                    }
-                    check.changed_slice_files.insert(source_slot.to_owned());
-                    continue;
-                }
-                check.vouched_slice_files.insert(source_slot.to_owned());
-            }
-            match slice_frontier.get(key) {
-                None => {
-                    check.stale_reasons.push(format!("slice removed: {name}"));
-                    check.changed_slice_files.insert(source_slot.to_owned());
-                }
-                Some(now) if now != then => {
-                    check.stale_reasons.push(format!("slice changed: {name}"));
-                    check.changed_slice_files.insert(source_slot.to_owned());
-                }
-                Some(_) => {}
-            }
+        } else {
+            check.whole_files = true;
         }
     }
     check
 }
 
-/// Which bound files the named objects vouch for: a file change is excused only when objects that
-/// live in that file were compared and found unchanged. `project.md` for requirements,
-/// `decisions.md` for decisions, a datasheet's own file (bound with the same hash). A prototype
-/// test point vouches for every bound file: a design change never expires a reading, it only marks
-/// it `fromEarlierDesign`. Any other bound file that changed still expires the evidence.
-pub fn files_vouched_for(
+/// The bound files the host's own objects speak for, so that a change elsewhere in them does not
+/// matter: `project.md` for requirements, `decisions.md` for decisions, a datasheet's own file
+/// (bound with the same hash). A prototype test point speaks for every bound file: a design change
+/// never expires a reading, it only marks it `fromEarlierDesign`.
+pub(crate) fn files_spoken_for(
     depends_on: &[String],
     bound_files: &BTreeMap<String, String>,
 ) -> BTreeSet<String> {
@@ -545,7 +494,8 @@ mod tests {
     const DOC: &str = "# 小板\n\n## 需求\n\n- [R-1] 主控用 ESP32-C3。\n- [R-2] 传感器 SHT40，\n  测量 -20～60 °C。\n- [R-3] USB-C 5V，最大 500 mA。\n\n## 备注\n\n外壳客户自备。\n";
 
     fn fp(text: &str, n: &str) -> Option<String> {
-        numbered_paragraphs(text, 'R').get(n).cloned().flatten()
+        let read = numbered_paragraphs(text, 'R');
+        read.get(n).cloned().flatten().map(|p| p.fingerprint)
     }
 
     #[test]
@@ -654,8 +604,11 @@ mod tests {
         for good in [
             "req:R-3",
             "decision:D-12",
-            "slice:hardware/board.eprj3:gerber:F.Cu",
-            "slice:hw/main.board:bom",
+            "part:R5",
+            "net:3V3",
+            "rule:clearance",
+            "stackup:board",
+            "loop-gain:buck1",
             "unit:P1:TP3",
             &format!("datasheet:{}", "a".repeat(64)),
         ] {
@@ -668,30 +621,18 @@ mod tests {
             "decision:R-1",
             "datasheet:ABC",
             "unit:P1",
-            "colour:red",
-            // Legacy hardcoded EDA pseudo-IR kinds are strictly rejected (#588).
-            "part:R5",
-            "net:3V3",
-            "rule:clearance",
-            "stackup:board",
-            "slice:",
-            "slice:hw/main.board",
-            "slice:hw/main.board:",
-            "slice:../escape.board:bom",
-            "slice:hw\\main.board:bom",
-            "slice:hw/main.board:a\nb",
+            "Part:R5",
+            "a part:R5",
+            ":R5",
+            "part:",
+            "part: R5",
+            "part:R\n5",
         ] {
             assert!(parse_object_key(bad).is_err(), "{bad:?} must be refused");
         }
-        let doubled = normalize_depends_on(&[
-            "slice:hw/main.board:bom".into(),
-            "slice:hw/main.board:bom".into(),
-        ])
-        .unwrap();
-        assert_eq!(doubled, ["slice:hw/main.board:bom"]);
-        let many: Vec<String> = (0..=MAX_DEPENDS_ON)
-            .map(|i| format!("slice:hw/main.board:s{i}"))
-            .collect();
+        let doubled = normalize_depends_on(&["part:R5".into(), "part:R5".into()]).unwrap();
+        assert_eq!(doubled, ["part:R5"]);
+        let many: Vec<String> = (0..=MAX_DEPENDS_ON).map(|i| format!("part:R{i}")).collect();
         assert!(normalize_depends_on(&many).is_err());
     }
 }

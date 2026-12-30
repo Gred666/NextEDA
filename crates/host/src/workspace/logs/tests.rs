@@ -1,4 +1,5 @@
 use super::*;
+use crate::conclusions::tests::BeforeSigning;
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
@@ -26,7 +27,7 @@ impl Lab {
         if readonly {
             let root = self.root().canonicalize()?;
             let ws = ReadonlyWorkspace::open_in(root, self.logs(true), &self.data())?;
-            Ok(WorkspaceSession::Readonly(ws))
+            Ok(WorkspaceSession::Readonly(Box::new(ws)))
         } else {
             WorkspaceSession::open(self.root(), false, &self.data())
         }
@@ -64,6 +65,7 @@ use Integrity::{Altered, BeforeMarks, OtherKey, Sound};
 /// What the assistant can do with a shell: a line that says a person measured and confirmed it.
 #[test]
 fn a_conclusion_nobody_recorded_is_told_apart() -> Result<()> {
+    let _before = BeforeSigning::begin();
     for readonly in [false, true] {
         let lab = Lab::new()?;
         let mut ws = lab.open(readonly)?;
@@ -113,6 +115,7 @@ fn a_conclusion_nobody_recorded_is_told_apart() -> Result<()> {
 /// A review behind a conclusion is something somebody vouched for: a hand-written line cannot claim one.
 #[test]
 fn a_review_claimed_by_an_unmarked_line_is_dropped() -> Result<()> {
+    let _before = BeforeSigning::begin();
     let lab = Lab::new()?;
     let mut ws = lab.open(false)?;
     let mut reviewed = conclusion("R1");
@@ -159,6 +162,7 @@ fn a_review_claimed_by_an_unmarked_line_is_dropped() -> Result<()> {
 
 #[test]
 fn a_verdict_changed_by_hand_no_longer_counts() -> Result<()> {
+    let _before = BeforeSigning::begin();
     for readonly in [false, true] {
         let lab = Lab::new()?;
         let mut ws = lab.open(readonly)?;
@@ -244,6 +248,7 @@ fn the_audit_log_is_checked_too() -> Result<()> {
 
 #[test]
 fn records_from_before_there_were_marks_still_count() -> Result<()> {
+    let _before = BeforeSigning::begin();
     for readonly in [false, true] {
         let lab = Lab::new()?;
         // As the host wrote it before #452, and nothing is remembered about it yet.
@@ -267,32 +272,29 @@ fn records_from_before_there_were_marks_still_count() -> Result<()> {
 }
 
 #[test]
-fn a_project_from_another_computer_is_verified_cryptographically_via_ed25519_dag() -> Result<()> {
+fn a_project_from_another_computer_is_not_called_changed() -> Result<()> {
+    let _before = BeforeSigning::begin();
     let lab = Lab::new()?;
     lab.open(false)?.record_evidence(conclusion("R1"))?;
-    // Simulate moving the project to another machine with a completely different data directory.
     fs::rename(lab.data(), lab.dir.path().join("their data"))?;
     let mut ws = lab.open(false)?;
     let list = ws.evidence_list()?;
-    // Asymmetric Ed25519 DSSE in `.nexteda/dag/` verifies Machine A's claim cryptographically
-    // without needing Machine A's private key (#588 Fix 3A).
-    assert_eq!(integrity(&list), [Sound]);
+    assert_eq!(integrity(&list), [OtherKey]);
     let view = &list.evidence[0];
-    assert!(!view.stale, "{view:?}");
-    assert_eq!(view.record.verdict, "fail");
-    assert_eq!(
-        view.signer_trust,
-        Some(crate::evidence_dag::keys::SignerTrust::VerifiedExternalKey)
+    assert!(view.stale);
+    assert!(
+        view.stale_reasons[0].contains("which this computer cannot check; it claims \"fail\""),
+        "{:?}",
+        view.stale_reasons
     );
-    assert!(list.log_problems.is_empty(), "{:?}", list.log_problems);
-    // Machine B can also record new conclusions cleanly alongside Machine A's.
+    assert!(
+        list.log_problems[0].contains("another computer"),
+        "{:?}",
+        list.log_problems
+    );
+    // The conclusion can be reached again here.
     ws.record_evidence(conclusion("R1"))?;
-    let list2 = ws.evidence_list()?;
-    assert_eq!(integrity(&list2), [Sound, Sound]);
-    assert_eq!(
-        list2.evidence[1].signer_trust,
-        Some(crate::evidence_dag::keys::SignerTrust::VerifiedLocal)
-    );
+    assert_eq!(integrity(&ws.evidence_list()?), [OtherKey, Sound]);
     Ok(())
 }
 
@@ -300,6 +302,7 @@ fn a_project_from_another_computer_is_verified_cryptographically_via_ed25519_dag
 /// cannot be told from one recorded on another computer, and is no more than a claim either way.
 #[test]
 fn a_line_naming_another_key_is_a_claim_and_no_more() -> Result<()> {
+    let _before = BeforeSigning::begin();
     let lab = Lab::new()?;
     let mut ws = lab.open(false)?;
     let mut forged = serde_json::to_value(ws.record_evidence(conclusion("R1"))?)?;
@@ -345,6 +348,7 @@ fn a_line_naming_another_key_is_a_claim_and_no_more() -> Result<()> {
 
 #[test]
 fn a_delivery_says_what_it_cannot_vouch_for() -> Result<()> {
+    let _before = BeforeSigning::begin();
     let lab = Lab::new()?;
     let mut ws = lab.open(false)?;
     let real = ws.record_evidence(conclusion("R1"))?;
@@ -370,6 +374,7 @@ fn a_delivery_says_what_it_cannot_vouch_for() -> Result<()> {
 /// The folder is removed and the project begun anew: nothing is missing, and it is on record.
 #[test]
 fn a_project_begun_anew_starts_clean() -> Result<()> {
+    let _before = BeforeSigning::begin();
     for readonly in [false, true] {
         let lab = Lab::new()?;
         lab.open(readonly)?.record_evidence(conclusion("R1"))?;
@@ -401,6 +406,7 @@ fn a_project_begun_anew_starts_clean() -> Result<()> {
 /// The folder is new although it is there already: another host made it a moment ago.
 #[test]
 fn a_cache_another_host_is_just_making_is_new() -> Result<()> {
+    let _before = BeforeSigning::begin();
     let lab = Lab::new()?;
     lab.open(true)?.record_evidence(conclusion("R1"))?;
     fs::remove_dir_all(lab.logs(true))?;
