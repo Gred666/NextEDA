@@ -7,11 +7,12 @@
 //! edited by anything else backs nothing (#588).
 
 use crate::runs::{
-    ResolvedRunLink, RunIndex, RunUri, parse_run_uri, plugin_runs_dir, read_run_resource,
+    ResolvedRunLink, RunIndex, RunUri, is_valid_run_id, parse_run_uri, plugin_runs_dir,
+    read_run_resource,
 };
 use crate::workspace::{
-    ALLOWED_VERDICTS, hash_file_streaming, hash_settled, is_link_or_reparse, is_reserved_dir_name,
-    validate_no_symlink_components, write_atomic,
+    ALLOWED_VERDICTS, PROJECT_DOCS, hash_file_streaming, hash_settled, is_link_or_reparse,
+    is_reserved_dir_name, validate_no_symlink_components, write_atomic,
 };
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_evidence::{Kind, Notary, Standing, Subject};
@@ -117,6 +118,18 @@ pub struct ReceiptInput {
     /// Set when the content changed while the tool ran; [`REMOVED`] when the file was gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256_after: Option<String>,
+}
+
+impl ReceiptInput {
+    /// The content the call is about. `None` when the file changed under a tool that only reads:
+    /// no telling which it saw. A tool that writes is taken to have left what it vouches for.
+    pub(crate) fn content_read(&self, read_only: bool) -> Option<&String> {
+        match &self.sha256_after {
+            None => Some(&self.sha256),
+            Some(_) if read_only => None,
+            Some(after) => Some(after),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -401,10 +414,10 @@ impl ReceiptBook {
                     let place = place.clone();
                     found.insert(real.clone(), Found { place, meta });
                 }
-                // Files of a run do not refer to each other's folder.
-                place
-                    .run
-                    .is_none()
+                // Files of a run do not refer to each other's folder, nor do the project's own
+                // documents: they lie at its root, so that would be the whole project.
+                let alone = place.run.is_some() || PROJECT_DOCS.contains(&place.path.as_str());
+                (!alone)
                     .then(|| real.parent().map(Path::to_path_buf))
                     .flatten()
                     .and_then(|dir| self.place(&dir).map(|p| (dir, Place { named: false, ..p })))
@@ -719,6 +732,34 @@ impl Receipts {
             sha256: hex_sha256(&bytes),
             standing,
         }))
+    }
+}
+
+impl Receipts {
+    /// Of one plugin, those a conclusion may rest on, oldest first.
+    pub(crate) fn all_that_count(&self, slug: &str) -> Vec<Receipt> {
+        let Ok(dir) = plugin_runs_dir(&receipts_root(&self.runs_root), slug) else {
+            return Vec::new();
+        };
+        let mut ids: Vec<String> = fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".json")?.to_owned()))
+            .filter(|id| is_valid_run_id(id))
+            .collect();
+        ids.sort_unstable();
+        ids.into_iter()
+            .filter_map(|run_id| {
+                let run = RunUri {
+                    slug: slug.to_owned(),
+                    run_id,
+                    segments: Vec::new(),
+                };
+                let read = self.load(&run).ok()??;
+                read.must_count().is_ok().then_some(read.receipt)
+            })
+            .collect()
     }
 }
 

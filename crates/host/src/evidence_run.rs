@@ -4,6 +4,7 @@
 //! content the conclusion is bound to (#430). Bad news is never held back: anything but a "pass"
 //! is recorded without a run too, and shown as not checked.
 
+use crate::evidence_deps::{files_spoken_for, is_label};
 use crate::receipts::{Outcome, Receipt, ReceiptInput, Receipts};
 use crate::runs::{RunUri, index_run, is_valid_run_id, locate, parse_run_uri};
 use crate::workspace::{EvidenceInput, hash_file_streaming};
@@ -113,11 +114,16 @@ pub(crate) fn cited_run(
     let files_not_read: Vec<String> = bound.keys().filter(|p| !given(p)).cloned().collect();
     if must_hold {
         origin?;
+        // The host itself looks after `project.md` for a requirement, and the like.
+        let spoken_for = files_spoken_for(&input.depends_on, bound);
+        let unread: Vec<_> = (files_not_read.iter())
+            .filter(|f| !spoken_for.contains(*f))
+            .collect();
         ensure!(
-            bound.is_empty() || files_not_read.len() < bound.len(),
+            unread.is_empty(),
             "{} was not given {}. {}Name only files the tool read in `files`, or run a tool that reads these.",
             named(&receipt),
-            list(files_not_read.iter()),
+            list(unread),
             left_out(&receipt)
         );
         for read in &reads {
@@ -172,7 +178,10 @@ pub(crate) fn outputs_unchanged(runs_root: &Path, run: &RunUri, receipt: &Receip
 /// A tool that found something wrong cannot vouch for the whole; only for objects its findings
 /// demonstrably do not touch.
 fn nothing_reported_against(receipt: &Receipt, input: &EvidenceInput) -> Result<()> {
-    let about: BTreeSet<&str> = input.depends_on.iter().map(|k| k.trim()).collect();
+    // Only its own labels tell which findings are meant: a requirement or a datasheet named beside
+    // them narrows nothing down.
+    let labels = input.depends_on.iter().map(|k| k.trim());
+    let about: BTreeSet<&str> = labels.filter(|k| is_label(k)).collect();
     let against: Vec<String> = receipt
         .reported_failures
         .iter()
@@ -269,6 +278,24 @@ fn from_run(
     counts
 }
 
+/// The project files a run was asked about, itself or through the runs whose files it read.
+/// `None` when the host has no record of the run any more.
+pub(crate) fn files_behind(receipts: &Receipts, uri: &str) -> Option<BTreeSet<String>> {
+    let run = parse_run_uri(uri).ok()?;
+    let receipt = receipts.load(&run).ok()??.receipt;
+    let mut reads = Vec::new();
+    let mut visited = BTreeSet::from([run.index_uri()]);
+    // What can still be told is told: here it only makes the comparison stricter.
+    let _ = files_read(receipts, &receipt, &mut visited, &mut reads);
+    let files = reads.into_iter().flat_map(|r| r.files);
+    Some(
+        files
+            .filter(|(_, inputs)| inputs.iter().any(|i| i.named))
+            .map(|(path, _)| path)
+            .collect(),
+    )
+}
+
 impl Reads {
     /// Every file the conclusion is about, or without such files every one the tool was given,
     /// still has the content the tool read.
@@ -292,28 +319,21 @@ impl Reads {
                 }
                 continue;
             };
-            if !inputs.iter().any(|i| self.content_read(i) == Some(wanted)) {
+            if !inputs
+                .iter()
+                .any(|i| i.content_read(self.read_only) == Some(wanted))
+            {
                 bail!("{}", self.differs(&inputs[0], workcopy));
             }
         }
         Ok(())
     }
 
-    /// `None` when the file changed under a tool that only reads: no telling which content it saw.
-    /// A tool that writes is taken to have left the content it vouches for.
-    fn content_read<'a>(&self, input: &'a ReceiptInput) -> Option<&'a String> {
-        match &input.sha256_after {
-            None => Some(&input.sha256),
-            Some(_) if self.read_only => None,
-            Some(after) => Some(after),
-        }
-    }
-
     /// `workcopy`: the one the conclusion is recorded on.
     fn differs(&self, input: &ReceiptInput, workcopy: Option<&str>) -> String {
         let Self { run, tool, .. } = self;
         let path = &input.path;
-        if self.content_read(input).is_none() {
+        if input.content_read(self.read_only).is_none() {
             return format!(
                 "{path} changed while {tool} was running ({run}), so the result may be about neither version; run the tool again and cite the new run"
             );
@@ -396,4 +416,4 @@ fn recent_runs(receipts: &Receipts) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -11,6 +11,9 @@ const AUDIT: &str = "audit.jsonl";
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceList {
     pub evidence: Vec<EvidenceView>,
+    /// The numbered requirements of `project.md` and where each stands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requirements: Vec<judge::Requirement>,
     /// Records changed, removed or added outside NextEDA, or unreadable.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log_problems: Vec<String>,

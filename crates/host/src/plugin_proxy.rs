@@ -851,27 +851,10 @@ impl ProcessPlugins {
         .await
     }
 
-    /// Call a plugin's own (not namespaced) read-only tool for the host itself, as for
-    /// `objectFingerprints`: the same pin check and run directory as a client's call, and the tool
-    /// must be marked `readOnlyHint: true` in what the plugin reported.
-    /// `arguments` gets this call's run directory (the plugin must declare `output: run-dir`), so
-    /// the caller can put files there for the plugin to read before the call goes out.
-    /// It leaves no receipt: the host's own question, not a check anyone can cite.
-    pub(crate) async fn call_read_only(
-        &self,
-        id: &str,
-        tool: &str,
-        arguments: impl FnOnce(&Path) -> Result<JsonObject>,
-        pin_path: &Path,
-        runs_root: &Path,
-    ) -> Result<CallToolResult> {
-        let cancelled = std::future::pending();
-        self.read_only(id, tool, arguments, pin_path, runs_root, None, cancelled)
-            .await
-    }
-
-    /// The same for a read that a record will name: it leaves a receipt. Returns the run's link with
-    /// the answer.
+    /// Call a plugin's own (not namespaced) read-only tool for the host itself: the same pin check
+    /// and run directory as a client's call, and the tool must be marked `readOnlyHint: true` in
+    /// what the plugin reported. It leaves a receipt, so that a record can name it. Returns the
+    /// run's link with the answer.
     pub(crate) async fn call_read_only_witnessed(
         &self,
         id: &str,
@@ -890,36 +873,6 @@ impl ProcessPlugins {
         let handed = arguments.handed.unwrap_or_default();
         let slug = plugin_tool_slug(id)?;
         let mut uri = String::new();
-        let arguments = |run: &Path| {
-            let run_id = run.file_name().context("run directory has no name")?;
-            uri = run_index_uri(&slug, &run_id.to_string_lossy());
-            Ok(handed)
-        };
-        let answer = self
-            .read_only(
-                id,
-                tool,
-                arguments,
-                pin_path,
-                runs_root,
-                Some(witness),
-                cancelled,
-            )
-            .await?;
-        Ok((uri, answer))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn read_only(
-        &self,
-        id: &str,
-        tool: &str,
-        arguments: impl FnOnce(&Path) -> Result<JsonObject>,
-        pin_path: &Path,
-        runs_root: &Path,
-        witness: Option<Witness>,
-        cancelled: impl Future<Output = ()>,
-    ) -> Result<CallToolResult> {
         let plugin = self
             .lock()
             .get(id)
@@ -938,22 +891,26 @@ impl ProcessPlugins {
             plugin.manifest.permissions.output == OutputScope::RunDir,
             "plugin {id} does not declare output: run-dir"
         );
-        self.forward(
-            id,
-            &plugin,
-            tool,
-            |run: Option<&Path>| -> Result<Option<JsonObject>> {
-                let run = run.context("no run directory was allocated")?;
-                arguments(run).map(Some)
-            },
-            None,
-            None,
-            pin_path,
-            runs_root,
-            witness,
-            cancelled,
-        )
-        .await
+        let answer = self
+            .forward(
+                id,
+                &plugin,
+                tool,
+                |run: Option<&Path>| -> Result<Option<JsonObject>> {
+                    let run = run.context("no run directory was allocated")?;
+                    let run_id = run.file_name().context("run directory has no name")?;
+                    uri = run_index_uri(&slug, &run_id.to_string_lossy());
+                    Ok(Some(handed))
+                },
+                None,
+                None,
+                pin_path,
+                runs_root,
+                Some(witness),
+                cancelled,
+            )
+            .await?;
+        Ok((uri, answer))
     }
 
     /// The credential helper is a child process we wait for, so not on this thread.
@@ -1854,12 +1811,13 @@ mod tests {
         }
         let err = rig
             .plugins
-            .call_read_only(
+            .call_read_only_witnessed(
                 ID,
                 "probe",
-                |_| Ok(Default::default()),
+                CallArguments::default(),
                 &at("project/mcp-pins.json"),
                 &at("project/runs"),
+                std::future::pending(),
             )
             .await
             .unwrap_err();

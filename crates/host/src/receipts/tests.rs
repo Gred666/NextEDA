@@ -141,6 +141,12 @@ fn a_named_file_brings_its_folder_and_a_named_folder_brings_all_of_it() -> Resul
         "top.sch*",
     ];
     assert_eq!(seen(&top), all, "a design may lie at the top");
+    // The project's own documents lie at its root and are no manifest of anything (#588, 4).
+    for doc in PROJECT_DOCS {
+        put(&p.root.join(doc), "x")?;
+        assert_eq!(seen(&p.open(json!({ "text": doc }))?), [format!("{doc}*")]);
+        fs::remove_file(p.root.join(doc))?;
+    }
     let word = p.open(json!({ "kind": "rules", "folder": "./b" }))?;
     assert_eq!(seen(&word), ["b/b.sch*"], "a word is not a folder");
     let whole = p.open(json!({ "root": p.abs("") }))?;

@@ -9,11 +9,9 @@ use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::confirm::{self, HumanConfirmer, Refusal};
 use crate::datasheets::{self, DatasheetCache};
 use crate::evidence_quote::{self, Found};
-use crate::object_fingerprints::PluginFingerprinter;
 
 /// How long a listing, recheck plan, bundle or record waits for plugins to answer for objects
 /// before judging the rest by whole files (marked `objectsPending`).
-const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{Contain, LaunchContext};
 use crate::plugin_proxy::{
@@ -393,6 +391,7 @@ impl HostMcpServer {
                                         "additionalProperties": false
                                     },
                                     "dependsOn": { "type": "array", "items": { "type": "string" } },
+                                    "supersedes": { "type": "array", "items": { "type": "string" } },
                                     "quotes": quotes_schema("As above, for this conclusion.")
                                 },
                                 "additionalProperties": false
@@ -406,12 +405,18 @@ impl HostMcpServer {
                         "dependsOn": {
                             "type": "array",
                             "maxItems": 256,
-                            "description": "Objects the conclusion rests on, as kind:name: req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256>, unit:<prototype>:<test point>, or a circuit object (part:, placement:, net:, via:, vias:, tracks:, pour:, silk:, rule:, stackup:). Only the evidence whose objects changed goes stale; objects the host cannot fingerprint fall back to the whole-file check.",
+                            "description": "What the conclusion rests on besides `files`, as kind:name. The host keeps an eye on req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256> and unit:<prototype>:<test point>. Any other kind:name is the label a tool gave a part of the design (copy it from the tool's own suggestion): it says which of that tool's findings the conclusion is about, and changes nothing about when it goes stale.",
                             "items": { "type": "string" }
                         },
                         "run": {
                             "type": "string",
-                            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host checks that the call succeeded, reported nothing against the conclusion and read the files as they are now. A script or command you ran yourself is source inference, not tool."
+                            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host checks that the call succeeded, reported nothing against the conclusion and read every one of `files` as they are now. A script or command you ran yourself is source inference, not tool."
+                        },
+                        "supersedes": {
+                            "type": "array",
+                            "maxItems": 50,
+                            "description": "Conclusions this one takes the place of, by `recordId` (or `id` where only one has it) from workspace_list_evidence: after a fault is fixed and the check run again, the old `fail`. They are kept, marked `archived`, and no longer asked for. Only for the same check: a new run of the same tool on the same files, a datasheet for a datasheet. What the user or a measurement said is replaced only by the user or a measurement, and they see it on the card.",
+                            "items": { "type": "string" }
                         },
                         "quotes": quotes_schema("The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host reads that page of the PDF itself and refuses words that are not on it. Copy a whole table row or sentence from datasheet_read_text. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import).")
                     },
@@ -422,14 +427,14 @@ impl HostMcpServer {
             )),
             tool_def(
                 "workspace_recheck_plan",
-                "List the checks to run again after a change: stale evidence grouped by the source and reference it came from, each with the reasons it went stale.",
+                "List the checks to run again after a change: stale evidence grouped by the source and reference it came from, each with the reasons it went stale. `steps` are the plugin calls among them in the order to make them, exports before the checks that read them, with the arguments used then; `<step N>/` stands for the run link in the result of step N. After an export, list the evidence again: where it made the same files as before, the checks that read them still hold (`madeAgainBy`) and need no rerun.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
                 false,
             ),
             tool_def(
                 "workspace_list_evidence",
-                "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. With `runId`, staleness is what it would be after promoting that work copy: conclusions checked on the copy hold, ones about content it changes do not. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), `signer` on one recorded on another computer, and `logProblems` names records changed, removed or unreadable. `originals` says whether the files a plugin left for an entry are still there as they were; if not, nobody can check it again. Tell the user about them.",
+                "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. With `runId`, staleness is what it would be after promoting that work copy: conclusions checked on the copy hold, ones about content it changes do not. `archived` entries were replaced or belong to a discarded work copy: leave them alone. `requirements` says for each numbered requirement of project.md where it stands; tell the user about those that are `unchecked`, `failed` or `outdated`. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), `signer` on one recorded on another computer, and `logProblems` names records changed, removed or unreadable. `originals` says whether the files a plugin left for an entry are still there as they were; if not, nobody can check it again. Tell the user about them.",
                 object!({ "type": "object", "properties": { "runId": { "type": "string" } }, "additionalProperties": false }),
                 true,
                 false,
@@ -621,15 +626,6 @@ impl HostMcpServer {
             _ => {}
         }
 
-        // Reading a board through an EDA plugin takes seconds to minutes: queue what this call
-        // needs under the lock, wait for the plugin without it, then answer from the cache.
-        if matches!(
-            name,
-            "workspace_list_evidence" | "workspace_recheck_plan" | "workspace_export_bundle"
-        ) {
-            self.wait_for_objects(&[], optional_str(&args, "runId")?)?;
-        }
-
         // Workspace-stateful operations acquire the mutex inside `spawn_blocking`.
         let mut ws = self
             .workspace
@@ -686,7 +682,6 @@ impl HostMcpServer {
 
     /// Record conclusions nobody has to confirm.
     fn record_blocking(&self, input: EvidenceInput) -> Result<(Value, bool)> {
-        self.wait_for_objects(&attest::split(input.clone())?, None)?;
         let mut ws = self
             .workspace
             .lock()
@@ -748,29 +743,6 @@ impl HostMcpServer {
         }
     }
 
-    /// Queue the board reads these records and the existing evidence need, and wait for them
-    /// without holding the workspace.
-    fn wait_for_objects(&self, records: &[EvidenceInput], run_id: Option<&str>) -> Result<()> {
-        let mut cache = None;
-        {
-            let mut ws = self
-                .workspace
-                .lock()
-                .map_err(|_| anyhow!("host state lock poisoned"))?;
-            for record in records
-                .iter()
-                .map(Some)
-                .chain(records.is_empty().then_some(None))
-            {
-                cache = ws.queue_object_reads(record, run_id)?;
-            }
-        }
-        if let Some(cache) = cache {
-            cache.wait_idle(OBJECT_READ_WAIT);
-        }
-        Ok(())
-    }
-
     /// `measurement` and `user`: written only after the person approved the card (see `attest`).
     async fn call_attest(
         &self,
@@ -778,16 +750,6 @@ impl HostMcpServer {
         request: CallToolRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let queued = input.clone();
-        let this = self.clone();
-        let waited = tokio::task::spawn_blocking(move || {
-            this.wait_for_objects(&attest::split(queued)?, None)
-        })
-        .await
-        .map_err(|e| McpError::internal_error(format!("host worker panicked: {e}"), None))?;
-        if let Err(err) = waited {
-            return Ok(tool_error(format!("{err:#}")));
-        }
         let via = ctx.client_info().map_or_else(
             || "an unnamed client".to_owned(),
             |c| {
@@ -1772,19 +1734,6 @@ pub fn serve_stdio(
             server.pin_path.clone(),
             plugin_options,
         )?;
-        if let Some(oracle) = PluginFingerprinter::new(
-            &loaded.plugins,
-            server.processes.clone(),
-            server.pin_path.clone(),
-            server.runs_root.clone(),
-            tokio::runtime::Handle::current(),
-        ) {
-            server
-                .workspace
-                .lock()
-                .map_err(|_| anyhow!("workspace lock poisoned"))?
-                .set_object_fingerprinter(Arc::new(oracle));
-        }
         let processes = server.processes.clone();
         let pin_path = server.pin_path.clone();
         let watched = server.clone();

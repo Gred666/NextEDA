@@ -21,7 +21,6 @@ pub mod evidence_deps;
 pub mod evidence_quote;
 pub mod evidence_run;
 pub mod file_read;
-pub mod fingerprint_cache;
 #[cfg(windows)]
 pub use nexteda_sandbox::guard;
 pub mod instrument;
@@ -29,7 +28,6 @@ pub(crate) mod kept_runs;
 pub mod mcp;
 pub mod measurement;
 pub mod names;
-pub(crate) mod object_fingerprints;
 pub mod pkg_helper;
 pub mod plugin_launch;
 pub mod plugin_process;
@@ -140,6 +138,7 @@ mod tests {
             measurement: None,
             also: Vec::new(),
             quotes: Vec::new(),
+            supersedes: Vec::new(),
             found: Default::default(),
             review: None,
             run: None,
@@ -505,6 +504,7 @@ mod tests {
             measurement: None,
             also: Vec::new(),
             quotes: Vec::new(),
+            supersedes: Vec::new(),
             found: Default::default(),
             review: None,
             run: None,
@@ -634,6 +634,7 @@ mod tests {
             measurement: None,
             also: Vec::new(),
             quotes: Vec::new(),
+            supersedes: Vec::new(),
             found: Default::default(),
             review: None,
             run: None,
@@ -654,6 +655,7 @@ mod tests {
             measurement: None,
             also: Vec::new(),
             quotes: Vec::new(),
+            supersedes: Vec::new(),
             found: Default::default(),
             review: None,
             run: None,
@@ -719,6 +721,7 @@ mod tests {
             measurement: None,
             also: Vec::new(),
             quotes: Vec::new(),
+            supersedes: Vec::new(),
             found: Default::default(),
             review: None,
             run: None,
@@ -737,6 +740,7 @@ mod tests {
             measurement: None,
             also: Vec::new(),
             quotes: Vec::new(),
+            supersedes: Vec::new(),
             found: Default::default(),
             review: None,
             run: None,
@@ -1494,6 +1498,7 @@ mod tests {
                             measurement: None,
                             also: Vec::new(),
                             quotes: Vec::new(),
+                            supersedes: Vec::new(),
                             found: Default::default(),
                             review: None,
                             run: None,

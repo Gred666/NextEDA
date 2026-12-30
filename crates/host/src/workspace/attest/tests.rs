@@ -53,6 +53,28 @@ fn neither_grade_can_be_written_without_the_confirmed_path() {
     assert_eq!(listed(&mut ws), 0);
 }
 
+/// What the user replaces stands on the card, or they would agree to more than they saw.
+#[test]
+fn the_card_says_what_is_replaced() {
+    let (_dir, mut ws) = project();
+    let old = json!({ "subject": "3V3 too low", "verdict": "fail", "source": "inference",
+        "reference": "by eye", "files": ["readings.json"] });
+    let old = ws.record_evidence(input(old)).unwrap();
+    let mut value = said();
+    value["supersedes"] = json!([old.record_id]);
+    let prompt = ws.attest_prompt(input(value.clone())).unwrap();
+    let told = "#1 3V3 too low｜fail｜inference";
+    assert!(prompt.message.contains(told), "{}", prompt.message);
+    assert_eq!(prompt.card.unwrap()["items"][0]["replaces"], json!([told]));
+    // Another set of them is another question.
+    let bare = ws.attest_prompt(input(said())).unwrap();
+    assert_ne!(bare.digest, prompt.digest);
+    ws.record_attested(input(value), &prompt.digest, "desk", &|| false)
+        .unwrap();
+    let views = ws.list_evidence().unwrap();
+    assert_eq!(views[0].archived.as_deref(), Some("#2 took its place"));
+}
+
 #[test]
 fn a_batch_is_one_card_and_all_of_it_is_written() {
     let (_dir, mut ws) = project();

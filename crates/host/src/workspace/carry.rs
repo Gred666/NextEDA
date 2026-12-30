@@ -65,6 +65,27 @@ impl ManagedWorkspace {
         })
     }
 
+    /// The work copies that were discarded and not made anew, from the audit log.
+    pub(super) fn discarded_workcopies(&self) -> Result<BTreeSet<String>> {
+        let mut discarded = BTreeSet::new();
+        for r in self.read_audit_log()? {
+            if r.status != "done" || r.integrity.problem().is_some() {
+                continue;
+            }
+            match r.action.as_str() {
+                "discard_workcopy" => {
+                    discarded.insert(r.target);
+                }
+                "create_workcopy" => {
+                    let id = r.target.split(" (scope=").next().unwrap_or_default();
+                    discarded.remove(id);
+                }
+                _ => {}
+            }
+        }
+        Ok(discarded)
+    }
+
     /// Why `run_id` has no work copy, from the audit log. It never falls back to the project.
     fn gone_workcopy(&self, run_id: &str) -> Result<anyhow::Error> {
         let scoped = format!("{run_id} (scope=");

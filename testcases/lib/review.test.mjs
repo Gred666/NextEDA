@@ -1,12 +1,12 @@
 // #437 across processes: the built agent runtime, the real host and a scripted model. A reviewing
-// subagent's verdict lands in the host's evidence, later sessions rely on it, and it goes stale by object.
+// subagent's verdict lands in the host's evidence, later sessions rely on it, and it goes
+// stale when what it rests on changes.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { computePluginContentSha256 } from '../../apps/desktop/scripts/stage-resources.mjs';
 import { liveBlocker } from './agent-run.mjs';
 import { resolveHostBinary } from './host.mjs';
 
@@ -74,23 +74,7 @@ async function setup(t) {
     hosts.splice(hosts.indexOf(host), 1);
     return { reminders: events.filter(e => e.type === 'review_recommended'), evidence, events, history: agent.getHistory() };
   }
-  return { session, project, runtime, plugins: path.join(tmp, 'plugins') };
-}
-
-/** The host's test plugin that fingerprints the parts of a `*.board` file. */
-function installObjects(plugins) {
-  const id = 'test.objects';
-  const dir = path.join(plugins, id);
-  fs.mkdirSync(dir);
-  fs.copyFileSync(path.join(repoRoot, 'crates/host/tests/fixtures/objects-plugin/objects.mjs'), path.join(dir, 'objects.mjs'));
-  fs.writeFileSync(path.join(dir, 'nexteda-plugin.json'), JSON.stringify({
-    schemaVersion: 1, id, name: id, version: '0.0.0', kind: 'process', license: 'Apache-2.0', entry: 'objects.mjs',
-    contentSha256: computePluginContentSha256(dir, ['objects.mjs']), files: ['objects.mjs'],
-    permissions: { filesystem: 'project-readonly', network: 'none', output: 'run-dir', externalBinary: ['node'] },
-    signature: { publisher: 'test', status: 'unsigned' },
-    objectFingerprints: { tool: 'board_object_fingerprints', files: ['**/*.board'] },
-  }));
-  return ['plugins_verify_tool_pins', { pluginId: id }];
+  return { session, project, runtime };
 }
 
 const delegate = (agent = 'reviewer') => ['delegate_subagent', { agent, brief: 'Find counterexamples.' }];
@@ -123,22 +107,18 @@ test('a recorded review holds across sessions until what it rests on changes', {
   assert.match(reminder.records[0], /主控选型.*\[R-1\] changed/);
 });
 
-test('a review that rests on a part goes stale only when that part changes', { skip: blocked ?? false }, async t => {
-  const { session, project, plugins } = await setup(t);
-  const pin = installObjects(plugins);
+test('a review that names a part goes stale with the file, whichever part changed', { skip: blocked ?? false }, async t => {
+  const { session, project } = await setup(t);
   const board = parts => fs.writeFileSync(path.join(project, 'main.board'), JSON.stringify(parts));
   board({ R5: '10k', R6: '5.1k' });
   const verdict = { ...clean, files: ['main.board'], dependsOn: ['part:R5'] };
-  const reviewed = await session([pin, delegate()], { verdict });
-  assert.match(reviewed.evidence[0]?.boundObjects?.['part:R5'] ?? '', /^[0-9a-f]{64}$/, JSON.stringify(reviewed.history));
-
-  board({ R5: '10k', R6: '4.7k' });
+  const reviewed = await session([delegate()], { verdict });
+  assert.equal(reviewed.evidence.length, 1, JSON.stringify(reviewed.history));
   assert.deepEqual((await session([exportBundle])).reminders, []);
 
-  board({ R5: '12k', R6: '4.7k' });
+  board({ R5: '10k', R6: '4.7k' });
   const [reminder] = (await session([exportBundle])).reminders;
   assert.equal(reminder?.reason, 'changed_since_review');
-  assert.match(reminder.records[0], /主控选型.*part:R5/);
 });
 
 test('found issues are cleared only after a change and a new review covering the same scope', { skip: blocked ?? false }, async t => {

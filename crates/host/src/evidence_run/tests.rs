@@ -3,7 +3,7 @@ use crate::receipts::ReceiptBook;
 use crate::receipts::tests::manifest;
 use crate::receipts::{CallEnd, OpenReceipt};
 use crate::runs::{RunDir, allocate_run_dir};
-use crate::workspace::{EvidenceRecord, ManagedWorkspace};
+use crate::workspace::{EvidenceRecord, ManagedWorkspace, RequirementState};
 use nexteda_plugin_sdk::OutputScope;
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Value, json};
@@ -11,21 +11,27 @@ use std::path::PathBuf;
 use tempfile::{TempDir, tempdir};
 
 /// A project with one plugin whose calls are played by hand.
-struct Lab {
+pub(crate) struct Lab {
     _dir: TempDir,
-    root: PathBuf,
-    ws: ManagedWorkspace,
-    book: ReceiptBook,
+    pub(crate) root: PathBuf,
+    pub(crate) ws: ManagedWorkspace,
+    pub(crate) book: ReceiptBook,
 }
 
 /// A call under way.
-struct Call {
+pub(crate) struct Call {
     open: OpenReceipt,
     dir: RunDir,
 }
 
+impl Call {
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir.path
+    }
+}
+
 impl Lab {
-    fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         let dir = tempdir()?;
         let root = dir.path().join("proj");
         fs::create_dir_all(root.join("hw"))?;
@@ -43,19 +49,51 @@ impl Lab {
         })
     }
 
-    fn start(&self, read_only: bool, arguments: Value) -> Result<Call> {
+    pub(crate) fn start(&self, read_only: bool, arguments: Value) -> Result<Call> {
+        self.start_as("check", read_only, arguments)
+    }
+
+    /// Closed and opened again.
+    pub(crate) fn reopened(self) -> Result<Self> {
+        let Self { _dir, root, ws, .. } = self;
+        drop(ws);
+        let ws = ManagedWorkspace::open_or_init(&root)?;
+        let book = ReceiptBook::new(&root, ws.receipts().clone());
+        Ok(Self {
+            _dir,
+            root,
+            ws,
+            book,
+        })
+    }
+
+    /// The same for a call that was given the link of a run's file, as a client gives it.
+    pub(crate) fn run_linked(&self, arguments: Value) -> Result<String> {
+        let mut plugin = manifest();
+        plugin.permissions.output = OutputScope::RunDir;
+        let runs = self.ws.runs_dir();
+        let dir = allocate_run_dir(&runs, &plugin)?;
+        let asked = arguments.as_object().expect("arguments");
+        let links = crate::runs::resolve_run_links(&runs, &mut asked.clone())?;
+        let open = self
+            .book
+            .open(dir.uri(), &plugin, "check", true, Some(asked), &links)?;
+        self.answer(Call { open, dir }, &CallToolResult::default())
+    }
+
+    pub(crate) fn start_as(&self, tool: &str, read_only: bool, arguments: Value) -> Result<Call> {
         let mut plugin = manifest();
         plugin.permissions.output = OutputScope::RunDir;
         let dir = allocate_run_dir(&self.ws.runs_dir(), &plugin)?;
         let arguments = arguments.as_object();
         let open = self
             .book
-            .open(dir.uri(), &plugin, "check", read_only, arguments, &[])?;
+            .open(dir.uri(), &plugin, tool, read_only, arguments, &[])?;
         Ok(Call { open, dir })
     }
 
     /// The tool answers; returns the run's link.
-    fn answer(&self, call: Call, result: &CallToolResult) -> Result<String> {
+    pub(crate) fn answer(&self, call: Call, result: &CallToolResult) -> Result<String> {
         let files = call.dir.index()?;
         let end = CallEnd::Answered {
             result,
@@ -65,23 +103,28 @@ impl Lab {
         Ok(files.uri)
     }
 
-    fn run(&self, arguments: Value) -> Result<String> {
+    pub(crate) fn run(&self, arguments: Value) -> Result<String> {
         self.answer(self.start(true, arguments)?, &CallToolResult::default())
     }
 
     /// Exports `text` made from hw/a.sch; returns the run's link and the file's path.
-    fn export(&self, text: &str) -> Result<(String, PathBuf)> {
-        let call = self.start(true, json!({ "project": "hw/a.sch" }))?;
+    pub(crate) fn export(&self, text: &str) -> Result<(String, PathBuf)> {
+        let call = self.start_as("export", true, json!({ "project": "hw/a.sch" }))?;
         let file = call.dir.path.join("a.net");
         fs::write(&file, text)?;
         Ok((self.answer(call, &CallToolResult::default())?, file))
     }
 
-    fn pass(&mut self, run: &str, files: &[&str], depends_on: &[&str]) -> Result<EvidenceRecord> {
+    pub(crate) fn pass(
+        &mut self,
+        run: &str,
+        files: &[&str],
+        depends_on: &[&str],
+    ) -> Result<EvidenceRecord> {
         self.record("pass", Some(run), files, depends_on)
     }
 
-    fn record(
+    pub(crate) fn record(
         &mut self,
         verdict: &str,
         run: Option<&str>,
@@ -114,6 +157,7 @@ impl Lab {
             measurement: None,
             also: vec![],
             quotes: vec![],
+            supersedes: vec![],
             found: Default::default(),
             review: None,
         })
@@ -181,6 +225,7 @@ fn a_link_in_reference_counts_and_other_sources_take_no_run() -> Result<()> {
         measurement: None,
         also: vec![],
         quotes: vec![],
+        supersedes: vec![],
         found: Default::default(),
         review: None,
     };
@@ -250,8 +295,19 @@ fn files_the_tool_was_not_given_are_named() -> Result<()> {
     let mut lab = Lab::new()?;
     let run = lab.run(json!({ "project": "hw/a.sch" }))?;
     refused(lab.pass(&run, &["notes.md"], &[]), "was not given notes.md");
-    let record = lab.pass(&run, &["hw/a.sch", "notes.md"], &[])?;
+    // One file read is no word about the other (#588, 1C).
+    let both = &["hw/a.sch", "notes.md"];
+    refused(lab.pass(&run, both, &[]), "was not given notes.md");
+    let record = lab.record("fail", Some(&run), both, &[])?;
     assert_eq!(record.run.expect("run").files_not_read, ["notes.md"]);
+    // The host itself looks after the document a requirement is in, and no other.
+    fs::write(lab.root.join("project.md"), "- [R-1] 5 V.\n")?;
+    let run = lab.run(json!({ "project": "hw/a.sch" }))?;
+    lab.pass(&run, &["hw/a.sch", "project.md"], &["req:R-1"])?;
+    refused(
+        lab.pass(&run, &["hw/a.sch", "project.md"], &[]),
+        "was not given project.md",
+    );
     let sums = lab.run(json!({ "ohms": 90 }))?;
     refused(
         lab.pass(&sums, &["hw/a.sch"], &[]),
@@ -319,7 +375,7 @@ fn a_check_of_an_export_reaches_back_to_the_design() -> Result<()> {
     fs::write(lab.root.join("hw/a.sch"), "R1 22k!")?;
     refused(
         lab.pass(&review, &["hw/a.sch"], &[]),
-        "changed after check read it",
+        "changed after export read it",
     );
 
     // Someone edited the export between the two calls.
@@ -394,6 +450,10 @@ fn a_tool_that_found_problems_passes_only_what_they_do_not_touch() -> Result<()>
     );
     lab.pass(&on_r1, &["hw/a.sch"], &["part:R9"])?;
     refused(lab.pass(&somewhere, &["hw/a.sch"], &["part:R9"]), "DRC");
+    // Naming a requirement says nothing about which findings are meant.
+    fs::write(lab.root.join("project.md"), "- [R-1] 5 V.\n")?;
+    refused(lab.pass(&on_r1, &["hw/a.sch"], &["req:R-1"]), "R1 too low");
+    lab.pass(&on_r1, &["hw/a.sch"], &["req:R-1", "part:R9"])?;
     // A check that was left out concerns no object, only the claim that everything passed.
     let left_out = run_with(
         &lab,
@@ -416,7 +476,8 @@ fn a_tool_that_found_problems_passes_only_what_they_do_not_touch() -> Result<()>
 #[test]
 fn records_from_before_are_kept_and_marked() -> Result<()> {
     let mut lab = Lab::new()?;
-    let mut old = serde_json::to_value(lab.record("fail", None, &["hw/a.sch"], &[])?)?;
+    fs::write(lab.root.join("project.md"), "- [R-1] 5 V.\n")?;
+    let mut old = serde_json::to_value(lab.record("fail", None, &["hw/a.sch"], &["req:R-1"])?)?;
     old["verdict"] = json!("pass");
     old.as_object_mut()
         .expect("record")
@@ -428,9 +489,12 @@ fn records_from_before_are_kept_and_marked() -> Result<()> {
     fs::write(runtime.join("evidence.jsonl"), format!("{old}\n"))?;
     // Nothing is remembered about it yet.
     fs::remove_dir_all(runtime.join("user-data"))?;
-    let views = ManagedWorkspace::open_or_init(&root)?.list_evidence()?;
+    let list = ManagedWorkspace::open_or_init(&root)?.evidence_list()?;
+    let views = list.evidence;
     assert_eq!(views[0].record.verdict, "pass");
-    assert!(views[0].source_unverified && !views[0].stale);
+    assert!(views[0].source_unverified && !views[0].stale, "{views:?}");
+    let state = list.requirements[0].state;
+    assert_eq!(state, RequirementState::Open, "nobody saw it pass");
     Ok(())
 }
 
