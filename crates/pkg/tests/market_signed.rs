@@ -4,6 +4,7 @@
 mod common;
 
 use anyhow::{Context, Result, anyhow};
+use common::web::Website;
 use common::{Keepers, zipped};
 use nexteda_crypto_ed25519::Ed25519Signer;
 use nexteda_host::user_plugins::{PluginProblem, load_user_plugins, read_state};
@@ -13,89 +14,12 @@ use nexteda_pkg::plugin_manager::PluginManager;
 use nexteda_plugin_sdk::endorsement::EndorsementTier;
 use rmcp::ServiceExt;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::tempdir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 const LATER: &str = "2099-01-01T00:00:00Z";
-
-/// Files by path; each answers with its length and first bytes' hash as `ETag`.
-type Files = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
-
-/// The paths asked for, and whether the answer was "not modified".
-type Asked = Arc<Mutex<Vec<(String, bool)>>>;
-
-/// A website anyone could rent: it serves files and signs nothing.
-struct Website {
-    base: String,
-    files: Files,
-    asked: Asked,
-}
-
-impl Website {
-    fn open() -> Website {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let (files, asked) = (Files::default(), Asked::default());
-        let (served, seen) = (files.clone(), asked.clone());
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
-                let request = lines.next().unwrap().unwrap();
-                let path = request.split(' ').nth(1).unwrap().to_owned();
-                let known = lines
-                    .map_while(|l| l.ok().filter(|l| !l.is_empty()))
-                    .filter_map(|l| {
-                        l.split_once(": ")
-                            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                    })
-                    .find(|(k, _)| k.eq_ignore_ascii_case("if-none-match"))
-                    .map(|(_, tag)| tag);
-                let body = served.lock().unwrap().get(&path).cloned();
-                let tag = body
-                    .as_ref()
-                    .map(|b| format!("\"{}\"", nexteda_plugin_sdk::hex_sha256(b)));
-                let same = tag.is_some() && known == tag;
-                let status = match (&body, same) {
-                    (_, true) => "304 Not Modified",
-                    (Some(_), _) => "200 OK",
-                    (None, _) => "404 Not Found",
-                };
-                seen.lock().unwrap().push((path, same));
-                let body = body.filter(|_| !same).unwrap_or_default();
-                let tag = tag.unwrap_or("\"\"".to_owned());
-                let head = format!(
-                    "HTTP/1.1 {status}\r\nConnection: close\r\nETag: {tag}\r\nContent-Length: {}\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(head.as_bytes());
-                let _ = stream.write_all(&body);
-            }
-        });
-        Website { base, files, asked }
-    }
-
-    fn put(&self, path: &str, body: impl Into<Vec<u8>>) {
-        self.files
-            .lock()
-            .unwrap()
-            .insert(path.to_owned(), body.into());
-    }
-
-    fn index(&self) -> Value {
-        serde_json::from_slice(&self.files.lock().unwrap()["/marketplace.json"]).unwrap()
-    }
-
-    fn address(&self) -> String {
-        format!("{}/marketplace.json", self.base)
-    }
-}
 
 impl Keepers {
     /// Put `entries` on the website as file number `sequence`.
@@ -133,6 +57,7 @@ fn installer<'a>(data: &'a Path, roots: &'a [&'a str]) -> Installer<'a> {
         cancelled: &|| false,
         allow_local_git: true,
         pinned_roots: roots,
+        official: &[],
     }
 }
 
@@ -657,7 +582,7 @@ async fn cards_and_lists_say_who_vouches_and_who_only_looks_the_part() -> Result
     let pinned: &'static [&'static str] =
         Box::leak(Box::new([&*keepers.root.pubkey_hex().to_owned().leak()]));
     let manager = PluginManager::new(None, data.path().to_owned(), Duration::from_secs(30))?;
-    let mut app = App::start(manager.for_tests(pinned)).await?;
+    let mut app = App::start(manager.for_tests(pinned, &[])).await?;
     let market = site.address();
     let added = app
         .call("market_add", json!({ "location": market }))
@@ -676,8 +601,8 @@ async fn cards_and_lists_say_who_vouches_and_who_only_looks_the_part() -> Result
     let listed = app.call("market_list", json!({})).await?;
     let listed = &listed["markets"][0];
     assert_eq!(
-        (&listed["signed"], &listed["blocked"]),
-        (&json!(true), &Value::Null)
+        (&listed["signed"], &listed["blocked"], &listed["official"]),
+        (&json!(true), &Value::Null, &json!(false))
     );
     let rows = &listed["plugins"];
     assert_eq!(rows[0]["endorsement"]["badge"], "嘉立创官方");
@@ -735,5 +660,37 @@ async fn cards_and_lists_say_who_vouches_and_who_only_looks_the_part() -> Result
         ["audited", "unverified", "unverified"],
         "revoked since"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_official_market_is_offered_without_being_added() -> Result<()> {
+    let (site, keepers, data) = (Website::open(), Keepers::new(), tempdir()?);
+    let mut own = pack(&site, "/own.zip", "nexteda.own", "自家资料", "# own\n");
+    keepers.endorse("nexteda-official", &keepers.ours, &mut own);
+    site.put("/trust-roots.json", keepers.roots(1, LATER, &[]));
+    keepers.publish(&site, 1, &[own]);
+    let pinned: &'static [&'static str] =
+        Box::leak(Box::new([&*keepers.root.pubkey_hex().to_owned().leak()]));
+    let manager = PluginManager::new(None, data.path().to_owned(), Duration::from_secs(30))?;
+    let market = site.address();
+    let mut app = App::start(manager.for_tests(pinned, std::slice::from_ref(&market))).await?;
+
+    let listed = app.call("market_list", json!({})).await?;
+    let ours = &listed["markets"][0];
+    assert_eq!(
+        (&ours["location"], &ours["official"], &ours["signed"]),
+        (&json!(market), &json!(true), &json!(true))
+    );
+    let args = json!({ "market": market, "id": "nexteda.own" });
+    let done = app.call("plugin_install", args).await?;
+    assert_eq!(done["status"], "installed", "{done}");
+    let (text, _) = app.cards.pop().unwrap();
+    assert!(text.contains("NextEDA 官方出的"), "{text}");
+
+    app.call("market_remove", json!({ "location": market }))
+        .await?;
+    let listed = app.call("market_list", json!({})).await?;
+    assert_eq!(listed["markets"], json!([]));
     Ok(())
 }

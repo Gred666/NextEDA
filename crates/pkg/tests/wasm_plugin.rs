@@ -172,6 +172,7 @@ fn install(data: &Path, source: &Path) -> Result<()> {
         cancelled: &|| false,
         allow_local_git: false,
         pinned_roots: &[],
+        official: &[],
     };
     let staged = installer.stage(source.to_str().context("path")?);
     let staged = staged.map_err(|p| anyhow::anyhow!("{p}"))?;

@@ -29,6 +29,7 @@ fn installer<'a>(data: &'a Path) -> Installer<'a> {
         cancelled: &|| false,
         allow_local_git: true,
         pinned_roots: &[],
+        official: &[],
     }
 }
 

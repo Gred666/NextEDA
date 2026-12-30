@@ -58,6 +58,7 @@ impl<'a> Computer<'a> {
             cancelled: &|| false,
             allow_local_git: false,
             pinned_roots: &self.pinned,
+            official: &[],
         }
     }
 

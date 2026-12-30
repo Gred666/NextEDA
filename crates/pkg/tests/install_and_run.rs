@@ -183,6 +183,7 @@ fn pkg_installs_from_folder_zip_and_git_and_host_runs_all_three() -> Result<()> 
         cancelled: &|| false,
         allow_local_git: true,
         pinned_roots: &[],
+        official: &[],
     };
     for source in [
         folder.to_str().context("folder")?,

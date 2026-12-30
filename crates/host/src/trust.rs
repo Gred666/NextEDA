@@ -22,9 +22,10 @@ use serde_json::Value;
 use std::fs;
 use std::path::Path;
 
-/// The root public keys the program goes by. There is none until NextEDA's owner has made the
-/// key (#587): until then no signature can be checked, so nothing is shown as signed or endorsed.
-pub const PINNED_ROOTS: &[&str] = &[];
+/// The root public keys the program goes by. Changing them takes a new version of the program.
+/// How this one was made, and what that means, is in `docs/插件市场.md`.
+pub const PINNED_ROOTS: &[&str] =
+    &["150ed43f0f4b908cf63922df1706c259e9020e77202a748f8fa0448cf1a0934d"];
 
 pub const TRUST_ROOTS_FILE: &str = "trust-roots.json";
 

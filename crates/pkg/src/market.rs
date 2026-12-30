@@ -6,7 +6,8 @@
 //! reached.
 //!
 //! It may also be signed (#579). A market seen signed once is never taken unsigned again, and
-//! nothing is installed from a copy whose signature no longer holds. See `docs/插件市场.md`.
+//! nothing is installed from a copy whose signature no longer holds. NextEDA's own market is there
+//! from the start and has to be signed the first time too. See `docs/插件市场.md`.
 
 use crate::endorsement::{parse_rfc3339_ms, sign_domain_value};
 use crate::net_fetch::{self, Fetched};
@@ -36,6 +37,24 @@ const MAX_INDEX_BYTES: u64 = 1 << 20;
 const MAX_LISTED: usize = 500;
 const MAX_MIRRORS: usize = 8;
 const INDEX_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// NextEDA's own market (#587), and the same file on another website for when the first cannot be
+/// reached. The first address is the name the market is kept under. Neither website is trusted:
+/// what either serves counts only with a signature that goes back to the built-in root key.
+const OFFICIAL_MARKET: [&str; 2] = [
+    "https://gred666.github.io/nexteda-registry/marketplace.json",
+    "https://cdn.jsdelivr.net/gh/Gred666/nexteda-registry@gh-pages/marketplace.json",
+];
+/// Other addresses to use instead, separated by spaces; empty for no official market. Set where
+/// tests run (`.cargo/config.toml`), so that they ask no real website.
+const OFFICIAL_MARKET_ENV: &str = "NEXTEDA_OFFICIAL_MARKET";
+
+pub fn official() -> Vec<String> {
+    match std::env::var(OFFICIAL_MARKET_ENV) {
+        Ok(chosen) => chosen.split_whitespace().map(str::to_owned).collect(),
+        Err(_) => OFFICIAL_MARKET.map(str::to_owned).to_vec(),
+    }
+}
 
 /// The markets the person added, in `<data dir>/plugins/`.
 const ADDED_FILE: &str = "markets.json";
@@ -70,17 +89,33 @@ type Result<T> = std::result::Result<T, Box<PluginProblem>>;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Added {
     markets: Vec<String>,
+    /// The person removed NextEDA's own market.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    without_official: bool,
 }
 
-pub fn added(plugins_dir: &Path) -> Result<Vec<String>> {
-    let path = plugins_dir.join(ADDED_FILE);
+/// The markets that count here: NextEDA's own, unless the person removed it, then theirs.
+pub fn added(installer: &Installer) -> Result<Vec<String>> {
+    let kept = read_added(installer)?;
+    let official = installer.official.first();
+    let theirs = kept.markets.into_iter().filter(|m| Some(m) != official);
+    Ok(official
+        .filter(|_| !kept.without_official)
+        .cloned()
+        .into_iter()
+        .chain(theirs)
+        .collect())
+}
+
+fn read_added(installer: &Installer) -> Result<Added> {
+    let path = installer.data_dir.join("plugins").join(ADDED_FILE);
     let shown = display_path(&path);
     let bad = |e: String| problem(&shown, e, "删掉这个文件，再把插件目录加一遍");
     match fs::read(&path) {
-        Ok(raw) => serde_json::from_slice::<Added>(&raw)
-            .map(|added| added.markets)
-            .map_err(|e| bad(format!("添加过的插件目录读不懂：{e}"))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Ok(raw) => {
+            serde_json::from_slice(&raw).map_err(|e| bad(format!("添加过的插件目录读不懂：{e}")))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Added::default()),
         Err(e) => Err(bad(format!("添加过的插件目录读不出来：{e}"))),
     }
 }
@@ -89,17 +124,18 @@ pub fn added(plugins_dir: &Path) -> Result<Vec<String>> {
 pub fn set_added(installer: &Installer, location: &str, present: bool) -> Result<()> {
     let _lock = installer.lock()?;
     let plugins_dir = installer.data_dir.join("plugins");
-    let mut markets = added(&plugins_dir)?;
-    markets.retain(|m| m != location);
-    if present {
-        if markets.len() >= MAX_MARKETS {
+    let mut kept = read_added(installer)?;
+    kept.markets.retain(|m| m != location);
+    if is_official(installer, location) {
+        kept.without_official = !present;
+    } else if present {
+        if kept.markets.len() >= MAX_MARKETS {
             return Err(problem(location, "添加的插件目录太多", "先移除不用的"));
         }
-        markets.push(location.to_owned());
+        kept.markets.push(location.to_owned());
     }
     let path = plugins_dir.join(ADDED_FILE);
-    write_json_atomic(&path, &Added { markets })
-        .map_err(|e| installer.unwritable(&path, format!("{e:#}")))?;
+    write_json_atomic(&path, &kept).map_err(|e| installer.unwritable(&path, format!("{e:#}")))?;
     if !present {
         // Removing a market is the person's way to start over with it.
         let mut seen = read_seen(&plugins_dir)?;
@@ -108,6 +144,10 @@ pub fn set_added(installer: &Installer, location: &str, present: bool) -> Result
         }
     }
     Ok(())
+}
+
+fn is_official(installer: &Installer, location: &str) -> bool {
+    installer.official.first().is_some_and(|m| m == location)
 }
 
 fn read_seen(plugins_dir: &Path) -> Result<Seen> {
@@ -329,6 +369,7 @@ struct Judged {
 impl Market {
     /// Read the index at `location`. It is fetched each time, and kept: when it cannot be
     /// fetched, or what comes back is refused, the kept copy is returned with the reason.
+    /// NextEDA's own market is looked for at each of its addresses in turn first.
     /// What it withdraws is marked on the plugins installed from it.
     pub fn load(installer: &Installer, location: &str) -> Result<Market> {
         let market = Market::read(installer, location)?;
@@ -342,12 +383,30 @@ impl Market {
             .markets
             .remove(location)
             .and_then(|kept| kept.etag);
-        let fresh = fetch(installer, location, etag.as_deref())
-            .and_then(|fetched| accept(installer, location, fetched));
-        let problem = match fresh {
-            Ok((index, judged)) => return Ok(Market::new(location, index, judged, None, None)),
-            Err(problem) => problem,
+        let one = [location.to_owned()];
+        let addresses = match is_official(installer, location) {
+            true => installer.official,
+            false => &one,
         };
+        let mut failed = Vec::new();
+        for from in addresses {
+            // The tag is one website's name for its copy, and means nothing to another.
+            let etag = etag.as_deref().filter(|_| from == location);
+            let fresh = fetch(installer, from, etag)
+                .and_then(|fetched| accept(installer, location, from, fetched));
+            match fresh {
+                Ok((index, judged)) => {
+                    let market = Market::new(location, index, judged, None, None);
+                    let root = Root::of(from);
+                    return Ok(Market { root, ..market });
+                }
+                Err(problem) => failed.push(*problem),
+            }
+            if (installer.cancelled)() {
+                break;
+            }
+        }
+        let problem = all_failed(location, failed, "检查网络；网络没问题就过一会再刷新");
         let seen = read_seen(&plugins_dir)?;
         let Some(kept) = seen.markets.get(location) else {
             return Err(problem);
@@ -356,7 +415,8 @@ impl Market {
         // that signed it may have been revoked since, and it may have expired.
         let index = parse(location, &kept.index)?;
         let judged = trust::known(&plugins_dir, installer.pinned_roots).and_then(|roots| {
-            let judged = judge(installer, location, &index, &kept.index, roots, kept.signed)?;
+            let signed = kept.signed || is_official(installer, location);
+            let judged = judge(installer, location, &index, &kept.index, roots, signed)?;
             not_expired(location, &index).map(|()| judged)
         });
         let (judged, blocked) = match judged {
@@ -508,24 +568,14 @@ impl Market {
                     staged.market = Some(self.location.clone());
                     return Ok(staged);
                 }
-                Err(why) => failed.push(why),
+                Err(why) => failed.push(*why),
             }
             if (installer.cancelled)() {
                 break;
             }
         }
-        if failed.len() == 1 {
-            return Err(failed.remove(0));
-        }
-        let each: Vec<String> = failed
-            .iter()
-            .map(|p| format!("{}：{}", p.file, p.message))
-            .collect();
-        Err(problem(
-            &self.location,
-            format!("{} 个下载地址都不行：{}", each.len(), each.join("；")),
-            "检查网络；都打得开的话，让目录的维护者核对地址和摘要",
-        ))
+        let fix = "检查网络；都打得开的话，让目录的维护者核对地址和摘要";
+        Err(all_failed(&self.location, failed, fix))
     }
 
     fn stage_from(&self, installer: &Installer, entry: &Entry, source: &str) -> Result<Staged> {
@@ -573,6 +623,22 @@ impl Market {
     }
 }
 
+/// One problem out of what went wrong at each address.
+fn all_failed(file: &str, failed: Vec<PluginProblem>, fix: &str) -> Box<PluginProblem> {
+    if let [only] = failed.as_slice() {
+        return Box::new(only.clone());
+    }
+    let each: Vec<String> = failed
+        .iter()
+        .map(|p| format!("{}：{}", p.file, p.message))
+        .collect();
+    problem(
+        file,
+        format!("{} 个下载地址都不行：{}", each.len(), each.join("；")),
+        fix,
+    )
+}
+
 fn strictest<'a>(found: impl IntoIterator<Item = &'a Withdrawn>) -> Option<&'a Withdrawn> {
     found.into_iter().max_by_key(|w| w.malicious)
 }
@@ -604,12 +670,12 @@ fn by_content<'a>(
 
 /// Whether an added market, by the copy last accepted from it, has withdrawn this content.
 pub(crate) fn withdrawn_content(
-    plugins_dir: &Path,
+    installer: &Installer,
     digest: &str,
 ) -> Result<Option<(String, Withdrawn)>> {
-    let seen = read_seen(plugins_dir)?;
+    let seen = read_seen(&installer.data_dir.join("plugins"))?;
     let mut found: Option<(String, Withdrawn)> = None;
-    for location in added(plugins_dir)? {
+    for location in added(installer)? {
         let Some(kept) = seen.markets.get(&location) else {
             continue;
         };
@@ -694,7 +760,7 @@ fn read_index_file(file: &Path) -> Result<Vec<u8>> {
 
 /// The trust roots to judge `index` by: the newest of what the market serves and what this
 /// computer has seen. A market that cannot serve them is judged by the ones already here.
-fn roots_for(installer: &Installer, location: &str, index: &Index) -> Result<Option<Roots>> {
+fn roots_for(installer: &Installer, from: &str, index: &Index) -> Result<Option<Roots>> {
     let plugins_dir = installer.data_dir.join("plugins");
     if installer.pinned_roots.is_empty() || !index.needs_roots() {
         return Ok(None);
@@ -704,7 +770,7 @@ fn roots_for(installer: &Installer, location: &str, index: &Index) -> Result<Opt
         IndexBytes::New { raw, .. } => Ok((address.to_owned(), raw)),
         IndexBytes::Unchanged => unreachable!("no tag was sent"),
     };
-    let served = match Root::of(location) {
+    let served = match Root::of(from) {
         _ if is_address(path) => web(path),
         Root::Web(base) => beside(&base, path).and_then(|address| web(&address)),
         Root::Git(address) => installer
@@ -849,30 +915,36 @@ fn read_index(location: &str, raw: &[u8]) -> Result<(Value, Index)> {
     Ok((value, index))
 }
 
-/// Check what was fetched against what was accepted from `location` before, and keep it.
-fn accept(installer: &Installer, location: &str, fetched: IndexBytes) -> Result<(Index, Judged)> {
-    let shown = shown(location);
+/// Check what the address `from` served for the market `location` against what was accepted for
+/// that market before, and keep it.
+fn accept(
+    installer: &Installer,
+    location: &str,
+    from: &str,
+    fetched: IndexBytes,
+) -> Result<(Index, Judged)> {
+    let shown = shown(from);
     let plugins_dir = installer.data_dir.join("plugins");
     let (value, index, etag) = match fetched {
         IndexBytes::New { raw, etag } => {
-            let (value, index) = read_index(location, &raw)?;
-            (value, index, etag)
+            let (value, index) = read_index(from, &raw)?;
+            (value, index, etag.filter(|_| from == location))
         }
         // Read again: another window may have kept a newer one since the question was asked.
         IndexBytes::Unchanged => {
             let kept = read_seen(&plugins_dir)?.markets.remove(location);
             let kept = kept
                 .ok_or_else(|| problem(&shown, "网站说没有变化，可是这里没有存过", "再刷新一次"))?;
-            let index = parse(location, &kept.index)?;
+            let index = parse(from, &kept.index)?;
             (kept.index, index, kept.etag)
         }
     };
     // Fetched before taking the lock: other windows need it to switch a plugin off.
-    let roots = roots_for(installer, location, &index)?;
+    let roots = roots_for(installer, from, &index)?;
     let _lock = installer.lock()?;
     let mut seen = read_seen(&plugins_dir)?;
     let kept = seen.markets.get(location);
-    let signed_before = kept.is_some_and(|kept| kept.signed);
+    let signed_before = kept.is_some_and(|kept| kept.signed) || is_official(installer, location);
     // Whoever stole the key a kept copy was signed with could have given it any number, so once
     // that key is revoked the copy is nothing to compare with.
     let kept = kept.filter(|kept| {
@@ -890,8 +962,8 @@ fn accept(installer: &Installer, location: &str, fetched: IndexBytes) -> Result<
             || roots.is_none()
             || parse(location, &kept.index).and_then(still_holds).is_ok()
     });
-    let judged = judge(installer, location, &index, &value, roots, signed_before)?;
-    not_expired(location, &index)?;
+    let judged = judge(installer, from, &index, &value, roots, signed_before)?;
+    not_expired(from, &index)?;
     if let Some(kept) = kept {
         let before = kept.index["sequence"].as_u64().unwrap_or(0);
         if index.sequence < before {
@@ -995,7 +1067,7 @@ fn check_withdrawn(withdrawn: &[Withdrawn]) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// Look at every added market again, so that what one has withdrawn since takes effect. A market
+/// Look at every market again, so that what one has withdrawn since takes effect. A market
 /// out of reach changes nothing: what it withdrew before stays on record.
 pub fn refresh(data_dir: &Path) {
     let installer = Installer {
@@ -1004,8 +1076,9 @@ pub fn refresh(data_dir: &Path) {
         cancelled: &|| false,
         allow_local_git: false,
         pinned_roots: trust::PINNED_ROOTS,
+        official: &official(),
     };
-    let locations = added(&data_dir.join("plugins")).unwrap_or_else(|problem| {
+    let locations = added(&installer).unwrap_or_else(|problem| {
         eprintln!("nexteda-pkg warning: {problem}");
         Vec::new()
     });

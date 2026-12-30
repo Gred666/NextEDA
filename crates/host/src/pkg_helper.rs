@@ -27,8 +27,9 @@ pub fn pkg_exe() -> Result<PathBuf> {
 /// The folder of signed plugins an installer may put beside the programs.
 pub const SEED_CACHE_DIR: &str = "seed-cache";
 
-/// The helper's jobs as a project opens, each as its arguments; none on a computer with nothing
-/// to install and no market to look at.
+/// The helper's jobs as a project opens, each as its arguments. Markets are looked at only on a
+/// computer where a plugin was installed or a market added: elsewhere there is nothing they could
+/// withdraw, so the program asks no website for anything.
 pub fn upkeep(exe: &Path, data_dir: &Path, plugins: Option<&Path>) -> Vec<Vec<OsString>> {
     let mut jobs = Vec::new();
     let seeds = exe.with_file_name(SEED_CACHE_DIR);
@@ -39,7 +40,11 @@ pub fn upkeep(exe: &Path, data_dir: &Path, plugins: Option<&Path>) -> Vec<Vec<Os
         }
         jobs.push(args);
     }
-    if data_dir.join("plugins").join("markets.json").is_file() {
+    let kept = data_dir.join("plugins");
+    if ["markets.json", "state.json"]
+        .iter()
+        .any(|file| kept.join(file).is_file())
+    {
         jobs.push(vec!["market-refresh".into()]);
     }
     jobs
@@ -70,23 +75,32 @@ mod tests {
         assert!(super::upkeep(&exe, &data, Some(&plugins)).is_empty());
         std::fs::create_dir_all(tmp.path().join("seed-cache")).unwrap();
         std::fs::create_dir_all(data.join("plugins")).unwrap();
-        std::fs::write(data.join("plugins/markets.json"), "{}").unwrap();
-        let jobs = super::upkeep(&exe, &data, Some(&plugins));
         let seeds = tmp.path().join("seed-cache");
-        // The seeds first: a market may have something to say about them.
+        let seed = vec![
+            "plugin".into(),
+            "seed".into(),
+            seeds.into_os_string(),
+            "--plugins".into(),
+            plugins.clone().into_os_string(),
+        ];
         assert_eq!(
-            jobs,
-            [
-                vec![
-                    "plugin".into(),
-                    "seed".into(),
-                    seeds.into_os_string(),
-                    "--plugins".into(),
-                    plugins.into_os_string()
-                ],
-                vec![std::ffi::OsString::from("market-refresh")]
-            ]
+            super::upkeep(&exe, &data, Some(&plugins)),
+            std::slice::from_ref(&seed),
+            "nothing is installed yet, so no market is asked"
         );
+        for file in ["markets.json", "state.json"] {
+            let file = data.join("plugins").join(file);
+            std::fs::write(&file, "{}").unwrap();
+            // The seeds first: a market may have something to say about them.
+            assert_eq!(
+                super::upkeep(&exe, &data, Some(&plugins)),
+                [
+                    seed.clone(),
+                    vec![std::ffi::OsString::from("market-refresh")]
+                ]
+            );
+            std::fs::remove_file(file).unwrap();
+        }
     }
 
     /// The directory the built executables are in, with an up-to-date `nexteda-pkg` in it.

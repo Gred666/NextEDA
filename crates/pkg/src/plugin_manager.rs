@@ -179,6 +179,7 @@ pub struct PluginManager {
     confirmer: Arc<HumanConfirmer>,
     allow_local_git: bool,
     pinned_roots: &'static [&'static str],
+    official: Arc<[String]>,
 }
 
 impl PluginManager {
@@ -193,13 +194,16 @@ impl PluginManager {
             confirmer: Arc::new(HumanConfirmer::new(review_timeout)?),
             allow_local_git: false,
             pinned_roots: PINNED_ROOTS,
+            official: market::official().into(),
         })
     }
 
-    /// Tests only: go by other root keys, and by servers on this computer.
+    /// Tests only: go by other root keys and another official market, and by servers on this
+    /// computer.
     #[doc(hidden)]
-    pub fn for_tests(mut self, roots: &'static [&'static str]) -> Self {
+    pub fn for_tests(mut self, roots: &'static [&'static str], official: &[String]) -> Self {
         self.pinned_roots = roots;
+        self.official = official.into();
         self.allow_local_git = true;
         self
     }
@@ -278,8 +282,7 @@ impl PluginManager {
         })?;
         let installer = self.installer(&builtins, cancelled);
         let from_market = |market: &str, id: &str, accept_new: bool| {
-            let plugins_dir = self.data_dir.join("plugins");
-            if !market::added(&plugins_dir)?.iter().any(|m| m == market) {
+            if !market::added(&installer)?.iter().any(|m| m == market) {
                 return Err(not_added(market));
             }
             let market = Market::load(&installer, market)?;
@@ -347,11 +350,12 @@ impl PluginManager {
         }
     }
 
-    /// Every market the person added and what it lists; one that cannot be read says why.
+    /// NextEDA's own market and every one the person added, and what each lists; one that cannot
+    /// be read says why.
     fn markets(&self, cancelled: &dyn Fn() -> bool) -> Value {
         let installer = self.installer(&[], cancelled);
         let plugins_dir = self.data_dir.join("plugins");
-        let locations = match market::added(&plugins_dir) {
+        let locations = match market::added(&installer) {
             Ok(locations) => locations,
             Err(problem) => return json!({ "markets": [], "problem": problem }),
         };
@@ -361,7 +365,8 @@ impl PluginManager {
                 let market = match Market::load(&installer, location) {
                     Ok(market) => market,
                     Err(problem) => {
-                        return json!({ "location": location, "problem": problem, "plugins": [] });
+                        return json!({ "location": location, "problem": problem, "plugins": [],
+                            "official": self.official.first() == Some(location) });
                     }
                 };
                 // Read after the load, which marks what this market withdrew.
@@ -393,6 +398,7 @@ impl PluginManager {
                     })
                     .collect();
                 let mut listed = json!({ "location": location, "plugins": rows,
+                    "official": self.official.first() == Some(location),
                     "signed": market.signed, "blocked": market.blocked });
                 if let Some(stale) = &market.stale {
                     listed["problem"] = json!(stale.problem);
@@ -510,6 +516,7 @@ impl PluginManager {
             cancelled,
             allow_local_git: self.allow_local_git,
             pinned_roots: self.pinned_roots,
+            official: &self.official,
         }
     }
 

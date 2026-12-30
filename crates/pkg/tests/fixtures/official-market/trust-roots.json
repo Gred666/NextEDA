@@ -1,0 +1,26 @@
+{
+  "body": {
+    "schemaVersion": 1,
+    "version": 1,
+    "expires": "2027-12-31T00:00:00Z",
+    "indexPubkeys": [
+      "c9de233a6bc4da7351c532410a170ffd2c787d15d9f1c6e1a35a3f95db6a4fab"
+    ],
+    "revokedPubkeys": [],
+    "delegations": [
+      {
+        "role": "nexteda-official",
+        "badge": "NextEDA 官方",
+        "tier": "official",
+        "idPrefixes": [
+          "nexteda."
+        ],
+        "countersignOnly": false,
+        "pubkeys": [
+          "cc75c0bd74887ea9d40373d035c88349982e3b616ab4903776b483bb72aaae8f"
+        ]
+      }
+    ]
+  },
+  "sig": "so53Gv5YK+3vxfk7QpMPl2hZQ7XWCFGMM+EhL5tRGnXYPvr8YtuMdeOGNSMtSdvAeu9yKgdoeuguZV+rdKAkCw=="
+}

@@ -107,6 +107,7 @@ fn installer<'a>(data: &'a Path, cancelled: &'a dyn Fn() -> bool) -> Installer<'
         cancelled,
         allow_local_git: true,
         pinned_roots: &[],
+        official: &[],
     }
 }
 
@@ -373,6 +374,7 @@ fn repository_addresses_and_contents_that_are_refused() {
     let strict = Installer {
         allow_local_git: false,
         pinned_roots: &[],
+        official: &[],
         ..installer(&data, &never)
     };
     for address in [

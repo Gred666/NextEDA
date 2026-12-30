@@ -67,6 +67,8 @@ pub struct Installer<'a> {
     /// The root keys signatures are checked against: `trust::PINNED_ROOTS`, except in tests and
     /// for a market's maintainer checking their own.
     pub pinned_roots: &'a [&'a str],
+    /// NextEDA's own market: `market::official()`, except in tests and where no market counts.
+    pub official: &'a [String],
 }
 
 /// A checked copy waiting for a person's answer. Dropping it removes the copy.
@@ -244,7 +246,7 @@ impl Installer<'_> {
 
     /// Content an added market has taken back is not installed from anywhere.
     fn refuse_withdrawn(&self, digest: &str) -> Result<()> {
-        match crate::market::withdrawn_content(&self.plugins_dir(), digest)? {
+        match crate::market::withdrawn_content(self, digest)? {
             Some((market, taken)) => Err(problem(
                 market,
                 format!("目录撤下了这份内容：{}", taken.reason),

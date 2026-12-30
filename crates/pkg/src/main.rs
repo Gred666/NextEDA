@@ -101,6 +101,7 @@ fn seed_plugins(seed_dir: &std::path::Path, builtin_dir: Option<PathBuf>) -> Res
         cancelled: &|| false,
         allow_local_git: false,
         pinned_roots: PINNED_ROOTS,
+        official: &nexteda_pkg::market::official(),
     };
     let report = nexteda_pkg::seed_cache::seed(&installer, seed_dir)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
@@ -133,6 +134,7 @@ fn check_plugin(source: &str) -> Result<()> {
         cancelled: &|| false,
         allow_local_git: false,
         pinned_roots: PINNED_ROOTS,
+        official: &nexteda_pkg::market::official(),
     };
     match installer.stage(source) {
         Ok(staged) => {
@@ -160,6 +162,7 @@ fn check_market(location: &str, root: Option<&str>) -> Result<()> {
         cancelled: &|| false,
         allow_local_git: false,
         pinned_roots: root.as_slice(),
+        official: &[],
     };
     let market = Market::load(&installer, location).map_err(|p| anyhow::anyhow!("{p}"))?;
     match root {

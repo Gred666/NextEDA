@@ -1,6 +1,8 @@
 //! What several tests need: the keys behind an honest market, and packages to sign.
 #![allow(dead_code)]
 
+pub mod web;
+
 use nexteda_crypto_ed25519::Ed25519Signer;
 use nexteda_host::user_plugins::inspect_to_sign;
 use nexteda_pkg::endorsement::{sign_endorsement, sign_trust_roots};
