@@ -52,6 +52,11 @@ pub struct EvidenceQuote {
     pub receipt_sha256: String,
 }
 
+fn says_enough(words: &str) -> bool {
+    words.len() >= MIN_QUOTE_BYTES
+        && words.chars().filter(|c| c.is_alphabetic()).count() >= MIN_QUOTE_LETTERS
+}
+
 /// Each quote with the datasheet it is from.
 fn quoted(input: &EvidenceInput) -> Result<Vec<(String, &QuoteInput)>> {
     let named: BTreeSet<&str> = input
@@ -67,8 +72,7 @@ fn quoted(input: &EvidenceInput) -> Result<Vec<(String, &QuoteInput)>> {
         );
         let words = squash(&quote.text);
         ensure!(
-            words.len() >= MIN_QUOTE_BYTES
-                && words.chars().filter(|c| c.is_alphabetic()).count() >= MIN_QUOTE_LETTERS,
+            says_enough(&words),
             "quotes: {:?} is too little to tell where it is from; quote the whole table row or sentence, with the name of the parameter",
             quote.text
         );
@@ -118,7 +122,18 @@ struct Reading {
     run: String,
     receipt_sha256: String,
     pieces: Vec<Piece>,
-    asked: String,
+    /// Everything the call was told, squashed.
+    told: Vec<String>,
+}
+
+impl Reading {
+    /// Whether these words may only be the caller's own coming back. A tool may put its arguments
+    /// together again, and outside the text of a page it may repeat one in a sentence of its own.
+    fn repeats(&self, words: &str, piece: &Piece) -> bool {
+        self.told.concat().contains(words)
+            || piece.page.is_none()
+                && (self.told.iter()).any(|t| says_enough(t) && words.contains(t.as_str()))
+    }
 }
 
 struct Piece {
@@ -164,17 +179,17 @@ pub(crate) fn look_up(
         let Some((_, readings)) = sheets.get_mut(sha256) else {
             continue;
         };
-        let (Some(asked), Some(answer)) = (
+        let (Some(asked), Ok(Some(answer))) = (
             &read.receipt.arguments,
-            load_result(receipts.runs_root(), &run, &read.receipt)?,
+            load_result(receipts.runs_root(), &run, &read.receipt),
         ) else {
             continue;
         };
-        let mut said = String::new();
-        words_in(asked, &mut said);
+        let mut told = Vec::new();
+        words_in(asked, &mut told);
         readings.push(Reading {
             pieces: pieces(&answer),
-            asked: squash(&said),
+            told,
             run: read.receipt.run,
             receipt_sha256: read.sha256,
         });
@@ -205,14 +220,13 @@ fn only_read(receipt: &Receipt) -> Option<&str> {
         .then_some(sha256.as_str())
 }
 
-/// Everything a call was told, in one piece: a tool may put its arguments together again.
-fn words_in(value: &Value, out: &mut String) {
+fn words_in(value: &Value, out: &mut Vec<String>) {
     match value {
-        Value::String(text) => out.push_str(text),
+        Value::String(text) => out.push(squash(text)),
         Value::Array(items) => items.iter().for_each(|v| words_in(v, out)),
         Value::Object(fields) => fields.values().for_each(|v| words_in(v, out)),
         Value::Null | Value::Bool(_) => {}
-        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::Number(n) => out.push(n.to_string()),
     }
 }
 
@@ -223,12 +237,8 @@ fn pieces(answer: &Value) -> Vec<Piece> {
     let mut pages = Vec::new();
     collect(structured, &mut pages, true);
     if pages.is_empty() {
-        let whole = if structured.is_null() {
-            &answer["content"]
-        } else {
-            structured
-        };
-        collect(whole, &mut pages, false);
+        collect(structured, &mut pages, false);
+        collect(&answer["content"], &mut pages, false);
     }
     pages
 }
@@ -268,7 +278,7 @@ fn search(sheet: &Datasheet, readings: &[Reading], quote: &QuoteInput) -> Result
         for piece in reading.pieces.iter().filter(wanted) {
             empty |= piece.page.is_some() && piece.text.trim().is_empty();
             match find(&piece.text, text) {
-                Match::Yes if reading.asked.contains(&words) => told = true,
+                Match::Yes if reading.repeats(&words, piece) => told = true,
                 Match::Yes => {
                     return Ok(EvidenceQuote {
                         datasheet: sheet.sha256.clone(),
