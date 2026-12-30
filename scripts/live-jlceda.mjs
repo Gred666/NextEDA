@@ -184,7 +184,7 @@ const commit = spawnSync("git", ["rev-parse", "--short=12", "HEAD"], {
 }).stdout.trim();
 // 贴出来的东西里不带用户名
 const plain = (text) =>
-  text.replaceAll(os.homedir(), "~").replaceAll(os.homedir().replaceAll("\\", "/"), "~");
+  ["\\", "/", "\\\\"].reduce((t, slash) => t.replaceAll(os.homedir().replaceAll("\\", slash), "~"), text);
 const failed = results.filter((one) => !one.ok);
 const report = plain(
   [
