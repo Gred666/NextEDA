@@ -1,49 +1,59 @@
-//! The datasheet cache (`docs/手册下载.md`): the one place the product fetches a file from the
-//! network. PDFs are stored per user as `<sha256>.pdf`, so a conclusion can name the exact bytes
-//! it rests on. Plugins only ever read the cache.
+//! The datasheet cache (`docs/手册下载.md`): content-addressed `<sha256>.pdf` storage per user,
+//! so a conclusion can name the exact bytes it rests on. Plugins only ever read the cache.
 //!
-//! Every address, including each redirect and each resolved IP, must be public HTTPS. A file is
-//! written under a temporary name and takes its final one only after it has been checked.
+//! The `nexteda-host` kernel links zero HTTP/TLS crates (#595). When a download is requested and
+//! confirmed by the human, URL SSRF validation and public-HTTPS fetching are delegated to the
+//! sibling `nexteda-pkg` helper binary (`fetch-check` / `fetch-https`), streaming raw bytes over
+//! stdout into a host-owned temporary file that is hashed, checked for `%PDF-`, and atomically
+//! persisted only after every check passes.
 
 use crate::data_dir::rename_failed;
+use crate::pkg_helper::{clean_stderr, pkg_exe};
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use reqwest::Url;
-use reqwest_ssrf_guard::Acl;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::error::Error as _;
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tempfile::NamedTempFile;
+use tokio::io::AsyncReadExt;
 
 /// `docs/手册解析.md` 8.4.
 pub const MAX_PDF_BYTES: u64 = 50 * 1024 * 1024;
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_REDIRECTS: usize = 5;
 /// `%PDF-` may follow a byte-order mark or a few stray bytes.
 const HEADER_WINDOW: usize = 1024;
 /// Longer ones push the purpose off the confirmation card.
 const MAX_URL_CHARS: usize = 2048;
-/// Last labels of names that never belong to a public website: the IANA special-use names
-/// `localhost`, `local`, `test` and `arpa` (`home.arpa`, RFC 8375); `internal` (ICANN Board
-/// 2024.07.29.06) and `corp`, `home`, `mail` (2018.02.04.12), never to be delegated; and `lan`,
-/// which home routers use. They are refused by name because a fake-IP proxy resolves every name
-/// into the same reserved range, where the address check sees nothing.
-const PRIVATE_SUFFIXES: [&str; 9] = [
-    "localhost",
-    "local",
-    "internal",
-    "lan",
-    "home",
-    "corp",
-    "mail",
-    "arpa",
-    "test",
-];
+/// Cap on stderr captured from `nexteda-pkg fetch-https`.
+const MAX_HELPER_STDERR: usize = 64 * 1024;
+
+/// A URL already validated by `nexteda-pkg fetch-check` against the SSRF/public-HTTPS policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckedUrl {
+    url: String,
+    host: String,
+}
+
+impl CheckedUrl {
+    pub fn as_str(&self) -> &str {
+        &self.url
+    }
+
+    pub fn host_str(&self) -> &str {
+        &self.host
+    }
+}
+
+impl fmt::Display for CheckedUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.url)
+    }
+}
 
 /// What the cache knows about one file, kept beside it as `<sha256>.json`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -71,25 +81,14 @@ pub struct Datasheet {
 
 pub struct DatasheetCache {
     dir: PathBuf,
-    acl: Acl,
-    https_only: bool,
     max_bytes: u64,
     timeout: Duration,
-    /// Only a test of the resolver switches this off.
-    check_names: bool,
-}
-
-/// A host name without a dot, or under a private suffix. Addresses written as numbers are judged
-/// as addresses.
-fn is_private_name(url: &Url) -> bool {
-    url.domain().is_some_and(|name| {
-        let name = name.trim_end_matches('.');
-        !name.contains('.')
-            || name
-                .rsplit('.')
-                .next()
-                .is_some_and(|last| PRIVATE_SUFFIXES.contains(&last))
-    })
+    /// Test seam overriding the sibling `nexteda-pkg` helper path.
+    #[cfg(test)]
+    helper_override: Option<PathBuf>,
+    /// Test seam prepending fixed args before `fetch-check` / `fetch-https`.
+    #[cfg(test)]
+    helper_prefix_args: Vec<String>,
 }
 
 /// The hash as cache files are named; anything that is not one is refused here.
@@ -106,39 +105,60 @@ impl DatasheetCache {
     pub fn new(data_dir: &Path) -> Self {
         Self {
             dir: data_dir.join("datasheets"),
-            acl: Acl::new().deny_local_network(),
-            https_only: true,
             max_bytes: MAX_PDF_BYTES,
             timeout: FETCH_TIMEOUT,
-            check_names: true,
+            #[cfg(test)]
+            helper_override: None,
+            #[cfg(test)]
+            helper_prefix_args: Vec::new(),
         }
     }
 
-    /// Refuses an address before anyone is asked about it. A name is checked again when it
-    /// resolves.
-    pub fn check_url(&self, raw: &str) -> Result<Url> {
+    fn helper_path(&self) -> Result<PathBuf> {
+        #[cfg(test)]
+        if let Some(path) = &self.helper_override {
+            ensure!(
+                path.is_file(),
+                "package helper {} not found next to the host",
+                path.display()
+            );
+            return Ok(path.clone());
+        }
+        pkg_exe()
+    }
+
+    /// Refuses an address before anyone is asked about it by delegating to `nexteda-pkg
+    /// fetch-check`. A name is checked again when it resolves during download.
+    pub fn check_url(&self, raw: &str) -> Result<CheckedUrl> {
         ensure!(
             raw.len() <= MAX_URL_CHARS,
             "网址超过 {MAX_URL_CHARS} 个字符"
         );
-        let url = Url::parse(raw.trim()).with_context(|| format!("不是网址：{raw:?}"))?;
-        ensure!(
-            url.scheme() == "https" || (!self.https_only && url.scheme() == "http"),
-            "只从 https 网址下载手册：{url}"
-        );
-        ensure!(url.host().is_some(), "网址里没有主机名：{url}");
-        ensure!(
-            url.username().is_empty() && url.password().is_none(),
-            "网址里不能带账号或密码"
-        );
-        ensure!(
-            !(self.check_names && is_private_name(&url)),
-            "拒绝访问本机和内网地址：{url} 的主机名只在本机或内网里有意义"
-        );
-        self.acl
-            .validate_url(&url)
-            .map_err(|e| anyhow!("拒绝访问本机和内网地址：{e}"))?;
-        Ok(url)
+        let exe = self.helper_path()?;
+        let mut cmd = Command::new(&exe);
+        if let Some(parent) = exe.parent() {
+            cmd.current_dir(parent);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+        #[cfg(test)]
+        cmd.args(&self.helper_prefix_args);
+        let output = cmd
+            .args(["fetch-check", raw])
+            .stdin(Stdio::null())
+            .output()
+            .with_context(|| format!("start package helper {}", exe.display()))?;
+        if !output.status.success() {
+            let msg = clean_stderr(&output.stderr);
+            if msg.is_empty() {
+                bail!("网址校验失败（辅助进程退出 {}）", output.status);
+            }
+            bail!("{msg}");
+        }
+        serde_json::from_slice(&output.stdout).context("parse fetch-check output")
     }
 
     /// The cached file with this hash, after checking its bytes still have it. A damaged entry is
@@ -192,7 +212,7 @@ impl DatasheetCache {
     }
 
     /// The file last fetched from this address, if it is still intact.
-    pub fn from_url(&self, url: &Url) -> Result<Option<Datasheet>> {
+    pub fn from_url(&self, url: &CheckedUrl) -> Result<Option<Datasheet>> {
         if !self.dir.is_dir() {
             return Ok(None);
         }
@@ -216,58 +236,92 @@ impl DatasheetCache {
         }
     }
 
-    /// Download one PDF. With `expected`, any other content is discarded. Dropping the future
-    /// (a cancelled call) removes the partial file.
-    pub async fn fetch(&self, url: &Url, expected: Option<&str>) -> Result<Datasheet> {
+    /// Download one PDF via `nexteda-pkg fetch-https`. With `expected`, any other content is
+    /// discarded. Dropping the future (a cancelled call) kills the helper process and removes the
+    /// host-owned partial temp file immediately.
+    pub async fn fetch(&self, url: &CheckedUrl, expected: Option<&str>) -> Result<Datasheet> {
         let expected = expected.map(normalize_sha256).transpose()?;
         self.download(url, expected.as_deref()).await.map_err(|e| {
             anyhow!("{e:#}\n可以自己用浏览器下载这份手册放进工程，再用 datasheet_import 导入。")
         })
     }
 
-    async fn download(&self, url: &Url, expected: Option<&str>) -> Result<Datasheet> {
-        let client = reqwest::Client::builder()
-            .user_agent(concat!("NextEDA/", env!("CARGO_PKG_VERSION")))
-            // A proxy would resolve names itself, out of the address check's sight.
-            .no_proxy()
-            .dns_resolver(Arc::new(self.acl.clone()))
-            .redirect(self.redirect_policy())
-            .https_only(self.https_only)
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(self.timeout)
-            .build()
-            .context("建立下载连接")?;
-        let failed = |e: reqwest::Error| {
-            let why = if e.is_timeout() {
-                "超时".to_owned()
-            } else {
-                let mut why = e.to_string();
-                let mut source = e.source();
-                while let Some(cause) = source {
-                    why = format!("{why}：{cause}");
-                    source = cause.source();
-                }
-                why
-            };
-            anyhow!("下载失败：{why}")
-        };
-        let mut response = client.get(url.clone()).send().await.map_err(failed)?;
-        ensure!(
-            response.status().is_success(),
-            "下载失败：服务器回应 {}",
-            response.status()
-        );
-        let too_big = || anyhow!("文件超过 {} MB 上限", self.max_bytes / 1024 / 1024);
-        ensure!(
-            response
-                .content_length()
-                .is_none_or(|n| n <= self.max_bytes),
-            too_big()
-        );
+    async fn download(&self, url: &CheckedUrl, expected: Option<&str>) -> Result<Datasheet> {
+        let exe = self.helper_path()?;
+        let mut cmd = tokio::process::Command::new(&exe);
+        if let Some(parent) = exe.parent() {
+            cmd.current_dir(parent);
+        }
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+        #[cfg(test)]
+        cmd.args(&self.helper_prefix_args);
+        cmd.args([
+            "fetch-https",
+            "--url",
+            url.as_str(),
+            "--max-bytes",
+            &self.max_bytes.to_string(),
+            "--timeout-secs",
+            &self.timeout.as_secs().max(1).to_string(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("start package helper {}", exe.display()))?;
+        let mut stdout = child.stdout.take().context("helper stdout pipe missing")?;
+        let mut stderr = child.stderr.take().context("helper stderr pipe missing")?;
         let mut sink = self.sink()?;
-        while let Some(chunk) = response.chunk().await.map_err(failed)? {
-            ensure!(sink.bytes + chunk.len() as u64 <= self.max_bytes, too_big());
-            sink.push(&chunk)?;
+        let max_bytes = self.max_bytes;
+
+        let read_body = async {
+            let too_big = || anyhow!("文件超过 {} MB 上限", max_bytes / 1024 / 1024);
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = stdout.read(&mut buf).await.context("读取下载流失败")?;
+                if n == 0 {
+                    break;
+                }
+                ensure!(sink.bytes + n as u64 <= max_bytes, too_big());
+                sink.push(&buf[..n])?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let read_err = async {
+            let mut err_buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = stderr.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                let room = MAX_HELPER_STDERR.saturating_sub(err_buf.len());
+                if room > 0 {
+                    err_buf.extend_from_slice(&chunk[..n.min(room)]);
+                }
+            }
+            err_buf
+        };
+
+        let (body_res, err_bytes) = tokio::join!(read_body, read_err);
+        if let Err(err) = body_res {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(err);
+        }
+        let status = child.wait().await.context("wait for package helper")?;
+        if !status.success() {
+            let msg = clean_stderr(&err_bytes);
+            if msg.is_empty() {
+                bail!("下载失败：辅助进程退出 {status}");
+            }
+            bail!("{msg}");
         }
         self.keep(sink, expected, Some(url.as_str()))
     }
@@ -292,25 +346,6 @@ impl DatasheetCache {
             self.max_bytes / 1024 / 1024
         );
         self.keep(sink, expected.as_deref(), None)
-    }
-
-    fn redirect_policy(&self) -> reqwest::redirect::Policy {
-        let (acl, https_only) = (self.acl.clone(), self.https_only);
-        let check_names = self.check_names;
-        reqwest::redirect::Policy::custom(move |attempt| {
-            let url = attempt.url();
-            if attempt.previous().len() > MAX_REDIRECTS {
-                attempt.error("跳转次数太多")
-            } else if https_only && url.scheme() != "https" {
-                attempt.error("跳转到了非 https 地址")
-            } else if check_names && is_private_name(url) {
-                attempt.error("跳转到了本机或内网地址")
-            } else if let Err(e) = acl.validate_url(url) {
-                attempt.error(format!("跳转到了本机或内网地址：{e}"))
-            } else {
-                attempt.follow()
-            }
-        })
     }
 
     fn sink(&self) -> Result<Sink<NamedTempFile>> {

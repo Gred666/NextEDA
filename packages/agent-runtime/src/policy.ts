@@ -74,6 +74,8 @@ const GATED_MCP_TOOLS: Record<string, SideEffectCategory> = {
   workspace_promote_workcopy: "native_eda_write",
   // Taking the baton back lets the agent overwrite the user's hand edits.
   workspace_reclaim_from_user: "native_eda_write",
+  // From then on whatever that key signed counts as checked, in every project.
+  workspace_confirm_signer: "native_eda_write",
   jlceda_apply_changes: "native_eda_write",
   jlceda_apply_schematic: "native_eda_write",
   jlceda_apply_pcb: "native_eda_write",
@@ -93,6 +95,7 @@ const FALLBACK_READONLY_MCP_TOOLS = new Set([
   "workspace_recheck_plan",
   "workspace_audit_log",
   "experience_query",
+  "nexteda_experience__experience_query",
   "plugins_list",
   "pack_read",
 ]);

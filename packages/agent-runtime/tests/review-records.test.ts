@@ -49,6 +49,14 @@ describe("reviewGap", () => {
     expect(reviewGap([stale, objectsOnly], [])?.reason).toBe("changed_since_review");
   });
 
+  it("leaves out what the host set aside: a replaced review, or one of a discarded copy", () => {
+    const archived = "work copy r1 was discarded";
+    const old = entry(1, { stale: true, archived, review: found });
+    expect(reviewGap([old, entry(2, { boundFiles: { "b.sch": "h" } })], [])).toBeUndefined();
+    // It is no review of the project either.
+    expect(reviewGap([entry(1, { stale: true, archived })], [])).toEqual({ reason: "no_review" });
+  });
+
   it("only lets a post-change review covering the same files and objects clear found issues", () => {
     const whole = entry(1, { stale: true, boundFiles: {} });
     expect(reviewGap([whole, entry(2)], [])?.reason).toBe("changed_since_review");

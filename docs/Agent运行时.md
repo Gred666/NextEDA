@@ -751,11 +751,3 @@ Claude 另有 [Resumable Messages](https://platform.claude.com/docs/en/build-wit
 **量过**（本机 Windows 11，假模型，200 轮）：每轮 1 个工具时 215 KB（约 1.1 KB/轮），账本写入共约 2.6 ms/轮，读最后一轮 1.5 ms；每轮 20 个工具时 1.8 MB（约 9 KB/轮），写入约 22 ms/轮（约 0.5 ms/条），读 12 ms。文件只增不清，清理不在这次范围。
 
 **测试**：`tests/turn-ledger.test.ts`（18 项，假 Anthropic 端点走官方 SDK；杀进程用 `fixtures/killed-ledger-turn.mjs`）。**没验证**：真实模型；慢盘、网络盘上的写入耗时；桌面端现在派不出子助手（#546），子助手记录只有运行时测试。
-
-## 证据 DAG 提示词与复核对齐（2026-12-28，#588）
-
-随 [#588](https://github.com/Gred666/NextEDA/issues/588)（PR #591）撤除电路对象伪 IR 与升级零 IR 内容寻址 Merkle DAG，`src/profiles.ts` 与 `src/review.ts` 同步更新：
-
-- 移除主程提示词中关于电路对象键（`part:`/`net:` 等）与 `jlceda_object_fingerprints` 的旧指引；
-- 明确提示主程与复核子 Agent：记录结论时绑定 100% 实际读过的文件、使用 `req:R-N` / `decision:D-N` / `datasheet:<sha256>` / `unit:<prototype>:<tp>` 依赖、用 `supersedes` / `waives` 归档已修复的旧失败记录、用 `supports` / `defeats` 与 `observationId` 连接证据图，并通过 `workspace_requirements_matrix` 与 `workspace_evidence_graph` 核查需求覆盖与影响半径。
-- 验证：`tests/profiles-evidence.test.ts` 等 60/60 项运行时定向单测通过。

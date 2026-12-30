@@ -183,9 +183,14 @@ test('a working board drafts its parts for the experience library, and nothing e
   }
 
   const many = { components: Object.fromEntries(Array.from({ length: 101 }, (_, i) => [i, part(`R${i}`, `M${i}`)])) };
-  const split = experienceOf(real({ 'V:V33': [3.3, 'V'] }), many, 'V1', 'r'.repeat(600));
-  assert.deepEqual(split.experience.map(c => c.parts.length), [100, 1]);
-  assert.equal([...split.experience[0].parts[0].board.samples].length, 500);
+  const drafted = reference => experienceOf(real({ 'V:V33': [3.3, 'V'] }), many, 'V1', reference).experience;
+  assert.deepEqual(drafted('r').map(c => c.parts.length), [100, 1]);
+  // Long entries: fewer to a call, so the person can be shown each of them whole.
+  const long = drafted('r'.repeat(600));
+  assert.equal([...long[0].parts[0].board.samples].length, 500);
+  assert.equal(long.flatMap(c => c.parts).length, 101);
+  assert.ok(long.length > 2 || long[0].parts.length < 100);
+  for (const call of long) assert.ok(JSON.stringify(call).length < 64_000);
 });
 
 test('a readings file that could mislead is refused', () => {

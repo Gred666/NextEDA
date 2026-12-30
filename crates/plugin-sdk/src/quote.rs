@@ -171,6 +171,12 @@ mod tests {
     }
 
     #[test]
+    fn a_superscript_is_not_read_as_a_digit() {
+        // Folding all of Unicode's equivalents (NFKC) would turn 10² into 102.
+        assert_eq!(find("Resistance up to 10² Ω", "up to 102 Ω"), Match::No);
+    }
+
+    #[test]
     fn a_number_or_word_cut_short_does_not_count() {
         for quote in [
             "Supply voltage VDD 1.0",

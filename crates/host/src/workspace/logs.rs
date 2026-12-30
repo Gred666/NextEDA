@@ -1,10 +1,9 @@
-//! `evidence.jsonl` and `audit.jsonl` of a workspace, kept as [`crate::chain`] does.
+//! The conclusions of a workspace and `audit.jsonl`, open for writing.
 
 use super::*;
 use crate::chain::{Log, LogFile, Logged, Reading, Repairs};
-use crate::kept_runs::CITED_RUNS;
+use crate::conclusions::{Conclusions, OLD_LOG};
 
-const EVIDENCE: &str = "evidence.jsonl";
 const AUDIT: &str = "audit.jsonl";
 
 /// The conclusions, and what is wrong with the file they are in.
@@ -12,7 +11,10 @@ const AUDIT: &str = "audit.jsonl";
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceList {
     pub evidence: Vec<EvidenceView>,
-    /// Lines of `evidence.jsonl` changed, removed or added outside NextEDA, or unreadable.
+    /// The numbered requirements of `project.md` and where each stands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requirements: Vec<judge::Requirement>,
+    /// Records changed, removed or added outside NextEDA, or unreadable.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log_problems: Vec<String>,
     /// Size of the plugin files kept because these conclusions rest on them.
@@ -29,10 +31,6 @@ pub struct AuditLog {
     pub log_problems: Vec<String>,
 }
 
-pub(super) fn evidence_file(dir: &Path, vault: &Vault) -> LogFile {
-    LogFile::new(EVIDENCE, dir, vault)
-}
-
 pub(super) fn read_audit(dir: &Path, vault: &Vault) -> Result<AuditLog> {
     let read: Reading<AuditRecord> = LogFile::new(AUDIT, dir, vault).read()?;
     let entries = read.entries.into_iter().map(|(mut entry, integrity)| {
@@ -45,10 +43,10 @@ pub(super) fn read_audit(dir: &Path, vault: &Vault) -> Result<AuditLog> {
     })
 }
 
-/// Both logs, open for appending. The caller holds the workspace or cache lock.
+/// The caller holds the workspace or cache lock.
 #[derive(Debug)]
 pub(super) struct Logs {
-    evidence: Log<EvidenceRecord>,
+    conclusions: Conclusions,
     next_id: u64,
     audit: Log<AuditRecord>,
     next_seq: u64,
@@ -56,12 +54,17 @@ pub(super) struct Logs {
 
 impl Logs {
     /// `new_dir`: `dir` was made just now.
-    pub(super) fn open(dir: &Path, vault: &Vault, new_dir: bool) -> Result<Self> {
+    pub(super) fn open(
+        dir: &Path,
+        vault: &Vault,
+        conclusions: &Conclusions,
+        new_dir: bool,
+    ) -> Result<Self> {
         let (audit, audits, audit_repairs) = Log::open(LogFile::new(AUDIT, dir, vault), new_dir)?;
-        let (evidence, records, repairs) = Log::open(evidence_file(dir, vault), new_dir)?;
+        let (old_number, repairs) = conclusions.tidy_old(new_dir)?;
         let mut logs = Self {
-            evidence,
-            next_id: records.next_number(),
+            conclusions: conclusions.clone(),
+            next_id: conclusions.next_number(old_number)?,
             audit,
             next_seq: audits.next_number(),
         };
@@ -72,7 +75,7 @@ impl Logs {
             })
         };
         let mut said: Vec<_> = said(AUDIT, audit_repairs)
-            .chain(said(EVIDENCE, repairs))
+            .chain(said(OLD_LOG, repairs))
             .collect();
         logs.add_audits(&mut said)?;
         Ok(logs)
@@ -91,10 +94,7 @@ impl Logs {
         for (record, id) in records.iter_mut().zip(self.next_id..) {
             record.id = id;
         }
-        // First: a run a record rests on stays even when that record is later removed or spoilt.
-        let runs: Vec<String> = records.iter().flat_map(|r| r.runs.clone()).collect();
-        self.evidence.note(CITED_RUNS, &runs)?;
-        self.evidence.append(records)?;
+        self.conclusions.add(records)?;
         self.next_id += records.len() as u64;
         let audits = records
             .iter()

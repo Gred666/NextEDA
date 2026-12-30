@@ -1,6 +1,8 @@
 //! The output gate through the real host and a real plugin process (`docs/仪器接入与输出确认.md`).
 //! The plugin is a pretend supply; no instrument is involved.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -227,6 +229,14 @@ fn text(result: &Value) -> &str {
     result["content"][0]["text"].as_str().unwrap_or_default()
 }
 
+/// What the host signed, out of its envelope.
+fn signed_body(bytes: &[u8]) -> Option<Value> {
+    let envelope: Value = serde_json::from_slice(bytes).ok()?;
+    let payload = BASE64.decode(envelope["payload"].as_str()?).ok()?;
+    let mut signed: Value = serde_json::from_slice(&payload).ok()?;
+    Some(signed["predicate"]["body"].take())
+}
+
 #[test]
 fn an_output_tool_is_shown_as_one_whatever_the_plugin_says_and_the_card_tells_of_the_hardware() {
     let rig = rig();
@@ -406,7 +416,7 @@ fn nothing_is_sent_until_the_person_says_yes() {
         .unwrap()
         .filter_map(|e| {
             let text = fs::read_to_string(e.unwrap().path()).ok()?;
-            let tool = serde_json::from_str::<Value>(&text).ok()?["tool"].clone();
+            let tool = signed_body(text.as_bytes())?["tool"].clone();
             (!tool.is_null()).then_some(tool)
         })
         .collect();
@@ -676,9 +686,8 @@ fn a_measurement_takes_the_instrument_and_the_exchange_from_the_host() {
     ] {
         assert!(card.contains(shown), "{shown}: {card}");
     }
-    let log = rig.project.join(".nexteda/evidence.jsonl");
-    let record: Value =
-        serde_json::from_str(fs::read_to_string(log).unwrap().lines().last().unwrap()).unwrap();
+    let listed = client.call("workspace_list_evidence", json!({}));
+    let record = &listed["structuredContent"]["evidence"][0];
     assert_eq!(record["instrument"], "ACME M1 SN SN7");
     assert_eq!(record["dependsOn"], json!(["unit:P1:TP3"]));
     let measurement = &record["measurement"];
@@ -738,6 +747,16 @@ fn a_measurement_is_not_taken_from_anything_but_a_good_reading() {
         assert_eq!(out["isError"], true, "{why}: {out}");
         assert!(text(&out).contains(why), "{why}: {out}");
     }
+    // Written by something other than the host: the same words, without its signature.
+    let id = good.trim_end_matches('/').rsplit('/').next().unwrap();
+    let receipt = rig
+        .project
+        .join(format!(".nexteda/receipts/test_supply/{id}.json"));
+    let signed = fs::read(&receipt).unwrap();
+    fs::write(&receipt, signed_body(&signed).unwrap().to_string()).unwrap();
+    let out = client.call(RECORD, measured(&good, "TP3"));
+    assert!(text(&out).contains("is not signed"), "{out}");
+    fs::write(&receipt, signed).unwrap();
     // The exchange edited after the reading.
     let log = client.request(
         "resources/read",
@@ -754,6 +773,10 @@ fn a_measurement_is_not_taken_from_anything_but_a_good_reading() {
     let out = client.call(RECORD, measured(&good, "TP3"));
     assert!(text(&out).contains("not as the tool left them"), "{out}");
     assert!(client.cards.is_empty(), "{:?}", client.cards);
-    let log = fs::read_to_string(rig.project.join(".nexteda/evidence.jsonl")).unwrap_or_default();
-    assert!(log.trim().is_empty(), "{log}");
+    let listed = client.call("workspace_list_evidence", json!({}));
+    assert_eq!(
+        listed["structuredContent"]["evidence"],
+        json!([]),
+        "{listed}"
+    );
 }
