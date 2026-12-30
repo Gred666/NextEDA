@@ -296,3 +296,10 @@ mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机�
   守它的测试：`crates/pkg/tests/market_signed.rs` 的 `a_revoked_publisher_loses_the_badge_everywhere_and_the_market_goes_on`
 - **版本号只许变大，偷了密钥的人就能写一个最大的把维护者锁在外面**。签它的密钥被吊销后，那份不再拿来比。\
   守它的测试：`crates/pkg/tests/market_signed.rs` 的 `nothing_is_installed_from_a_copy_whose_signing_key_was_revoked`
+
+## 几个宿主同时开着时，锁文件和写到一半的文件（#588）
+
+- **Windows 上，别人锁着的文件读不了**（报 os error 33）。锁之前想确认它不是链接，只看文件信息，不要顺手读内容，否则第二个宿主起不来。Linux、macOS 上没事，本机测不出来。\
+  守它的测试：`crates/evidence/tests/store.rs` 的 `many_can_ask_for_the_key_at_once`（在 Windows 的 CI 上才抓得到）
+- **读的一方不拿锁，写的一方就要先写完再改名**。原地写时，别人可能读到半个文件，签名自然对不上，好好的结论被说成「改过」。\
+  守它的测试：`crates/evidence/tests/store.rs` 的 `a_record_being_written_is_no_broken_one`

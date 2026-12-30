@@ -390,6 +390,21 @@ fn the_project_is_the_one_most_of_its_records_name() {
     assert_eq!(says(&read), BTreeSet::from(["a".into(), "b".into()]));
 }
 
+/// Several hosts start at once. On Windows nobody can read a file while another has it locked.
+#[test]
+fn many_can_ask_for_the_key_at_once() {
+    let computer = Computer::new();
+    let keys: BTreeSet<String> = std::thread::scope(|scope| {
+        let ask = || {
+            let ids = (0..20).map(|_| computer.identity().key_id().to_owned());
+            ids.collect::<BTreeSet<_>>()
+        };
+        let asking: Vec<_> = (0..8).map(|_| scope.spawn(ask)).collect();
+        asking.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    assert_eq!(keys.len(), 1, "one computer, one key");
+}
+
 /// Readers hold no lock.
 #[test]
 fn a_record_being_written_is_no_broken_one() {

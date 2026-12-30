@@ -169,7 +169,8 @@ fn change(data_dir: &Path, edit: impl FnOnce(&mut Trusted)) -> Result<Trusted> {
 fn lock(data_dir: &Path, name: &str) -> Result<File> {
     fs::create_dir_all(data_dir)?;
     let path: PathBuf = data_dir.join(format!("{name}.lock"));
-    read_plain(&path)?;
+    // Only looked at: on Windows a file somebody has locked cannot be read.
+    is_plain(&path)?;
     let lock = File::create(path)?;
     lock.lock()?;
     Ok(lock)
@@ -177,17 +178,25 @@ fn lock(data_dir: &Path, name: &str) -> Result<File> {
 
 /// `None` when there is no such file. Refuses links.
 pub(crate) fn read_plain(path: &Path) -> Result<Option<Vec<u8>>> {
+    if !is_plain(path)? {
+        return Ok(None);
+    }
+    let read = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    Ok(Some(read))
+}
+
+/// Whether it is there; an error when it is anything but a plain file.
+fn is_plain(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err).with_context(|| format!("read {}", path.display())),
         Ok(meta) => {
             ensure!(
                 meta.is_file() && !is_link_or_reparse(&meta),
-                "{} is a link or not a file",
+                "{} is not a regular file",
                 path.display()
             );
-            let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
-            Ok(Some(bytes))
+            Ok(true)
         }
     }
 }
