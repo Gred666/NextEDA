@@ -9,9 +9,11 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub mod endorsement;
 pub mod instrument;
 pub mod quote;
 pub mod tool_surface;
+pub mod web;
 pub use tool_surface::McpToolDescriptor;
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
@@ -22,16 +24,41 @@ pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 /// those once at spawn, and on Windows a working directory cannot be deleted while the process
 /// lives. The host sets this key itself and drops any value a client sent.
 pub const RUN_DIR_META_KEY: &str = "io.nexteda/runDir";
+/// `tools/call` request `_meta` key carrying the absolute path of a `permissions.data = plugin-data`
+/// plugin's persistent cross-project directory (`<data_dir>/plugin-data/<plugin_slug>/`).
+pub const DATA_DIR_META_KEY: &str = "io.nexteda/dataDir";
+/// `tools/call` request `_meta` key carrying the display path of the active project root for
+/// `permissions.data = plugin-data` plugins that key per-project entries (metadata only; grants
+/// no filesystem access to the project).
+pub const PROJECT_ROOT_META_KEY: &str = "io.nexteda/projectRoot";
+/// `tools/call` request `_meta` key carrying the read-only mounted Layer-1 pack descriptors
+/// (`{ "<pack-id>": { "dir", "version", "contentSha256" } }`) declared in `permissions.packs`.
+pub const PACKS_META_KEY: &str = "io.nexteda/packs";
+/// Elicitation `_meta` key marking a confirmation forwarded by the host on behalf of a plugin.
+pub const PLUGIN_CONFIRM_META_KEY: &str = "io.nexteda/pluginConfirm";
+pub const MAX_DECLARED_PACKS: usize = 16;
+
+impl PluginKind {
+    /// Whether the plugin is a program the host starts and calls.
+    pub fn runs(self) -> bool {
+        self != Self::Pack
+    }
+}
+
+/// `initialize` capability (`experimental`, any object) of a process plugin that keeps something
+/// in memory from one call to the next: the host does not stop it for being idle.
+pub const KEEP_RUNNING_CAPABILITY: &str = "io.nexteda/keepRunning";
 
 /// Plugin classification enforced by the Rust host.
-/// Active layers in NextEDA v2: `Pack` (Layer 1) and `Process` (Layer 2 standard MCP).
-/// `Wasm` is retained as a reserved schema slot (deferred; host rejects loading it explicitly).
+/// `Process` and `Wasm` both are programs speaking standard MCP on stdio; they differ in what runs
+/// them and in what holds them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PluginKind {
     /// Layer 1: pure data & hardware engineering skills (JSON/Markdown, zero executable code).
     Pack,
-    /// Reserved schema slot for future deterministic WASM computation (deferred in v2).
+    /// Layer 2: a WebAssembly module (WASI preview 1) that `nexteda-wasm` interprets. The same file
+    /// runs on every system, and reaches only the folders its permissions name.
     Wasm,
     /// Layer 2: supervised subprocess speaking standard MCP with least-privilege permissions.
     Process,
@@ -55,12 +82,48 @@ pub enum OutputScope {
     RunDir,
 }
 
+/// Where a plugin may keep its own persistent data across projects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DataScope {
+    #[default]
+    None,
+    /// Host-managed persistent folder under `<data_dir>/plugin-data/<plugin_slug>/`.
+    /// Requires `permissions.network = "none"`.
+    PluginData,
+}
+
+impl DataScope {
+    fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn is_valid_plugin_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginPermissions {
     pub filesystem: FilesystemScope,
     #[serde(default)]
     pub output: OutputScope,
+    #[serde(default, skip_serializing_if = "DataScope::is_none")]
+    pub data: DataScope,
+    /// Allow the plugin to request binary human confirmation (approve / decline) through the host.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub confirm: bool,
+    /// Verified Layer-1 `pack` plugin IDs mounted read-only when installed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packs: Vec<String>,
     pub network: String,
     #[serde(default)]
     pub credentials: Vec<String>,
@@ -249,10 +312,7 @@ impl PluginManifest {
             self.schema_version
         );
         ensure!(
-            !self.id.is_empty()
-                && self.id.bytes().all(|b| b.is_ascii_lowercase()
-                    || b.is_ascii_digit()
-                    || matches!(b, b'.' | b'-')),
+            is_valid_plugin_id(&self.id),
             "invalid plugin id {:?}",
             self.id
         );
@@ -271,7 +331,7 @@ impl PluginManifest {
             "contentSha256 must be 64 lowercase hex chars"
         );
         match self.kind {
-            PluginKind::Pack | PluginKind::Wasm => {
+            PluginKind::Pack => {
                 ensure!(
                     self.permissions.filesystem == FilesystemScope::None,
                     "{:?} plugin {} must declare filesystem=none",
@@ -281,6 +341,24 @@ impl PluginManifest {
                 ensure!(
                     self.permissions.output == OutputScope::None,
                     "{:?} plugin {} must declare output=none",
+                    self.kind,
+                    self.id
+                );
+                ensure!(
+                    self.permissions.data == DataScope::None,
+                    "{:?} plugin {} must declare data=none",
+                    self.kind,
+                    self.id
+                );
+                ensure!(
+                    !self.permissions.confirm,
+                    "{:?} plugin {} cannot request confirm",
+                    self.kind,
+                    self.id
+                );
+                ensure!(
+                    self.permissions.packs.is_empty(),
+                    "{:?} plugin {} cannot request packs",
                     self.kind,
                     self.id
                 );
@@ -298,12 +376,48 @@ impl PluginManifest {
                     self.id
                 );
             }
-            PluginKind::Process => {
+            PluginKind::Process | PluginKind::Wasm => {
                 ensure!(
                     self.entry.as_deref().is_some_and(|e| !e.trim().is_empty()),
-                    "process plugin {} must declare a non-empty entry",
+                    "{:?} plugin {} must declare a non-empty entry",
+                    self.kind,
                     self.id
                 );
+                if self.kind == PluginKind::Wasm {
+                    ensure!(
+                        self.permissions.credentials.is_empty()
+                            && self.permissions.external_binary.is_empty(),
+                        "wasm plugin {} cannot request credentials or external binaries",
+                        self.id
+                    );
+                    ensure!(
+                        self.permissions.filesystem != FilesystemScope::WorkcopyOnly,
+                        "wasm plugin {} cannot request filesystem=workcopy-only",
+                        self.id
+                    );
+                }
+                if self.permissions.data == DataScope::PluginData {
+                    ensure!(
+                        self.permissions.network == "none",
+                        "plugin {}: data=plugin-data requires network=none (persistent user data plugins cannot access the network)",
+                        self.id
+                    );
+                }
+                ensure!(
+                    self.permissions.packs.len() <= MAX_DECLARED_PACKS,
+                    "plugin {}: permissions.packs lists more than {MAX_DECLARED_PACKS} packs",
+                    self.id
+                );
+                let mut seen_packs = std::collections::BTreeSet::new();
+                for pack_id in &self.permissions.packs {
+                    ensure!(
+                        is_valid_plugin_id(pack_id)
+                            && pack_id != &self.id
+                            && seen_packs.insert(pack_id),
+                        "plugin {}: permissions.packs entry {pack_id:?} must be a unique valid pack id other than self",
+                        self.id
+                    );
+                }
             }
         }
         if let Some(decl) = &self.object_fingerprints {
@@ -399,11 +513,15 @@ pub enum EvidenceSource {
     Unverified,
 }
 
+/// Canonicalize JSON keys recursively (sorted lexicographically) into compact UTF-8 bytes.
+pub fn canonical_json_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    let normalized = sort_value(serde_json::to_value(value)?);
+    Ok(serde_json::to_vec(&normalized)?)
+}
+
 /// Canonicalize JSON keys recursively (sorted lexicographically) and return lowercase hex SHA-256.
 pub fn canonical_sha256<T: Serialize>(value: &T) -> Result<String> {
-    let normalized = sort_value(serde_json::to_value(value)?);
-    let bytes = serde_json::to_vec(&normalized)?;
-    Ok(hex_sha256(&bytes))
+    Ok(hex_sha256(&canonical_json_bytes(value)?))
 }
 
 pub fn hex_sha256(bytes: &[u8]) -> String {
@@ -441,46 +559,91 @@ mod tests {
     }
 
     #[test]
-    fn pack_and_wasm_cannot_request_filesystem_or_network() {
-        let mut manifest = PluginManifest {
-            schema_version: 1,
-            id: "nexteda.sample-wasm".into(),
-            name: "Sample WASM".into(),
-            version: "0.1.0".into(),
-            kind: PluginKind::Wasm,
-            license: "Apache-2.0".into(),
-            entry: Some("check.wasm".into()),
-            files: vec!["check.wasm".into()],
-            content_sha256: "0".repeat(64),
-            permissions: PluginPermissions {
-                filesystem: FilesystemScope::None,
-                output: OutputScope::None,
-                network: "none".into(),
-                credentials: vec![],
-                external_binary: vec![],
-                devices: Vec::new(),
-            },
-            signature: PluginSignature {
-                publisher: "official".into(),
-                status: "unsigned-local".into(),
-            },
-            object_fingerprints: None,
-            output_tools: Vec::new(),
-            views: Vec::new(),
-            description: None,
+    fn a_pack_asks_for_nothing_and_wasm_only_for_folders_and_sites() {
+        let ok = |change: &dyn Fn(&mut PluginManifest)| {
+            let mut m = process_manifest();
+            m.object_fingerprints = None;
+            m.permissions.filesystem = FilesystemScope::None;
+            m.permissions.output = OutputScope::None;
+            change(&mut m);
+            m.validate().is_ok()
         };
-        assert!(manifest.validate().is_ok());
+        let some: [fn(&mut PluginManifest); 6] = [
+            |m| m.permissions.filesystem = FilesystemScope::ProjectReadonly,
+            |m| m.permissions.output = OutputScope::RunDir,
+            |m| m.permissions.data = DataScope::PluginData,
+            |m| m.permissions.confirm = true,
+            |m| m.permissions.packs = vec!["nexteda.pack-a".into()],
+            |m| m.permissions.network = "allowlist:example.com".into(),
+        ];
+        let never: [fn(&mut PluginManifest); 4] = [
+            |m| m.permissions.filesystem = FilesystemScope::WorkcopyOnly,
+            |m| m.permissions.credentials = vec!["key".into()],
+            |m| m.permissions.external_binary = vec!["node".into()],
+            |m| m.permissions.devices = vec!["tcp:5025".into()],
+        ];
+        for kind in [PluginKind::Pack, PluginKind::Wasm] {
+            assert!(ok(&|m| m.kind = kind));
+            for (at, change) in some.iter().enumerate() {
+                let allowed = ok(&|m| {
+                    m.kind = kind;
+                    change(m);
+                });
+                assert_eq!(allowed, kind == PluginKind::Wasm, "{kind:?} {at}");
+            }
+            for (at, change) in never.iter().enumerate() {
+                let allowed = ok(&|m| {
+                    m.kind = kind;
+                    change(m);
+                });
+                assert!(!allowed, "{kind:?} {at}");
+            }
+        }
+        assert!(!ok(&|m| {
+            m.kind = PluginKind::Wasm;
+            m.entry = None;
+        }));
+    }
 
-        manifest.permissions.filesystem = FilesystemScope::ProjectReadonly;
-        assert!(manifest.validate().is_err());
+    #[test]
+    fn process_plugin_data_confirm_and_packs_rules_are_enforced() {
+        let mut m = process_manifest();
+        m.permissions.data = DataScope::PluginData;
+        m.permissions.confirm = true;
+        m.permissions.packs = vec!["nexteda.pack-a".into(), "acme.model-pack".into()];
+        m.validate().unwrap();
 
-        manifest.permissions.filesystem = FilesystemScope::None;
-        manifest.permissions.output = OutputScope::RunDir;
-        assert!(manifest.validate().is_err());
+        // Exfiltration barrier: persistent plugin-data cannot combine with network access.
+        let mut net = m.clone();
+        net.permissions.network = "allowlist:example.com".into();
+        assert!(format!("{:#}", net.validate().unwrap_err()).contains("requires network=none"));
 
-        manifest.permissions.output = OutputScope::None;
-        manifest.permissions.network = "allowlist:example.com".into();
-        assert!(manifest.validate().is_err());
+        // Duplicate, invalid, self-referential, or too many pack IDs are rejected.
+        let mut dup = m.clone();
+        dup.permissions.packs.push("nexteda.pack-a".into());
+        assert!(dup.validate().is_err());
+
+        let mut bad = m.clone();
+        bad.permissions.packs = vec!["../escape".into()];
+        assert!(bad.validate().is_err());
+
+        let mut self_ref = m.clone();
+        self_ref.permissions.packs = vec![m.id.clone()];
+        assert!(self_ref.validate().is_err());
+
+        let mut too_many = m.clone();
+        too_many.permissions.packs = (0..=MAX_DECLARED_PACKS)
+            .map(|i| format!("a.p{i}"))
+            .collect();
+        assert!(too_many.validate().is_err());
+
+        // Serialization omits defaults so existing manifests remain byte-compatible.
+        let default_perms: PluginPermissions =
+            serde_json::from_value(json!({ "filesystem": "none", "network": "none" })).unwrap();
+        let serialized = serde_json::to_value(&default_perms).unwrap();
+        assert!(serialized.get("data").is_none());
+        assert!(serialized.get("confirm").is_none());
+        assert!(serialized.get("packs").is_none());
     }
 
     #[test]

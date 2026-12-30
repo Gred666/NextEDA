@@ -3,3 +3,5 @@
 # user's own folder. Tests that look at the data still name a folder of their own.
 [env]
 NEXTEDA_DATA_DIR = { value = "target/test-data", relative = true }
+# Tests ask no real website about plugins (`crates/pkg/src/market.rs`).
+NEXTEDA_OFFICIAL_MARKET = ""

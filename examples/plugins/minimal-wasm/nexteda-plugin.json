@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "example.bom-count-wasm",
+  "name": "BOM 计数 (Rust)",
+  "description": "用 Rust 数一数 BOM 表里有几种料、几颗器件",
+  "version": "0.1.0",
+  "kind": "wasm",
+  "license": "MIT",
+  "entry": "bom-count.wasm",
+  "files": ["bom-count.wasm"],
+  "permissions": { "filesystem": "project-readonly", "network": "none" },
+  "signature": { "publisher": "me", "status": "unsigned" }
+}

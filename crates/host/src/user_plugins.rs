@@ -4,12 +4,17 @@
 //! which file and line to fix. See `docs/用户插件.md`.
 
 use crate::confirm::is_invisible_format_char;
-use crate::names::claims_to_be_official;
+use crate::names::{claims_to_be_nexteda, claims_to_be_official};
 use crate::plugins::{
     LoadedPlugin, RESERVED_HOST_TOOL_PREFIXES, content_sha256_of, plugin_tool_slug,
     verify_regular_plugin_file,
 };
+use crate::trust::{self, Roots};
 use crate::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
+use nexteda_plugin_sdk::endorsement::{
+    EndorsementTier, SignedEndorsement, VerifiedEndorsement, is_nexteda_id,
+};
+use nexteda_plugin_sdk::web::allowed_sites;
 use nexteda_plugin_sdk::{FilesystemScope, PluginKind, PluginManifest, hex_sha256};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,15 +26,17 @@ use std::path::Path;
 pub const MANIFEST_FILE: &str = "nexteda-plugin.json";
 const STATE_FILE: &str = "state.json";
 const STATE_VERSION: u32 = 1;
-pub(crate) const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
-pub(crate) const MAX_ENTRIES: usize = 2000;
-pub(crate) const MAX_FILE_BYTES: u64 = 16 << 20;
-pub(crate) const MAX_TOTAL_BYTES: u64 = 64 << 20;
+pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+pub const MAX_ENTRIES: usize = 2000;
+pub const MAX_FILE_BYTES: u64 = 16 << 20;
+pub const MAX_TOTAL_BYTES: u64 = 64 << 20;
 const MAX_PATH_CHARS: usize = 180;
 const MAX_NAME_CHARS: usize = 40;
 const MAX_VERSION_CHARS: usize = 32;
-pub(crate) const MAX_DESCRIPTION_CHARS: usize = 80;
-const SCRIPT_EXTENSIONS: [&str; 3] = [".mjs", ".cjs", ".js"];
+pub const MAX_DESCRIPTION_CHARS: usize = 80;
+pub const NODE_EXTENSIONS: [&str; 3] = [".mjs", ".cjs", ".js"];
+pub const PYTHON_EXTENSION: &str = ".py";
+pub const WASM_EXTENSION: &str = ".wasm";
 
 /// Why an installed plugin did not load: which plugin, which file and line, and what to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -60,6 +67,9 @@ impl fmt::Display for PluginProblem {
 pub struct StateFile {
     pub version: u32,
     pub plugins: BTreeMap<String, Installed>,
+    /// What the person uninstalled: a program that brings it does not put it back.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub removed: BTreeSet<String>,
 }
 
 /// One installed plugin. This record is also the user's consent: `digest` is what they agreed to.
@@ -80,6 +90,14 @@ pub struct Installed {
     /// What has been taken back, keyed by the market that said so (#449).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub withdrawals: BTreeMap<String, Withdrawal>,
+    /// Who vouched for this version when it was installed (#579). Only the signed claim is kept:
+    /// whether it still holds is worked out each time, because a key can be revoked and this
+    /// file can be written by anyone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endorsement: Option<SignedEndorsement>,
+    /// It came with the program and nobody was asked, so a newer program may bring a newer one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seeded: bool,
 }
 
 impl Installed {
@@ -155,10 +173,12 @@ pub struct Inspected {
     pub file_hashes: BTreeMap<String, String>,
     /// Binds the manifest and every listed file.
     pub digest: String,
+    /// Who vouches for exactly this content.
+    pub endorsement: VerifiedEndorsement,
 }
 
 /// Why `rel` (with `/` separators) may not be a file inside a plugin on any platform.
-pub(crate) fn bad_path(rel: &str) -> Option<&'static str> {
+pub fn bad_path(rel: &str) -> Option<&'static str> {
     if rel.chars().count() > MAX_PATH_CHARS {
         return Some("路径太长");
     }
@@ -217,7 +237,7 @@ fn line_of(raw: &str, key: &str) -> Option<usize> {
     raw.lines().position(|l| l.contains(&quoted)).map(|i| i + 1)
 }
 
-pub(crate) fn parse_problem(file: &str, err: &serde_json::Error) -> PluginProblem {
+pub fn parse_problem(file: &str, err: &serde_json::Error) -> PluginProblem {
     let text = err.to_string();
     let quoted = text.split('`').nth(1).unwrap_or_default();
     let fix = if err.is_syntax() || err.is_eof() {
@@ -258,16 +278,26 @@ enum TextFault {
     Hidden,
 }
 
-/// What a plugin the user installs may be: `(key in the manifest, what is wrong, how to fix)`.
-/// Everything here is either impossible to confine or would let it pass for one of ours.
-fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'static str)> {
+/// What an installed plugin may be: `(key in the manifest, what is wrong, how to fix)`. Everything
+/// here is either impossible to confine or would let it pass for someone it is not. Who vouches
+/// for it (`tier`) decides only what it may call itself; what it may do is the same for all.
+fn broken_rule(
+    m: &PluginManifest,
+    tier: EndorsementTier,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    use EndorsementTier::{Audited, Official, Unverified, VerifiedVendor};
+    let pretends = |text: &str| match tier {
+        Official => false,
+        // Official, yes; ours, no.
+        VerifiedVendor => claims_to_be_nexteda(text),
+        Audited | Unverified => claims_to_be_official(text),
+    };
     let p = &m.permissions;
     let slug = plugin_tool_slug(&m.id).ok();
-    let id = m.id.as_str();
-    if id == "nexteda" || id.starts_with("nexteda.") || id.starts_with("nexteda-") {
+    if tier != Official && is_nexteda_id(&m.id) {
         return Some((
             "id",
-            "nexteda 开头的 id 留给自带插件",
+            "nexteda 开头的 id 留给 NextEDA 自己签过名的插件",
             "换成你自己的前缀，如 liwei.power-check",
         ));
     }
@@ -278,7 +308,7 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
             "如 liwei.power-check",
         ));
     };
-    if claims_to_be_official(&m.signature.publisher) {
+    if pretends(&m.signature.publisher) {
         return Some((
             "publisher",
             "自己装的插件不能自称官方",
@@ -296,7 +326,7 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
         };
         return Some(("name", message, fix));
     }
-    if claims_to_be_official(&m.name) {
+    if pretends(&m.name) {
         return Some((
             "name",
             "名字不能自称 NextEDA 或官方",
@@ -333,7 +363,7 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
     }
     if m.views
         .iter()
-        .any(|v| not_plain(&v.title, MAX_NAME_CHARS).is_some() || claims_to_be_official(&v.title))
+        .any(|v| not_plain(&v.title, MAX_NAME_CHARS).is_some() || pretends(&v.title))
     {
         return Some((
             "views",
@@ -341,39 +371,25 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
             "换个标题",
         ));
     }
-    if p.network != "none" {
-        if p.filesystem != FilesystemScope::None {
-            return Some((
-                "network",
-                "读工程和联网只能二选一：同时放开会让插件把工程内容发出去",
-                "要么把 permissions.filesystem 改成 \"none\"，要么把 network 改成 \"none\"",
-            ));
-        }
-        if crate::credentials::parse_network_allowlist(&p.network, false).is_err() {
-            return Some((
-                "network",
-                "network 必须是 \"none\" 或合法的公网域名白名单 allowlist:<域名>（最多 5 个，不能用通配符/IP/内网）",
-                "写成 \"allowlist:api.example.com\" 或 \"none\"",
-            ));
-        }
+    if !p.credentials.is_empty() {
+        return Some(("credentials", "自己装的插件拿不到密钥", "改成 []"));
     }
-    if !p.credentials.is_empty()
-        && (p
-            .credentials
-            .iter()
-            .any(|c| c == crate::credentials::JLCPCB_OPENAPI)
-            || crate::credentials::validate_proxied_credentials(m, false).is_err())
-    {
-        return Some((
-            "credentials",
-            "需要密钥的插件只能走宿主代理联网（filesystem 必须为 \"none\" 且声明 network allowlist），不能拿明文密钥",
-            "设置 filesystem: \"none\" + network: \"allowlist:<域名>\"，或把 credentials 改成 []",
-        ));
+    match allowed_sites(&p.network) {
+        Err(fix) => return Some(("network", "要联网的网站写得不对", fix)),
+        // Together they are a way out for the whole project.
+        Ok(sites) if !sites.is_empty() && p.filesystem != FilesystemScope::None => {
+            return Some((
+                "network",
+                "能联网的插件不能同时读项目里的文件",
+                "只留一样：要查的编号由工具参数给，filesystem 改成 \"none\"；或者 network 改成 \"none\"",
+            ));
+        }
+        Ok(_) => {}
     }
     if p.filesystem == FilesystemScope::WorkcopyOnly {
         return Some((
             "filesystem",
-            "Node 插件还不支持 workcopy-only",
+            "自己装的插件还不支持 workcopy-only",
             "改成 \"none\" 或 \"project-readonly\"",
         ));
     }
@@ -386,26 +402,36 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
     }
     match m.kind {
         PluginKind::Pack => None,
-        PluginKind::Wasm => Some((
-            "kind",
-            "wasm 插件还不能运行",
-            "改用 \"pack\" 或 \"process\"",
-        )),
-        PluginKind::Process => {
+        PluginKind::Process | PluginKind::Wasm => {
             let entry = m.entry.as_deref().unwrap_or_default();
-            if !SCRIPT_EXTENSIONS.iter().any(|ext| entry.ends_with(ext)) {
+            let is_wasm = m.kind == PluginKind::Wasm;
+            let is_node = NODE_EXTENSIONS.iter().any(|ext| entry.ends_with(ext));
+            let is_python = entry.ends_with(PYTHON_EXTENSION);
+            if is_wasm && !entry.ends_with(WASM_EXTENSION) {
                 Some((
                     "entry",
-                    "只收 Node 脚本：exe、Python 等程序没法限制它读写和联网",
-                    "entry 写 .mjs、.cjs 或 .js 文件",
+                    "wasm 插件的 entry 要是 .wasm 文件",
+                    "entry 写编译好的 .wasm 文件",
+                ))
+            } else if !is_wasm && !is_node && !is_python {
+                Some((
+                    "entry",
+                    "只收 Node (.mjs/.cjs/.js) 或 Python (.py) 脚本",
+                    "entry 写 .mjs、.cjs、.js 或 .py 文件",
                 ))
             } else if !m.files.iter().any(|f| f == entry) {
                 Some(("entry", "entry 没有列在 files 里", "把它加进 files"))
-            } else if p.external_binary != ["node"] {
+            } else if is_node && p.external_binary != ["node"] {
                 Some((
                     "externalBinary",
-                    "permissions.externalBinary 只能声明 node",
+                    "Node 插件的 permissions.externalBinary 只能声明 node",
                     "在 permissions 里写 \"externalBinary\": [\"node\"]",
+                ))
+            } else if is_python && p.external_binary != ["python"] {
+                Some((
+                    "externalBinary",
+                    "Python 插件的 permissions.externalBinary 只能声明 python",
+                    "在 permissions 里写 \"externalBinary\": [\"python\"]",
                 ))
             } else if RESERVED_HOST_TOOL_PREFIXES
                 .iter()
@@ -423,8 +449,69 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
     }
 }
 
-/// Read the plugin in `dir` and check it against the rules for user plugins. Nothing is run.
+/// A signed claim about a package, and the roots to hold it against.
+#[derive(Debug, Clone, Copy)]
+pub struct Vouch<'a> {
+    pub claim: &'a SignedEndorsement,
+    pub roots: &'a Roots,
+}
+
+impl Vouch<'_> {
+    /// What the claim comes to for a package with this name and content.
+    fn check(&self, m: &PluginManifest, digest: &str) -> anyhow::Result<VerifiedEndorsement> {
+        self.roots
+            .endorsement(self.claim, &m.id, &m.version, digest)
+    }
+}
+
+/// Read the plugin in `dir` and check it against the rules for plugins nobody vouches for.
+/// Nothing is run.
 pub fn inspect_plugin(dir: &Path) -> Result<Inspected, Box<PluginProblem>> {
+    inspect_vouched(dir, None)
+}
+
+/// The same for a plugin someone says they vouch for. A claim that does not hold for exactly this
+/// content counts for nothing.
+pub fn inspect_vouched(dir: &Path, vouch: Option<Vouch>) -> Result<Inspected, Box<PluginProblem>> {
+    inspect(dir, |m, digest| {
+        let digest = digest.or(vouch.map(|v| v.claim.claim.digest.as_str()))?;
+        vouch?.check(m, digest).ok()
+    })
+}
+
+/// The installed plugin `record` is about.
+pub fn inspect_installed(
+    plugins_dir: &Path,
+    record: &Installed,
+    roots: Option<&Roots>,
+) -> Result<Inspected, Box<PluginProblem>> {
+    let claim = record.endorsement.as_ref();
+    let vouch = claim
+        .zip(roots)
+        .map(|(claim, roots)| Vouch { claim, roots });
+    inspect_vouched(&plugins_dir.join("store").join(&record.dir), vouch)
+}
+
+/// The plugin in `dir` for whoever is about to vouch for it: it may call itself what the best
+/// endorsement for such an id would allow. Installing holds it to the one it really gets.
+pub fn inspect_to_sign(dir: &Path) -> Result<Inspected, Box<PluginProblem>> {
+    inspect(dir, |m, _| {
+        Some(VerifiedEndorsement {
+            tier: match is_nexteda_id(&m.id) {
+                true => EndorsementTier::Official,
+                false => EndorsementTier::VerifiedVendor,
+            },
+            ..VerifiedEndorsement::unverified()
+        })
+    })
+}
+
+/// `vouched(manifest, digest)` says who vouches for it; it is asked first without the digest, to
+/// know which rules apply, and again once the content has been read.
+fn inspect(
+    dir: &Path,
+    vouched: impl Fn(&PluginManifest, Option<&str>) -> Option<VerifiedEndorsement>,
+) -> Result<Inspected, Box<PluginProblem>> {
     let path = dir.join(MANIFEST_FILE);
     let file = display_path(&path);
     let at = |line: Option<usize>, message: String, fix: &str| {
@@ -462,9 +549,16 @@ pub fn inspect_plugin(dir: &Path) -> Result<Inspected, Box<PluginProblem>> {
         problem.plugin = Some(manifest.id.clone());
         problem
     };
-    if let Some((key, message, fix)) = broken_rule(&manifest) {
-        return Err(named(at(line_of(&raw, key), message.to_owned(), fix)));
-    }
+    let tier = |endorsement: &Option<VerifiedEndorsement>| {
+        let tier = endorsement.as_ref().map(|e| e.tier);
+        tier.unwrap_or(EndorsementTier::Unverified)
+    };
+    let allowed = |tier| match broken_rule(&manifest, tier) {
+        Some((key, message, fix)) => Err(named(at(line_of(&raw, key), message.to_owned(), fix))),
+        None => Ok(()),
+    };
+    let expected = tier(&vouched(&manifest, None));
+    allowed(expected)?;
     manifest.validate().map_err(|e| {
         named(at(
             None,
@@ -500,12 +594,17 @@ pub fn inspect_plugin(dir: &Path) -> Result<Inspected, Box<PluginProblem>> {
     }
     let manifest_hash = hex_sha256(raw.as_bytes());
     let digest = hex_sha256(format!("{manifest_hash}\n{content}\n").as_bytes());
+    let endorsement = vouched(&manifest, Some(&digest));
+    if tier(&endorsement) != expected {
+        allowed(tier(&endorsement))?;
+    }
     file_hashes.insert(MANIFEST_FILE.to_owned(), manifest_hash);
     manifest.content_sha256 = content;
     Ok(Inspected {
         manifest,
         file_hashes,
         digest,
+        endorsement: endorsement.unwrap_or_else(VerifiedEndorsement::unverified),
     })
 }
 
@@ -528,9 +627,10 @@ pub fn conflict(
     })
 }
 
-/// The bytes of the record, to tell whether it changed.
-pub(crate) fn state_record(data_dir: &Path) -> Option<Vec<u8>> {
-    fs::read(data_dir.join("plugins").join(STATE_FILE)).ok()
+/// The bytes of the record, and of who is trusted, to tell whether either changed.
+pub(crate) fn state_record(data_dir: &Path) -> [Option<Vec<u8>>; 2] {
+    [STATE_FILE, trust::TRUST_ROOTS_FILE]
+        .map(|name| fs::read(data_dir.join("plugins").join(name)).ok())
 }
 
 /// `state.json` under `plugins_dir`; a missing file means nothing was installed. A file that
@@ -571,6 +671,7 @@ fn load_one(
     plugins_dir: &Path,
     id: &str,
     record: &Installed,
+    roots: Option<&Roots>,
     loaded: &[LoadedPlugin],
 ) -> Result<LoadedPlugin, Box<PluginProblem>> {
     let dir = plugins_dir.join("store").join(&record.dir);
@@ -590,7 +691,13 @@ fn load_one(
     if !real_dir {
         return Err(problem(&dir, "装好的文件不见了".to_owned(), reinstall));
     }
-    let found = inspect_plugin(&dir)?;
+    let found = inspect_installed(plugins_dir, record, roots).map_err(|mut p| {
+        if let Some(why) = lapsed(record, id, roots) {
+            p.message = format!("{}；原来给它作保的签名不算数了：{why}", p.message);
+            p.fix = "更新到重新签过名的版本，或卸载它".to_owned();
+        }
+        p
+    })?;
     if found.digest != record.digest || found.manifest.id != id {
         let changed = found
             .file_hashes
@@ -610,14 +717,28 @@ fn load_one(
     Ok(LoadedPlugin {
         dir,
         manifest: found.manifest,
+        endorsement: Some(found.endorsement),
     })
 }
 
+/// Why the endorsement `id` was installed with no longer holds.
+fn lapsed(record: &Installed, id: &str, roots: Option<&Roots>) -> Option<String> {
+    let signed = record.endorsement.as_ref()?;
+    let Some(roots) = roots else {
+        return Some("没有信任名单".to_owned());
+    };
+    let version = &signed.claim.version;
+    let held = roots.endorsement(signed, id, version, &record.digest);
+    held.err().map(|e| format!("{e:#}"))
+}
+
 /// The enabled user plugins under `data_dir`, and why any others did not load. Never fails: the
-/// program has to start whatever a user plugin looks like.
+/// program has to start whatever a user plugin looks like. `pinned_roots`: `trust::PINNED_ROOTS`,
+/// except in tests.
 pub fn load_user_plugins(
     data_dir: &Path,
     builtins: &[LoadedPlugin],
+    pinned_roots: &[&str],
 ) -> (Vec<LoadedPlugin>, Vec<PluginProblem>) {
     let plugins_dir = data_dir.join("plugins");
     let state = match read_state(&plugins_dir) {
@@ -626,6 +747,10 @@ pub fn load_user_plugins(
     };
     let mut taken = builtins.to_vec();
     let mut problems = Vec::new();
+    let roots = trust::known(&plugins_dir, pinned_roots).unwrap_or_else(|problem| {
+        problems.push(*problem);
+        None
+    });
     for (id, record) in state.plugins.iter().filter(|(_, r)| r.enabled) {
         if let Some((market, withdrawn)) = record.withdrawal().filter(|(_, w)| w.blocks()) {
             problems.push(PluginProblem {
@@ -637,7 +762,7 @@ pub fn load_user_plugins(
             });
             continue;
         }
-        match load_one(&plugins_dir, id, record, &taken) {
+        match load_one(&plugins_dir, id, record, roots.as_ref(), &taken) {
             Ok(plugin) => taken.push(plugin),
             Err(mut problem) => {
                 // An unreadable manifest names nobody; the record says whose it is.

@@ -37,7 +37,7 @@ describe("按料号查经验库", () => {
         },
       ],
     });
-    expect(h.calls).toEqual([["experience_query", { query: "C2909890", limit: 50 }]]);
+    expect(h.calls).toEqual([["nexteda_experience__experience_query", { query: "C2909890", limit: 50 }]]);
   });
 
   it("没有料号时按完整型号对，不分大小写；对不上就是没有记录", async () => {
@@ -69,6 +69,18 @@ describe("按料号查经验库", () => {
     const found = await lookupExperience(byQuery, { lcsc: "C77", model: "TPS5430" });
     expect(found.records?.map((r) => r.mpn)).toEqual(["TPS5430"]);
     expect(calls).toEqual(["C77", "TPS5430"]);
+  });
+
+  it("插件没授权和别的出错分得开：宿主说的、抛出来的都认", async () => {
+    // `crates/host/src/plugin_proxy.rs` 的原话
+    const text =
+      "plugin nexteda.experience tools are not pinned or changed since they were pinned; call plugins_verify_tool_pins";
+    const refused = { callTool: async () => ({ isError: true, text }) };
+    const thrown = { callTool: async () => Promise.reject(new Error(text)) };
+    for (const gate of [refused, thrown])
+      expect(await lookupExperience(gate, { lcsc: "C1" })).toEqual({ error: text, unauthorized: true });
+    const broken = { callTool: async () => ({ isError: true, text: "integrity check failed" }) };
+    expect(await lookupExperience(broken, { lcsc: "C1" })).toEqual({ error: "integrity check failed" });
   });
 
   it("引脚、封装核对过没有也写出来", async () => {

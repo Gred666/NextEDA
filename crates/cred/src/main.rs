@@ -16,9 +16,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         [action, id] => run(action, id),
-        _ => bail!(
-            "usage: nexteda-cred --version | set|sample|status|remove|get jlcpcb-openapi | domain-set|domain-delete|domain-get <id>"
-        ),
+        _ => bail!("usage: nexteda-cred --version | set|sample|status|remove|get jlcpcb-openapi"),
     }
 }
 
@@ -56,28 +54,7 @@ fn run(action: &str, id: &str) -> Result<()> {
             let payload = credentials.load(id).meta();
             println!("{}", serde_json::to_string(&payload)?);
         }
-        "domain-set" => {
-            let secret = read_secret("Secret")?;
-            credentials.set_domain_secret(id, &secret)?;
-            println!("{id}: domain secret saved in the system credential store");
-        }
-        "domain-delete" => {
-            if credentials.delete_domain_secret(id)? {
-                println!("{id}: removed");
-            } else {
-                println!("{id}: nothing to remove");
-            }
-        }
-        "domain-get" => {
-            let payload = match credentials.get_domain_secret(id)? {
-                Some(secret) => serde_json::json!({ "found": true, "secret": secret }),
-                None => serde_json::json!({ "found": false }),
-            };
-            println!("{}", serde_json::to_string(&payload)?);
-        }
-        _ => bail!(
-            "usage: nexteda-cred --version | set|sample|status|remove|get jlcpcb-openapi | domain-set|domain-delete|domain-get <id>"
-        ),
+        _ => bail!("usage: nexteda-cred --version | set|sample|status|remove|get jlcpcb-openapi"),
     }
     Ok(())
 }

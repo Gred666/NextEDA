@@ -37,6 +37,17 @@ fn host_tool_surface_matches_the_snapshot() {
 /// The manager is a server of its own: none of its tools is on the host the model talks to.
 #[test]
 fn plugin_manager_tool_surface_matches_the_snapshot() {
+    let mut build = Command::new(env!("CARGO"));
+    build
+        .args(["build", "--locked", "--workspace", "--bin", "nexteda-pkg"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"));
+    if !cfg!(debug_assertions) {
+        build.arg("--release");
+    }
+    assert!(
+        build.status().unwrap().success(),
+        "cannot build nexteda-pkg"
+    );
     let data = tempfile::tempdir().unwrap();
     let mut server = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
     server
