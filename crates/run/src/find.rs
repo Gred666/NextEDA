@@ -14,11 +14,21 @@ pub fn find(scope: &ProgramScope, name: &str, path: Option<OsString>) -> Result<
             named.join("、")
         )
     })?;
+    let barred: Vec<PathBuf> = scope
+        .not_in
+        .iter()
+        .filter_map(|dir| dir.canonicalize().ok())
+        .collect();
+    let allowed = |file: &Path| {
+        file.canonicalize()
+            .is_ok_and(|real| !barred.iter().any(|dir| real.starts_with(dir)))
+    };
     if let Some(at) = scope.at.get(name) {
-        return match is_program(at) {
+        // What was outside one project may be in this one, or a link that now leads into it.
+        return match is_program(at) && allowed(at) {
             true => Ok(at.clone()),
             false => Err(format!(
-                "用户给 {name} 指的位置 {} 现在没有程序；请用户重新指",
+                "用户给 {name} 指的位置 {} 现在没有程序，或者在这个工程里；请用户重新指",
                 at.display()
             )),
         };
@@ -33,15 +43,6 @@ pub fn find(scope: &ProgramScope, name: &str, path: Option<OsString>) -> Result<
     if let Some(found) = shipped.into_iter().find_map(|dir| in_folder(&dir)) {
         return Ok(found);
     }
-    let barred: Vec<PathBuf> = scope
-        .not_in
-        .iter()
-        .filter_map(|dir| dir.canonicalize().ok())
-        .collect();
-    let allowed = |file: &Path| {
-        file.canonicalize()
-            .is_ok_and(|real| !barred.iter().any(|dir| real.starts_with(dir)))
-    };
     let path = path.unwrap_or_default();
     std::env::split_paths(&path)
         // A relative one leads to wherever this happens to run.

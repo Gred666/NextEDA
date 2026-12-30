@@ -67,10 +67,11 @@ pub(crate) fn check_choice(
             .is_some_and(|e| e.eq_ignore_ascii_case("exe")),
         "{path} 不是 .exe"
     );
+    // Where it lies counts too: a link in the project can be made to lead elsewhere.
+    let lies = given.parent().and_then(|dir| dir.canonicalize().ok());
+    let project = project.canonicalize()?;
     ensure!(
-        !project
-            .canonicalize()
-            .is_ok_and(|dir| real.starts_with(dir)),
+        !real.starts_with(&project) && !lies.is_some_and(|dir| dir.starts_with(&project)),
         "{path} 在工程里：工程可能是别人给的，里面的程序不能起"
     );
     // As given: a program may look at the name it was started by.
