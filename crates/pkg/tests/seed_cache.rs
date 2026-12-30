@@ -202,21 +202,23 @@ fn our_portable_plugins_go_from_the_release_script_to_an_offline_computer() -> R
         String::from_utf8_lossy(&out.stderr)
     );
 
+    let index: Value = serde_json::from_slice(&fs::read(at("out/marketplace.json"))?)?;
+    let packaged = index["plugins"].as_array().map_or(0, Vec::len);
+    assert!(packaged >= 10, "{index}");
     let computer = Computer::new(&keepers);
     let report = computer.seed(&at("out/seed-cache"))?;
     assert_eq!(
         (report.installed.len(), report.failed.len()),
-        (10, 0),
+        (packaged, 0),
         "{report:?}"
     );
     for seeded in &report.installed {
         assert_eq!(seeded.endorsement.tier, EndorsementTier::Official);
     }
     let (loaded, problems) = computer.loaded();
-    assert_eq!(loaded.len(), 10, "{problems:?}");
+    assert_eq!(loaded.len(), packaged, "{problems:?}");
 
     // The market file signed in the same run is one a program would take, with the number asked for.
-    let index: Value = serde_json::from_slice(&fs::read(at("out/marketplace.json"))?)?;
     assert_eq!(index["sequence"], 3);
     fs::copy(at("trust-roots.json"), at("out/trust-roots.json"))?;
     let place = at("out").display().to_string();
