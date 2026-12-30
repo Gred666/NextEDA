@@ -97,8 +97,8 @@ impl PluginAsks {
         }
     }
 
-    /// Let the plugin ask until the returned call is finished or dropped. What it asks for is done
-    /// in `dir`.
+    /// Let the plugin ask until the returned call is finished or dropped. Programs run in `dir`;
+    /// what reaches the web, with the user's keys, stays out of a folder that the plugin fills.
     pub(crate) fn open(self: &Arc<Self>, dir: Option<&Path>) -> Result<AskCall> {
         let mut token = [0u8; 16];
         getrandom::fill(&mut token).map_err(|e| anyhow::anyhow!("draw a call token: {e}"))?;
@@ -108,7 +108,10 @@ impl PluginAsks {
             waiting: Mutex::new(Some(HashMap::new())),
             asked: AtomicU64::new(0),
             done: Mutex::default(),
-            starts: ((self.args)()?, dir.map(Path::to_path_buf)),
+            starts: (
+                (self.args)()?,
+                dir.filter(|_| self.bare).map(Path::to_path_buf),
+            ),
             ended: watch::Sender::new(false),
         });
         lock(&self.calls).insert(token.clone(), traffic.clone());
