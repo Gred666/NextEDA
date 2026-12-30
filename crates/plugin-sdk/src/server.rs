@@ -1,7 +1,8 @@
 //! The MCP server of a plugin that answers one call at a time: a loop over standard input and
 //! output, without threads or an async runtime, so that it also runs as WebAssembly. A tool may
-//! ask the host for the web while it runs ([`Call::http`]), to run a program ([`Call::run`]), or to
-//! pass something on to a bench instrument ([`Call::device`]).
+//! ask the host for the web while it runs ([`Call::http`]), to run a program ([`Call::run`]), to
+//! pass something on to a bench instrument ([`Call::device`]) or to ask the user
+//! ([`Call::confirm`]).
 
 use crate::changes::{CHANGES_META_KEY, Changes};
 use crate::instrument::{
@@ -12,7 +13,7 @@ use crate::programs::{PROGRAMS_META_KEY, ProgramEnd, ProgramWant, RUN_METHOD};
 use crate::web::{HTTP_METHOD, NETWORK_META_KEY, WebWant};
 use crate::{
     DATA_DIR_META_KEY, FILES_CHANGED_META_KEY, FILES_READ_META_KEY, KEEP_RUNNING_CAPABILITY,
-    RUN_DIR_META_KEY,
+    PROJECT_ROOT_META_KEY, RUN_DIR_META_KEY,
 };
 use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
@@ -72,6 +73,26 @@ impl<'a> Call<'a> {
     /// `"data": "plugin-data"`.
     pub fn data_dir(&self) -> Option<&Path> {
         self.meta[DATA_DIR_META_KEY].as_str().map(Path::new)
+    }
+
+    /// The project the call comes from, for a plugin with a folder of its own that keeps things
+    /// apart by project. It gives no access to it.
+    pub fn project(&self) -> Option<&str> {
+        self.meta[PROJECT_ROOT_META_KEY].as_str()
+    }
+
+    /// Shows the user `message` and waits for a yes or no, when the manifest says
+    /// `"confirm": true`. Meanwhile other calls may change the plugin's own folder: look again
+    /// before writing to it.
+    pub fn confirm(&mut self, message: &str) -> Result<bool, String> {
+        let form = json!({ "mode": "form", "message": message, "requestedSchema": {
+            "type": "object", "properties": { "approve": { "type": "boolean" } },
+            "required": ["approve"] } });
+        let answer = (self.host)("elicitation/create", vec![form]).remove(0)?;
+        match answer["action"].as_str() {
+            Some("cancel") => Err("the call was cancelled".to_owned()),
+            action => Ok(action == Some("accept") && answer["content"]["approve"] == true),
+        }
     }
 
     /// The instrument this call names, when the manifest declares its address; for a tool in
@@ -367,6 +388,53 @@ mod tests {
             json!({ "call": "t", "write": "KklETj8K", "read": { "max": 64, "waitMs": 5 } })
         );
         assert_eq!(lines[2]["result"]["structuredContent"], "dmm1");
+    }
+
+    #[test]
+    fn a_call_asks_the_user_and_only_a_yes_is_one() {
+        let said = [
+            json!({ "action": "accept", "content": { "approve": true } }),
+            json!({ "action": "accept", "content": { "approve": false } }),
+            json!({ "action": "accept" }),
+            json!({ "action": "decline", "content": { "approve": true } }),
+            json!({ "action": "cancel" }),
+        ];
+        let mut input = String::new();
+        for (at, said) in said.iter().enumerate() {
+            let call = json!({ "jsonrpc": "2.0", "id": at, "method": "tools/call", "params": {
+                "name": "x", "_meta": { "io.nexteda/projectRoot": "/p" } } });
+            let id = format!("ask-{}", at + 1);
+            let answer = json!({ "jsonrpc": "2.0", "id": id, "result": said });
+            input.push_str(&format!("{call}\n{answer}\n"));
+        }
+        let mut out = Vec::new();
+        let call = |_: &str, _: Value, call: &mut Call| {
+            assert_eq!(call.project(), Some("/p"));
+            let said = call
+                .confirm("写吗")
+                .map_err(|why| json!({ "error": why }))?;
+            Ok(json!({ "said": said }))
+        };
+        serve(("t", "1"), &json!([]), call, input.as_bytes(), &mut out).unwrap();
+        let lines = std::str::from_utf8(&out).unwrap().lines();
+        let lines: Vec<Value> = lines.map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines[0]["method"], "elicitation/create");
+        assert_eq!(lines[0]["params"]["message"], "写吗");
+        let got: Vec<_> = (lines.iter().skip(1).step_by(2))
+            .map(|l| l["result"]["structuredContent"].clone())
+            .collect();
+        let no = json!({ "said": false });
+        let cancelled = json!({ "error": "the call was cancelled" });
+        assert_eq!(
+            got,
+            [
+                json!({ "said": true }),
+                no.clone(),
+                no.clone(),
+                no,
+                cancelled
+            ]
+        );
     }
 
     #[test]

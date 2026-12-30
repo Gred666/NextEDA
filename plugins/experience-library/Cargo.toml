@@ -4,10 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-[lib]
-name = "nexteda_experience"
-path = "src/lib.rs"
-
+# Shipped as WebAssembly (`scripts/build-plugins.mjs`); built for this computer only to be tested.
 [[bin]]
 name = "nexteda-experience"
 path = "src/main.rs"
@@ -15,12 +12,10 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 nexteda-plugin-sdk = { path = "../../crates/plugin-sdk" }
-rmcp.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tokio.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

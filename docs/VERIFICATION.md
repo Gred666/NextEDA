@@ -26,7 +26,7 @@ cargo test --locked -p nexteda-host --test mcp_stdio need_the_human
 cargo test --locked -p nexteda-host data_dir
 cargo test --locked -p nexteda-host --test data_dir
 # 跑完任何测试，真实的 %USERPROFILE%\.nexteda-data 都不该因此多出东西；CI 上查它没有被建出来
-# 本机经验库插件（#371 / #595，独立 Layer-2 进程插件 `nexteda.experience`）：存储层单测、150 题检索基准、工具面快照，和经真实宿主的确认（双协议）、并发、强杀、备份恢复、损坏、旧库迁移测试（测试自己用临时的 NEXTEDA_DATA_DIR，不碰本机的库）：
+# 本机经验库插件（#371 / #579，WASM 插件 `nexteda.experience`）：存储层单测、150 题检索基准、工具面快照，和经真实宿主的确认（双协议）、并发、强杀、备份恢复、损坏的库（测试自己用临时的 NEXTEDA_DATA_DIR，不碰本机的库）：
 cargo test --locked -p nexteda-experience
 cargo test --locked -p nexteda-host --test experience_stdio -- --nocapture
 

@@ -308,15 +308,7 @@ test("this repository: the crates of every executable the installer stages have 
   skip: !hasCargo && "cargo is not installed",
 }, () => {
   const metadata = cargoMetadata(REPO_ROOT);
-  const pluginBins = fs
-    .readdirSync(path.join(REPO_ROOT, "plugins"))
-    .map((d) => path.join(REPO_ROOT, "plugins", d, "nexteda-plugin.json"))
-    .filter((f) => fs.existsSync(f))
-    .map((f) => JSON.parse(fs.readFileSync(f, "utf8")))
-    .filter((m) => m.kind === "process" && /^[A-Za-z0-9_-]+$/.test(m.entry))
-    .map((m) => m.entry);
-  assert.deepEqual(pluginBins, ["nexteda-experience"]);
-  const crates = cratesFromMetadata(metadata, [...HOST_PROGRAMS, ...pluginBins]);
+  const crates = cratesFromMetadata(metadata, HOST_PROGRAMS);
   const hostOnly = cratesFromMetadata(metadata, ["nexteda-host"]);
   for (const excluded of [
     "keyring-core",

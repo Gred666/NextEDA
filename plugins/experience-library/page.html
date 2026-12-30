@@ -119,8 +119,10 @@ async function look() {
   try {
     const args = { limit: 50, ...(query ? { query } : {}) };
     const result = await ask("tools/call", { name: "experience_query", arguments: args });
-    if (result.isError) throw new Error(result.content?.[0]?.text ?? "没有说明原因");
-    shown = draw(result.structuredContent ?? JSON.parse(result.content[0].text), query);
+    if (result.isError) {
+      throw new Error(result.structuredContent?.error ?? result.content?.[0]?.text ?? "没有说明原因");
+    }
+    shown = draw(result.structuredContent, query);
   } catch (error) {
     shown = [make("p", `没查成：${error.message}`)];
   }

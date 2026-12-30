@@ -62,7 +62,7 @@ pnpm -C apps/desktop build
 pnpm -C apps/desktop exec playwright test
 ```
 
-从源码启动桌面窗口：
+从源码启动桌面窗口（编插件要装 [LLVM](https://releases.llvm.org) 并把 `clang` 放进 PATH，经验库里的 SQLite 是 C 写的；用安装包的人不需要）：
 
 ```powershell
 node scripts/build-plugins.mjs

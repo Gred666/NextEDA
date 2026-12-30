@@ -88,10 +88,21 @@ function compile(repoRoot, crates) {
     `--remap-path-prefix=${repoRoot}=nexteda`,
     "-Cstrip=symbols",
   ];
-  const env = { ...process.env, CARGO_ENCODED_RUSTFLAGS: flags.join("\x1f") };
+  // The C code of SQLite, in the experience library, needs clang. Its own headers stand in for an SDK.
+  const libc = path.join(repoRoot, "plugins/experience-library/libc").replaceAll("\\", "/");
+  const env = {
+    ...process.env,
+    CARGO_ENCODED_RUSTFLAGS: flags.join("\x1f"),
+    CC_SHELL_ESCAPED_FLAGS: "1",
+    CFLAGS_wasm32_wasip1: `-nostdlibinc -isystem "${libc}" -DSQLITE_OS_OTHER=1 -DSQLITE_TEMP_STORE=3 -DSQLITE_OMIT_WAL`,
+  };
   const run = spawnSync("cargo", args, { cwd: repoRoot, encoding: "utf8", env });
   if (run.error || run.status !== 0) {
-    throw new Error(`cargo ${args.join(" ")} failed: ${run.error?.message ?? run.stderr}`);
+    const why = run.error?.message ?? run.stderr;
+    const clang = /failed to find tool "?clang/i.test(why)
+      ? "\n\nThe experience library is built with clang: install LLVM (https://releases.llvm.org) and put it on PATH."
+      : "";
+    throw new Error(`cargo ${args.join(" ")} failed: ${why}${clang}`);
   }
 }
 
