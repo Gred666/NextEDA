@@ -31,22 +31,13 @@ describe("reviewGap", () => {
     expect(reviewGap([entry(1), unfinished], [])).toBeUndefined();
   });
 
-  it("names a stale review until a later one covers what it was about", () => {
-    const stale = entry(1, { stale: true, dependsOn: ["part:R5"] });
-    expect(reviewGap([stale], [])).toEqual({ reason: "changed_since_review", records: [stale] });
-    // Another file, same file without the object, same subject alone, or empty scope answers nothing.
-    for (const other of [
-      entry(2, { boundFiles: { "b.sch": "h" }, dependsOn: ["part:R5"] }),
-      entry(2),
-      entry(2, { subject: "review 1", boundFiles: { "b.sch": "h" } }),
-      entry(2, { boundFiles: {}, dependsOn: [] }),
-    ]) {
-      expect(reviewGap([stale, other], [])).toEqual({ reason: "changed_since_review", records: [stale] });
-    }
-    expect(reviewGap([stale, entry(2, { dependsOn: ["part:R5"] })], [])).toBeUndefined();
-    // The objects alone, without the file, do not answer it either.
-    const objectsOnly = entry(2, { boundFiles: {}, dependsOn: ["part:R5"] });
-    expect(reviewGap([stale, objectsOnly], [])?.reason).toBe("changed_since_review");
+  it("names a stale review, and found issues, until the host says a later one answers them", () => {
+    const stale = entry(1, { stale: true });
+    expect(reviewGap([stale, entry(2)], [])).toEqual({ reason: "changed_since_review", records: [stale] });
+    const problem = entry(1, { review: found });
+    expect(reviewGap([problem, entry(2)], [])).toEqual({ reason: "review_found_issues", records: [problem] });
+    const answered = { archived: "#2 is the same check made later", stale: true };
+    expect(reviewGap([entry(1, { review: found, ...answered }), entry(2)], [])).toBeUndefined();
   });
 
   it("leaves out what the host set aside: a replaced review, or one of a discarded copy", () => {
@@ -57,62 +48,8 @@ describe("reviewGap", () => {
     expect(reviewGap([entry(1, { stale: true, archived })], [])).toEqual({ reason: "no_review" });
   });
 
-  it("only lets a post-change review covering the same files and objects clear found issues", () => {
-    const whole = entry(1, { stale: true, boundFiles: {} });
-    expect(reviewGap([whole, entry(2)], [])?.reason).toBe("changed_since_review");
-    expect(reviewGap([whole, entry(2, { boundFiles: {} })], [])?.reason).toBe("changed_since_review");
-
-    // Unchanged issues_found: no "no_issues" review can clear it before a change happens,
-    // even with identical files, objects, and subject.
-    const problem = entry(2, {
-      stale: false,
-      boundFiles: { "a.pcb": "h1" },
-      dependsOn: ["part:R5"],
-      review: found,
-    });
-    expect(reviewGap([entry(1), problem], [])).toEqual({ reason: "review_found_issues", records: [problem] });
-    for (const noChange of [
-      entry(3, { boundFiles: { "a.pcb": "h1" }, dependsOn: ["part:R5"], subject: "review 2" }),
-      entry(3, { boundFiles: {}, dependsOn: [] }),
-      entry(3, { subject: "review 2", boundFiles: { "b.sch": "h1" } }),
-    ]) {
-      expect(reviewGap([problem, noChange], [])).toEqual({
-        reason: "review_found_issues",
-        records: [problem],
-      });
-    }
-
-    // After a change makes the issues_found review stale, only a later fresh no_issues review
-    // covering all its files and objects clears it; matching subject or empty scope does not.
-    const fixedProblem = entry(2, {
-      stale: true,
-      boundFiles: { "a.pcb": "h1" },
-      dependsOn: ["part:R5"],
-      review: found,
-    });
-    for (const insufficient of [
-      entry(3, { subject: "review 2", boundFiles: { "b.sch": "h2" } }),
-      entry(3, { boundFiles: {}, dependsOn: [] }),
-      entry(3, { boundFiles: { "a.pcb": "h2" } }),
-      entry(3, { boundFiles: {}, dependsOn: ["part:R5"] }),
-    ]) {
-      expect(reviewGap([fixedProblem, insufficient], [])).toEqual({
-        reason: "changed_since_review",
-        records: [fixedProblem],
-      });
-    }
-    expect(
-      reviewGap(
-        [fixedProblem, entry(3, { boundFiles: { "a.pcb": "h2", "b.sch": "h2" }, dependsOn: ["part:R5"] })],
-        [],
-      ),
-    ).toBeUndefined();
-  });
-
-  it("does not let a review of objects alone answer one about files", () => {
-    const problem = entry(1, { review: found });
+  it("does not take a review of objects alone for one of files", () => {
     const objectsOnly = entry(2, { boundFiles: {}, dependsOn: ["req:R-2"] });
-    expect(reviewGap([problem, objectsOnly], [])?.reason).toBe("review_found_issues");
     expect(reviewGap([objectsOnly], ["b.sch"])).toEqual({ reason: "not_covered", files: ["b.sch"] });
   });
 

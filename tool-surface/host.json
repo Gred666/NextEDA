@@ -680,7 +680,7 @@
             "type": "string"
           },
           "supersedes": {
-            "description": "Conclusions this one takes the place of, by `recordId` (or `id` where only one has it) from workspace_list_evidence: after a fault is fixed and the check run again, the old `fail`. They are kept, marked `archived`, and no longer asked for. Only for the same check: a new run of the same tool on the same files, a datasheet for a datasheet. What the user or a measurement said is replaced only by the user or a measurement, and they see it on the card.",
+            "description": "Only with source user or measurement: older conclusions the user sets aside with this one, by `recordId` (or `id` where only one has it) from workspace_list_evidence. They see each on the card. Otherwise leave it out: the same tool asked the same thing again after the design changed (or under the same `subject`), or an opinion or datasheet reading recorded again under the same `subject`, takes the place of its older result by itself.",
             "items": {
               "type": "string"
             },

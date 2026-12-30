@@ -273,7 +273,7 @@ pnpm -C packages/agent-runtime test
 - **挡不住什么**：别的 MCP 客户端自己决定 `_meta` 里填什么，所以 `independent` 只在经 NextEDA 运行时时可信，看记录要连 `client` 一起看。也保证不了复核质量：主程写 brief，可以写得偏；同一家模型换个上下文仍有系统性偏爱。本机能跑脚本直接起一个宿主冒充运行时的情形不在这里防。
 - **等级**：复核意见是模型的判断，来源只能是 `inference` 或 `unverified`（宿主拒绝别的来源带 `review`），所以 `verdict` 永远不是 `pass`：查出问题记 `fail`，没查出问题记 `unverified`，区别在 `review.outcome`（`no_issues`、`issues_found`、`incomplete`）。
 - **哪些子 Agent 算复核**：档案 frontmatter `review: true`，内置 `reviewer` 有。它们多一个运行时自带的 `submit_review` 工具（subject、outcome、summary，可选 files、dependsOn），没调它就不记，也不算复核过。`dependsOn` 照 #357、#401：只抄工具给的；`files` 是委派时的 `artifactPaths` 加它自己列的。两样都没有就按整个工程过期。
-- **高危节点**：改查 `workspace_list_evidence` 里 `review.independent` 为真的记录。没过期且 `outcome` 为 `no_issues` 的才算数；过期的、查出问题的都写进提醒（哪一条、为什么），除非之后有一条没过期、没问题、盖得住它的记录（必须全包含原记录绑定的文件和对象；查出问题的记录还必须已因改动过期，没改动前不能被新的「没问题」盖掉；标题相同不算；没写明看了什么的「没问题」盖不掉任何东西；只写了对象的记录盖不住绑了文件的）。宿主列不出证据时退回本会话记录。
+- **高危节点**：改查 `workspace_list_evidence` 里 `review.independent` 为真的记录。没过期且 `outcome` 为 `no_issues` 的才算数；过期的、查出问题的都写进提醒（哪一条、为什么），宿主标了 `archived` 的除外。哪次复核答复了哪次，由宿主认（内容改过之后再复核，并且旧的点到的文件和对象都在里面），规则见 [证据体系重构](证据体系架构重构.md#修好的扔掉的不再提醒)，运行时不再自己判一遍。宿主列不出证据时退回本会话记录。
 - **提升工作副本**：问的是「提升之后这些结论还成不成立」，所以带 `runId` 列证据（`workspace_list_evidence` 新增的可选参数）：副本的文件顶替工程里的同名文件再判过期。复核过工程、之后副本改了复核读过的内容，会提醒；复核的就是这份副本，不提醒，提升后记录照样有效。副本新增、改、删的文件还要在某条有效记录绑定的文件里（或那条是整个工程的）。
 - **复核工作副本**：`submit_review` 有可选的 `runId`；`files` 或委派的 `artifactPaths` 里写了 `.nexteda/workcopy/<id>/…` 的，运行时自己换成工程路径加 `runId`，宿主绑定副本里的内容，不靠模型记得说。
 - **限制**：制造导出和打包导出从参数看不出对应哪个设计文件，只要求有有效记录。记在副本上、后来副本被丢弃的复核，在工程上看是过期的，会被点名，直到有一条新的复核盖住它。

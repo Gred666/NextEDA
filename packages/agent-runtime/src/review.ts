@@ -103,7 +103,7 @@ export interface ListedEvidence {
   subject: string;
   stale: boolean;
   staleReasons?: string[];
-  /** Set by the host when another conclusion took its place or its work copy was discarded. */
+  /** Set by the host when a later review answers it, the person set it aside, or its work copy was discarded. */
   archived?: string;
   boundFiles?: Record<string, string>;
   dependsOn?: string[];
@@ -123,35 +123,16 @@ function wholeProject(record: ListedEvidence): boolean {
   return Object.keys(record.boundFiles ?? {}).length === 0 && (record.dependsOn ?? []).length === 0;
 }
 
-/** Whether `later` (a fresh `no_issues` review) supersedes `earlier`. */
-function supersedes(later: ListedEvidence, earlier: ListedEvidence): boolean {
-  // A "no_issues" review that did not name what it checked cannot supersede anything,
-  // and a narrow review cannot answer a whole-project one. Matching subjects alone never counts.
-  if (wholeProject(later) || wholeProject(earlier)) return false;
-  // A review that found issues can only be cleared after what it checked changed (so it went stale).
-  if (earlier.review?.outcome === "issues_found" && !earlier.stale) return false;
-  const files = Object.keys(later.boundFiles ?? {});
-  return (
-    Object.keys(earlier.boundFiles ?? {}).every((f) => files.includes(f)) &&
-    (earlier.dependsOn ?? []).every((d) => later.dependsOn?.includes(d))
-  );
-}
-
 /**
  * What an irreversible step is missing, or undefined when the recorded reviews cover it. `changed` are
  * the files the step is about to write or remove, when the step says which.
  */
 export function reviewGap(evidence: ListedEvidence[], changed: string[]): ReviewGap | undefined {
-  // The host lets only another finished review, or the person, take the place of a review.
-  const reviews = evidence
-    .filter((e) => e.review?.independent === true && !e.archived)
-    .sort((a, b) => a.id - b.id);
+  // Which review a later one answers is for the host to say (`archived`).
+  const reviews = evidence.filter((e) => e.review?.independent === true && !e.archived);
   const good = reviews.filter((r) => !r.stale && r.review?.outcome === "no_issues");
   const open = reviews.filter(
-    (r) =>
-      r.review?.outcome !== "incomplete" &&
-      (r.stale || r.review?.outcome === "issues_found") &&
-      !good.some((g) => g.id > r.id && supersedes(g, r)),
+    (r) => r.review?.outcome !== "incomplete" && (r.stale || r.review?.outcome === "issues_found"),
   );
   const found = open.filter((r) => !r.stale);
   if (found.length > 0) return { reason: "review_found_issues", records: found };
