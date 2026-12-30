@@ -292,6 +292,9 @@
           "outputPath"
         ],
         "type": "object"
+      },
+      "_meta": {
+        "io.nexteda/reviewFirst": true
       }
     },
     {
@@ -396,7 +399,8 @@
         "type": "object"
       },
       "_meta": {
-        "io.nexteda/humanConfirmation": "elicitation"
+        "io.nexteda/humanConfirmation": "elicitation",
+        "io.nexteda/reviewFirst": true
       }
     },
     {

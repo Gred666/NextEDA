@@ -1461,6 +1461,7 @@ fn write_probe_plugin(plugins: &Path, id: &str, files: &[&str]) -> Result<std::p
             "network": "none",
             "externalBinary": ["node"]
         },
+        "reviewFirstTools": ["crash"],
         "signature": { "publisher": "test", "status": "unsigned" }
     });
     fs::write(
@@ -1552,6 +1553,21 @@ fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
     for tool in ["probe", "spawn_beater", "ignore_eof", "crash"] {
         assert!(names.contains(&format!("test_probe__{tool}")), "{names:?}");
     }
+    // Which calls should rest on a review is said by the host of its own, by a plugin of its own.
+    let tools = client.request("tools/list", json!({}))?;
+    let tools = tools["result"]["tools"].as_array().context("tools")?;
+    let marked = tools
+        .iter()
+        .filter(|t| t["_meta"]["io.nexteda/reviewFirst"] == true);
+    let marked: std::collections::BTreeSet<_> = marked.filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(
+        marked.into_iter().collect::<Vec<_>>(),
+        [
+            "test_probe__crash",
+            "workspace_export_bundle",
+            "workspace_promote_workcopy"
+        ]
+    );
 
     // A forwarded call: the plugin sees no host secret, runs in its own directory, gets the
     // host's run directory rather than the client's, and its file comes back as a link.
