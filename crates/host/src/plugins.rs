@@ -15,8 +15,7 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) const RESERVED_HOST_TOOL_PREFIXES: [&str; 3] = ["workspace_", "plugins_", "pack_"];
-/// v2 stores the full pinned descriptors so a re-pin prompt can show the old text; v1 (digest
-/// only) is still read.
+/// The pinned descriptors are kept whole, so that a re-pin prompt can show the old text.
 const PIN_FILE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone)]
@@ -97,25 +96,14 @@ pub struct ToolPinVerification {
 #[serde(rename_all = "camelCase")]
 struct PinFile {
     version: u32,
-    pins: BTreeMap<String, PinEntry>,
+    pins: BTreeMap<String, PinnedTools>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-enum PinEntry {
-    Full {
-        sha256: String,
-        tools: Vec<McpToolDescriptor>,
-    },
-    /// v1 entry: only the digest was kept.
-    DigestOnly(String),
-}
-
-/// The pin a plugin had before this call; `tools` is `None` for v1 pins.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The pin a plugin had before this call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinnedTools {
     pub sha256: String,
-    pub tools: Option<Vec<McpToolDescriptor>>,
+    pub tools: Vec<McpToolDescriptor>,
 }
 
 /// Comparison of reported `tools/list` metadata with the stored pin.
@@ -240,16 +228,7 @@ pub fn plan_tool_pin(
             );
         }
     }
-    let pinned = file.pins.get(plugin_id).map(|entry| match entry {
-        PinEntry::Full { sha256, tools } => PinnedTools {
-            sha256: sha256.clone(),
-            tools: Some(tools.clone()),
-        },
-        PinEntry::DigestOnly(sha256) => PinnedTools {
-            sha256: sha256.clone(),
-            tools: None,
-        },
-    });
+    let pinned = file.pins.get(plugin_id).cloned();
     let mut sorted = tools.to_vec();
     sorted.sort_by(|a, b| a.name.cmp(&b.name));
     // What the human approves: this plugin moving from exactly this old pin to exactly this new one.
@@ -296,7 +275,7 @@ pub fn commit_tool_pin(
     file.version = PIN_FILE_VERSION;
     file.pins.insert(
         plugin_id.to_owned(),
-        PinEntry::Full {
+        PinnedTools {
             sha256: plan.digest.clone(),
             tools: plan.tools.clone(),
         },
@@ -337,8 +316,8 @@ fn read_pin_file(pin_path: &Path) -> Result<PinFile> {
             let parsed = serde_json::from_str::<PinFile>(&fs::read_to_string(pin_path)?)
                 .context("parse mcp-pins.json")?;
             ensure!(
-                (1..=PIN_FILE_VERSION).contains(&parsed.version),
-                "unsupported mcp-pins.json version {} (expected 1..={})",
+                parsed.version == PIN_FILE_VERSION,
+                "unsupported mcp-pins.json version {} (expected {})",
                 parsed.version,
                 PIN_FILE_VERSION
             );

@@ -475,7 +475,7 @@ mod tests {
         fs::create_dir_all(project.join("hw"))?;
         fs::create_dir_all(project.join(".nexteda"))?;
         fs::write(project.join("hw").join("board.txt"), "R1")?;
-        fs::write(project.join(".nexteda").join("evidence.jsonl"), "{}")?;
+        fs::write(project.join(".nexteda").join("audit.jsonl"), "{}")?;
         let outside = tmp.path().join("outside.txt");
         fs::write(&outside, "secret")?;
         // Outside too, but the caller was asked for it by a link of the host's.
@@ -495,7 +495,7 @@ mod tests {
             .into_owned();
         let record = project
             .join(".nexteda")
-            .join("evidence.jsonl")
+            .join("audit.jsonl")
             .to_string_lossy()
             .into_owned();
         let out = outside.to_string_lossy().into_owned();
@@ -634,7 +634,7 @@ mod tests {
         let records = [
             project.join(".git").join("config"),
             project.join("sub").join(".git").join("config"),
-            project.join("sub").join(".NextEDA").join("evidence.jsonl"),
+            project.join("sub").join(".NextEDA").join("audit.jsonl"),
             project.join("Node_Modules").join("x.js"),
         ];
         for file in &records {

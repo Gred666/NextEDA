@@ -133,7 +133,7 @@ export function evidenceMark(
   e: Pick<BoardEvidence, "verdict" | "stale" | "integrity" | "sourceUnverified">,
 ): EvidenceMark {
   if (e.integrity === "altered") return "fail";
-  const counts = e.integrity === undefined || e.integrity === "sound" || e.integrity === "beforeMarks";
+  const counts = e.integrity === undefined || e.integrity === "sound";
   if (e.stale || !counts) return "none";
   if (e.verdict === "fail") return "fail";
   return e.verdict === "pass" && !e.sourceUnverified ? "pass" : "none";

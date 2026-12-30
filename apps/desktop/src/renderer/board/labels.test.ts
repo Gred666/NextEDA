@@ -196,7 +196,6 @@ describe("看板的人话", () => {
   it("宿主担保不了的「通过」不画成通过；被改过的画成有问题", () => {
     const pass = { verdict: "pass", stale: false };
     expect(evidenceMark({ ...pass, integrity: "sound" })).toBe("pass");
-    expect(evidenceMark({ ...pass, integrity: "beforeMarks" })).toBe("pass");
     for (const integrity of ["unconfirmed", "otherKey", "newer"] as const) {
       expect(evidenceMark({ ...pass, integrity })).toBe("none");
       // 别人签的「不通过」也不算数，宿主没拿它当结论

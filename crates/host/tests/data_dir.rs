@@ -57,23 +57,3 @@ fn a_relative_data_folder_is_refused() {
     );
     assert!(!project.path().join(".nexteda").exists());
 }
-
-/// The one test that leaves the folder to the host. The project does not exist, so the host stops
-/// before it touches any data.
-#[cfg(windows)]
-#[test]
-fn the_host_says_at_start_where_older_data_was_left() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::create_dir_all(dir.path().join("NextEDA/experience")).unwrap();
-    let host = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
-        .args(["mcp", "--project"])
-        .arg(dir.path().join("missing"))
-        .env_remove("NEXTEDA_DATA_DIR")
-        .env("LOCALAPPDATA", dir.path())
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&host.stderr);
-    assert!(said.contains("open project root"), "{said}");
-    assert!(said.contains("was not moved and not deleted"), "{said}");
-}

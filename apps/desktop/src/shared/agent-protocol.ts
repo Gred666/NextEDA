@@ -283,7 +283,7 @@ export interface BoardStatus {
 }
 
 /** 宿主能不能担保这条记录：`unconfirmed`、`otherKey`、`newer`、`altered` 都不算数 */
-export type BoardIntegrity = "sound" | "beforeMarks" | "unconfirmed" | "otherKey" | "newer" | "altered";
+export type BoardIntegrity = "sound" | "unconfirmed" | "otherKey" | "newer" | "altered";
 
 export interface BoardEvidence {
   id: number;

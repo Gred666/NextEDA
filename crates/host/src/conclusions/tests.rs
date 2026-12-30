@@ -1,30 +1,4 @@
 use super::*;
-use std::cell::Cell;
-
-thread_local! {
-    static BEFORE: Cell<bool> = const { Cell::new(false) };
-}
-
-/// While it lives, this thread records as NextEDA did before #588: lines in `evidence.jsonl`.
-pub(crate) struct BeforeSigning;
-
-impl BeforeSigning {
-    pub(crate) fn begin() -> Self {
-        BEFORE.set(true);
-        Self
-    }
-}
-
-impl Drop for BeforeSigning {
-    fn drop(&mut self) {
-        BEFORE.set(false);
-    }
-}
-
-pub(super) fn before_signing() -> bool {
-    BEFORE.get()
-}
-
 use crate::workspace::{EvidenceInput, EvidenceList, WorkspaceSession};
 use nexteda_plugin_sdk::EvidenceSource;
 use serde_json::{Value, json};
@@ -69,7 +43,7 @@ fn integrity(list: &EvidenceList) -> Vec<Integrity> {
     list.evidence.iter().map(|e| e.integrity).collect()
 }
 
-use Integrity::{BeforeMarks, OtherKey, Sound, Unconfirmed};
+use Integrity::{OtherKey, Sound, Unconfirmed};
 
 #[test]
 fn a_conclusion_is_a_signed_file_that_shows_every_change() -> Result<()> {
@@ -86,7 +60,6 @@ fn a_conclusion_is_a_signed_file_that_shows_every_change() -> Result<()> {
         (integrity(&list), list.log_problems),
         (vec![Sound; 2], vec![])
     );
-    assert_eq!(fs::read(lab.root().join(".nexteda").join(OLD_LOG))?, b"");
     let genuine = fs::read_to_string(&path)?;
     fs::write(&path, genuine.replace(r#""sig":""#, r#""sig":"A"#))?;
     for ws in [&mut ws, &mut Lab::again(&lab)?] {
@@ -224,56 +197,6 @@ fn two_branches_of_one_project_merge() -> Result<()> {
     let unique: HashSet<_> = list.evidence.iter().map(|e| &e.record.record_id).collect();
     assert_eq!(unique.len(), 3, "record ids do not");
     assert_eq!(ws.record_evidence(said("after", "fail"))?.id, 3);
-    Ok(())
-}
-
-/// Not signed after the fact, not listed twice, and judged as before.
-#[test]
-fn what_was_recorded_before_signing_stays_as_it_was() -> Result<()> {
-    let lab = Lab::new()?;
-    let before = BeforeSigning::begin();
-    lab.open("me")?.record_evidence(said("R1", "fail"))?;
-    drop(before);
-    let log = lab.root().join(".nexteda").join(OLD_LOG);
-    let text = fs::read(&log)?;
-    let mut ws = lab.open("me")?;
-    assert_eq!(ws.record_evidence(said("R2", "fail"))?.id, 2);
-    let list = ws.evidence_list()?;
-    assert_eq!(
-        (integrity(&list), list.log_problems),
-        (vec![Sound; 2], vec![])
-    );
-    assert_eq!(list.evidence[0].record.record_id, None);
-    assert_eq!(fs::read(&log)?, text, "nothing is added to the old log");
-    drop(ws);
-    // On another computer the old mark cannot be checked, whatever is confirmed.
-    let mut ws = lab.open("colleague")?;
-    let list = ws.evidence_list()?;
-    assert_eq!(integrity(&list), [OtherKey, Unconfirmed]);
-    let me = list.evidence[1].signer.clone().expect("a signer");
-    ws.confirm_signer(&me.public_key, Some("me"))?;
-    assert_eq!(integrity(&ws.evidence_list()?), [OtherKey, Sound]);
-    Ok(())
-}
-
-/// A line may not claim to be one of the signed records, nor bring a made-up signer.
-#[test]
-fn a_line_of_the_old_log_is_no_signed_record() -> Result<()> {
-    let lab = Lab::new()?;
-    let mut ws = lab.open("me")?;
-    let real = ws.record_evidence(said("R1", "fail"))?;
-    drop(ws);
-    // As a stranger would send it: never opened here before.
-    fs::remove_dir_all(lab.dir.path().join("me"))?;
-    let mut line = serde_json::to_value(&real)?;
-    line["id"] = json!(1_u64 << 40);
-    line["verdict"] = json!("pass");
-    let log = lab.root().join(".nexteda").join(OLD_LOG);
-    fs::write(log, format!("{line}\n"))?;
-    let mut ws = lab.open("me")?;
-    let list = ws.evidence_list()?;
-    assert_eq!(integrity(&list), [BeforeMarks, Unconfirmed]);
-    assert_eq!(list.evidence[0].record.record_id, None);
     Ok(())
 }
 

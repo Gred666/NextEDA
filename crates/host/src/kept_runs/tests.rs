@@ -235,35 +235,24 @@ fn runs_of_pages_are_counted_apart() -> Result<()> {
     Ok(())
 }
 
-/// Removing or spoiling lines of the evidence frees none of the runs they named, and a line
-/// written by hand keeps what it names too.
+/// Removing or spoiling records of the evidence frees none of the runs they named.
 #[test]
-fn damage_to_the_log_frees_no_cited_run() -> Result<()> {
-    let _before = crate::conclusions::tests::BeforeSigning::begin();
+fn damage_to_the_evidence_frees_no_cited_run() -> Result<()> {
     type Harm = fn(&Path, &str) -> Result<()>;
-    let harms: [(&str, Harm); 5] = [
-        ("a line nobody can read", |log, _| {
-            let text = fs::read_to_string(log)?.replacen("{", "{oops", 1);
-            Ok(fs::write(log, text)?)
+    let harms: [(&str, Harm); 4] = [
+        ("a record nobody can read", |records, id| {
+            Ok(fs::write(records.join(format!("{id}.json")), "{oops")?)
         }),
-        ("a changed line", |log, _| {
-            let text = fs::read_to_string(log)?.replace("the board", "the Board");
-            Ok(fs::write(log, text)?)
+        ("a changed record", |records, id| {
+            let path = records.join(format!("{id}.json"));
+            let text = fs::read_to_string(&path)?;
+            Ok(fs::write(path, text.replace(r#""sig":""#, r#""sig":"A"#))?)
         }),
-        ("the log is gone", |log, _| Ok(fs::remove_file(log)?)),
-        ("a line is gone", |log, _| {
-            let text = fs::read_to_string(log)?;
-            Ok(fs::write(
-                log,
-                text.split_inclusive('\n').skip(1).collect::<String>(),
-            )?)
+        ("a record is gone", |records, id| {
+            Ok(fs::remove_file(records.join(format!("{id}.json")))?)
         }),
-        ("a line written by hand", |log, run| {
-            let line = json!({ "id": 9, "subject": "s", "verdict": "fail", "source": "tool",
-                "reference": run, "boundFiles": {}, "projectDigest": "", "approvalEpoch": 0 });
-            let mut text = fs::read_to_string(log)?;
-            text += &format!("{line}\n");
-            Ok(fs::write(log, text)?)
+        ("all are gone", |records, _| {
+            Ok(fs::remove_dir_all(records)?)
         }),
     ];
     for readonly in [false, true] {
@@ -272,18 +261,17 @@ fn damage_to_the_log_frees_no_cited_run() -> Result<()> {
             let old: Vec<RunDir> = (0..7)
                 .map(|_| lab.call(json!({ "board": "board.sch" }), "3.31 V"))
                 .collect::<Result<_>>()?;
-            lab.record(json!({ "run": old[0].uri() }))?;
+            let first = lab.record(json!({ "run": old[0].uri() }))?;
             lab.record(json!({ "run": old[1].uri() }))?;
             let Lab { dir, ws, plugin } = lab;
-            let log = ws.runs_dir().with_file_name("evidence.jsonl");
+            let records = ws.runs_dir().with_file_name("evidence");
             drop(ws);
-            harm(&log, &old[2].uri())?;
+            harm(&records, first.record_id.as_deref().expect("a record id"))?;
             let ws = Lab::open(dir.path(), readonly)?;
             let lab = Lab { dir, ws, plugin };
             lab.calls(30)?;
-            let hand = what == "a line written by hand";
             for (i, run) in old.iter().enumerate() {
-                let kept = i < 2 || (i == 2 && hand);
+                let kept = i < 2;
                 assert_eq!(
                     lab.whole(run),
                     kept,
@@ -340,18 +328,18 @@ fn only_runs_are_deleted() -> Result<()> {
 }
 
 #[test]
-fn a_log_that_cannot_be_read_keeps_everything_old() -> Result<()> {
+fn when_it_is_not_known_what_was_cited_nothing_old_goes() -> Result<()> {
     let lab = Lab::new(false)?;
     let old = lab.call(json!({ "board": "board.sch" }), "3.31 V")?;
     lab.calls(30)?;
     let newest = fs::read_dir(lab.ws.runs_dir().join(SLUG))?.count();
     let elsewhere = lab.dir.path().join("elsewhere");
-    fs::create_dir_all(elsewhere.join("evidence.jsonl"))?;
     let runs = elsewhere.join("runs").join(SLUG);
     for i in 0..40 {
         fs::create_dir_all(runs.join(format!("{:013}-00000000", 1_000 + i)))?;
     }
     let vault = crate::chain::Vault::open(&lab.dir.path().join("data"), &elsewhere)?;
+    fs::create_dir_all(vault.dir().join("cited.runs"))?;
     let conclusions = Conclusions::open(&elsewhere, &lab.dir.path().join("data"), &vault)?;
     KeptRuns::new(elsewhere.join("runs"), conclusions, None).clean_up(SLUG);
     assert_eq!(fs::read_dir(&runs)?.count(), 40);
@@ -550,33 +538,5 @@ fn a_delivery_carries_the_originals() -> Result<()> {
     fs::write(&receipt, format!("{text} "))?;
     let files = lab.ws.kept_runs().to_deliver(&list.evidence)?;
     assert!(files.keys().all(|name| !name.contains(id)), "{files:?}");
-    Ok(())
-}
-
-/// Or a line put into the log by hand could have any run of the project sent along.
-#[test]
-fn a_delivery_leaves_out_what_only_a_made_up_line_names() -> Result<()> {
-    let _before = crate::conclusions::tests::BeforeSigning::begin();
-    let mut lab = Lab::new(false)?;
-    let (cited, private) = (
-        lab.call(json!({ "board": "board.sch" }), "3.31 V")?,
-        lab.call(json!({ "board": "board.sch" }), "not for others")?,
-    );
-    lab.record(json!({ "run": cited.uri() }))?;
-    let path = lab.logs().join("evidence.jsonl");
-    let genuine = fs::read_to_string(&path)?;
-    let sha256 = |run: &RunDir| -> Result<String> {
-        let receipt = lab.receipts().join(format!("{}.json", run.run_id));
-        Ok(nexteda_plugin_sdk::hex_sha256(&fs::read(receipt)?))
-    };
-    let forged = genuine
-        .replace(&cited.run_id, &private.run_id)
-        .replace(&sha256(&cited)?, &sha256(&private)?);
-    fs::write(&path, format!("{genuine}{forged}"))?;
-    let list = lab.list()?;
-    assert_eq!(list.evidence.len(), 2);
-    let files = lab.ws.kept_runs().to_deliver(&list.evidence)?;
-    let some_of = |run: &RunDir| files.keys().any(|name| name.contains(&run.run_id));
-    assert!(some_of(&cited) && !some_of(&private), "{files:?}");
     Ok(())
 }

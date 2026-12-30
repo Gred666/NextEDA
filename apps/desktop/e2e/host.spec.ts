@@ -1835,7 +1835,7 @@ function listInMarket(market: string, version: string, sequence: number, manifes
   };
   writeFileSync(
     join(market, "marketplace.json"),
-    JSON.stringify({ schemaVersion: 2, sequence, plugins: [listed] }),
+    JSON.stringify({ schemaVersion: 3, sequence, plugins: [listed] }),
   );
 }
 

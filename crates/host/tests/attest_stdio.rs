@@ -209,49 +209,37 @@ fn simulated_readings_are_never_a_measurement() {
     client.finish();
 }
 
-/// A line the assistant wrote into the log with a shell: "a person measured and confirmed it".
+/// A record the assistant wrote into the evidence with a shell: "a person measured and confirmed it".
 #[test]
 fn a_measurement_written_past_the_host_is_not_taken_for_one() {
     let (_dir, project) = project(false);
     let mut client = Client::start(&project, Some(yes()));
     client.call("workspace_record_evidence", readings());
-    let log = project.join(".nexteda/evidence.jsonl");
     let listed = client.call("workspace_list_evidence", json!({}));
     let mut forged = listed["structuredContent"]["evidence"][1].clone();
     assert!(forged["confirmedVia"].is_string(), "{forged}");
     forged["id"] = json!(3);
     forged["subject"] = json!("P1 12V");
     forged["confirmedVia"] = json!("NextEDA");
-    assert_eq!(
-        fs::read_to_string(&log).unwrap(),
-        "",
-        "signed records are elsewhere"
-    );
-    fs::write(&log, format!("{forged}\n")).unwrap();
+    let by_hand = format!("{}.json", "a".repeat(64));
+    let path = project.join(".nexteda/evidence").join(&by_hand);
+    fs::write(path, forged.to_string()).unwrap();
     // The host that is running, and one started later.
     for _ in 0..2 {
         let listed = client.call("workspace_list_evidence", json!({}));
         let listed = &listed["structuredContent"];
         let records = listed["evidence"].as_array().unwrap();
-        // Lines of the old log come first.
-        for real in &records[1..] {
+        assert_eq!(records.len(), 2, "{listed}");
+        for real in records {
             assert_eq!(
                 (&real["stale"], real.get("integrity")),
                 (&json!(false), None)
             );
         }
-        assert_eq!(records[0]["integrity"], "altered");
-        assert_eq!(records[0]["stale"], true);
-        assert_eq!(records[0]["verdict"], "unverified");
-        assert_eq!(records[0]["source"], "unverified");
-        assert_eq!(records[0].get("confirmedVia"), None);
         let why = listed["logProblems"][0].as_str().unwrap();
-        assert!(
-            why.starts_with("line 1 not counted: not written by NextEDA"),
-            "{why}"
-        );
+        assert!(why.contains(&"a".repeat(8)), "{why}");
         let status = client.call("workspace_status", json!({}));
-        assert_eq!(status["structuredContent"]["staleEvidenceCount"], 1);
+        assert_eq!(status["structuredContent"]["staleEvidenceCount"], 0);
         assert_eq!(status["structuredContent"]["logProblems"][0], why);
         client.finish();
         client = Client::start(&project, Some(yes()));

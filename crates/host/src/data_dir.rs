@@ -44,22 +44,6 @@ fn var(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Until 2026-12-25 the default was `%LOCALAPPDATA%\NextEDA`. What is there is not moved, so say
-/// where it is, or people take it for lost. `None` when there is nothing, or when `data_dir` is a
-/// folder someone chose.
-pub fn left_behind(data_dir: &Path) -> Option<String> {
-    if !cfg!(windows) || standard_dir()? != data_dir {
-        return None;
-    }
-    let old = var("LOCALAPPDATA")?.join("NextEDA");
-    std::fs::read_dir(&old).ok()?.next()?.ok()?;
-    Some(format!(
-        "your data (experience, installed plugins, datasheets) is now kept in {}. What is in the old folder {} was not moved and not deleted. To go on using it, close NextEDA and copy it over (saved service keys have to be entered again); delete the old folder to stop this message.",
-        display_path(data_dir),
-        display_path(&old)
-    ))
-}
-
 /// From the system and not from `USERPROFILE`: a variable can be changed for the user (`setx`), and
 /// it would then decide whose key marks and checks the records.
 #[cfg(windows)]
@@ -153,7 +137,6 @@ mod tests {
     fn say_the_default() {
         let dir = default_data_dir().unwrap();
         println!("default: {}", dir.display());
-        println!("left behind: {:?}", left_behind(&dir));
     }
 
     /// What `say_the_default` prints with these variables.
@@ -186,28 +169,6 @@ mod tests {
         assert!(default.ends_with(".nexteda-data"), "{said}");
         assert!(!default.starts_with(elsewhere), "{said}");
         assert!(default.parent().unwrap().is_dir(), "{said}");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn data_in_the_old_folder_is_pointed_out() {
-        let dir = tempfile::tempdir().unwrap();
-        let old = dir.path().join("NextEDA");
-        let nothing = "left behind: None";
-        let app_data = [("LOCALAPPDATA", dir.path())];
-        assert!(said_with(&app_data).contains(nothing), "no old folder");
-        fs::create_dir(&old).unwrap();
-        assert!(said_with(&app_data).contains(nothing), "nothing in it");
-        fs::create_dir(old.join("experience")).unwrap();
-        let said = said_with(&app_data);
-        assert!(said.contains(&display_path(&old)), "{said}");
-        assert!(said.contains("was not moved and not deleted"), "{said}");
-        let chosen = [app_data[0], ("NEXTEDA_DATA_DIR", dir.path())];
-        assert!(said_with(&chosen).contains(nothing), "chosen by someone");
-        let standard = standard_dir().unwrap();
-        let passed_on = [app_data[0], ("NEXTEDA_DATA_DIR", &standard)];
-        let said = said_with(&passed_on);
-        assert!(said.contains("was not moved"), "given by the app: {said}");
     }
 
     #[cfg(windows)]

@@ -76,27 +76,18 @@ fn main() -> Result<()> {
     }
 }
 
-/// For the long-running plugin manager: also says where older data was left.
-fn user_data_dir() -> Result<PathBuf> {
-    let dir = nexteda_host::data_dir::default_data_dir()?;
-    if let Some(note) = nexteda_host::data_dir::left_behind(&dir) {
-        eprintln!("nexteda-pkg warning: {note}");
-    }
-    Ok(dir)
-}
-
 /// The MCP server the application (never the model) installs plugins through.
 fn manage_plugins(folder: Option<PathBuf>) -> Result<()> {
     nexteda_pkg::plugin_manager::serve_stdio(
         folder,
-        user_data_dir()?,
+        nexteda_host::data_dir::default_data_dir()?,
         nexteda_host::DEFAULT_REVIEW_TIMEOUT,
     )
 }
 
 /// Install what the application's installer brought along, and print what became of each package.
 fn seed_plugins(seed_dir: &std::path::Path, folder: Option<PathBuf>) -> Result<()> {
-    let data_dir = user_data_dir()?;
+    let data_dir = nexteda_host::data_dir::default_data_dir()?;
     let (beside, _) = folder.as_deref().map(load_folder).unwrap_or_default();
     let installer = nexteda_pkg::plugin_install::Installer {
         data_dir: &data_dir,

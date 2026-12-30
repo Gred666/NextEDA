@@ -39,7 +39,7 @@ describe.runIf(process.platform === "win32" && existsSync(hostBin))(
       project = path.join(root, "项目");
       mkdirSync(path.join(project, ".nexteda"), { recursive: true });
       mkdirSync(path.join(root, "settings"));
-      writeFileSync(path.join(project, ".nexteda", "evidence.jsonl"), "line1\n");
+      writeFileSync(path.join(project, ".nexteda", "audit.jsonl"), "line1\n");
       writeFileSync(path.join(root, "settings", "keys.json"), "SECRET");
       process.env.NEXTEDA_DATA_DIR = path.join(root, "data");
       process.env.ANTHROPIC_API_KEY = "test-value-not-a-key";
@@ -62,8 +62,8 @@ describe.runIf(process.platform === "win32" && existsSync(hostBin))(
     });
 
     it("keeps the records, private folders and injected keys out of reach", async () => {
-      await run("echo forged>>.nexteda\\evidence.jsonl");
-      expect(readFileSync(path.join(project, ".nexteda", "evidence.jsonl"), "utf8")).toBe("line1\n");
+      await run("echo forged>>.nexteda\\audit.jsonl");
+      expect(readFileSync(path.join(project, ".nexteda", "audit.jsonl"), "utf8")).toBe("line1\n");
       const read = await run('type "..\\settings\\keys.json" & set ANTHROPIC');
       expect(read.stdout + read.stderr).not.toContain("SECRET");
       expect(read.stdout).not.toContain("test-value-not-a-key");

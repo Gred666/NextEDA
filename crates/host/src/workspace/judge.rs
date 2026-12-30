@@ -150,10 +150,6 @@ impl Judge<'_, '_> {
 /// sign it with. A record this computer does not vouch for is listed as the claim it is.
 fn hold_claim_apart(view: &mut EvidenceView) {
     let Some(problem) = view.integrity.problem() else {
-        if view.integrity == Integrity::BeforeMarks {
-            // There were no reviews before lines were marked.
-            view.record.review = None;
-        }
         return;
     };
     view.stale = true;

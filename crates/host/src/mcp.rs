@@ -498,8 +498,7 @@ impl HostMcpServer {
                                     "annotations": {}
                                 }
                             }
-                        },
-                        "approve": { "type": "boolean", "deprecated": true, "description": "Ignored: the host asks the user itself." }
+                        }
                     },
                     "additionalProperties": false
                 }),
@@ -1137,8 +1136,6 @@ impl HostMcpServer {
         let args = Value::Object(request.arguments.clone().unwrap_or_default());
         let parsed = async {
             let plugin_id = required_str(&args, "pluginId")?.to_owned();
-            // `approve` is accepted for old callers but ignored: only the human can approve.
-            optional_bool(&args, "approve", false)?;
             // A plugin the host runs is pinned from what the host read, never from the caller.
             if self.processes.is_hosted(&plugin_id) {
                 let tools = self.processes.observed_tools(&plugin_id).await?;

@@ -48,7 +48,7 @@ fn a_widened_input_schema_no_longer_matches_the_pin() {
     let (digest, _) = compute_tool_pin_sha256("nexteda.sample", &tool(false)).unwrap();
     std::fs::write(
         &pins,
-        json!({ "version": 1, "pins": { "nexteda.sample": digest } }).to_string(),
+        json!({ "version": 2, "pins": { "nexteda.sample": { "sha256": digest, "tools": tool(false) } } }).to_string(),
     )
     .unwrap();
     let verified = |tools: Vec<McpToolDescriptor>| {
