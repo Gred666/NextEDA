@@ -169,8 +169,10 @@ fn a_link_is_neither_followed_nor_listed() {
         #[cfg(windows)]
         if Path::new(&to).is_dir() {
             let (to, link) = (to.replace('/', "\\"), link.replace('/', "\\"));
-            let made = Command::new("cmd").args(["/c", "mklink", "/J", &link, &to]);
-            assert!(made.status().unwrap().success());
+            let made = Command::new("cmd")
+                .args(["/c", "mklink", "/J", &link, &to])
+                .status();
+            assert!(made.unwrap().success());
         }
     }
     let said = rig.say(&[
@@ -186,7 +188,8 @@ fn a_link_is_neither_followed_nor_listed() {
     for at in [0, 1, 2, 4] {
         assert!(said[at].starts_with("error: "), "{at}: {said:?}");
     }
-    assert_eq!(said[5], "");
+    // Where no link to a file was made, the write went into a new one.
+    assert_eq!(said[5], if cfg!(windows) { "file" } else { "" });
     assert_eq!(fs::read_dir(rig.at("private")).unwrap().count(), 1);
     assert_eq!(fs::read_to_string(rig.at("private/key")).unwrap(), "secret");
 }
