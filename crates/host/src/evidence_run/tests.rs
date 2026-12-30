@@ -3,29 +3,35 @@ use crate::receipts::ReceiptBook;
 use crate::receipts::tests::manifest;
 use crate::receipts::{CallEnd, OpenReceipt};
 use crate::runs::{RunDir, allocate_run_dir};
-use crate::workspace::{EvidenceRecord, ManagedWorkspace};
-use nexteda_plugin_sdk::OutputScope;
+use crate::workspace::{EvidenceRecord, ManagedWorkspace, RequirementState};
+use nexteda_plugin_sdk::{OutputScope, PluginManifest};
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use tempfile::{TempDir, tempdir};
 
 /// A project with one plugin whose calls are played by hand.
-struct Lab {
+pub(crate) struct Lab {
     _dir: TempDir,
-    root: PathBuf,
-    ws: ManagedWorkspace,
-    book: ReceiptBook,
+    pub(crate) root: PathBuf,
+    pub(crate) ws: ManagedWorkspace,
+    pub(crate) book: ReceiptBook,
 }
 
 /// A call under way.
-struct Call {
+pub(crate) struct Call {
     open: OpenReceipt,
     dir: RunDir,
 }
 
+impl Call {
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir.path
+    }
+}
+
 impl Lab {
-    fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         let dir = tempdir()?;
         let root = dir.path().join("proj");
         fs::create_dir_all(root.join("hw"))?;
@@ -34,7 +40,7 @@ impl Lab {
         fs::write(root.join("notes.md"), "n")?;
         let root = root.canonicalize()?;
         let ws = ManagedWorkspace::open_or_init(&root)?;
-        let book = ReceiptBook::new(&root, &ws.runs_dir());
+        let book = ReceiptBook::new(&root, ws.receipts().clone());
         Ok(Self {
             _dir: dir,
             root,
@@ -43,19 +49,60 @@ impl Lab {
         })
     }
 
-    fn start(&self, read_only: bool, arguments: Value) -> Result<Call> {
+    pub(crate) fn start(&self, read_only: bool, arguments: Value) -> Result<Call> {
+        self.start_as("check", read_only, arguments)
+    }
+
+    /// Closed and opened again.
+    pub(crate) fn reopened(self) -> Result<Self> {
+        let Self { _dir, root, ws, .. } = self;
+        drop(ws);
+        let ws = ManagedWorkspace::open_or_init(&root)?;
+        let book = ReceiptBook::new(&root, ws.receipts().clone());
+        Ok(Self {
+            _dir,
+            root,
+            ws,
+            book,
+        })
+    }
+
+    /// The same for a call that was given the link of a run's file, as a client gives it.
+    pub(crate) fn run_linked(&self, arguments: Value) -> Result<String> {
         let mut plugin = manifest();
+        plugin.permissions.output = OutputScope::RunDir;
+        let runs = self.ws.runs_dir();
+        let dir = allocate_run_dir(&runs, &plugin)?;
+        let asked = arguments.as_object().expect("arguments");
+        let links = crate::runs::resolve_run_links(&runs, &mut asked.clone())?;
+        let open = self
+            .book
+            .open(dir.uri(), &plugin, "check", true, Some(asked), &links)?;
+        self.answer(Call { open, dir }, &CallToolResult::default())
+    }
+
+    pub(crate) fn start_as(&self, tool: &str, read_only: bool, arguments: Value) -> Result<Call> {
+        self.start_of(manifest(), tool, read_only, arguments)
+    }
+
+    fn start_of(
+        &self,
+        mut plugin: PluginManifest,
+        tool: &str,
+        read_only: bool,
+        arguments: Value,
+    ) -> Result<Call> {
         plugin.permissions.output = OutputScope::RunDir;
         let dir = allocate_run_dir(&self.ws.runs_dir(), &plugin)?;
         let arguments = arguments.as_object();
         let open = self
             .book
-            .open(dir.uri(), &plugin, "check", read_only, arguments, &[])?;
+            .open(dir.uri(), &plugin, tool, read_only, arguments, &[])?;
         Ok(Call { open, dir })
     }
 
     /// The tool answers; returns the run's link.
-    fn answer(&self, call: Call, result: &CallToolResult) -> Result<String> {
+    pub(crate) fn answer(&self, call: Call, result: &CallToolResult) -> Result<String> {
         let files = call.dir.index()?;
         let end = CallEnd::Answered {
             result,
@@ -65,23 +112,28 @@ impl Lab {
         Ok(files.uri)
     }
 
-    fn run(&self, arguments: Value) -> Result<String> {
+    pub(crate) fn run(&self, arguments: Value) -> Result<String> {
         self.answer(self.start(true, arguments)?, &CallToolResult::default())
     }
 
     /// Exports `text` made from hw/a.sch; returns the run's link and the file's path.
-    fn export(&self, text: &str) -> Result<(String, PathBuf)> {
-        let call = self.start(true, json!({ "project": "hw/a.sch" }))?;
+    pub(crate) fn export(&self, text: &str) -> Result<(String, PathBuf)> {
+        let call = self.start_as("export", true, json!({ "project": "hw/a.sch" }))?;
         let file = call.dir.path.join("a.net");
         fs::write(&file, text)?;
         Ok((self.answer(call, &CallToolResult::default())?, file))
     }
 
-    fn pass(&mut self, run: &str, files: &[&str], depends_on: &[&str]) -> Result<EvidenceRecord> {
+    pub(crate) fn pass(
+        &mut self,
+        run: &str,
+        files: &[&str],
+        depends_on: &[&str],
+    ) -> Result<EvidenceRecord> {
         self.record("pass", Some(run), files, depends_on)
     }
 
-    fn record(
+    pub(crate) fn record(
         &mut self,
         verdict: &str,
         run: Option<&str>,
@@ -114,6 +166,7 @@ impl Lab {
             measurement: None,
             also: vec![],
             quotes: vec![],
+            supersedes: vec![],
             found: Default::default(),
             review: None,
         })
@@ -132,7 +185,7 @@ fn a_pass_needs_a_run_the_host_saw() -> Result<()> {
     let mut lab = Lab::new()?;
     refused(
         lab.record("pass", None, &[], &[]),
-        "No plugin call has succeeded",
+        "No plugin call that checks something has succeeded",
     );
     let made_up = "nexteda://run/acme_check/1765843200000-1a2b3c4d/";
     refused(
@@ -181,6 +234,7 @@ fn a_link_in_reference_counts_and_other_sources_take_no_run() -> Result<()> {
         measurement: None,
         also: vec![],
         quotes: vec![],
+        supersedes: vec![],
         found: Default::default(),
         review: None,
     };
@@ -250,19 +304,67 @@ fn files_the_tool_was_not_given_are_named() -> Result<()> {
     let mut lab = Lab::new()?;
     let run = lab.run(json!({ "project": "hw/a.sch" }))?;
     refused(lab.pass(&run, &["notes.md"], &[]), "was not given notes.md");
-    let record = lab.pass(&run, &["hw/a.sch", "notes.md"], &[])?;
+    // One file read is no word about the other (#588, 1C).
+    let both = &["hw/a.sch", "notes.md"];
+    refused(lab.pass(&run, both, &[]), "was not given notes.md");
+    let record = lab.record("fail", Some(&run), both, &[])?;
     assert_eq!(record.run.expect("run").files_not_read, ["notes.md"]);
+    // The host itself looks after the document a requirement is in, and no other.
+    fs::write(lab.root.join("project.md"), "- [R-1] 5 V.\n")?;
+    let run = lab.run(json!({ "project": "hw/a.sch" }))?;
+    lab.pass(&run, &["hw/a.sch", "project.md"], &["req:R-1"])?;
+    refused(
+        lab.pass(&run, &["hw/a.sch", "project.md"], &[]),
+        "was not given project.md",
+    );
     let sums = lab.run(json!({ "ohms": 90 }))?;
     refused(
         lab.pass(&sums, &["hw/a.sch"], &[]),
         "was not given hw/a.sch",
     );
-    assert!(
-        lab.pass(&sums, &[], &[])?
-            .run
-            .expect("run")
-            .read_no_project_file
-    );
+    // Nor is a calculation with no file of the project any word about the project (#588, 1B).
+    refused(lab.pass(&sums, &[], &[]), "shows nothing about the project");
+    let kept = lab.record("insufficient", Some(&sums), &[], &[])?;
+    assert!(kept.run.expect("run").read_no_project_file);
+    Ok(())
+}
+
+/// #588, 1B: a call that reads the board out or exports it succeeds on any board.
+#[test]
+fn only_a_tool_that_checks_carries_a_pass() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let mut plugin = manifest();
+    plugin.observation_tools = Some(vec!["check".into()]);
+    let run = |lab: &Lab, tool: &str| {
+        let arguments = json!({ "project": "hw/a.sch" });
+        let call = lab.start_of(plugin.clone(), tool, true, arguments)?;
+        lab.answer(call, &CallToolResult::default())
+    };
+    let export = run(&lab, "export")?;
+    refused(lab.pass(&export, &["hw/a.sch"], &[]), "checks nothing");
+    let check = run(&lab, "check")?;
+    // Only what would do is offered.
+    let offered = lab.pass(&export, &["hw/a.sch"], &[]).expect_err("refused");
+    let offered = format!("{offered:#}");
+    assert!(offered.contains(&check), "{offered}");
+    assert_eq!(offered.matches(&export).count(), 1, "{offered}");
+    lab.pass(&check, &["hw/a.sch"], &[])?;
+    // What it did not find is still worth keeping.
+    lab.record("fail", Some(&export), &["hw/a.sch"], &[])?;
+
+    // A check that reads what the export made.
+    let call = lab.start_of(
+        plugin.clone(),
+        "export",
+        true,
+        json!({ "project": "hw/a.sch" }),
+    )?;
+    let net = call.dir().join("a.net");
+    fs::write(&net, "NET")?;
+    lab.answer(call, &CallToolResult::default())?;
+    let call = lab.start_of(plugin, "check", true, json!({ "netlist": net }))?;
+    let review = lab.answer(call, &CallToolResult::default())?;
+    lab.pass(&review, &["hw/a.sch"], &[])?;
     Ok(())
 }
 
@@ -319,7 +421,7 @@ fn a_check_of_an_export_reaches_back_to_the_design() -> Result<()> {
     fs::write(lab.root.join("hw/a.sch"), "R1 22k!")?;
     refused(
         lab.pass(&review, &["hw/a.sch"], &[]),
-        "changed after check read it",
+        "changed after export read it",
     );
 
     // Someone edited the export between the two calls.
@@ -394,6 +496,10 @@ fn a_tool_that_found_problems_passes_only_what_they_do_not_touch() -> Result<()>
     );
     lab.pass(&on_r1, &["hw/a.sch"], &["part:R9"])?;
     refused(lab.pass(&somewhere, &["hw/a.sch"], &["part:R9"]), "DRC");
+    // Naming a requirement says nothing about which findings are meant.
+    fs::write(lab.root.join("project.md"), "- [R-1] 5 V.\n")?;
+    refused(lab.pass(&on_r1, &["hw/a.sch"], &["req:R-1"]), "R1 too low");
+    lab.pass(&on_r1, &["hw/a.sch"], &["req:R-1", "part:R9"])?;
     // A check that was left out concerns no object, only the claim that everything passed.
     let left_out = run_with(
         &lab,
@@ -416,7 +522,8 @@ fn a_tool_that_found_problems_passes_only_what_they_do_not_touch() -> Result<()>
 #[test]
 fn records_from_before_are_kept_and_marked() -> Result<()> {
     let mut lab = Lab::new()?;
-    let mut old = serde_json::to_value(lab.record("fail", None, &["hw/a.sch"], &[])?)?;
+    fs::write(lab.root.join("project.md"), "- [R-1] 5 V.\n")?;
+    let mut old = serde_json::to_value(lab.record("fail", None, &["hw/a.sch"], &["req:R-1"])?)?;
     old["verdict"] = json!("pass");
     old.as_object_mut()
         .expect("record")
@@ -428,8 +535,83 @@ fn records_from_before_are_kept_and_marked() -> Result<()> {
     fs::write(runtime.join("evidence.jsonl"), format!("{old}\n"))?;
     // Nothing is remembered about it yet.
     fs::remove_dir_all(runtime.join("user-data"))?;
-    let views = ManagedWorkspace::open_or_init(&root)?.list_evidence()?;
+    let list = ManagedWorkspace::open_or_init(&root)?.evidence_list()?;
+    let views = list.evidence;
     assert_eq!(views[0].record.verdict, "pass");
-    assert!(views[0].source_unverified && !views[0].stale);
+    assert!(views[0].source_unverified && !views[0].stale, "{views:?}");
+    let state = list.requirements[0].state;
+    assert_eq!(state, RequirementState::Open, "nobody saw it pass");
+    Ok(())
+}
+
+/// Where the receipt of `run` is.
+fn receipt_of(lab: &Lab, run: &str) -> PathBuf {
+    let id = run.trim_end_matches('/').rsplit('/').next().expect("id");
+    let dir = lab.root.join(".nexteda/receipts/acme_check");
+    dir.join(format!("{id}.json"))
+}
+
+/// #588: a file anyone can write into the project is no proof that a tool ran.
+#[test]
+fn a_receipt_the_host_did_not_sign_carries_no_pass() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let failed = lab.start(true, json!({ "project": "hw/a.sch" }))?;
+    let failed = lab.answer(
+        failed,
+        &CallToolResult::error(vec![ContentBlock::text("3 errors")]),
+    )?;
+    let (good, _) = lab.export("NET")?;
+    lab.pass(&good, &["hw/a.sch"], &[])?;
+
+    // What it says without its signature, as an older NextEDA or a script would write it.
+    let path = receipt_of(&lab, &good);
+    let genuine = fs::read(&path)?;
+    let receipt = lab
+        .ws
+        .receipts()
+        .load(&parse_run_uri(&good)?)?
+        .expect("receipt");
+    fs::write(&path, serde_json::to_vec(&receipt.receipt)?)?;
+    refused(lab.pass(&good, &["hw/a.sch"], &[]), "is not signed");
+    let said = lab.record("fail", Some(&good), &["hw/a.sch"], &[])?;
+    assert_eq!(said.run.expect("bad news is kept, with its run").uri, good);
+
+    // Signed, and then changed.
+    let mut envelope: Value = serde_json::from_slice(&genuine)?;
+    let payload = envelope["payload"].as_str().expect("payload").to_owned();
+    envelope["payload"] = json!(format!("{}{}", &payload[4..], &payload[..4]));
+    fs::write(&path, envelope.to_string())?;
+    refused(lab.pass(&good, &["hw/a.sch"], &[]), "changed since");
+
+    // A good receipt under the name of a run that failed.
+    fs::write(receipt_of(&lab, &failed), &genuine)?;
+    refused(
+        lab.pass(&failed, &["hw/a.sch"], &[]),
+        "is that of nexteda://run/",
+    );
+
+    fs::write(&path, &genuine)?;
+    lab.pass(&good, &["hw/a.sch"], &[])?;
+    Ok(())
+}
+
+/// #588, 3A: a check a colleague ran counts once the user has said whose key that is.
+#[test]
+fn a_run_on_another_computer_carries_a_pass_once_its_signer_is_confirmed() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let (theirs, key) = lab.ws.receipts().of_another(7)?;
+    let mine = std::mem::replace(&mut lab.book, ReceiptBook::new(&lab.root, theirs));
+    let (export, net) = lab.export("NET")?;
+    lab.book = mine;
+    let review = lab.run(json!({ "netlist": net }))?;
+    let unknown = "nobody here has confirmed whose it is";
+    refused(lab.pass(&export, &["hw/a.sch"], &[]), unknown);
+    // Nor through a check of mine that read what theirs made.
+    refused(lab.pass(&review, &["hw/a.sch"], &[]), unknown);
+    lab.ws.conclusions().confirm_signer(&key, Some("Li Lei"))?;
+    lab.pass(&export, &["hw/a.sch"], &[])?;
+    lab.pass(&review, &["hw/a.sch"], &[])?;
+    lab.ws.conclusions().confirm_signer(&key, None)?;
+    refused(lab.pass(&export, &["hw/a.sch"], &[]), unknown);
     Ok(())
 }

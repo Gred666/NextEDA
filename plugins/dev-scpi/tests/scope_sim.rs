@@ -849,6 +849,7 @@ impl HostClient {
             .arg(project)
             .arg("--plugins")
             .arg(plugins)
+            .args(["--plugin-idle-secs", "1"])
             .env("NEXTEDA_DATA_DIR", data)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -966,6 +967,16 @@ fn real_host_cites_device_capture_receipt_and_catches_tampered_waveform() {
         "device_capture must not trigger output confirmation card"
     );
 
+    // The host stops idle plugins, but not this one: it would forget which outputs it switched on.
+    let running = |client: &mut HostClient| {
+        let listed = client.call("plugins_list", json!({}));
+        listed["structuredContent"]["plugins"][0]["process"].clone()
+    };
+    let before = running(&mut client);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert_eq!(before["state"], "running", "{before}");
+    assert_eq!(running(&mut client), before);
+
     // Host must attach resource links for both exchange.log and waveform.csv.
     let uris: Vec<String> = out["content"]
         .as_array()
@@ -1001,8 +1012,8 @@ fn real_host_cites_device_capture_receipt_and_catches_tampered_waveform() {
         }),
     );
     assert_ne!(ev["isError"], true, "{ev}");
-    let evidence_log = fs::read_to_string(project.join(".nexteda/evidence.jsonl")).unwrap();
-    let rec: Value = serde_json::from_str(evidence_log.lines().last().unwrap()).unwrap();
+    let listed = client.call("workspace_list_evidence", json!({}));
+    let rec = &listed["structuredContent"]["evidence"][0];
     assert_eq!(rec["measurement"]["identity"]["model"], "DS1054Z");
     assert_eq!(rec["measurement"]["testPoint"], "TP3");
     assert_eq!(rec["measurement"]["prototype"], "REV-A-01");

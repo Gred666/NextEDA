@@ -1,30 +1,5 @@
 use super::*;
-use std::sync::Arc;
 use tempfile::{TempDir, tempdir};
-
-/// A `*.board` file is JSON `{ "R5": "10k" }`; `part:R5` hashes the value.
-struct Board;
-
-impl evidence_deps::ObjectFingerprinter for Board {
-    fn handles(&self, file: &str) -> bool {
-        file.ends_with(".board")
-    }
-    fn fingerprint(
-        &self,
-        root: &Path,
-        file: &str,
-        objects: &[String],
-    ) -> Result<nexteda_plugin_sdk::ObjectFingerprintResponse> {
-        let board: BTreeMap<String, String> = serde_json::from_slice(&fs::read(root.join(file))?)?;
-        let mut out = nexteda_plugin_sdk::ObjectFingerprintResponse::default();
-        for o in objects {
-            if let Some(v) = board.get(o.trim_start_matches("part:")) {
-                out.objects.insert(o.clone(), hex_sha256(v.as_bytes()));
-            }
-        }
-        Ok(out)
-    }
-}
 
 const BOARD: &str = r#"{"R5":"10k","R6":"5k1"}"#;
 const R6_CHANGED: &str = r#"{"R5":"10k","R6":"4k7"}"#;
@@ -41,8 +16,7 @@ impl Fixture {
         fs::create_dir_all(dir.path().join("hw")).unwrap();
         fs::write(dir.path().join("hw/main.board"), BOARD).unwrap();
         fs::write(dir.path().join("project.md"), "- [R-1] USB 5V。\n").unwrap();
-        let mut ws = ManagedWorkspace::open_or_init(dir.path()).unwrap();
-        ws.fingerprinter = evidence_deps::FingerprinterSlot::new(Arc::new(Board));
+        let ws = ManagedWorkspace::open_or_init(dir.path()).unwrap();
         Self { dir, ws }
     }
 
@@ -109,6 +83,7 @@ fn check(subject: &str, run_id: Option<&str>, files: &[&str], keys: &[&str]) -> 
         measurement: None,
         also: Vec::new(),
         quotes: Vec::new(),
+        supersedes: Vec::new(),
         found: Default::default(),
         review: None,
         run: None,
@@ -244,28 +219,43 @@ fn a_scoped_copy_takes_the_rest_from_the_project() {
 }
 
 #[test]
-fn a_conclusion_on_objects_holds_wherever_those_objects_are_the_same() {
+fn what_was_found_on_a_discarded_copy_is_set_aside() {
     let mut f = Fixture::new();
-    f.copy(None, R6_CHANGED);
-    for (subject, key) in [("r5", "part:R5"), ("r6", "part:R6")] {
-        f.ws.record_evidence(check(subject, Some("r1"), &["hw/main.board"], &[key]))
+    let record = |f: &mut Fixture, subject: &str, run: Option<&str>| {
+        f.ws.record_evidence(check(subject, run, &["hw/main.board"], &[]))
             .unwrap();
-    }
-    // Before the promote: R5 is the same in the project, R6 is not.
-    assert!(!f.view("r5").stale, "{:?}", f.view("r5"));
-    assert!(f.view("r6").stale);
-    // The same after the copy is thrown away instead.
-    f.ws.discard_workcopy("r1").unwrap();
-    assert!(!f.view("r5").stale);
-    assert!(f.view("r6").stale);
-    assert_eq!(f.view("r5").record.workcopy.as_deref(), Some("r1"));
-
-    let mut f = Fixture::new();
+    };
     f.copy(None, R6_CHANGED);
-    f.ws.record_evidence(check("r6", Some("r1"), &["hw/main.board"], &["part:R6"]))
-        .unwrap();
+    record(&mut f, "tried", Some("r1"));
+    assert_eq!(f.view("tried").archived, None, "it may still be promoted");
+    // A line put into the log by hand sets nothing aside.
+    let log = f.dir.path().join(".nexteda/audit.jsonl");
+    let kept = fs::read_to_string(&log).unwrap();
+    let made = kept.lines().rfind(|l| l.contains("create_workcopy"));
+    let mut forged: serde_json::Value = serde_json::from_str(made.unwrap()).unwrap();
+    forged["action"] = "discard_workcopy".into();
+    forged["target"] = "r1".into();
+    fs::write(&log, format!("{kept}{forged}\n")).unwrap();
+    assert_eq!(f.view("tried").archived, None);
+    fs::write(&log, kept).unwrap();
+    assert!(f.view("tried").stale);
+    f.ws.discard_workcopy("r1").unwrap();
+    let tried = f.view("tried");
+    let why = "work copy r1 was discarded";
+    assert_eq!((tried.stale, tried.archived.as_deref()), (true, Some(why)));
+    let views = f.ws.list_evidence().unwrap();
+    let plan = judge::recheck_plan(&views, f.ws.receipts(), "/p");
+    assert_eq!((plan.stale_count, plan.items.len()), (0, 0));
+
+    // A new copy of that name is another one, and what was promoted is part of the project.
+    f.copy(None, R5_CHANGED);
+    record(&mut f, "kept", Some("r1"));
+    assert_eq!(f.view("kept").archived, None);
     f.promote();
-    assert!(!f.view("r6").stale, "{:?}", f.view("r6"));
+    assert!(!f.view("kept").stale);
+    rewrite(f.dir.path(), "hw/main.board", BOARD);
+    let kept = f.view("kept");
+    assert_eq!((kept.stale, kept.archived), (true, None));
 }
 
 #[test]
@@ -426,7 +416,7 @@ fn listing_on_a_copy_judges_what_a_promote_of_it_would_leave_valid() {
         .unwrap();
 
     let mut stale = |run_id| -> Vec<(String, bool)> {
-        f.ws.evidence_list_on(run_id, ObjectReads::Wait)
+        f.ws.evidence_list_on(run_id)
             .unwrap()
             .evidence
             .into_iter()

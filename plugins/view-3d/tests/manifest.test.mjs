@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { computeContentSha256 } from "../build.mjs";
+import { computeContentSha256, sourceSha256 } from "../build.mjs";
+import { readScene, viewDistance } from "../src/scene.mjs";
 import { sanitizeMtl, validateObj } from "../src/validate.mjs";
 
 const DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -25,6 +26,7 @@ test("manifest conforms to Layer 1 pack + views spec, offline CSP rules, and exa
   const html = fs.readFileSync(path.join(DIR, "board.html"), "utf8");
   assert.ok(Buffer.byteLength(html) <= (8 << 20), "board.html <= 8 MiB");
   assert.ok(!html.includes("\r"), "board.html LF endings");
+  assert.ok(html.includes(sourceSha256(DIR)), "board.html was built from this src/");
   assert.doesNotMatch(html, /<(?:script|link|img|iframe)\b[^>]*\b(?:src|href)\s*=\s*["']https?:/i);
   assert.doesNotMatch(html, /\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b/);
   assert.ok(fs.readFileSync(path.join(DIR, "NOTICE"), "utf8").includes("The MIT License"));
@@ -54,4 +56,31 @@ test("sanitizeMtl strips external texture URLs and validateObj rejects corrupt i
   assert.throws(() => validateObj(""), /为空/);
   assert.throws(() => validateObj("v 0 0 0\n"), /顶点或三角面/);
   assert.throws(() => validateObj("v 0 0 0\0\nf 1 2 3"), /非法二进制/);
+});
+
+test("a failed export says why, and is not taken for one that never ran", () => {
+  assert.deepEqual(readScene({ status: "error", errorMessage: "编辑器没开" }), { kind: "error", text: "编辑器没开" });
+  assert.equal(readScene({ status: "error" }).kind, "error");
+  const failed = { isError: true, content: [{ type: "text", text: "BETA API missing" }, { type: "image" }] };
+  assert.deepEqual(readScene(failed), { kind: "error", text: "BETA API missing" });
+  assert.equal(readScene({ isError: true }).kind, "error");
+  assert.equal(readScene({ status: "empty" }).kind, "empty");
+});
+
+test("a result that carries no model leaves the page alone; a model is read bare or as structuredContent", () => {
+  // As `jlceda_export_3d` answers: names of files.
+  const exported = { structuredContent: { format: "obj", objFile: "board.obj", mtlFile: "board.mtl", faceCount: 12 } };
+  for (const other of [exported, {}, null, undefined, "x", { structuredContent: null }]) assert.equal(readScene(other), null);
+  const scene = { objText: "v 0 0 0", mtlText: "newmtl a" };
+  assert.deepEqual(readScene(scene), { kind: "model", ...scene });
+  assert.deepEqual(readScene({ structuredContent: scene }), { kind: "model", ...scene });
+  // Empty text is a broken file, which the loader reports, not a missing one.
+  assert.equal(readScene({ objText: "" }).kind, "model");
+});
+
+test("a narrow pane stands further back, so that the sides of the board stay in view", () => {
+  const wide = viewDistance(50, 38, 1.6);
+  assert.equal(wide, viewDistance(50, 38, 1));
+  const narrow = viewDistance(50, 38, 0.5);
+  assert.ok(narrow > wide * 1.8, `${narrow} ${wide}`);
 });

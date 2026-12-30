@@ -209,21 +209,6 @@ pub(crate) fn validate_workcopy_manifest(workcopy_manifest: &Path) -> Result<Pat
     })
 }
 
-/// A copy the host made for an `objectFingerprints` call in this call's own run directory
-/// (`<runDir>/copy/...`): private to the call, so opening it touches nothing of the project.
-pub(crate) fn validate_run_copy_manifest(manifest: &Path, run_dir: &Path) -> Result<PathBuf> {
-    let copies = run_dir.canonicalize()?.join("copy");
-    validate_isolated_manifest(manifest, |manifest| {
-        ensure!(
-            manifest.starts_with(&copies),
-            "{} is not inside this call's copy ({}); the host copies the board there",
-            manifest.display(),
-            copies.display()
-        );
-        Ok(())
-    })
-}
-
 fn validate_isolated_manifest(
     workcopy_manifest: &Path,
     located: impl FnOnce(&Path) -> Result<()>,
@@ -564,18 +549,6 @@ impl Adapter {
         self.close_orphans()?;
         // `track` calls `refreshed` -> `ensure_closed` before opening any editor session.
         self.track(manifest, board, page)
-    }
-
-    /// Open the copy the host put in this call's run directory, for object fingerprints.
-    pub(crate) fn open_run_copy(
-        &mut self,
-        manifest: &Path,
-        run_dir: &Path,
-        board: Option<&str>,
-    ) -> Result<Project> {
-        let manifest = validate_run_copy_manifest(manifest, run_dir)?;
-        self.close_orphans()?;
-        self.track(manifest, board, PageChoice::Only)
     }
 
     fn track(

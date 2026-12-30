@@ -1,24 +1,17 @@
-//! Object-level evidence dependencies (#357).
+//! What a conclusion rests on besides whole files (`dependsOn`, #357).
 //!
-//! A piece of evidence can name the objects it rests on (`dependsOn`), next to or instead of whole
-//! files. At record time the host stores what each object looked like; at list time it compares
-//! again and expires only the evidence whose objects changed. Whenever an object cannot be
-//! resolved, the evidence falls back to the whole-file check, so a change is never missed for want
-//! of a fingerprint.
-//!
-//! The host resolves four kinds itself: numbered requirement and decision paragraphs in
+//! The host itself looks after four kinds: numbered requirement and decision paragraphs in
 //! `project.md` / `decisions.md`, datasheets by content hash, and prototype test points (which a
-//! design change never expires). Circuit objects (parts, nets, tracks …) need the EDA adapter that
-//! reads the board: a plugin that declares `objectFingerprints` fingerprints them in the bound files
-//! it understands. Without such a plugin, or for a file no plugin reads, they fall back.
+//! design change never expires). Any other `kind:name` is the tool's own label for a part of the
+//! design. The host does not know what it means (#588): it only tells which of a tool's findings a
+//! conclusion is about, and the conclusion goes stale with the whole files it is bound to.
 
 use anyhow::{Result, bail, ensure};
-use nexteda_plugin_sdk::{ObjectFingerprintResponse, hex_sha256};
+use nexteda_plugin_sdk::hex_sha256;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-/// Kinds the host resolves itself.
 const REQUIREMENT: &str = "req";
 const DECISION: &str = "decision";
 const DATASHEET: &str = "datasheet";
@@ -26,28 +19,22 @@ const UNIT: &str = "unit";
 /// Stands in a record for a datasheet that was in the cache, not in the project.
 const CACHED: &str = "cache";
 
-/// Circuit-object kinds. Only an EDA adapter can fingerprint them; until one does, evidence naming
-/// them is judged by whole files.
-pub const CIRCUIT_KINDS: &[&str] = &[
-    "part",
-    "placement",
-    "net",
-    "via",
-    "vias",
-    "tracks",
-    "pour",
-    "silk",
-    "rule",
-    "stackup",
-];
-
 /// The largest requirement or decision document the host reads for paragraphs.
 const MAX_DOC_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_KEY_LEN: usize = 200;
+const MAX_KIND_LEN: usize = 32;
 pub const MAX_DEPENDS_ON: usize = 256;
+const MAX_TITLE_CHARS: usize = 120;
 
-/// Number → paragraph fingerprint (`None` when the number appears more than once).
-type Paragraphs = BTreeMap<String, Option<String>>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Paragraph {
+    fingerprint: String,
+    /// Its first line, for people.
+    pub(crate) title: String,
+}
+
+/// Number → paragraph (`None` when the number appears more than once).
+type Paragraphs = BTreeMap<String, Option<Paragraph>>;
 
 /// Where a numbered paragraph kind lives and what its numbers look like.
 struct NumberedDoc {
@@ -78,13 +65,7 @@ fn numbered_doc(kind: &str) -> Option<&'static NumberedDoc> {
     }
 }
 
-/// The key under which the numbers present at record time are stored, so a number added later
-/// expires everything that rests on that document (a new requirement can change any conclusion).
-fn roster_key(doc: &NumberedDoc) -> String {
-    format!("{}:*", doc.kind)
-}
-
-/// Split a `kind:name` key; reject unknown kinds and malformed names.
+/// Split a `kind:name` key; reject malformed ones.
 pub fn parse_object_key(key: &str) -> Result<(&str, &str)> {
     ensure!(
         key.len() <= MAX_KEY_LEN,
@@ -95,7 +76,7 @@ pub fn parse_object_key(key: &str) -> Result<(&str, &str)> {
         "dependsOn key contains a control character: {key:?}"
     );
     let Some((kind, name)) = key.split_once(':') else {
-        bail!("dependsOn key {key:?} must look like kind:name, for example req:R-3 or part:R5");
+        bail!("dependsOn key {key:?} must look like kind:name, for example req:R-3");
     };
     ensure!(
         !name.trim().is_empty() && name.trim() == name,
@@ -123,13 +104,21 @@ pub fn parse_object_key(key: &str) -> Result<(&str, &str)> {
                 .is_some_and(|(unit, point)| !unit.is_empty() && !point.is_empty()),
             "dependsOn key {key:?}: a test point looks like unit:<prototype>:<test point>"
         ),
-        other if CIRCUIT_KINDS.contains(&other) => {}
-        other => bail!(
-            "dependsOn key {key:?}: unknown kind {other:?} (known: req, decision, datasheet, unit, {})",
-            CIRCUIT_KINDS.join(", ")
+        label => ensure!(
+            (1..=MAX_KIND_LEN).contains(&label.len())
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b)),
+            "dependsOn key {key:?}: the part before the colon is a short lowercase word"
         ),
     }
     Ok((kind, name))
+}
+
+/// Whether the key is a tool's own label, which means nothing to the host.
+pub(crate) fn is_label(key: &str) -> bool {
+    parse_object_key(key)
+        .is_ok_and(|(kind, _)| !matches!(kind, REQUIREMENT | DECISION | DATASHEET | UNIT))
 }
 
 fn is_number(name: &str, prefix: char) -> bool {
@@ -165,18 +154,28 @@ pub fn normalize_depends_on(keys: &[String]) -> Result<Vec<String>> {
 /// up to the next heading at its own level or above. Text before the first number is in no
 /// paragraph.
 ///
-/// Returns number → fingerprint of the paragraph with all whitespace and the leading marker
+/// The fingerprint is of the paragraph with all whitespace and the leading marker
 /// removed, so reflowing a line or turning a list item into a paragraph changes nothing. A number
 /// that appears twice maps to `None`: which paragraph is meant cannot be told.
 fn numbered_paragraphs(text: &str, prefix: char) -> Paragraphs {
     let mut out: Paragraphs = BTreeMap::new();
-    // (number, body, heading level of the numbered line; 0 when it is not a heading)
-    let mut current: Option<(String, String, usize)> = None;
-    let mut close = |current: &mut Option<(String, String, usize)>| {
-        if let Some((number, body, _)) = current.take() {
-            out.entry(number)
+    struct Open {
+        number: String,
+        title: String,
+        body: String,
+        /// Of the numbered line; 0 when it is not a heading.
+        level: usize,
+    }
+    let mut current: Option<Open> = None;
+    let mut close = |current: &mut Option<Open>| {
+        if let Some(open) = current.take() {
+            let paragraph = Paragraph {
+                fingerprint: hex_sha256(open.body.as_bytes()),
+                title: open.title,
+            };
+            out.entry(open.number)
                 .and_modify(|seen| *seen = None)
-                .or_insert_with(|| Some(hex_sha256(body.as_bytes())));
+                .or_insert(Some(paragraph));
         }
     };
     // Inside a fenced code block (``` or ~~~) nothing is a number or a heading: a `# comment` in
@@ -190,28 +189,35 @@ fn numbered_paragraphs(text: &str, prefix: char) -> Paragraphs {
             {
                 fence = None;
             }
-            if let Some((_, body, _)) = current.as_mut() {
-                body.push_str(&squash(line));
+            if let Some(open) = current.as_mut() {
+                open.body.push_str(&squash(line));
             }
             continue;
         }
-        if let Some(open) = fence_marker(trimmed) {
-            fence = Some(open);
-            if let Some((_, body, _)) = current.as_mut() {
-                body.push_str(&squash(line));
+        if let Some(opened) = fence_marker(trimmed) {
+            fence = Some(opened);
+            if let Some(open) = current.as_mut() {
+                open.body.push_str(&squash(line));
             }
             continue;
         }
         if let Some((number, rest)) = numbered_line(trimmed, prefix) {
             close(&mut current);
-            current = Some((number, squash(rest), heading_level(trimmed)));
+            current = Some(Open {
+                number,
+                title: rest.trim().chars().take(MAX_TITLE_CHARS).collect(),
+                body: squash(rest),
+                level: heading_level(trimmed),
+            });
         } else if let Some(level) = Some(heading_level(trimmed)).filter(|l| *l > 0) {
             match current.as_mut() {
-                Some((_, body, own)) if *own > 0 && level > *own => body.push_str(&squash(line)),
+                Some(open) if open.level > 0 && level > open.level => {
+                    open.body.push_str(&squash(line));
+                }
                 _ => close(&mut current),
             }
-        } else if let Some((_, body, _)) = current.as_mut() {
-            body.push_str(&squash(line));
+        } else if let Some(open) = current.as_mut() {
+            open.body.push_str(&squash(line));
         }
     }
     close(&mut current);
@@ -290,276 +296,68 @@ fn read_doc(root: &Path, file: &str) -> Result<Option<String>> {
     ))
 }
 
-/// Fingerprints circuit objects in project files: the host's view of the plugins that declare
-/// `objectFingerprints`. Called from blocking code (workspace operations run on the blocking pool).
-pub trait ObjectFingerprinter: Send + Sync {
-    /// Whether some plugin reads this project-relative file.
-    fn handles(&self, file: &str) -> bool;
-    /// Which build of the plugin that reads `file` answers: a new build may fingerprint the same
-    /// content differently, so cached answers are kept per version.
-    fn version(&self, _file: &str) -> String {
-        String::new()
-    }
-    /// The plugin's answer for `objects` in `file`.
-    fn fingerprint(
-        &self,
-        root: &Path,
-        file: &str,
-        objects: &[String],
-    ) -> Result<ObjectFingerprintResponse>;
-}
-
-/// The session's fingerprinter, if any, behind the cache that keeps its answers across calls; a
-/// slot so workspaces stay `Debug` and `Clone`.
-#[derive(Clone, Default)]
-pub struct FingerprinterSlot {
-    cache: Option<std::sync::Arc<crate::fingerprint_cache::FingerprintCache>>,
-    /// How long a listing or a record called directly waits for the plugin before judging by whole
-    /// files. The MCP server waits outside the workspace lock itself and sets zero.
-    wait: std::time::Duration,
-}
-
-impl FingerprinterSlot {
-    /// Long enough for one board read through an EDA plugin.
-    pub const DEFAULT_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
-
-    pub fn new(oracle: std::sync::Arc<dyn ObjectFingerprinter>) -> Self {
-        Self::from_cache(
-            crate::fingerprint_cache::FingerprintCache::new(oracle),
-            Self::DEFAULT_WAIT,
-        )
-    }
-
-    pub fn from_cache(
-        cache: std::sync::Arc<crate::fingerprint_cache::FingerprintCache>,
-        wait: std::time::Duration,
-    ) -> Self {
-        Self {
-            cache: Some(cache),
-            wait,
-        }
-    }
-
-    pub fn cache(&self) -> Option<&std::sync::Arc<crate::fingerprint_cache::FingerprintCache>> {
-        self.cache.as_ref()
-    }
-
-    pub fn wait(&self) -> std::time::Duration {
-        self.wait
-    }
-}
-
-impl std::fmt::Debug for FingerprinterSlot {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.cache.is_some() {
-            "FingerprinterSlot(set)"
-        } else {
-            "FingerprinterSlot(none)"
-        })
-    }
-}
-
-/// Serves every record of one evidence listing from one plugin call per file. Without it a listing
-/// asks the plugin once for every record bound to a changed board, and the board stays changed
-/// until the evidence is recorded again, so each listing repeats them all. The first request for a
-/// file asks for every circuit key any record of the listing names; later requests are answered
-/// from that reply, failures included.
-pub struct FingerprintMemo<'a> {
-    inner: &'a dyn ObjectFingerprinter,
-    keys: Vec<String>,
-    answers: std::sync::Mutex<BTreeMap<String, Result<ObjectFingerprintResponse, String>>>,
-}
-
-impl<'a> FingerprintMemo<'a> {
-    pub fn new<'k>(
-        inner: &'a dyn ObjectFingerprinter,
-        depends_on: impl IntoIterator<Item = &'k [String]>,
-    ) -> Self {
-        let keys: BTreeSet<String> = depends_on
-            .into_iter()
-            .flatten()
-            .filter(|k| is_circuit_key(k))
-            .cloned()
-            .collect();
-        Self {
-            inner,
-            keys: keys.into_iter().collect(),
-            answers: Default::default(),
-        }
-    }
-}
-
-impl ObjectFingerprinter for FingerprintMemo<'_> {
-    fn handles(&self, file: &str) -> bool {
-        self.inner.handles(file)
-    }
-
-    fn fingerprint(
-        &self,
-        root: &Path,
-        file: &str,
-        objects: &[String],
-    ) -> Result<ObjectFingerprintResponse> {
-        let mut answers = self
-            .answers
-            .lock()
-            .map_err(|_| anyhow::anyhow!("fingerprint memo poisoned"))?;
-        if !answers.contains_key(file) {
-            let mut wanted: BTreeSet<String> = self.keys.iter().cloned().collect();
-            wanted.extend(objects.iter().cloned());
-            let wanted: Vec<String> = wanted.into_iter().collect();
-            let answer = self
-                .inner
-                .fingerprint(root, file, &wanted)
-                .map_err(|err| format!("{err:#}"));
-            answers.insert(file.to_owned(), answer);
-        }
-        match &answers[file] {
-            Err(err) => Err(anyhow::anyhow!("{err}")),
-            Ok(all) => Ok(ObjectFingerprintResponse {
-                objects: all
-                    .objects
-                    .iter()
-                    .filter(|(k, _)| objects.contains(k))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
-                unknown: all
-                    .unknown
-                    .iter()
-                    .filter(|(k, _)| objects.contains(k))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
-            }),
-        }
-    }
-}
-
-fn is_circuit_key(key: &str) -> bool {
-    parse_object_key(key).is_ok_and(|(kind, _)| CIRCUIT_KINDS.contains(&kind))
-}
-
-/// The files of `bound_files` a plugin reads, sorted.
-fn plugin_files<'a>(
-    bound_files: &'a BTreeMap<String, String>,
-    oracle: &dyn ObjectFingerprinter,
-) -> Vec<&'a str> {
-    bound_files
-        .keys()
-        .map(String::as_str)
-        .filter(|f| oracle.handles(f))
-        .collect()
-}
-
-/// Ask the plugin once per file for every circuit key; key → combined fingerprint over all the
-/// files, or the reason one file could not give it.
 /// Where each project file's content is read from: the project, or a work copy laid over it.
-pub(crate) type RootOf<'a, 'r> = dyn Fn(&str) -> &'r Path + 'a;
+pub(crate) type RootOf<'r> = dyn Fn(&str) -> &'r Path + 'r;
 
-fn circuit_fingerprints<'r>(
-    root_of: &RootOf<'_, 'r>,
-    files: &[&str],
-    keys: &[&str],
-    oracle: &dyn ObjectFingerprinter,
-) -> BTreeMap<String, Result<String, String>> {
-    let owned: Vec<String> = keys.iter().map(|k| (*k).to_owned()).collect();
-    let answers: Vec<(&str, Result<ObjectFingerprintResponse, String>)> = files
-        .iter()
-        .map(|f| {
-            (
-                *f,
-                oracle
-                    .fingerprint(root_of(f), f, &owned)
-                    .map_err(|err| format!("{err:#}")),
-            )
-        })
-        .collect();
-    let mut out = BTreeMap::new();
-    for key in keys {
-        let mut lines = String::new();
-        let mut failure = None;
-        for (file, answer) in &answers {
-            let part = match answer {
-                Err(err) => Err(format!("{file}: {err}")),
-                Ok(resp) => match (resp.objects.get(*key), resp.unknown.get(*key)) {
-                    (Some(fp), None) if is_hex_sha256(fp) => Ok(fp.clone()),
-                    (Some(_), None) => Err(format!("{file}: not a SHA-256 fingerprint")),
-                    (_, Some(reason)) => Err(format!("{file}: {reason}")),
-                    (None, None) => Err(format!("{file}: the plugin did not answer")),
-                },
-            };
-            match part {
-                Ok(fp) => lines.push_str(&format!("{file}\0{fp}\n")),
-                Err(err) => {
-                    failure = Some(err);
-                    break;
-                }
-            }
+/// The numbered documents of one tree, each read at most once however many records name it.
+pub(crate) struct Docs<'r> {
+    root_of: &'r RootOf<'r>,
+    read: BTreeMap<&'static str, Result<Option<Paragraphs>, String>>,
+}
+
+impl<'r> Docs<'r> {
+    pub(crate) fn new(root_of: &'r RootOf<'r>) -> Self {
+        Self {
+            root_of,
+            read: BTreeMap::new(),
         }
-        out.insert(
-            (*key).to_owned(),
-            match failure {
-                Some(err) => Err(err),
-                None => Ok(hex_sha256(lines.as_bytes())),
-            },
-        );
     }
-    out
+
+    /// `None`: there is no such file.
+    fn paragraphs(&mut self, doc: &NumberedDoc) -> Result<Option<&Paragraphs>, String> {
+        let root = (self.root_of)(doc.file);
+        let read = self.read.entry(doc.kind).or_insert_with(|| {
+            read_doc(root, doc.file)
+                .map(|text| text.map(|t| numbered_paragraphs(&t, doc.prefix)))
+                .map_err(|err| format!("{err:#}"))
+        });
+        read.as_ref().map(Option::as_ref).map_err(Clone::clone)
+    }
+
+    /// The numbered requirements in `project.md`; empty when it has none or cannot be read.
+    pub(crate) fn requirements(&mut self) -> Vec<(String, Option<Paragraph>)> {
+        let read = self.paragraphs(&REQUIREMENTS).ok().flatten();
+        let all = read.into_iter().flatten();
+        let mut all: Vec<_> = all.map(|(n, p)| (n.clone(), p.clone())).collect();
+        // R-2 before R-10.
+        all.sort_by_key(|(n, _)| (n.len(), n.clone()));
+        all
+    }
 }
 
-fn is_hex_sha256(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-
-/// What the evidence's host-resolved objects look like now: key → fingerprint. Circuit objects are
-/// left out (the caller falls back for them). `cached` are the datasheets in the cache. Fails when an object the caller named cannot be
-/// found, so a typo is caught at record time instead of being silently judged by whole files.
-pub(crate) fn bind_objects<'r>(
-    root_of: &RootOf<'_, 'r>,
+/// What the host's own objects look like now: key → fingerprint. `cached` are the datasheets in the
+/// cache. Fails when an object the caller named cannot be found, so a typo is caught when the
+/// conclusion is recorded.
+pub(crate) fn bind_objects(
+    docs: &mut Docs<'_>,
     depends_on: &[String],
     current_fp: &BTreeMap<String, String>,
-    bound_files: &BTreeMap<String, String>,
     cached: &BTreeSet<String>,
-    oracle: Option<&dyn ObjectFingerprinter>,
 ) -> Result<BTreeMap<String, String>> {
     let mut bound = BTreeMap::new();
-    // Circuit objects: whatever the plugins can fingerprint now. One they cannot is left unbound
-    // and judged by whole files later; recording never fails for it.
-    let circuit: Vec<&str> = depends_on
-        .iter()
-        .map(String::as_str)
-        .filter(|k| is_circuit_key(k))
-        .collect();
-    if let Some(oracle) = oracle
-        && !circuit.is_empty()
-    {
-        let files = plugin_files(bound_files, oracle);
-        if !files.is_empty() {
-            for (key, fp) in circuit_fingerprints(root_of, &files, &circuit, oracle) {
-                if let Ok(fp) = fp {
-                    bound.insert(key, fp);
-                }
-            }
-        }
-    }
-    let mut docs: BTreeMap<&str, Paragraphs> = BTreeMap::new();
     for key in depends_on {
         let (kind, name) = parse_object_key(key)?;
         if let Some(doc) = numbered_doc(kind) {
-            if !docs.contains_key(kind) {
-                let Some(text) = read_doc(root_of(doc.file), doc.file)? else {
-                    bail!(
-                        "dependsOn {key}: {} does not exist; bind the file with `files` instead",
-                        doc.file
-                    );
-                };
-                docs.insert(kind, numbered_paragraphs(&text, doc.prefix));
-            }
-            let paragraphs = &docs[kind];
+            let paragraphs = docs.paragraphs(doc).map_err(anyhow::Error::msg)?;
+            let Some(paragraphs) = paragraphs else {
+                bail!(
+                    "dependsOn {key}: {} does not exist; bind the file with `files` instead",
+                    doc.file
+                );
+            };
             match paragraphs.get(name) {
-                Some(Some(fp)) => {
-                    bound.insert(key.clone(), fp.clone());
+                Some(Some(paragraph)) => {
+                    bound.insert(key.clone(), paragraph.fingerprint.clone());
                 }
                 Some(None) => bail!(
                     "dependsOn {key}: [{name}] appears more than once in {}",
@@ -571,7 +369,6 @@ pub(crate) fn bind_objects<'r>(
                     doc.file
                 ),
             }
-            bound.insert(roster_key(doc), roster(paragraphs));
         } else if kind == DATASHEET {
             let in_project = current_fp.values().any(|fp| fp == name);
             ensure!(
@@ -587,195 +384,85 @@ pub(crate) fn bind_objects<'r>(
     Ok(bound)
 }
 
-fn roster(paragraphs: &Paragraphs) -> String {
-    paragraphs.keys().cloned().collect::<Vec<_>>().join(",")
-}
-
 /// The outcome of comparing a record's objects with the project as it is now.
 #[derive(Debug, Default)]
-pub struct ObjectCheck {
-    /// Why the evidence is stale, one line per changed object.
-    pub stale_reasons: Vec<String>,
-    /// Why some objects could not be compared; when non-empty the caller judges by whole files.
-    pub fallback: Vec<String>,
+pub(crate) struct ObjectCheck {
+    /// One line per object that changed or can no longer be compared.
+    pub(crate) stale_reasons: Vec<String>,
     /// Whether the evidence names a prototype test point.
-    pub names_unit: bool,
-    /// Bound files whose circuit objects a plugin compared (only meaningful without fallback).
-    pub plugin_files: BTreeSet<String>,
+    pub(crate) names_unit: bool,
+    /// Whether nothing but the bound files, or the whole project, tells when it is outdated.
+    pub(crate) whole_files: bool,
 }
 
-pub(crate) fn check_objects<'r>(
-    root_of: &RootOf<'_, 'r>,
+pub(crate) fn check_objects(
+    docs: &mut Docs<'_>,
     depends_on: &[String],
     bound: &BTreeMap<String, String>,
-    bound_files: &BTreeMap<String, String>,
     current_fp: &BTreeMap<String, String>,
-    oracle: Option<&dyn ObjectFingerprinter>,
 ) -> ObjectCheck {
-    let mut check = ObjectCheck::default();
-    check_circuit(
-        &mut check,
-        root_of,
-        depends_on,
-        bound,
-        bound_files,
-        current_fp,
-        oracle,
-    );
-    let mut docs: BTreeMap<&str, Result<Option<Paragraphs>, String>> = BTreeMap::new();
-    let mut rostered = BTreeSet::new();
+    let mut check = ObjectCheck {
+        whole_files: depends_on.is_empty(),
+        ..ObjectCheck::default()
+    };
+    let mut say = |reason: String| {
+        // Once per document, however many of its numbers the evidence cites.
+        if !check.stale_reasons.contains(&reason) {
+            check.stale_reasons.push(reason);
+        }
+    };
     for key in depends_on {
         let Ok((kind, name)) = parse_object_key(key) else {
-            check.fallback.push(format!("{key}: not a valid key"));
+            say(format!("{key} is not a valid dependsOn key"));
             continue;
         };
         if let Some(doc) = numbered_doc(kind) {
-            let paragraphs = docs.entry(kind).or_insert_with(|| {
-                read_doc(root_of(doc.file), doc.file)
-                    .map(|text| text.map(|t| numbered_paragraphs(&t, doc.prefix)))
-                    .map_err(|err| format!("{err:#}"))
-            });
-            let paragraphs = match paragraphs {
-                Ok(Some(p)) => p,
+            let paragraphs = match docs.paragraphs(doc) {
+                Ok(Some(paragraphs)) => paragraphs,
                 Ok(None) => {
-                    // Once per document, however many of its numbers the evidence cites.
-                    let reason = format!("{} removed", doc.file);
-                    if !check.stale_reasons.contains(&reason) {
-                        check.stale_reasons.push(reason);
-                    }
+                    say(format!("{} removed", doc.file));
                     continue;
                 }
                 Err(err) => {
-                    check.fallback.push(format!("{key}: {err}"));
+                    say(format!("cannot compare {key}: {err}"));
                     continue;
                 }
             };
-            let Some(then) = bound.get(key) else {
-                check
-                    .fallback
-                    .push(format!("{key}: no fingerprint was recorded"));
-                continue;
-            };
             match paragraphs.get(name) {
-                None => check
-                    .stale_reasons
-                    .push(format!("{} [{name}] removed from {}", doc.noun, doc.file)),
-                Some(None) => check.stale_reasons.push(format!(
+                None => say(format!("{} [{name}] removed from {}", doc.noun, doc.file)),
+                Some(None) => say(format!(
                     "{} [{name}] now appears more than once in {}",
                     doc.noun, doc.file
                 )),
-                Some(Some(now)) if now != then => check
-                    .stale_reasons
-                    .push(format!("{} [{name}] changed in {}", doc.noun, doc.file)),
-                Some(Some(_)) => {}
-            }
-            if rostered.insert(kind)
-                && let Some(then) = bound.get(&roster_key(doc))
-            {
-                let before: BTreeSet<&str> = then.split(',').filter(|s| !s.is_empty()).collect();
-                let added: Vec<&str> = paragraphs
-                    .keys()
-                    .map(String::as_str)
-                    .filter(|n| !before.contains(n))
-                    .collect();
-                if !added.is_empty() {
-                    check.stale_reasons.push(format!(
-                        "new {} added to {}: {}",
-                        doc.noun,
-                        doc.file,
-                        added.join(", ")
-                    ));
+                Some(Some(now)) if Some(&now.fingerprint) != bound.get(key) => {
+                    say(format!("{} [{name}] changed in {}", doc.noun, doc.file));
                 }
+                Some(Some(_)) => {}
             }
         } else if kind == DATASHEET {
             // One that was only ever in the cache cannot have been replaced in the project.
             if bound.get(key).is_none_or(|b| b != CACHED)
                 && !current_fp.values().any(|fp| fp == name)
             {
-                check.stale_reasons.push(format!(
+                say(format!(
                     "datasheet {} is no longer in the project",
                     &name[..12]
                 ));
             }
         } else if kind == UNIT {
             check.names_unit = true;
+        } else {
+            check.whole_files = true;
         }
     }
     check
 }
 
-fn check_circuit<'r>(
-    check: &mut ObjectCheck,
-    root_of: &RootOf<'_, 'r>,
-    depends_on: &[String],
-    bound: &BTreeMap<String, String>,
-    bound_files: &BTreeMap<String, String>,
-    current_fp: &BTreeMap<String, String>,
-    oracle: Option<&dyn ObjectFingerprinter>,
-) {
-    let circuit: Vec<&str> = depends_on
-        .iter()
-        .map(String::as_str)
-        .filter(|k| is_circuit_key(k))
-        .collect();
-    if circuit.is_empty() {
-        return;
-    }
-    let Some(oracle) = oracle else {
-        for key in circuit {
-            let kind = key.split(':').next().unwrap_or_default();
-            check.fallback.push(format!(
-                "{key}: no plugin fingerprints {kind} objects in this session"
-            ));
-        }
-        return;
-    };
-    let files = plugin_files(bound_files, oracle);
-    if files.is_empty() {
-        for key in circuit {
-            check.fallback.push(format!(
-                "{key}: no bound file is read by a plugin that fingerprints objects"
-            ));
-        }
-        return;
-    }
-    let (recorded, unrecorded): (Vec<&str>, Vec<&str>) =
-        circuit.into_iter().partition(|k| bound.contains_key(*k));
-    for key in unrecorded {
-        check
-            .fallback
-            .push(format!("{key}: was not fingerprinted when recorded"));
-    }
-    if recorded.is_empty() {
-        return;
-    }
-    check
-        .plugin_files
-        .extend(files.iter().map(|f| (*f).to_owned()));
-    // Same file content, same objects: only ask the plugin when a file it reads changed.
-    let changed = files
-        .iter()
-        .any(|f| current_fp.get(*f) != bound_files.get(*f));
-    if !changed {
-        return;
-    }
-    for (key, now) in circuit_fingerprints(root_of, &files, &recorded, oracle) {
-        match now {
-            Err(err) => check.fallback.push(format!("{key}: {err}")),
-            Ok(now) if Some(&now) != bound.get(&key) => {
-                check.stale_reasons.push(format!("object changed: {key}"));
-            }
-            Ok(_) => {}
-        }
-    }
-}
-
-/// Which bound files the named objects vouch for: a file change is excused only when objects that
-/// live in that file were compared and found unchanged. `project.md` for requirements,
-/// `decisions.md` for decisions, a datasheet's own file (bound with the same hash). A prototype
-/// test point vouches for every bound file: a design change never expires a reading, it only marks
-/// it `fromEarlierDesign`. Any other bound file that changed still expires the evidence.
-pub fn files_vouched_for(
+/// The bound files the host's own objects speak for, so that a change elsewhere in them does not
+/// matter: `project.md` for requirements, `decisions.md` for decisions, a datasheet's own file
+/// (bound with the same hash). A prototype test point speaks for every bound file: a design change
+/// never expires a reading, it only marks it `fromEarlierDesign`.
+pub(crate) fn files_spoken_for(
     depends_on: &[String],
     bound_files: &BTreeMap<String, String>,
 ) -> BTreeSet<String> {
@@ -807,7 +494,8 @@ mod tests {
     const DOC: &str = "# 小板\n\n## 需求\n\n- [R-1] 主控用 ESP32-C3。\n- [R-2] 传感器 SHT40，\n  测量 -20～60 °C。\n- [R-3] USB-C 5V，最大 500 mA。\n\n## 备注\n\n外壳客户自备。\n";
 
     fn fp(text: &str, n: &str) -> Option<String> {
-        numbered_paragraphs(text, 'R').get(n).cloned().flatten()
+        let read = numbered_paragraphs(text, 'R');
+        read.get(n).cloned().flatten().map(|p| p.fingerprint)
     }
 
     #[test]
@@ -920,6 +608,7 @@ mod tests {
             "net:3V3",
             "rule:clearance",
             "stackup:board",
+            "loop-gain:buck1",
             "unit:P1:TP3",
             &format!("datasheet:{}", "a".repeat(64)),
         ] {
@@ -932,7 +621,9 @@ mod tests {
             "decision:R-1",
             "datasheet:ABC",
             "unit:P1",
-            "colour:red",
+            "Part:R5",
+            "a part:R5",
+            ":R5",
             "part:",
             "part: R5",
             "part:R\n5",

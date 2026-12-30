@@ -65,228 +65,6 @@
       }
     },
     {
-      "name": "experience_query",
-      "description": "Search the user's local library of parts verified on real boards and preferences they stated, shared across projects. Check it before choosing parts. A level only holds within its `conditions`; still compare critical parts with one outside the library. Preferences never override safety or electrical requirements. Without `query` it lists everything.",
-      "annotations": {
-        "destructiveHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": true
-      },
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "allProjects": {
-            "description": "Also show other projects' own preferences",
-            "type": "boolean"
-          },
-          "includeRevoked": {
-            "type": "boolean"
-          },
-          "limit": {
-            "maximum": 50,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "query": {
-            "description": "Part number, C-code or keywords",
-            "type": "string"
-          }
-        },
-        "type": "object"
-      }
-    },
-    {
-      "name": "experience_write",
-      "description": "Change the experience library. The host shows the user every entry and writes only what they approve. `record`: facts with evidence (the level follows from the evidence given) and preferences the user actually said, quoted verbatim; draft a whole tested board in one call. Never record prices, stock or your own conclusions. `revoke`: retire part records (kept, hidden) or delete preferences. `export`: back up the library. `pack`: turn the recordIds the user picked into an experience pack without their project names, for them to review and share.",
-      "annotations": {
-        "destructiveHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "enum": [
-              "record",
-              "revoke",
-              "export",
-              "pack"
-            ],
-            "type": "string"
-          },
-          "parts": {
-            "items": {
-              "properties": {
-                "board": {
-                  "properties": {
-                    "samples": {
-                      "description": "Which samples work",
-                      "type": "string"
-                    },
-                    "version": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "version",
-                    "samples"
-                  ],
-                  "type": "object"
-                },
-                "conditions": {
-                  "description": "What it was verified for",
-                  "type": "string"
-                },
-                "datasheet": {
-                  "properties": {
-                    "document": {
-                      "description": "Title and revision",
-                      "type": "string"
-                    },
-                    "footprintChecked": {
-                      "type": "boolean"
-                    },
-                    "pages": {
-                      "type": "string"
-                    },
-                    "pinoutChecked": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "document",
-                    "pages",
-                    "pinoutChecked",
-                    "footprintChecked"
-                  ],
-                  "type": "object"
-                },
-                "lcsc": {
-                  "type": "string"
-                },
-                "manufacturer": {
-                  "type": "string"
-                },
-                "measurement": {
-                  "properties": {
-                    "load": {
-                      "type": "string"
-                    },
-                    "record": {
-                      "type": "string"
-                    },
-                    "temperature": {
-                      "type": "string"
-                    },
-                    "voltage": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "record",
-                    "voltage",
-                    "load",
-                    "temperature"
-                  ],
-                  "type": "object"
-                },
-                "mpn": {
-                  "description": "Full orderable part number",
-                  "type": "string"
-                },
-                "package": {
-                  "type": "string"
-                },
-                "problem": {
-                  "properties": {
-                    "cause": {
-                      "type": "string"
-                    },
-                    "symptom": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "symptom",
-                    "cause"
-                  ],
-                  "type": "object"
-                }
-              },
-              "required": [
-                "manufacturer",
-                "mpn",
-                "package",
-                "conditions"
-              ],
-              "type": "object"
-            },
-            "type": "array"
-          },
-          "preferenceIds": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array"
-          },
-          "preferences": {
-            "items": {
-              "properties": {
-                "date": {
-                  "description": "YYYY-MM-DD they said it",
-                  "type": "string"
-                },
-                "quote": {
-                  "description": "The user's own words",
-                  "type": "string"
-                },
-                "replaces": {
-                  "description": "Preference id it replaces",
-                  "type": "integer"
-                },
-                "scope": {
-                  "enum": [
-                    "all",
-                    "project"
-                  ],
-                  "type": "string"
-                },
-                "statement": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "statement",
-                "quote",
-                "date",
-                "scope"
-              ],
-              "type": "object"
-            },
-            "type": "array"
-          },
-          "reason": {
-            "description": "Why the records no longer hold",
-            "type": "string"
-          },
-          "recordIds": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "action"
-        ],
-        "type": "object"
-      },
-      "_meta": {
-        "io.nexteda/humanConfirmation": "elicitation"
-      }
-    },
-    {
       "name": "pack_read",
       "description": "Read a declared file from a verified Layer 1 pack plugin with live SHA-256 verification.",
       "annotations": {
@@ -313,7 +91,7 @@
     },
     {
       "name": "plugins_list",
-      "description": "List verified 2-layer plugins (pack + process; wasm reserved) with manifest kind, contentSha256, permissions, and signature status.",
+      "description": "List verified plugins (pack, process and wasm) with manifest kind, contentSha256, permissions, and signature status.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -388,6 +166,34 @@
       }
     },
     {
+      "name": "workspace_confirm_signer",
+      "description": "Let evidence that somebody else signed on their computer count here as if recorded here, or stop it counting. Such entries of workspace_list_evidence have `integrity: \"unconfirmed\"` and a `signer` with its `publicKey` and `keyId`. Only when the user says whose key it is: the host asks them itself (MCP elicitation) and shows the `keyId` to compare with what that person sees as `signerKeyId` in their own workspace_status. Applies to every project of this user.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "What the user calls this person or computer. Leave out to stop counting what the key signed.",
+            "type": "string"
+          },
+          "publicKey": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "publicKey"
+        ],
+        "type": "object"
+      },
+      "_meta": {
+        "io.nexteda/humanConfirmation": "elicitation"
+      }
+    },
+    {
       "name": "workspace_create_workcopy",
       "description": "Create an isolated verified copy of visible project files (or a scoped subpath like hardware/<board>) under .nexteda/workcopy/<runId>.",
       "annotations": {
@@ -455,7 +261,7 @@
     },
     {
       "name": "workspace_export_bundle",
-      "description": "Export a self-contained delivery ZIP (hardware, docs, optional artifacts/references, the files plugins left for the evidence, and SHA-256 MANIFEST.json). Those plugin files are copied as they are and may name folders on this computer. `originalsNotIncluded` lists the ones that are gone or were changed; tell the user. Replaces any existing regular file at outputPath.",
+      "description": "Export a self-contained delivery ZIP (hardware, docs, optional artifacts/references, the files plugins left for the evidence, and SHA-256 MANIFEST.json), signed by this computer, with a `verify.py` the receiver runs without NextEDA. Tell the user three things: `keyId`, which they should give the receiver by another way than the package, or it proves only that nothing was damaged; `namesLocalFolders`, the files in it that name folders of this computer; `originalsNotIncluded`, plugin files that are gone or were changed. Replaces any existing regular file at outputPath.",
       "annotations": {
         "destructiveHint": true,
         "openWorldHint": false,
@@ -523,7 +329,7 @@
     },
     {
       "name": "workspace_list_evidence",
-      "description": "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. With `runId`, staleness is what it would be after promoting that work copy: conclusions checked on the copy hold, ones about content it changes do not. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), and `logProblems` names lines changed, removed or unreadable. `originals` says whether the files a plugin left for an entry are still there as they were; if not, nobody can check it again. Tell the user about them.",
+      "description": "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. With `runId`, staleness is what it would be after promoting that work copy: conclusions checked on the copy hold, ones about content it changes do not. `archived` entries were replaced or belong to a discarded work copy: leave them alone. `requirements` says for each numbered requirement of project.md where it stands; tell the user about those that are `unchecked`, `failed` or `outdated`. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), `signer` on one recorded on another computer, and `logProblems` names records changed, removed or unreadable. `originals` says whether the files a plugin left for an entry are still there as they were; if not, nobody can check it again. Tell the user about them.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -646,7 +452,7 @@
     },
     {
       "name": "workspace_recheck_plan",
-      "description": "List the checks to run again after a change: stale evidence grouped by the source and reference it came from, each with the reasons it went stale.",
+      "description": "List the checks to run again after a change: stale evidence grouped by the source and reference it came from, each with the reasons it went stale. `steps` are the plugin calls among them in the order to make them, exports before the checks that read them, with the arguments used then; `<step N>/` stands for the run link in the result of step N. After an export, list the evidence again: where it made the same files as before, the checks that read them still hold (`madeAgainBy`) and need no rerun.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -749,6 +555,12 @@
                 "subject": {
                   "type": "string"
                 },
+                "supersedes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "verdict": {
                   "enum": [
                     "pass",
@@ -769,7 +581,7 @@
             "type": "array"
           },
           "dependsOn": {
-            "description": "Objects the conclusion rests on, as kind:name: req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256>, unit:<prototype>:<test point>, or a circuit object (part:, placement:, net:, via:, vias:, tracks:, pour:, silk:, rule:, stackup:). Only the evidence whose objects changed goes stale; objects the host cannot fingerprint fall back to the whole-file check.",
+            "description": "What the conclusion rests on besides `files`, as kind:name. The host keeps an eye on req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256> and unit:<prototype>:<test point>. Any other kind:name is the label a tool gave a part of the design (copy it from the tool's own suggestion): it says which of that tool's findings the conclusion is about, and changes nothing about when it goes stale.",
             "items": {
               "type": "string"
             },
@@ -839,7 +651,7 @@
             "type": "string"
           },
           "run": {
-            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host checks that the call succeeded, reported nothing against the conclusion and read the files as they are now. A script or command you ran yourself is source inference, not tool.",
+            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host checks that the call succeeded, reported nothing against the conclusion and read every one of `files` as they are now. A script or command you ran yourself is source inference, not tool.",
             "type": "string"
           },
           "runId": {
@@ -859,6 +671,14 @@
           },
           "subject": {
             "type": "string"
+          },
+          "supersedes": {
+            "description": "Conclusions this one takes the place of, by `recordId` (or `id` where only one has it) from workspace_list_evidence: after a fault is fixed and the check run again, the old `fail`. They are kept, marked `archived`, and no longer asked for. Only for the same check: a new run of the same tool on the same files, a datasheet for a datasheet. What the user or a measurement said is replaced only by the user or a measurement, and they see it on the card.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "type": "array"
           },
           "verdict": {
             "enum": [

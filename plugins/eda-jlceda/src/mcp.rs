@@ -22,7 +22,7 @@ use crate::{
     Observation, Project, SchematicEdit,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use nexteda_plugin_sdk::{EvidenceSource, RUN_DIR_META_KEY};
+use nexteda_plugin_sdk::{EvidenceSource, KEEP_RUNNING_CAPABILITY, RUN_DIR_META_KEY};
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
@@ -357,6 +357,23 @@ impl JlcedaMcpServer {
                 false,
             ),
             tool_def(
+                "jlceda_export_3d",
+                "Export a PCB 3D model (Wavefront OBJ + optional MTL) from a host-isolated .eprj3 workcopy via the official JLCEDA BETA API `PCB_ManufactureData.get3DFile` (with Component Model, Via, Silkscreen, and Wire In Signal Layer). Only `format: \"obj\"` is supported (STEP is rejected). Fails clearly when the project has no PCB, the board is empty, or the BETA API returns no usable geometry. Reports `elapsedMs`, `faceCount`, `materialCount`, and extracted `board.obj`/`board.mtl`. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+                object!({
+                    "type": "object",
+                    "required": ["workcopyManifest"],
+                    "properties": {
+                        "workcopyManifest": { "type": "string" },
+                        "board": { "type": "string" },
+                        "format": { "type": "string", "enum": ["obj"] },
+                        "outputDir": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }),
+                false,
+                false,
+            ),
+            tool_def(
                 "jlceda_render_visuals",
                 "Export rendered schematic SVG/PNG and optional PCB PDF from a host-isolated .eprj3 workcopy for Decision Card visual diff. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
                 object!({
@@ -439,22 +456,6 @@ impl JlcedaMcpServer {
                 }
                 tool
             },
-            tool_def(
-                "jlceda_object_fingerprints",
-                "For the NextEDA host only (objectFingerprints): fingerprint parts, placements, nets, vias, copper by net and the stackup on a copy of a board the host put in this call's run directory, so evidence expires only when the objects it rests on change. Never opens the project itself.",
-                object!({
-                    "type": "object",
-                    "required": ["projectRoot", "files", "objects"],
-                    "properties": {
-                        "projectRoot": { "type": "string" },
-                        "files": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 1 },
-                        "objects": { "type": "array", "items": { "type": "string" }, "maxItems": 256 }
-                    },
-                    "additionalProperties": false
-                }),
-                true,
-                false,
-            ),
             tool_def(
                 "jlceda_diff_snapshots",
                 "Compute deterministic semantic structural diff (parts, placements, schematic/PCB nets, vias) between two native JLCEDA readback snapshots.",
@@ -657,81 +658,6 @@ impl JlcedaMcpServer {
                     "revision": obs.revision(),
                     "snapshot": obs.raw(),
                 }))
-            }
-            "jlceda_object_fingerprints" => {
-                reject_unknown_keys(&args, &["projectRoot", "files", "objects"])?;
-                let request: nexteda_plugin_sdk::ObjectFingerprintRequest =
-                    serde_json::from_value(args).context("invalid fingerprint request")?;
-                let [file] = request.files.as_slice() else {
-                    bail!("\"files\" must name exactly one board");
-                };
-                ensure!(
-                    request.objects.len() <= 256,
-                    "at most 256 objects in one request"
-                );
-                let run = crate::output::host_run_dir_with_copy(run_dir.as_ref())?;
-                // The tool is listed to every client, so projectRoot may come from a model. Refuse a
-                // network share (or a relative root) before touching the file system: even looking
-                // up a `\\server\share` path makes Windows connect to that server.
-                ensure!(
-                    local_absolute(Path::new(&request.project_root)),
-                    "projectRoot must be an absolute path on a local drive: {:?}",
-                    request.project_root
-                );
-                // Checked here, before the path exists: a Windows verbatim root (`\\?\C:\...`)
-                // takes `/` literally, so `..` written with `/` would slip past a later check.
-                let mut manifest = PathBuf::from(&request.project_root);
-                for segment in file.split(['/', '\\']) {
-                    ensure!(
-                        !segment.is_empty()
-                            && segment != "."
-                            && segment != ".."
-                            && !segment.contains(':'),
-                        "\"files\" must be a plain relative path inside projectRoot: {file:?}"
-                    );
-                    manifest.push(segment);
-                }
-                let mut cli = lend(exe, drift, warm, keep, closing)?;
-                let project = cli.open_run_copy(&manifest, &run, None)?;
-                use crate::fingerprint::{
-                    Board, Reads, needs_geometry, needs_properties, needs_stackup,
-                };
-                let keys = &request.objects;
-                let checks = if needs_stackup(keys) {
-                    Some(cli.check_design(&project)?)
-                } else {
-                    None
-                };
-                let stack = checks.as_ref().map(|c| &c["stack"]);
-                let response = if needs_geometry(keys) {
-                    cli.require(&[Capability::BoardGeometry])?;
-                    let details = if needs_properties(keys) {
-                        Some(cli.inspect(&project)?["details"].take())
-                    } else {
-                        None
-                    };
-                    let (obs, geometry) = cli.observe_geometry(&project)?;
-                    let board = Board {
-                        snapshot: geometry.snapshot(),
-                        pcb: &geometry.pcb,
-                        details: details.as_ref(),
-                    };
-                    let reads = Reads {
-                        snapshot: obs.raw(),
-                        board: Some(board),
-                        stack,
-                    };
-                    crate::fingerprint::fingerprint(reads, keys)
-                } else {
-                    let obs = cli.observe(&project)?;
-                    let reads = Reads {
-                        snapshot: obs.raw(),
-                        board: None,
-                        stack,
-                    };
-                    crate::fingerprint::fingerprint(reads, keys)
-                };
-                Ok(serde_json::to_value(response)?)
             }
             "jlceda_check_design" => {
                 reject_unknown_keys(&args, &["workcopyManifest", "board"])?;
@@ -982,6 +908,45 @@ impl JlcedaMcpServer {
                 }
                 Ok(payload)
             }
+            "jlceda_export_3d" => {
+                reject_unknown_keys(&args, &["workcopyManifest", "board", "format", "outputDir"])?;
+                let manifest = required_str(&args, "workcopyManifest")?;
+                let board = optional_str(&args, "board")?;
+                let format = optional_str(&args, "format")?.unwrap_or("obj");
+                ensure!(
+                    format == "obj",
+                    "unsupported 3D export format {format:?}: only \"obj\" (OBJ+MTL) is supported (STEP is not supported)"
+                );
+                let out = Output::resolve(
+                    run_dir.as_ref(),
+                    optional_str(&args, "outputDir")?,
+                    "outputDir",
+                )?;
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
+                cli.require(&[Capability::Export3d])?;
+                let project = cli.open_workcopy(Path::new(manifest), board)?;
+                let exported = cli.export_3d(&project, &out.dir, format)?;
+                let mut payload = json!({
+                    "source": EvidenceSource::Tool,
+                    "build": cli.build(),
+                    "compatibility": compatibility_summary(cli.compatibility()),
+                    "board": project.board(),
+                    "format": exported.format,
+                    "betaApi": exported.beta_api,
+                    "outputDir": out.show(&exported.output_dir)?,
+                    "objFile": out.show(&exported.obj_file)?,
+                    "mtlFile": exported.mtl_file.as_deref().map(|p| out.show(p)).transpose()?,
+                    "objBytes": exported.obj_bytes,
+                    "mtlBytes": exported.mtl_bytes,
+                    "faceCount": exported.face_count,
+                    "materialCount": exported.material_count,
+                    "elapsedMs": exported.elapsed_ms,
+                });
+                if out.in_run_dir() {
+                    payload["pathsRelativeToRunDir"] = json!(true);
+                }
+                Ok(payload)
+            }
             "jlceda_render_visuals" => {
                 reject_unknown_keys(&args, &["workcopyManifest", "board", "outputDir"])?;
                 let manifest = required_str(&args, "workcopyManifest")?;
@@ -1014,7 +979,12 @@ impl JlcedaMcpServer {
 
 impl ServerHandler for JlcedaMcpServer {
     fn get_info(&self) -> ServerConfig {
-        let capabilities = ServerCapabilities::builder().enable_tools().build();
+        // `Shared` lives in this process; comparing a newer CLI again takes about a minute.
+        let keep = [(KEEP_RUNNING_CAPABILITY.to_owned(), object!({}))].into();
+        let capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_experimental_with(keep)
+            .build();
         ServerConfig::new(capabilities)
             .with_server_info(Implementation::new(
                 "nexteda-eda-jlceda",
@@ -1442,18 +1412,4 @@ fn optional_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
         Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.as_str())),
         Some(_) => bail!("optional parameter {key:?} must be a non-empty string"),
     }
-}
-
-/// An absolute path on this machine's own drives: no network share or device namespace, and no
-/// `.` or `..` components.
-fn local_absolute(path: &Path) -> bool {
-    use std::path::{Component, Prefix};
-    path.is_absolute()
-        && path.components().all(|c| match c {
-            Component::Prefix(prefix) => {
-                matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-            }
-            Component::CurDir | Component::ParentDir => false,
-            Component::RootDir | Component::Normal(_) => true,
-        })
 }

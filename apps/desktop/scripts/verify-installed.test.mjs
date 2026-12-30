@@ -15,9 +15,15 @@ function makeFakeInstall({ includeNgspice = false, extraPlugins = [] } = {}) {
   const installDir = path.join(base, "install");
   const resourcesDir = path.join(installDir, "resources");
   const hostName = process.platform === "win32" ? "nexteda-host.exe" : "nexteda-host";
+  const credName = process.platform === "win32" ? "nexteda-cred.exe" : "nexteda-cred";
+  const pkgName = process.platform === "win32" ? "nexteda-pkg.exe" : "nexteda-pkg";
+  const wasmName = process.platform === "win32" ? "nexteda-wasm.exe" : "nexteda-wasm";
   const nodeName = process.platform === "win32" ? "node.exe" : "node";
 
   writeFile(path.join(resourcesDir, hostName), "fake-host-binary");
+  writeFile(path.join(resourcesDir, credName), "fake-cred-binary");
+  writeFile(path.join(resourcesDir, pkgName), "fake-pkg-binary");
+  writeFile(path.join(resourcesDir, wasmName), "fake-wasm-binary");
   writeFile(path.join(resourcesDir, nodeName), "fake-node-binary");
   writeFile(path.join(resourcesDir, "THIRD-PARTY-NOTICES.txt"), "Notices\n");
 
@@ -55,6 +61,10 @@ import path from "node:path";
 import readline from "node:readline";
 
 const project = process.argv[process.argv.indexOf("--project") + 1];
+if (!process.argv.includes("--eager-plugins")) {
+  process.stderr.write("verify-installed must pass --eager-plugins so every bundled plugin is smoke-tested\\n");
+  process.exit(44);
+}
 if (process.env.NEXTEDA_DATA_DIR !== path.join(path.dirname(project), "data")) {
   process.stderr.write("the user's own data folder would be used\\n");
   process.exit(43);
@@ -111,6 +121,9 @@ rl.on("line", (line) => {
         { id: "nexteda.review-schematic", kind: "process", process: { state: "running", pid: 102, tools: 1, warning: null } },
         { id: "nexteda.pack-jlceda-basics", kind: "pack", process: null },
       ];
+    }
+    if (mode === "seeds" && callCount >= 3) {
+      plugins.push({ id: "nexteda.pack-brought-along", kind: "pack", process: null });
     }
     process.stdout.write(JSON.stringify({
       jsonrpc: "2.0",
@@ -245,6 +258,29 @@ test("verifyInstalled enforces timeout when host hangs on initialize or plugins_
   }
 });
 
+test("verifyInstalled waits for what the installer brings in seed-cache, and says when it does not come", async () => {
+  const box = makeFakeInstall();
+  try {
+    writeFile(
+      path.join(box.resourcesDir, "seed-cache/packages/nexteda.pack-brought-along.endorsement.json"),
+      JSON.stringify({ claim: { id: "nexteda.pack-brought-along", version: "0.1.0" } }),
+    );
+    const verify = (timeoutMs) =>
+      verifyInstalled({
+        installDir: box.installDir,
+        timeoutMs,
+        expectNgspice: false,
+        hostCommand: { command: process.execPath, argsPrefix: [box.hostScript] },
+      });
+    writeFakeHost(box.hostScript, "seeds");
+    assert.equal((await verify(20_000)).totalPlugins, 4);
+    writeFakeHost(box.hostScript, "ok");
+    await assert.rejects(() => verify(1_500), /did not install from seed-cache: nexteda\.pack-brought-along/);
+  } finally {
+    box.cleanup();
+  }
+});
+
 test("verifyInstalled rejects missing or empty required installed assets", async () => {
   const box = makeFakeInstall({ includeNgspice: false });
   try {
@@ -259,6 +295,24 @@ test("verifyInstalled rejects missing or empty required installed assets", async
         }),
       /missing required installed asset \(ngspice_con\.exe\)/,
     );
+
+    // Without the credential helper the online plugins find no key; without the package helper
+    // nothing can be installed; without the runtime no WebAssembly plugin starts
+    for (const helper of ["nexteda-cred", "nexteda-pkg", "nexteda-wasm"]) {
+      const exe = path.join(box.resourcesDir, process.platform === "win32" ? `${helper}.exe` : helper);
+      fs.renameSync(exe, `${exe}.away`);
+      await assert.rejects(
+        () =>
+          verifyInstalled({
+            installDir: box.installDir,
+            timeoutMs: 5_000,
+            expectNgspice: false,
+            hostCommand: { command: process.execPath, argsPrefix: [box.hostScript] },
+          }),
+        new RegExp(`missing required installed asset \\(${helper}\\)`),
+      );
+      fs.renameSync(`${exe}.away`, exe);
+    }
 
     // Empty host binary must be rejected
     const hostName = process.platform === "win32" ? "nexteda-host.exe" : "nexteda-host";

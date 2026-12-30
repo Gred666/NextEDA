@@ -24,6 +24,9 @@ import { type Leaving, useStopGate } from "./shell/StopGate";
 import { TitleBar } from "./shell/TitleBar";
 import { Stage } from "./stage/Stage";
 
+const REDO =
+  "把过期的检查重做一遍：看 workspace_recheck_plan 的 steps，按顺序做；重新导出后先再列一次结论，还有效的不用再查。新结论用 supersedes 代替旧的。";
+
 export function App() {
   const chat = useAgentChat();
   const projectState = useProject();
@@ -82,7 +85,8 @@ export function App() {
   const hasStage =
     chat.state.figure !== null ||
     chat.state.facts !== null ||
-    (chat.state.board?.snapshot?.evidence.length ?? 0) > 0;
+    (chat.state.board?.snapshot?.evidence.length ?? 0) > 0 ||
+    (chat.state.board?.snapshot?.logProblems.length ?? 0) > 0;
 
   // 还没聊过、也没有图：首页
   const home = chat.state.items.length === 0 && !hasStage;
@@ -173,6 +177,12 @@ export function App() {
               facts={chat.state.facts}
               experience={chat.state.experience}
               onLookup={chat.lookupPart}
+              onAuthorize={chat.authorizePlugin}
+              onRedo={
+                chat.state.worker.phase === "ready" && chat.state.activeTurnId === null && !keyMissing
+                  ? () => chat.send(REDO)
+                  : undefined
+              }
               offline={chat.state.worker.phase !== "ready"}
               hasProject={project.dir !== null}
               actions={actions}

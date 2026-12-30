@@ -54,6 +54,8 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
+      - name: Every pitfall names a test that exists, or says why not
+        run: node docs/PITFALLS/check.mjs
       - name: Check formatting
         run: cargo fmt --check
       - name: Run Clippy
@@ -62,6 +64,8 @@ jobs:
         run: node --test "plugins/eda-jlceda/tests/*.cjs"
       - name: Verify MCU hardware skills pack schema and SHA-256
         run: node --test "plugins/pack-mcu-hardware-skills/tests/*.test.mjs"
+      - name: Verify official portable plugin packager
+        run: node --test "scripts/package-official-plugins.test.mjs"
 
   review-schematic:
     name: review-schematic (${{ matrix.os }}, node ${{ matrix.node }})
@@ -222,15 +226,17 @@ jobs:
           pnpm install --frozen-lockfile --filter @nexteda/agent-runtime
           pnpm -C packages/agent-runtime build
       # The runner drives the real host and built-in native plugins over MCP, so the binaries have to exist.
-      - name: Build the host and native simulation plugin
-        run: cargo build --locked -p nexteda-host -p nexteda-sim-ngspice
+      - name: Build the host, package helper, and native simulation plugin
+        run: cargo build --locked -p nexteda-host -p nexteda-pkg -p nexteda-sim-ngspice
       - name: Plugin conformance command and the example plugin
-        run: cargo test --locked -p nexteda-host --test plugin_test -- --nocapture
+        run: cargo test --locked -p nexteda-pkg --test plugin_test -- --nocapture
       # What an installed plugin can and cannot reach; only Node 25+ can prove the network part.
       - name: Installed plugin permission tests
         env:
           NEXTEDA_REQUIRE_NETWORK_BLOCK: ${{ matrix.node == 26 && '1' || '' }}
         run: cargo test --locked -p nexteda-host --test mcp_stdio cannot_get_out -- --nocapture
+      - name: A page from the web for an installed plugin (needs the network)
+        run: cargo test --locked -p nexteda-host --test mcp_stdio gets_a_page_from_the_web -- --ignored
       - name: Everyday tools under guard-exec (needs the network)
         if: runner.os == 'Windows'
         run: cargo test --locked -p nexteda-host --test guard -- --ignored

@@ -535,6 +535,56 @@ fn everyday_tools_work_as_without_the_guard() -> Result<()> {
     Ok(())
 }
 
+/// `nexteda-cred get` prints a key, and a command may start any program. Saves a made-up key in
+/// the real credential store, under an account named after the temporary folder, and removes it.
+#[test]
+#[ignore = "touches the system credential store"]
+fn the_credential_helper_refuses_a_command() -> Result<()> {
+    let mut cargo = Command::new(env!("CARGO"));
+    cargo.args(["build", "--locked", "--workspace", "--bin", "nexteda-cred"]);
+    if !cfg!(debug_assertions) {
+        cargo.arg("--release");
+    }
+    assert!(cargo.status()?.success(), "cannot build nexteda-cred");
+
+    let f = Fixture::new()?;
+    let on_host = |action: &str, input: &str| -> Result<Output> {
+        let mut child = Command::new(HOST)
+            .args(["credentials", action, "jlcpcb-openapi"])
+            .env("NEXTEDA_DATA_DIR", &f.data)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child.stdin.take().unwrap().write_all(input.as_bytes())?;
+        Ok(child.wait_with_output()?)
+    };
+    let helper = Path::new(HOST).with_file_name("nexteda-cred.exe");
+    let get = format!("\"{}\" get jlcpcb-openapi", helper.display());
+    let remove = format!("\"{HOST}\" credentials remove jlcpcb-openapi");
+
+    let saved = on_host("set", "app\naccess\nmade-up-secret\n")?;
+    // Nothing may fail between here and the last `remove`, or the key stays behind.
+    let plain = f.plain_with_data(&get);
+    let tried = [f.guarded(&get), f.guarded(&remove)];
+    let status = on_host("status", "");
+    let cleaned = on_host("remove", "")?;
+
+    assert!(saved.status.success(), "{}", text(&saved));
+    assert!(text(&plain?).contains("made-up-secret"));
+    for output in tried {
+        let output = output?;
+        let said = text(&output);
+        assert!(!output.status.success(), "{said}");
+        assert!(said.contains("may not use saved keys"), "{said}");
+        assert!(!said.contains("made-up-secret"), "{said}");
+    }
+    let status = text(&status?);
+    assert!(status.contains("a key is saved"), "{status}");
+    assert!(text(&cleaned).contains("removed"), "{}", text(&cleaned));
+    Ok(())
+}
+
 #[test]
 fn a_command_cannot_open_the_processes_that_hold_keys() -> Result<()> {
     let f = Fixture::new()?;
@@ -727,19 +777,41 @@ fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
     installed["name"] = "inside".into();
     installed["description"] = "probe".into();
     fs::write(source.join("nexteda-plugin.json"), installed.to_string())?;
-    let installer = nexteda_host::plugin_install::Installer {
-        data_dir: &f.data,
-        builtins: &[],
-        cancelled: &|| false,
-        allow_local_git: false,
-    };
-    let staged = installer
-        .stage(&source.to_string_lossy())
+    let store_dir = f.data.join("plugins/store/test.inside");
+    fs::create_dir_all(&store_dir)?;
+    fs::copy(source.join("probe.mjs"), store_dir.join("probe.mjs"))?;
+    fs::copy(
+        source.join("nexteda-plugin.json"),
+        store_dir.join("nexteda-plugin.json"),
+    )?;
+    let inspected = nexteda_host::user_plugins::inspect_plugin(&store_dir)
         .map_err(|p| anyhow::anyhow!("{p}"))?;
-    let digest = staged.inspected.digest.clone();
-    installer
-        .commit(staged, &digest)
-        .map_err(|p| anyhow::anyhow!("{p}"))?;
+    let mut plugins_state = std::collections::BTreeMap::new();
+    plugins_state.insert(
+        "test.inside".to_owned(),
+        nexteda_host::user_plugins::Installed {
+            dir: "test.inside".to_owned(),
+            digest: inspected.digest,
+            file_hashes: inspected.file_hashes,
+            enabled: true,
+            installed_at_ms: 1,
+            source: nexteda_host::user_plugins::Source::Folder {
+                location: source.to_string_lossy().into_owned(),
+            },
+            market: None,
+            withdrawals: Default::default(),
+            endorsement: None,
+            seeded: false,
+        },
+    );
+    nexteda_host::workspace::write_json_atomic(
+        &f.data.join("plugins/state.json"),
+        &nexteda_host::user_plugins::StateFile {
+            version: 1,
+            plugins: plugins_state,
+            ..Default::default()
+        },
+    )?;
     fs::write(f.project.join(".nexteda/evidence.jsonl"), "")?;
     let mut host = Command::new(HOST)
         .args(["mcp", "--project"])
@@ -758,13 +830,15 @@ fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
     for message in [
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#,
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"plugins_list","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"plugins_verify_tool_pins","arguments":{"pluginId":"test.probe"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"plugins_verify_tool_pins","arguments":{"pluginId":"test.inside"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"plugins_list","arguments":{}}}"#,
     ] {
         writeln!(input, "{message}")?;
     }
-    // Asked for, the host starts its plugins.
+    // Asked for, the host starts its plugins lazily on first use.
     let listed = answers
-        .find(|line| line.as_ref().is_ok_and(|l| l.contains(r#""id":2"#)))
+        .find(|line| line.as_ref().is_ok_and(|l| l.contains(r#""id":4"#)))
         .expect("plugins_list answered")?;
     // Below the host: Node, the process that made the container, and the Node in it.
     let find = format!(

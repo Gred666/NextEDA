@@ -1,3 +1,4 @@
+import { NOTHING_YET, readScene } from "./scene.mjs";
 import { createViewer } from "./viewer.mjs";
 
 const canvas = document.getElementById("c");
@@ -31,27 +32,24 @@ let viewer = null;
 try {
   viewer = createViewer(canvas, {
     onError: (msg) => showState("error", "无法显示 3D 模型", msg),
-    onRestore: () => (viewer.getState().hasModel ? showState(null) : showState("empty", "还没有 PCB 3D 文件", "先完成 PCB 并导出 3D 模型，这里会直接显示。")),
+    onRestore: () => (viewer.getState().hasModel ? showState(null) : showState("empty", "还没有 PCB 3D 文件", NOTHING_YET)),
   });
-  showState("empty", "还没有 PCB 3D 文件", "先完成 PCB 并导出 3D 模型，这里会直接显示。");
+  showState("empty", "还没有 PCB 3D 文件", NOTHING_YET);
 } catch (err) {
   showState("error", "WebGL2 不可用", String(err?.message || err));
 }
 
-function applyScene(payload) {
-  if (!payload || payload.status === "empty" || !payload.objText) {
+function applyScene(params) {
+  const scene = readScene(params);
+  if (!scene) return;
+  if (scene.kind !== "model") {
     viewer?.clearModel();
-    showState("empty", "还没有 PCB 3D 文件", payload?.message || "先完成 PCB 并导出 3D 模型，这里会直接显示。");
-    return;
-  }
-  if (payload.status === "error") {
-    viewer?.clearModel();
-    showState("error", "无法显示 3D 模型", payload.errorMessage || "导出或读取 3D 文件失败。");
+    showState(scene.kind, scene.kind === "error" ? "无法显示 3D 模型" : "还没有 PCB 3D 文件", scene.text);
     return;
   }
   try {
     if (!viewer) throw new Error("WebGL2 渲染器未初始化");
-    const info = viewer.loadModel(payload.objText, payload.mtlText);
+    const info = viewer.loadModel(scene.objText, scene.mtlText);
     syncSideButtons("top"); showState(null);
     post({ jsonrpc: "2.0", method: "nexteda/view-ready", params: info });
   } catch (err) {
@@ -60,11 +58,13 @@ function applyScene(payload) {
   }
 }
 
-window.addEventListener("message", ({ data: msg }) => {
+window.addEventListener("message", ({ data: msg, source }) => {
+  // Only the desktop: the page of another plugin can reach this frame too, and could put its own model here.
+  if (source !== window.parent) return;
   if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
   if (msg.id === 1 && msg.result) { setTheme(msg.result.hostContext?.theme); post({ jsonrpc: "2.0", method: "ui/notifications/initialized" }); }
   else if (msg.method === "ui/notifications/host-context-changed") setTheme(msg.params?.theme);
-  else if (msg.method === "ui/notifications/tool-result" || msg.method === "nexteda/scene") applyScene(msg.params?.structuredContent ?? msg.params);
+  else if (msg.method === "ui/notifications/tool-result" || msg.method === "nexteda/scene") applyScene(msg.params);
   else if (msg.method === "nexteda/get-state") post({ jsonrpc: "2.0", id: msg.id, result: { ...viewer?.getState(), stateKind: stateEl.dataset.kind || "ready", stateText: stateEl.textContent } });
 });
 

@@ -1,7 +1,14 @@
 // 看板的数据源：向宿主要工程状态、证据、插件，变了就推给界面。
 // 两个触发：宿主的 `notifications/resources/updated`（助手自己的写操作提交后立刻来），和低频核对
 // `workspace_status`——宿主没有文件监听，用户在 EDA 里手改、外部脚本改文件宿主不会推送，要靠核对发现（docs/桌面端.md「看板推送」）。
-import type { BoardEvidence, BoardPlugin, BoardSnapshot, BoardStatus } from "../shared/agent-protocol";
+import type {
+  BoardEvidence,
+  BoardIntegrity,
+  BoardPlugin,
+  BoardRequirement,
+  BoardSnapshot,
+  BoardStatus,
+} from "../shared/agent-protocol";
 
 export const STATE_RESOURCE_URI = "nexteda://workspace/state";
 
@@ -59,16 +66,86 @@ function parseStatus(raw: Record<string, unknown>): BoardStatus {
   };
 }
 
-const parseEvidence = (raw: Record<string, unknown>): BoardEvidence[] =>
-  records(raw.evidence).map((e) => ({
-    id: num(e.id),
-    subject: str(e.subject),
-    verdict: str(e.verdict),
-    source: str(e.source),
-    reference: str(e.reference),
-    stale: e.stale === true,
-    staleReasons: strings(e.staleReasons),
+const record = (v: unknown): Record<string, unknown> | undefined => records([v])[0];
+
+const INTEGRITY: readonly BoardIntegrity[] = [
+  "sound",
+  "beforeMarks",
+  "unconfirmed",
+  "otherKey",
+  "newer",
+  "altered",
+];
+const REQUIREMENT_STATES: readonly BoardRequirement["state"][] = [
+  "failed",
+  "passed",
+  "outdated",
+  "open",
+  "unchecked",
+  "ambiguous",
+];
+
+export const parseEvidence = (raw: Record<string, unknown>): BoardEvidence[] =>
+  records(raw.evidence).map((e, at) => {
+    const id = num(e.id);
+    const signer = record(e.signer);
+    const review = record(e.review);
+    const evidence: BoardEvidence = {
+      id,
+      key: str(e.recordId) || `log:${id}:${at}`,
+      subject: str(e.subject),
+      verdict: str(e.verdict),
+      source: str(e.source),
+      reference: str(e.reference),
+      stale: e.stale === true,
+      staleReasons: strings(e.staleReasons),
+    };
+    // 宿主不写就是没问题；写了认不出的，不能当成没问题
+    if (e.integrity !== undefined)
+      evidence.integrity = INTEGRITY.find((known) => known === e.integrity) ?? "newer";
+    if (signer) {
+      evidence.signer = { keyId: str(signer.keyId) };
+      if (str(signer.name)) evidence.signer.name = str(signer.name);
+    }
+    if (str(e.archived)) evidence.archived = str(e.archived);
+    if (e.sourceUnverified === true) evidence.sourceUnverified = true;
+    if (e.fromEarlierDesign === true) evidence.fromEarlierDesign = true;
+    if (strings(e.madeAgainBy).length > 0) evidence.madeAgain = true;
+    if (strings(e.dependsOn).length > 0) evidence.dependsOn = strings(e.dependsOn);
+    if (str(e.instrument)) evidence.instrument = str(e.instrument);
+    if (str(e.reading)) evidence.reading = str(e.reading);
+    const quotes = records(e.quotes).map((q) => ({ page: num(q.page), text: str(q.text) }));
+    if (quotes.length > 0) evidence.quotes = quotes;
+    if (review)
+      evidence.review = {
+        independent: review.independent === true,
+        outcome: str(review.outcome),
+        model: str(review.model),
+      };
+    const note = str(record(e.originals)?.note);
+    if (note) evidence.originalsNote = note;
+    return evidence;
+  });
+
+const parseRequirements = (raw: Record<string, unknown>): BoardRequirement[] =>
+  records(raw.requirements).map((r) => ({
+    number: str(r.number),
+    title: str(r.title),
+    // 认不出的状态不能读成满足
+    state: REQUIREMENT_STATES.find((known) => known === r.state) ?? "open",
+    evidenceIds: Array.isArray(r.evidenceIds)
+      ? r.evidenceIds.filter((n): n is number => typeof n === "number")
+      : [],
   }));
+
+/** 最多带 `max` 条：先留还算数的，再留最近作废的，顺序不变 */
+export function newest(evidence: BoardEvidence[], max: number): BoardEvidence[] {
+  const current = evidence.filter((e) => !e.archived).slice(-max);
+  const room = max - current.length;
+  const archived = room > 0 ? evidence.filter((e) => e.archived).slice(-room) : [];
+  const kept = new Set([...current, ...archived]);
+  return evidence.filter((e) => kept.has(e));
+}
 
 /** 宿主给插件工具加的前缀：插件 id 里的 `.`、`-` 换成 `_`（`nexteda.eda-jlceda` → `nexteda_eda_jlceda__…`） */
 export const toolPrefix = (pluginId: string) => `${pluginId.replace(/[.-]/g, "_")}__`;
@@ -209,6 +286,7 @@ export class BoardFeed {
         raw.approvalEpoch,
         raw.staleEvidenceCount,
         raw.fileCount,
+        raw.logProblems,
       ]);
       const force = this.forceNext;
       this.forceNext = false;
@@ -219,9 +297,16 @@ export class BoardFeed {
       const evidenceResult = await this.host.callTool("workspace_list_evidence", {});
       if (evidenceResult.isError) throw new Error(evidenceResult.text);
       if (!this.plugins?.length) this.plugins = await this.loadPlugins();
-      const evidence = parseEvidence(payload(evidenceResult)).slice(-this.maxEvidence);
+      const listed = payload(evidenceResult);
       const message: BoardMessage = {
-        snapshot: { at: this.now(), status: parseStatus(raw), evidence, plugins: this.plugins },
+        snapshot: {
+          at: this.now(),
+          status: parseStatus(raw),
+          evidence: newest(parseEvidence(listed), this.maxEvidence),
+          plugins: this.plugins,
+          requirements: parseRequirements(listed),
+          logProblems: strings(listed.logProblems),
+        },
       };
       this.lastKey = key;
       this.failures = 0;

@@ -2,6 +2,9 @@
 //! workbench says which instruments there are and how far each may be driven, the person approves
 //! each call, and the instrument's own readback says whether it did what was asked.
 
+use crate::bounds_gate::{
+    BoundError, NumericBound, ReadbackTolerance, check_readback_values, check_values,
+};
 use crate::confirm::{self, ConfirmationPrompt};
 use anyhow::{Context, Result, ensure};
 use nexteda_plugin_sdk::canonical_sha256;
@@ -21,8 +24,10 @@ const MAX_WORKBENCH_BYTES: u64 = 64 * 1024;
 pub const OUTPUT_OFF: &str = "output_off";
 pub const OUTPUT_ON: &str = "output_on";
 /// How far a readback may be from the value asked for: instruments round to their resolution.
-const READBACK_ABSOLUTE: f64 = 0.002;
-const READBACK_RELATIVE: f64 = 0.001;
+const READBACK_TOLERANCE: ReadbackTolerance = ReadbackTolerance {
+    absolute: 0.002,
+    relative: 0.001,
+};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -47,9 +52,10 @@ pub struct Instrument {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Channel {
     pub actions: Vec<String>,
-    /// Quantity (such as `voltage_V`) to the largest value allowed; values run from 0.
+    /// Quantity (such as `voltage_V`, or signed ranges `{"min": -40, "max": 85}`) to its allowed
+    /// numeric interval. A plain number `max` means `0..=max`.
     #[serde(default)]
-    pub limits: BTreeMap<String, f64>,
+    pub limits: BTreeMap<String, NumericBound>,
 }
 
 /// The arguments of every output tool: nothing else gets through.
@@ -89,13 +95,18 @@ pub fn load_workbench(project_root: &Path) -> Result<Workbench> {
         check_device(&instrument.device, false)
             .with_context(|| format!("{WORKBENCH_FILE}: instrument {id:?}"))?;
         for (name, channel) in &instrument.channels {
-            ensure!(
-                channel
-                    .limits
-                    .values()
-                    .all(|max| max.is_finite() && *max >= 0.0),
-                "{WORKBENCH_FILE}: {id}/{name}: a limit must be a number of at least 0"
-            );
+            for bound in channel.limits.values() {
+                if bound.min == 0.0 {
+                    ensure!(
+                        bound.max.is_finite() && bound.max >= 0.0,
+                        "{WORKBENCH_FILE}: {id}/{name}: a limit must be a number of at least 0"
+                    );
+                } else {
+                    bound
+                        .validate()
+                        .with_context(|| format!("{WORKBENCH_FILE}: {id}/{name}"))?;
+                }
+            }
         }
     }
     Ok(bench)
@@ -143,7 +154,7 @@ pub fn read_call(project_root: &Path, id: &str, devices: &[String]) -> Result<In
 #[derive(Debug, Clone)]
 pub struct Planned {
     pub call: InstrumentCall,
-    pub limits: BTreeMap<String, f64>,
+    pub limits: BTreeMap<String, NumericBound>,
 }
 
 /// Why a call was refused without asking anyone. `status` goes into `audit.jsonl`.
@@ -196,32 +207,18 @@ pub fn plan(
     }
     // Every limited quantity is set on each change, so nothing left on the front panel goes live
     // unseen; switching off sets nothing.
-    let wanted: Vec<&String> = if request.action == OUTPUT_OFF {
-        Vec::new()
-    } else {
-        channel.limits.keys().collect()
-    };
-    if !request.values.keys().eq(wanted.iter().copied()) {
-        return Err(rejected(
-            "refused",
-            anyhow::anyhow!(
-                "{at} {} needs values for exactly: {}",
-                request.action,
-                names(wanted.into_iter())
-            ),
-        ));
-    }
-    for (quantity, value) in &request.values {
-        let max = channel.limits[quantity];
-        if !(value.is_finite() && *value >= 0.0 && *value <= max) {
-            return Err(rejected(
-                "refused_over_limit",
-                anyhow::anyhow!(
-                    "{at}: {quantity} = {value} is outside 0 to {max}, the limit in {WORKBENCH_FILE}. Only the person changes that limit"
-                ),
-            ));
-        }
-    }
+    check_values(
+        &at,
+        &request.action,
+        WORKBENCH_FILE,
+        &request.values,
+        &channel.limits,
+        request.action == OUTPUT_OFF,
+    )
+    .map_err(|err| match err {
+        BoundError::KeyMismatch(msg) => rejected("refused", anyhow::anyhow!(msg)),
+        BoundError::OutOfBounds(msg) => rejected("refused_over_limit", anyhow::anyhow!(msg)),
+    })?;
     Ok(Planned {
         call: InstrumentCall {
             id: request.instrument.clone(),
@@ -266,9 +263,9 @@ pub fn card(plugin: &str, tool: &str, pin: &str, planned: &Planned) -> Result<Co
     for (quantity, value) in &call.values {
         let _ = writeln!(
             message,
-            "  {} = {value}（上限 {}）",
+            "  {} = {value}（{}）",
             shown(quantity),
-            planned.limits[quantity]
+            planned.limits[quantity].prompt_label()
         );
     }
     let _ = writeln!(message, "插件 {}，工具 {}", shown(plugin), shown(tool));
@@ -308,19 +305,7 @@ pub fn check_readback(planned: &Planned, structured: Option<&Value>) -> Result<(
             if on { "on" } else { "off" }
         );
     }
-    for (quantity, asked) in &planned.call.values {
-        let read = readback
-            .get("values")
-            .and_then(|v| v.get(quantity))
-            .and_then(Value::as_f64)
-            .with_context(|| format!("the readback has no number for {quantity}"))?;
-        let tolerance = READBACK_ABSOLUTE.max(asked.abs() * READBACK_RELATIVE);
-        ensure!(
-            (read - asked).abs() <= tolerance,
-            "{quantity} reads back {read}, asked for {asked}"
-        );
-    }
-    Ok(())
+    check_readback_values(&planned.call.values, readback, READBACK_TOLERANCE)
 }
 
 #[cfg(test)]
@@ -365,5 +350,63 @@ mod tests {
         .unwrap();
         let err = format!("{:#}", load_workbench(dir.path()).unwrap_err());
         assert!(err.contains("larger than"), "{err}");
+    }
+
+    #[test]
+    fn workbench_supports_signed_numeric_bounds_and_readback() {
+        let dir = tempfile::tempdir().unwrap();
+        let bench = json!({
+            "version": 1,
+            "prototype": "P2",
+            "instruments": {
+                "chamber1": {
+                    "device": "tcp:10.0.0.2:5025",
+                    "profile": "thermal",
+                    "channels": {
+                        "Z1": {
+                            "actions": ["set", "output_off"],
+                            "limits": {
+                                "temp_C": { "min": -40.0, "max": 85.0 },
+                                "fan_pct": 100.0
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        std::fs::write(dir.path().join(WORKBENCH_FILE), bench.to_string()).unwrap();
+        let devices = vec!["tcp".to_owned()];
+
+        let ok_req = OutputRequest {
+            instrument: "chamber1".to_owned(),
+            channel: "Z1".to_owned(),
+            action: "set".to_owned(),
+            values: BTreeMap::from([("temp_C".to_owned(), -25.0), ("fan_pct".to_owned(), 60.0)]),
+        };
+        let planned = plan(dir.path(), &ok_req, &devices).unwrap();
+        let prompt = card("p.thermal", "set_zone", "abc", &planned).unwrap();
+        assert!(
+            prompt.message.contains("范围 -40～85"),
+            "{}",
+            prompt.message
+        );
+        assert!(prompt.message.contains("上限 100"), "{}", prompt.message);
+        check_readback(
+            &planned,
+            Some(&json!({ "readback": { "values": { "temp_C": -25.01, "fan_pct": 60.0 } } })),
+        )
+        .unwrap();
+
+        let too_low = OutputRequest {
+            values: BTreeMap::from([("temp_C".to_owned(), -45.0), ("fan_pct".to_owned(), 60.0)]),
+            ..ok_req
+        };
+        let rejected = plan(dir.path(), &too_low, &devices).unwrap_err();
+        assert_eq!(rejected.status, "refused_over_limit");
+        assert!(
+            rejected.message.contains("-40 to 85"),
+            "{}",
+            rejected.message
+        );
     }
 }

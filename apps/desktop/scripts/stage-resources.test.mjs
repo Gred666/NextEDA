@@ -40,6 +40,9 @@ function makeFakeSandbox() {
 
   // Fake binaries (tests run with skipHostCheck/skipSignatureCheck/skipNetProbe for pure offline speed)
   writeFile(path.join(targetDir, "nexteda-host.exe"), "fake-host-exe");
+  writeFile(path.join(targetDir, "nexteda-cred.exe"), "fake-cred-exe");
+  writeFile(path.join(targetDir, "nexteda-pkg.exe"), "fake-pkg-exe");
+  writeFile(path.join(targetDir, "nexteda-wasm.exe"), "fake-wasm-exe");
   writeFile(path.join(targetDir, "nexteda-eda-jlceda.exe"), "fake-eda-exe");
   writeFile(fakeNode, "fake-node-26-binary");
   const fakeNodeSha = sha256File(fakeNode);
@@ -130,6 +133,9 @@ test("whitelist staging strips non-manifest files, auto-discovers bare .exe, and
     });
     assert.deepEqual(res.bareExecutables, ["nexteda-eda-jlceda.exe"]);
     assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-host.exe")));
+    assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-cred.exe")));
+    assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-pkg.exe")));
+    assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-wasm.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-eda-jlceda.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "node.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "plugins/eda-jlceda/templates/v1/api.json")));
@@ -166,6 +172,109 @@ test("rejects missing bare-name process plugin executable", async () => {
         }),
       /missing bare-name process plugin executable.*nexteda-eda-jlceda\.exe/,
     );
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("a signed seed cache takes the place of the built-in copy, and the staged program has to accept it", async () => {
+  const box = makeFakeSandbox();
+  const seed = path.join(box.base, "seed");
+  const bring = (id, version, claimed = id) => {
+    writeFile(path.join(seed, "packages", `${id}.zip`), "zip");
+    const claim = JSON.stringify({ claim: { id: claimed, version } });
+    writeFile(path.join(seed, "packages", `${id}.endorsement.json`), claim);
+  };
+  const stage = (more = {}) =>
+    stageResources({
+      targetDir: box.targetDir,
+      pluginsDir: box.pluginsDir,
+      outDir: box.outDir,
+      exeSuffix: ".exe",
+      nodeBinary: box.fakeNode,
+      nodeMeta: box.fakeNodeMeta,
+      skipSignatureCheck: true,
+      skipNetProbe: true,
+      skipHostCheck: true,
+      thirdParty: NO_THIRD_PARTY,
+      seedCache: seed,
+      ...more,
+    });
+  try {
+    bring("nexteda.review-schematic", "0.1.0");
+    await assert.rejects(stage, /trust-roots\.json/);
+    writeFile(path.join(seed, "trust-roots.json"), "{}");
+    const res = await stage();
+    assert.deepEqual(
+      res.stagedPlugins.map((p) => [p.id, p.seeded]),
+      [
+        ["nexteda.eda-jlceda", false],
+        ["nexteda.review-schematic", true],
+      ],
+    );
+    assert.deepEqual(fs.readdirSync(path.join(box.outDir, "plugins")), ["eda-jlceda"]);
+    assert.deepEqual(fs.readdirSync(path.join(box.outDir, "seed-cache/packages")).sort(), [
+      "nexteda.review-schematic.endorsement.json",
+      "nexteda.review-schematic.zip",
+    ]);
+    const notices = fs.readFileSync(path.join(box.outDir, "THIRD-PARTY-NOTICES.txt"), "utf8");
+    assert.match(notices, /Upstream EasyEDA review engine/, "its notice is still shown");
+
+    const bad = async (why, id, version, claimed) => {
+      bring(id, version, claimed);
+      await assert.rejects(stage, why);
+      fs.rmSync(path.join(seed, "packages"), { recursive: true });
+      bring("nexteda.review-schematic", "0.1.0");
+    };
+    await bad(/package it again/, "nexteda.review-schematic", "0.0.9");
+    await bad(/cannot be seeded/, "nexteda.eda-jlceda", "0.1.0");
+    await bad(/not in .*nexteda\.unknown/, "nexteda.unknown", "0.1.0");
+    await bad(/does not endorse/, "nexteda.other", "0.1.0", "nexteda.review-schematic");
+    fs.rmSync(path.join(seed, "packages/nexteda.review-schematic.endorsement.json"));
+    await assert.rejects(stage, /not one of a package and its endorsement/);
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("staging fails when the staged program refuses the seed cache", {
+  skip: process.platform === "win32",
+}, async () => {
+  const box = makeFakeSandbox();
+  const seed = path.join(box.base, "seed");
+  const script = (name, body) => {
+    writeFile(path.join(box.targetDir, name), `#!/bin/sh\n${body}\n`);
+    fs.chmodSync(path.join(box.targetDir, name), 0o755);
+  };
+  const stage = () =>
+    stageResources({
+      targetDir: box.targetDir,
+      pluginsDir: box.pluginsDir,
+      outDir: box.outDir,
+      exeSuffix: ".exe",
+      nodeBinary: box.fakeNode,
+      nodeMeta: box.fakeNodeMeta,
+      skipSignatureCheck: true,
+      skipNetProbe: true,
+      thirdParty: NO_THIRD_PARTY,
+      seedCache: seed,
+    });
+  try {
+    writeFile(path.join(seed, "trust-roots.json"), "{}");
+    writeFile(path.join(seed, "packages/nexteda.review-schematic.zip"), "zip");
+    writeFile(
+      path.join(seed, "packages/nexteda.review-schematic.endorsement.json"),
+      JSON.stringify({ claim: { id: "nexteda.review-schematic", version: "0.1.0" } }),
+    );
+    script("nexteda-cred.exe", "exit 0");
+    script("nexteda-wasm.exe", "exit 0");
+    script("nexteda-host.exe", '[ "$1" = plugins ] && printf "nexteda.eda-jlceda\\tProcess\\n"; exit 0');
+    script("nexteda-pkg.exe", '[ "$1" = plugin ] && { echo "no root key" >&2; exit 1; }; exit 0');
+    await assert.rejects(stage, /does not take this seed cache \(1\): no root key/);
+    script("nexteda-pkg.exe", "echo '{\"installed\":[]}'");
+    await assert.rejects(stage, /did not install nexteda\.review-schematic/);
+    script("nexteda-pkg.exe", 'echo \'{"installed":[{"id":"nexteda.review-schematic"}]}\'');
+    assert.equal((await stage()).stagedPlugins.length, 2);
   } finally {
     box.cleanup();
   }

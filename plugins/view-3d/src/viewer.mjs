@@ -5,6 +5,7 @@ import {
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { MTLLoader } from "three/examples/jsm/loaders/MTLLoader.js";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
+import { viewDistance } from "./scene.mjs";
 import { sanitizeMtl, validateObj } from "./validate.mjs";
 
 export function createViewer(canvas, { onError, onRestore } = {}) {
@@ -58,15 +59,15 @@ export function createViewer(canvas, { onError, onRestore } = {}) {
   };
   const frameCamera = (targetSide, isometric) => {
     const diag = Math.max(size.length(), 1);
-    const dist = (diag * 0.65) / Math.tan((camera.fov * Math.PI) / 360);
+    const dist = viewDistance(diag / 2, camera.fov, camera.aspect) * 1.05;
     const sign = targetSide === "bottom" ? -1 : 1;
     camera.up.set(0, 1, 0);
     camera.position.set(isometric ? dist * 0.28 * sign : 0, isometric ? -dist * 0.35 : -dist * 0.001, dist * sign);
     controls.target.set(0, 0, 0);
     controls.minDistance = diag * 0.12;
-    controls.maxDistance = diag * 8;
+    controls.maxDistance = Math.max(diag * 8, dist * 2);
     camera.near = Math.max(0.05, diag * 0.002);
-    camera.far = diag * 25;
+    camera.far = Math.max(diag * 25, dist * 4);
     camera.updateProjectionMatrix();
     controls.update();
     side = targetSide;

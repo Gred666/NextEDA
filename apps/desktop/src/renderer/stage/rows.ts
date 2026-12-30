@@ -1,6 +1,13 @@
 // 检查页和物料页的行怎么拼：纯函数，好单测
-import type { BoardEvidence, CheckId, CheckRun, PartFact } from "../../shared/agent-protocol";
-import type { EvidenceMark } from "../board/labels";
+import type {
+  BoardEvidence,
+  BoardRequirement,
+  BoardSnapshot,
+  CheckId,
+  CheckRun,
+  PartFact,
+} from "../../shared/agent-protocol";
+import { type EvidenceMark, evidenceMark, logProblem } from "../board/labels";
 import type { DrawnPart } from "../sheet/focus";
 
 /** 每项检查叫什么、谁来核 */
@@ -45,17 +52,38 @@ export const checkRows = (runs: readonly CheckRun[]): CheckRow[] =>
     ...resultOf(runs.find((r) => r.id === id)),
   }));
 
+type Listed = Pick<BoardSnapshot, "evidence" | "requirements" | "logProblems">;
+
+/** 已经代替、作废的不算现在的状态 */
+export const current = (evidence: readonly BoardEvidence[]) => evidence.filter((e) => !e.archived);
+
 /** 有问题或结果旧了时，页签上跟一个记号 */
-export function worstMark(
-  evidence: readonly BoardEvidence[],
-  runs: readonly CheckRun[],
-): EvidenceMark | null {
+export function worstMark(board: Listed | null, runs: readonly CheckRun[]): EvidenceMark | null {
+  const evidence = current(board?.evidence ?? []);
   if (
-    evidence.some((e) => !e.stale && e.verdict === "fail") ||
+    evidence.some((e) => evidenceMark(e) === "fail") ||
+    board?.requirements.some((r) => r.state === "failed") ||
+    board?.logProblems.some((p) => logProblem(p).bad) ||
     runs.some((r) => !r.outdated && r.outcome === "issues")
   )
     return "fail";
   return evidence.some((e) => e.stale) || runs.some((r) => r.outdated) ? "none" : null;
+}
+
+/** 「需求 3 条：1 条满足，1 条不满足，1 条还没查清」 */
+export function requirementSummary(requirements: readonly BoardRequirement[]): string {
+  const count = (states: BoardRequirement["state"][]) =>
+    requirements.filter((r) => states.includes(r.state)).length;
+  const passed = count(["passed"]);
+  const failed = count(["failed"]);
+  const rest = requirements.length - passed - failed;
+  return [
+    passed > 0 && `${passed} 条满足`,
+    failed > 0 && `${failed} 条不满足`,
+    rest > 0 && `${rest} 条还没查清`,
+  ]
+    .filter(Boolean)
+    .join("，");
 }
 
 export interface BomRow {

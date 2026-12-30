@@ -25,6 +25,7 @@ function fakeHost() {
         staleReasons: [],
       },
     ] as unknown[],
+    listed: {} as Record<string, unknown>,
     plugins: [
       {
         id: "p1",
@@ -53,7 +54,7 @@ function fakeHost() {
           : { isError: false, text: "", structuredContent: { ...world.status } };
       }
       if (name === "workspace_list_evidence")
-        return { isError: false, text: JSON.stringify({ evidence: world.evidence }) };
+        return { isError: false, text: JSON.stringify({ evidence: world.evidence, ...world.listed }) };
       if (name === "plugins_list")
         return { isError: false, text: JSON.stringify({ plugins: world.plugins }) };
       return { isError: true, text: "unknown" };
@@ -96,6 +97,7 @@ describe("BoardFeed", () => {
       evidence: [
         {
           id: 1,
+          key: "log:1:0",
           subject: "上拉电阻",
           verdict: "pass",
           source: "tool",
@@ -105,6 +107,8 @@ describe("BoardFeed", () => {
         },
       ],
       plugins: [{ id: "p1", name: "插件一", version: "0.1.0", kind: "process", signature: "unsigned-local" }],
+      requirements: [],
+      logProblems: [],
     });
   });
 
@@ -302,6 +306,7 @@ describe("BoardFeed", () => {
     expect(out[0]?.snapshot?.status).toMatchObject({ fileCount: 0, docsPresent: [] });
     expect(out[0]?.snapshot?.evidence[0]).toEqual({
       id: 0,
+      key: "log:0:0",
       subject: "",
       verdict: "",
       source: "",
@@ -309,6 +314,98 @@ describe("BoardFeed", () => {
       stale: false,
       staleReasons: [],
     });
+  });
+
+  it("宿主写全了的一条：签名、归档、需求、手册原文、复核、原始文件都带过来；认不出的不当成没问题", async () => {
+    const { feed, world, out } = make();
+    const base = { verdict: "pass", source: "tool", reference: "r", stale: false, staleReasons: [] };
+    world.evidence = [
+      {
+        ...base,
+        id: 1,
+        recordId: "aa11",
+        subject: "供电",
+        integrity: "unconfirmed",
+        signer: { keyId: "ab12-cd34", publicKey: "k", name: "" },
+        dependsOn: ["req:R-1"],
+        madeAgainBy: ["cc"],
+        quotes: [{ datasheet: "ds", page: 7, text: "3.0V to 3.6V" }],
+        review: { role: "reviewer", model: "m", independent: true, outcome: "no_issues" },
+        originals: { state: "missing", missing: ["f"], note: "当时的文件不在了" },
+        instrument: "DS1054Z",
+        reading: "24 mVpp",
+        sourceUnverified: true,
+        fromEarlierDesign: true,
+      },
+      // 两台电脑各记了一条 1 号
+      {
+        ...base,
+        id: 1,
+        recordId: "bb22",
+        subject: "供电",
+        integrity: "从没见过的",
+        archived: "#3 took its place",
+      },
+      { ...base, id: 1, subject: "旧记录" },
+      { ...base, id: 1, subject: "旧记录" },
+    ];
+    world.listed = {
+      requirements: [
+        { number: "R-1", title: "输入 5V", state: "passed", evidenceIds: [1] },
+        { number: "R-2", title: "尺寸", state: "以后才有的", evidenceIds: "x" },
+      ],
+      logProblems: ["line 1 not counted: x"],
+    };
+    await feed.start();
+    feed.stop();
+    const snapshot = out[0]?.snapshot;
+    expect(snapshot?.evidence[0]).toEqual({
+      ...base,
+      id: 1,
+      key: "aa11",
+      subject: "供电",
+      integrity: "unconfirmed",
+      signer: { keyId: "ab12-cd34" },
+      dependsOn: ["req:R-1"],
+      madeAgain: true,
+      quotes: [{ page: 7, text: "3.0V to 3.6V" }],
+      review: { independent: true, outcome: "no_issues", model: "m" },
+      originalsNote: "当时的文件不在了",
+      instrument: "DS1054Z",
+      reading: "24 mVpp",
+      sourceUnverified: true,
+      fromEarlierDesign: true,
+    });
+    expect(snapshot?.evidence[1]).toMatchObject({ integrity: "newer", archived: "#3 took its place" });
+    expect(new Set(snapshot?.evidence.map((e) => e.key)).size).toBe(4);
+    expect(snapshot?.requirements).toEqual([
+      { number: "R-1", title: "输入 5V", state: "passed", evidenceIds: [1] },
+      { number: "R-2", title: "尺寸", state: "open", evidenceIds: [] },
+    ]);
+    expect(snapshot?.logProblems).toEqual(["line 1 not counted: x"]);
+  });
+
+  it("记录出了对不上的地方：状态别的没变也重取", async () => {
+    const { feed, world, out } = make();
+    await feed.start();
+    world.status = { ...world.status, logProblems: ["x"] } as typeof world.status;
+    world.listed = { logProblems: ["x"] };
+    await feed.refresh();
+    feed.stop();
+    expect(out.at(-1)?.snapshot?.logProblems).toEqual(["x"]);
+  });
+
+  it("条数不够放时先去掉已经代替、作废的，再去掉旧的", async () => {
+    const { feed, world, out } = make({ maxEvidence: 3 });
+    world.evidence = [1, 2, 3, 4, 5].map((id) => ({
+      id,
+      recordId: `r${id}`,
+      subject: "",
+      ...(id === 1 || id >= 4 ? { archived: "#9 took its place" } : {}),
+    }));
+    await feed.start();
+    feed.stop();
+    expect(out[0]?.snapshot?.evidence.map((e) => e.id)).toEqual([2, 3, 5]);
   });
 
   it("证据最多带 maxEvidence 条，留最新的", async () => {

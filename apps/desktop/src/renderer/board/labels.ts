@@ -1,5 +1,11 @@
 // 宿主给的英文值翻成人话（项目菜单和检查页用）。纯函数，好单测。
-import type { BoardEvidence, BoardStatus, HostStatus, WorkerState } from "../../shared/agent-protocol";
+import type {
+  BoardEvidence,
+  BoardRequirement,
+  BoardStatus,
+  HostStatus,
+  WorkerState,
+} from "../../shared/agent-protocol";
 
 /**
  * 界面看到的宿主状态。宿主状态只在助手进程就绪时报上来：进程在启动（打开、信任项目后都会重启）或已退出时，
@@ -45,20 +51,109 @@ export function handoverLabel(status: Pick<BoardStatus, "mode" | "handoverMode">
 export const modeLabel = (mode: string) =>
   mode === "readonly" ? "只读" : mode === "managed" ? "受管（改动先在工作副本里做）" : mode || "未知";
 
-/** 宿主给的失效原因是英文一句话，如 `bound file modified: hardware/b/board.txt` */
+type Phrase = readonly [pattern: RegExp, say: (...groups: string[]) => string];
+
+const NOUN: Record<string, string> = { requirement: "需求", decision: "取舍" };
+
+/** 宿主给的原因是英文一句话（`crates/host/src/evidence_deps.rs`、`workspace/judge.rs`、`chain.rs`） */
+const REASONS: readonly Phrase[] = [
+  [/^bound file modified: (.+)$/, (file) => `改了 ${file}`],
+  [/^bound file removed: (.+)$/, (file) => `删了 ${file}`],
+  [/^(requirement|decision) \[(.+?)\] changed in .+$/, (kind, n) => `${NOUN[kind ?? ""]} ${n} 改了`],
+  [/^(requirement|decision) \[(.+?)\] removed from .+$/, (kind, n) => `${NOUN[kind ?? ""]} ${n} 删了`],
+  [
+    /^(requirement|decision) \[(.+?)\] now appears more than once in (.+)$/,
+    (kind, n, file) => `${file} 里有不止一条 ${n}，分不清说的是哪条${NOUN[kind ?? ""]}`,
+  ],
+  [/^datasheet (\w+) is no longer in the project$/, () => "手册换过或删了"],
+  [/^project fingerprints changed since recording$/, () => "工程改过，它没写明只看哪些文件"],
+  [
+    /^checked on work copy (\S+); the project does not hold that content$/,
+    (copy) => `在工作副本 ${copy} 上查的，工程里现在不是那份内容`,
+  ],
+  [/^work copy (\S+) was discarded$/, (copy) => `工作副本 ${copy} 已经扔掉`],
+  [/^#(\d+) took its place$/, (id) => `第 ${id} 条代替了它`],
+  [/^(\S+) removed$/, (file) => `删了 ${file}`],
+  [/^cannot compare (\S+?): .+$/, (key) => `读不出 ${key}，没法比`],
+  [
+    /^recorded on another computer, and nobody here has confirmed whose it is/,
+    () => "别的电脑签的，还没确认是谁",
+  ],
+  [/^recorded with another key/, () => "用别的密钥记的，这台电脑核不了"],
+  [/^written by a newer NextEDA/, () => "由更新的 NextEDA 写的，升级后才能用"],
+  [/^not written by NextEDA, or changed since/, () => "不是 NextEDA 写的，或者写完又被改过"],
+];
+
+/** 认不出的照原样给，不能吞掉 */
 export function staleReason(reason: string): string {
-  const m = /^bound file (modified|removed|added|changed): (.+)$/.exec(reason);
-  if (!m) return reason;
-  const verb = { modified: "改了", removed: "删了", added: "新增了", changed: "变了" }[m[1] as string];
-  return `${verb} ${m[2]}`;
+  for (const [pattern, say] of REASONS) {
+    const found = pattern.exec(reason);
+    if (found) return say(...found.slice(1));
+  }
+  return reason;
+}
+
+/** 证据文件里对不上的地方：`bad` 是有人动过，其余只是这台电脑核不了 */
+export function logProblem(problem: string): { bad: boolean; unconfirmed: boolean; text: string } {
+  const found = /^(?:lines? (.+?) )?not counted: (?:([0-9a-f, ]+?(?: and \d+ more)?): )?(.+)$/.exec(problem);
+  if (found) {
+    const [, lines, records, why = ""] = found;
+    const all = (list: string, unit: string) => {
+      const [named = "", more] = list.split(/ and (\d+) more$/);
+      return `${named.replaceAll(", ", "、")}${unit}${more ? `和另外 ${more}${unit}` : ""}`;
+    };
+    const which = lines
+      ? `旧记录第 ${all(lines, " 行")}`
+      : records
+        ? `记录 ${all(records, " 条")}`
+        : "有的记录";
+    return {
+      bad: why.startsWith("not written by NextEDA"),
+      unconfirmed: why.startsWith("recorded on another computer"),
+      text: `${which}不算数：${staleReason(why)}`,
+    };
+  }
+  return { bad: true, unconfirmed: false, text: `证据记录对不上：${problem}` };
 }
 
 export type EvidenceMark = "pass" | "fail" | "none";
 
-/** 失效的证据不能再读成「通过」：一律画成虚线圈 */
-export function evidenceMark(e: Pick<BoardEvidence, "verdict" | "stale">): EvidenceMark {
-  if (e.stale) return "none";
-  return e.verdict === "pass" ? "pass" : e.verdict === "fail" ? "fail" : "none";
+/** 只有现在还有效、宿主核过的「通过」才画成通过；失效的、没人核过的一律画成虚线圈 */
+export function evidenceMark(
+  e: Pick<BoardEvidence, "verdict" | "stale" | "integrity" | "sourceUnverified">,
+): EvidenceMark {
+  if (e.integrity === "altered") return "fail";
+  const counts = e.integrity === undefined || e.integrity === "sound" || e.integrity === "beforeMarks";
+  if (e.stale || !counts) return "none";
+  if (e.verdict === "fail") return "fail";
+  return e.verdict === "pass" && !e.sourceUnverified ? "pass" : "none";
+}
+
+const REQUIREMENT: Record<BoardRequirement["state"], { mark: EvidenceMark; text: string }> = {
+  passed: { mark: "pass", text: "满足" },
+  failed: { mark: "fail", text: "不满足" },
+  outdated: { mark: "none", text: "查过，但结论都过期了" },
+  open: { mark: "none", text: "看过，还下不了结论" },
+  unchecked: { mark: "none", text: "还没有人查过" },
+  ambiguous: { mark: "none", text: "文档里这个编号不止一条，分不清" },
+};
+export const requirementState = (state: BoardRequirement["state"]) => REQUIREMENT[state];
+
+/** `req:R-1` → `需求 R-1`；工具自己起的名字（`part:R5`）只留后半 */
+export function objectLabel(key: string): string {
+  const [kind = "", ...rest] = key.split(":");
+  const name = rest.join(":");
+  if (!name) return key;
+  if (kind === "datasheet") return `手册 ${name.slice(0, 8)}`;
+  const noun: Record<string, string> = { req: "需求 ", decision: "取舍 ", unit: "样机测点 " };
+  return `${noun[kind] ?? ""}${name}`;
+}
+
+export function reviewLabel(review: NonNullable<BoardEvidence["review"]>): string {
+  const outcome =
+    { no_issues: "没发现问题", issues_found: "发现了问题", incomplete: "没看完" }[review.outcome] ??
+    review.outcome;
+  return `${review.independent ? "另一个助手独立复核" : "复核"}${review.model ? `（${review.model}）` : ""}：${outcome}`;
 }
 
 /** 清单里的签名状态：不把 `unsigned` 之类的英文原样给人看 */
