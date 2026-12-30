@@ -58,7 +58,7 @@
 |---|---|---|---|
 | Electron 45.6.1 运行时 + `app.asar`（含 4.6 MB `agent-worker.js`） | ~280–310 MB（估算，本机未装 Electron dist） | ~95–110 MB | `docs/桌面端.md` 实测 `agent-worker.js` 4.6 MB；Electron 45 x64 典型体量（**实测待 CI 出包**） |
 | 官方 Node 26.15.1 `node.exe` | **95.87 MiB（实测 HTTP HEAD）** | ~25 MB（`docs/原理图审查规则包.md` §2.4 LZMA 估算） | `nodejs.org/dist/v26.15.1/win-x64/node.exe` |
-| Rust Release 二进制（`nexteda-host.exe` + `nexteda-eda-jlceda.exe` 等） | 约 15–22 MB（待 release 编译实测；建议 Cargo release 开 `strip = "symbols"` 减重）。手册、仿真插件编成 WASM（8.1 MB、0.6 MB），在 `resources/plugins/` 里 | ~5–8 MB | 待 CI release 编译实测 |
+| Rust Release 二进制（`nexteda-host.exe` 等） | 约 15–22 MB（待 release 编译实测；建议 Cargo release 开 `strip = "symbols"` 减重）。手册、仿真、嘉立创插件编成 WASM（8.1 MB、0.6 MB、2.6 MB），在 `resources/plugins/` 里 | ~5–8 MB | 待 CI release 编译实测 |
 | 伴随原生运行库（与最终架构对齐）：**零 `pdfium.dll`**（#252 已改为纯 Rust PDF 解析，免 C++ DLL）；#256 随包精简 `ngspice-47` 批处理运行库（仅保留 `bin/ngspice_con.exe` + 3 个运行 DLL + `lib/ngspice/*.cm` + `share/ngspice/scripts/` + `docs/COPYING`，显式排除 CC-BY-SA 手册 PDF 与 `examples/`） | `pdfium.dll` **0 B（已取消）**；`ngspice-47_64.7z` 官方压缩包实测 **13,814,879 B**，精简展开约 19.23 MB；对应源码 `ngspice-47.tar.gz` 实测 **13,105,136 B**（随同 Release 单独上传，不进安装包） | `ngspice-47` ~6 MB | 2026-12-20 SourceForge 实测 SHA-256 锁定 |
 | 精简暂存的 `resources/plugins/`（含 #254/#253/#257 纯包与零依赖 Node `.mjs` 插件） | **0.53 MB**（当前 3 插件实测；含 #254/#253/#257 预计 < 1.5 MB） | < 0.4 MB | 2.2 节实测 |
 | **预期 NSIS 单文件安装包总计** | ~395–450 MB 安装后占用（零 `pdfium.dll`，含精简 `ngspice-47`） | **约 125–150 MB（估算，未验证）** | 实测精确体积将在首次 CI `release.yml` 预演后回填 `docs/验收表.md` |

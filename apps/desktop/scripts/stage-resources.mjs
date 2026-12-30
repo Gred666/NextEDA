@@ -7,7 +7,7 @@
 //     (verified non-empty and via `--version`)
 //   - Official Node 26 LTS `node.exe` (verified via pinned SHA-256, OpenJS Authenticode signature,
 //     and `--permission` network-denial probe)
-//   - Auto-discovered bare-name `process` plugin executables from `<target-dir>` (e.g. `nexteda-eda-jlceda.exe`)
+//   - Auto-discovered bare-name `process` plugin executables from `<target-dir>` (e.g. `nexteda-dev-scpi.exe`)
 //   - Whitelist-staged `plugins/<dir>/` (strictly `nexteda-plugin.json` + `manifest.files`, no symlinks/`..`)
 //   - Optional signed `seed-cache/` (`--seed-cache`, from `scripts/package-official-plugins.mjs`): the plugins in it
 //     are left out of `plugins/` and installed on first start like ones from a market

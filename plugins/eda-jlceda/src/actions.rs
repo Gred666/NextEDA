@@ -56,20 +56,10 @@ fn edit_budget(changes: usize) -> Duration {
     NORMAL + EDIT_TIME_PER_CHANGE * u32::try_from(changes).unwrap_or(u32::MAX)
 }
 
-pub(crate) fn uncertain(error: anyhow::Error) -> anyhow::Error {
-    let cause = port_failure(
-        AdapterOperation::Apply,
-        &error,
-        "edit unconfirmed; inspect the copy before retrying",
-    );
-    error.context(AdapterError::OutcomeUnknown(cause))
-}
-
 fn prepare(target: &Value, changes: &[Change]) -> Result<Value> {
     if changes.is_empty() {
         return Err(AdapterError::Failed(AdapterFailure {
             operation: AdapterOperation::Apply,
-            project: None,
             message: "empty edit batch".into(),
         })
         .into());
@@ -121,7 +111,7 @@ pub(crate) fn check_tables(snapshot: &Value) -> Result<()> {
     Ok(())
 }
 
-impl Adapter {
+impl Adapter<'_> {
     pub(crate) fn action(
         &mut self,
         project: &Project,
@@ -152,7 +142,7 @@ impl Adapter {
             NORMAL,
         )?;
         check_tables(&value)?;
-        project.check(self, true)?;
+        project.check()?;
         Ok(value)
     }
     pub fn check_design(&mut self, project: &Project) -> Result<Value> {
@@ -175,128 +165,37 @@ impl Adapter {
                 && checks["stack"]["layers"].is_array(),
             "incomplete check results"
         );
-        project.check(self, true)?;
+        project.check()?;
         Ok(checks)
     }
 
-    /// Consumes the working copy. Only a verified transaction returns a deliverable handle.
-    /// Downcast failures to `AdapterError` for recovery; do not parse CLI diagnostics or retry.
-    pub fn apply(&mut self, project: Project, changes: &[Change]) -> Result<Project> {
-        self.apply_with_readback(project, changes)
-            .map(|(project, _)| project)
-    }
-
-    /// Same as `apply`, also returning the verified post-write reopen readback snapshot so callers
-    /// (such as MCP `jlceda_apply_changes`) do not need a redundant second CLI read session.
-    pub(crate) fn apply_with_readback(
-        &mut self,
-        project: Project,
-        changes: &[Change],
-    ) -> Result<(Project, Value)> {
+    /// Make `changes` and read them back from a session opened afterwards.
+    pub(crate) fn apply(&mut self, project: &mut Project, changes: &[Change]) -> Result<Value> {
         self.require(&[Capability::SchematicWrite])?;
         let args = prepare(&project.target, changes)?;
-        // The edit and its readback each get a session of their own, as without reuse.
-        self.end_reuse()?;
-        let op = uuid::Uuid::new_v4().to_string();
-        self.record(
-            json!({"event":"beginEdit","op":op,"manifest":project.manifest,"changes":changes}),
-        )
-        .map_err(|e| {
-            let cause = port_failure(
-                AdapterOperation::Apply,
-                &e,
-                "could not journal edit before dispatch",
-            );
-            e.context(AdapterError::Failed(cause))
-        })?;
-        // Never let a later read, cleanup or journal error downgrade an unresolved edit.
-        self.execute_edit(project, args, &op).map_err(uncertain)
-    }
-
-    fn execute_edit(
-        &mut self,
-        mut project: Project,
-        args: Value,
-        op: &str,
-    ) -> Result<(Project, Value)> {
-        let changes = args["changes"].as_array().map_or(0, Vec::len);
-        let budget = edit_budget(changes);
-        let result = self.action(&project, "edit", crate::capability::EDIT_JS, args, budget);
-        let actual = project
-            .refreshed(self)
-            .and_then(|()| self.read_snapshot(&project));
-        let logged = self.record(json!({
-            "event": "reconcile",
-            "op": op,
-            "read": actual.as_ref().ok(),
-            "readError": actual.as_ref().err().map(|e| format!("{e:#}")),
-            "writeError": result.as_ref().err().map(|e| format!("{e:#}")),
-        }));
-        let observed = match (result, actual) {
-            (write, Ok(observed)) if logged.is_ok() && write.as_ref().ok() != Some(&observed) => {
-                let error = write.err().unwrap_or_else(|| {
-                    anyhow::anyhow!(
-                        "saved design differs on reopen; inspect {}",
-                        project.manifest.display()
-                    )
-                });
-                return Err(crate::Observation::attach(
-                    error,
-                    &project,
-                    self.build(),
-                    op,
-                    observed,
-                ));
-            }
-            (write, read) => reconcile(write, read, logged)?.1,
-        };
-        self.record(json!({"event":"verified","op":op}))?;
-        Ok((project, observed))
+        // The edit and its readback each get a session of their own.
+        self.stop_sharing()?;
+        let budget = edit_budget(changes.len());
+        let written = self.action(project, "edit", crate::capability::EDIT_JS, args, budget)?;
+        project.refresh()?;
+        let observed = self.read_snapshot(project)?;
+        ensure!(written == observed, "the saved design differs on reopen");
+        Ok(observed)
     }
 }
 
-// Preserve the original CLI code if rereading or persisting the recovery record also fails.
-pub(crate) fn reconcile(
-    write: Result<Value>,
-    read: Result<Value>,
-    logged: Result<()>,
-) -> Result<(Value, Value)> {
-    let result = match (write, read) {
-        (Ok(expected), Ok(observed)) => Ok((expected, observed)),
-        (Err(write), Err(read)) => Err(write.context(format!("readback also failed: {read:#}"))),
-        (Err(e), _) | (_, Err(e)) => Err(e),
-    };
-    match (result, logged) {
-        (result, Ok(())) => result,
-        (Ok(_), Err(log)) => Err(log.context("cannot record reconciliation")),
-        (Err(e), Err(log)) => {
-            Err(e.context(format!("reconciliation journal also failed: {log:#}")))
-        }
+/// Correcting the request and asking again is safe: the work copy stays as it was.
+pub(crate) fn failed(operation: AdapterOperation, error: anyhow::Error) -> anyhow::Error {
+    if error.is::<AdapterError>() {
+        return error;
     }
+    let message = format!("{error:#}");
+    error.context(AdapterError::Failed(AdapterFailure { operation, message }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_write_error_survives_failed_readback_and_journal() {
-        let error = reconcile(
-            Err(anyhow::anyhow!("write lost")),
-            Err(anyhow::anyhow!("read lost")),
-            Err(anyhow::anyhow!("disk full")),
-        )
-        .map_err(uncertain)
-        .unwrap_err();
-        let chain = format!("{error:#}");
-        for marker in ["write lost", "read lost", "disk full"] {
-            assert!(chain.contains(marker));
-        }
-        assert!(matches!(
-            error.downcast_ref::<AdapterError>(),
-            Some(AdapterError::OutcomeUnknown(_))
-        ));
-    }
 
     #[test]
     fn invalid_and_unsupported_batches_are_rejected_before_dispatch() {

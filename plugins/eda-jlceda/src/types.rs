@@ -30,31 +30,27 @@ pub struct PartIdentity {
 #[non_exhaustive]
 pub enum AdapterOperation {
     Probe,
-    Open,
-    Fork,
     Read,
     Apply,
     Check,
     Export,
     Render,
-    Close,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdapterFailure {
     pub operation: AdapterOperation,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
     pub message: String,
 }
 
-/// Recovery-safe native EDA error taxonomy: write uncertainty is never downgraded to `Failed`.
+/// Why a call did not do what was asked. Nothing it did is kept then: the host puts back only what
+/// a call that went well says it changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub enum AdapterError {
-    OutcomeUnknown(AdapterFailure),
+    /// This client or this request will not do, however often it is asked.
     Unsupported(AdapterFailure),
     Failed(AdapterFailure),
 }
@@ -62,15 +58,10 @@ pub enum AdapterError {
 impl fmt::Display for AdapterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (kind, failure) = match self {
-            Self::OutcomeUnknown(failure) => ("outcome unknown", failure),
             Self::Unsupported(failure) => ("unsupported", failure),
             Self::Failed(failure) => ("failed", failure),
         };
-        write!(f, "{:?}", failure.operation)?;
-        if let Some(project) = &failure.project {
-            write!(f, " on project {project:?}")?;
-        }
-        write!(f, " {kind}: {}", failure.message)
+        write!(f, "{:?} {kind}: {}", failure.operation, failure.message)
     }
 }
 

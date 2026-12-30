@@ -260,20 +260,6 @@ impl Board {
         &self.state["design"]
     }
 
-    /// Whether every part, shape, net, net class and rule is the same, down to the IDs. DRC
-    /// findings and ratlines follow from those and come back in any order.
-    pub(crate) fn is_same_as(&self, other: &Self) -> bool {
-        let same = |table: &str| self.state[table] == other.state[table];
-        let layout = |key: &str| self.state["layout"][key] == other.state["layout"][key];
-        same("design")
-            && same("geometry")
-            && ["classes", "trackRules", "spacingRules", "pageParts"]
-                .into_iter()
-                .all(layout)
-            && self.layout.drc.len() == other.layout.drc.len()
-            && self.layout.ratlines.len() == other.layout.ratlines.len()
-    }
-
     fn drawn(&self, keep: impl Fn(&str) -> bool) -> Result<Drawn> {
         let mut drawn = Drawn::default();
         for track in self.shapes.tracks.iter().filter(|t| keep(&t.id)) {
@@ -2040,31 +2026,6 @@ mod tests {
             json!(["track SIG", "via GND"])
         );
         assert_eq!(before.violations(), 3);
-    }
-
-    #[test]
-    fn a_restored_board_must_read_the_same_down_to_the_ids() {
-        let before = board(&state());
-        assert!(before.is_same_as(&board(&state())));
-        for path in [
-            "/design/placements/R1/id",
-            "/geometry/tracks/1/id",
-            "/geometry/poured/0/pour",
-            "/layout/classes/HV/track",
-            "/layout/trackRules/HV/unit",
-            "/layout/spacingRules/base/unit",
-        ] {
-            let mut other = state();
-            *other.pointer_mut(path).unwrap() = json!("other");
-            assert!(!before.is_same_as(&board(&other)), "{path}");
-        }
-        let mut other = state();
-        other["layout"]["ratlines"] = json!([]);
-        assert!(!before.is_same_as(&board(&other)));
-        let mut other = state();
-        other["layout"]["drc"] =
-            json!([{"error":"Netlist Error", "ids":[null, null], "types":[null, null]}]);
-        assert!(!before.is_same_as(&board(&other)));
     }
 
     #[test]

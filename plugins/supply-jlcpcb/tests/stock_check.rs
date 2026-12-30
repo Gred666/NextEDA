@@ -14,10 +14,10 @@ fn check(
     answer: Result<Value, &str>,
 ) -> (Value, bool, Vec<Value>) {
     let mut asked = Vec::new();
-    let mut host = |method: &str, params: Value| {
-        assert_eq!(method, "io.nexteda/http");
-        asked.push(params);
-        answer.clone().map_err(str::to_owned)
+    let mut host = |method: &str, params: Vec<Value>| {
+        assert_eq!((method, params.len()), ("io.nexteda/http", 1));
+        asked.extend(params);
+        vec![answer.clone().map_err(str::to_owned)]
     };
     let meta = json!({ "io.nexteda/runDir": run, "io.nexteda/network": { "call": "token" } });
     let result = stock_check(arguments, &mut Call::new(meta, &mut host));

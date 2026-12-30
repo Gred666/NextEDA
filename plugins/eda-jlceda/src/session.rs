@@ -1,9 +1,12 @@
-use crate::Capability;
 use crate::process::{Adapter, NORMAL};
-use anyhow::{Context, Result, bail, ensure};
-use serde_json::{Value, json};
-use std::io::Write;
-use std::time::Duration;
+use crate::project::cli_path;
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::hash::{BuildHasher, RandomState};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// `invoke` refuses a larger code file with `CODE_TOO_LARGE` (measured on 4.1.128.eafc08c8).
 pub(crate) const MAX_CODE_FILE_BYTES: usize = 1024 * 1024;
@@ -67,30 +70,192 @@ fn read_answer(answer: &Value) -> Result<Value> {
     serde_json::from_str(text).context("not JSON text")
 }
 
-/// Editor runtime check run by `project_roots`; its calls count toward `Capability::ProjectCreate`.
-pub(crate) const ENVIRONMENT: &str = "return {version:eda.sys_Environment.getEditorCurrentVersion(),roots:await eda.sys_FileSystem.getProjectsPaths()};";
+/// A session a call leaves open is closed by the next one, but one that another plugin process may
+/// still use only after this long: no call takes longer (`DEFAULT_PLUGIN_CALL_TIMEOUT`).
+const ABANDONED: Duration = Duration::from_secs(15 * 60);
 
-impl Adapter {
+/// A session this plugin opened, on record in its own folder until it is closed. One that is not on
+/// record is never touched: it may be the user's.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct Lease {
+    pub(crate) id: String,
+    render: u64,
+    path: Option<String>,
+    /// The process that opened it, and when.
+    process: String,
+    opened_unix_secs: u64,
+}
+
+impl Lease {
+    /// The editor lists this session as opened by the CLI, with our renderer and project path.
+    fn matches(&self, row: &Value) -> bool {
+        row["origin"] == "cli"
+            && row["sessionId"] == self.id
+            && row["renderId"] == self.render
+            && (self.path.as_deref()).is_none_or(|p| same_path(&row["path"], p))
+    }
+}
+
+fn same_path(shown: &Value, path: &str) -> bool {
+    let plain = |text: &str| text.replace('\\', "/");
+    shown.as_str().is_some_and(|s| plain(s) == plain(path))
+}
+
+/// Unlike that of any other process of this plugin.
+fn this_process() -> &'static str {
+    static PROCESS: OnceLock<String> = OnceLock::new();
+    // Its keys are drawn at random.
+    PROCESS.get_or_init(|| format!("{:016x}", RandomState::new().hash_one(0)))
+}
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_secs())
+}
+
+impl Adapter<'_> {
+    /// Run `body` in a hidden session of its own, without a project or on the one at `path`.
     pub(crate) fn with_session<T>(
         &mut self,
         path: Option<&str>,
         body: impl FnOnce(&mut Self, &str) -> Result<T>,
     ) -> Result<T> {
-        let mut args = vec!["open", "--headless", "true"];
-        if let Some(path) = path {
-            args.extend(["--path", path]);
+        let opened = self.open(path)?;
+        let result = body(self, &opened.0.id);
+        and_then_closed(result, self.close(opened))
+    }
+
+    /// Run `body` in the session the call's reading steps share on the project at `path`. Opening
+    /// one and waiting for the project takes about 12 s on a board of 294 parts, and the first read
+    /// in a session as long again.
+    pub(crate) fn with_shared_session<T>(
+        &mut self,
+        path: &str,
+        body: impl FnOnce(&mut Self, &str) -> Result<T>,
+    ) -> Result<T> {
+        if self.shared.is_none() {
+            self.shared = Some(self.open(Some(path))?);
         }
-        let (lease, file) = self.open_leased(&args, path)?;
-        let result = body(self, &lease.id);
-        // A close that fails leaves the lease behind, unlocked, for the next server.
-        let cleanup = self.close_leased(&lease).and_then(|()| file.remove());
-        match (result, cleanup) {
-            (result, Ok(())) => result,
-            (Ok(_), Err(cleanup)) => Err(cleanup.context("session cleanup failed")),
-            (Err(error), Err(cleanup)) => {
-                Err(error.context(format!("session cleanup also failed: {cleanup:#}")))
+        let (lease, _) = self.shared.as_ref().context("shared session")?;
+        let id = lease.id.clone();
+        body(self, &id)
+    }
+
+    /// Close the shared session and share no more: an edit runs in, and is read back from, sessions
+    /// opened for it.
+    pub(crate) fn stop_sharing(&mut self) -> Result<()> {
+        self.share_sessions = false;
+        self.shared
+            .take()
+            .map_or(Ok(()), |opened| self.close(opened))
+    }
+
+    /// The end of the call: `result`, unless its session could not be closed.
+    pub(crate) fn finish<T>(mut self, result: Result<T>) -> Result<T> {
+        and_then_closed(result, self.stop_sharing())
+    }
+
+    fn open(&mut self, path: Option<&str>) -> Result<(Lease, PathBuf)> {
+        let mut args = vec!["open", "--headless", "true"];
+        args.extend(path.iter().flat_map(|path| ["--path", path]));
+        let opened = self.command(&args, NORMAL)?;
+        let lease = Lease {
+            id: opened["sessionId"]
+                .as_str()
+                .context("open returned no session ID")?
+                .to_owned(),
+            render: opened["renderId"]
+                .as_u64()
+                .context("open returned no renderer")?,
+            path: path.map(str::to_owned),
+            process: this_process().to_owned(),
+            opened_unix_secs: now(),
+        };
+        let shown = path.is_none_or(|path| same_path(&opened["path"], path));
+        let kept = match opened["headless"] == true && shown {
+            true => self.put_on_record(&lease),
+            false => Err(anyhow!(
+                "opened session does not match requested hidden project: {opened}"
+            )),
+        };
+        match kept {
+            Ok(file) => Ok((lease, file)),
+            Err(error) => and_then_closed(Err(error), self.close_listed(&lease)),
+        }
+    }
+
+    fn put_on_record(&self, lease: &Lease) -> Result<PathBuf> {
+        let dir = self.data_dir.join("sessions");
+        std::fs::create_dir_all(&dir)?;
+        let id: String = (lease.id.chars())
+            .filter(char::is_ascii_alphanumeric)
+            .collect();
+        let name = format!("{}-{id}.json", lease.process);
+        let file = dir.join(name);
+        std::fs::write(&file, serde_json::to_vec(lease)?)?;
+        Ok(file)
+    }
+
+    fn close(&mut self, (lease, file): (Lease, PathBuf)) -> Result<()> {
+        // Gone already is as good as closed.
+        self.close_now(&lease)
+            .or_else(|_| self.close_listed(&lease))
+            .context("its session could not be closed")?;
+        Ok(std::fs::remove_file(file)?)
+    }
+
+    fn close_now(&mut self, lease: &Lease) -> Result<()> {
+        let args = ["session", "close", "--session", &lease.id, "--destroy"];
+        let closed = self.command(&args, NORMAL)?;
+        ensure!(
+            closed["sessionId"] == lease.id && closed["status"] == "closed",
+            "session close unconfirmed: {closed}"
+        );
+        Ok(())
+    }
+
+    /// Close a session if the editor still lists it as open. One listed under the same ID but
+    /// another owner, renderer or path is left alone and reported.
+    fn close_listed(&mut self, lease: &Lease) -> Result<()> {
+        let rows = self.command(&["session", "list"], NORMAL)?;
+        let mut rows = rows.as_array().context("invalid session list")?.iter();
+        let Some(row) = rows.find(|r| r["sessionId"] == lease.id && r["status"] != "closed") else {
+            return Ok(());
+        };
+        ensure!(
+            lease.matches(row),
+            "session {} is not ours any more: {row}",
+            lease.id
+        );
+        self.close_now(lease)
+    }
+
+    /// Close what earlier calls left open: those of this process, which makes one call at a time,
+    /// and old ones. A record that cannot be read, or whose session is not ours any more, stays.
+    pub(crate) fn close_orphans(&mut self) -> Result<()> {
+        let dir = self.data_dir.join("sessions");
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let file = entry.path();
+            let lease = std::fs::read(&file).map_err(anyhow::Error::from);
+            let lease = lease.and_then(|bytes| Ok(serde_json::from_slice::<Lease>(&bytes)?));
+            let ours = |lease: &Lease| {
+                let age = now().saturating_sub(lease.opened_unix_secs);
+                lease.process == this_process() || age > ABANDONED.as_secs()
+            };
+            let closed = lease.and_then(|lease| match ours(&lease) {
+                true => self.close_listed(&lease).map(|()| true),
+                false => Ok(false),
+            });
+            match closed {
+                Ok(true) => std::fs::remove_file(&file)?,
+                Ok(false) => {}
+                Err(error) => eprintln!(
+                    "nexteda-eda-jlceda: left {} in place: {error:#}",
+                    file.display()
+                ),
             }
         }
+        Ok(())
     }
 
     // Only crate-owned, versioned templates can reach invoke.
@@ -103,7 +268,6 @@ impl Adapter {
         budget: Duration,
     ) -> Result<Value> {
         let code = code_file(source, &args)?;
-        self.record(json!({"event":"action","name":action,"version":1,"session":id,"args":args}))?;
         let mut answer = self.run_code(id, &code, budget)?;
         if answer.is_object() {
             answer = self
@@ -142,64 +306,94 @@ impl Adapter {
     }
 
     fn run_code(&mut self, id: &str, code: &str, budget: Duration) -> Result<Value> {
-        let mut tmp = tempfile::Builder::new()
-            .prefix("eda-v1-")
-            .suffix(".js")
-            .tempfile_in(&self.state)?;
-        tmp.write_all(code.as_bytes())?;
-        tmp.flush()?;
-        let path = tmp.path().to_str().context("non-Unicode template path")?;
+        // In the call's folder only while it runs: what stays there counts as the call's outcome.
+        let file = self.run_dir.join("nexteda-script.js");
+        std::fs::write(&file, code)?;
+        let path = cli_path(&file)?;
         let inner = budget
             .saturating_sub(Duration::from_secs(2))
             .as_millis()
             .max(1)
             .to_string();
-        self.command(
-            &[
-                "invoke",
-                "--session",
-                id,
-                "--code-file",
-                path,
-                "--timeout",
-                &inner,
-            ],
-            budget,
-        )
+        let args = [
+            "invoke",
+            "--session",
+            id,
+            "--code-file",
+            &path,
+            "--timeout",
+            &inner,
+        ];
+        let answer = self.command(&args, budget);
+        std::fs::remove_file(&file)?;
+        answer
     }
+}
 
-    /// Verify the editor runtime and return the local project roots it reported.
-    pub fn project_roots(&mut self) -> Result<Vec<String>> {
-        self.require(&[Capability::ProjectCreate])?;
-        self.with_session(None, |cli, id| {
-            let info = cli.invoke(id, "environment", ENVIRONMENT, json!({}), NORMAL)?;
-            let ver = info["version"]
-                .as_str()
-                .filter(|v| !v.is_empty())
-                .context("editor returned missing version")?;
-            ensure!(
-                crate::process::runtime_version_matches(&cli.build, ver),
-                "unexpected editor runtime {ver} for CLI build {}",
-                cli.build
-            );
-            let roots: Vec<String> = serde_json::from_value(info["roots"].clone())?;
-            ensure!(!roots.is_empty(), "editor provided no local project roots");
-            Ok(roots)
-        })
+/// `result`, or the error of closing what it was made in, or both.
+fn and_then_closed<T>(result: Result<T>, closed: Result<()>) -> Result<T> {
+    match (result, closed) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(cleanup)) => Err(cleanup),
+        (Err(error), Err(cleanup)) => Err(error.context(format!("{cleanup:#}"))),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexteda_plugin_sdk::programs::{ProgramEnd, ProgramWant};
+    use serde_json::json;
+
+    #[test]
+    fn the_editor_keeps_an_answer_one_piece_cannot_carry() {
+        assert!(ANSWER_JS.contains(&format!(".length <= {PIECE}) return")));
+    }
+
+    #[test]
+    fn an_answer_is_read_whole_or_refused() {
+        let read = |text: &str| read_answer(&json!(text)).map_err(|e| format!("{e:#}"));
+        assert_eq!(
+            read(r#"{"\u963b":["\ud83d\ude00","\ufffd"]}"#),
+            Ok(json!({"阻":["😀","\u{fffd}"]}))
+        );
+        for damaged in ["{\"a\":\"\u{fffd}\"}", "{\"a\":\"阻\"}"] {
+            assert!(read(damaged).unwrap_err().contains("at byte 6 of"));
+        }
+        for broken in [json!({"a": 1}), json!(null), json!("{\"a\":")] {
+            let error = format!("{:#}", read_answer(&broken).unwrap_err());
+            assert!(error.starts_with("not JSON text"), "{error}");
+        }
+    }
+
+    /// Run `body` in a session of the installed client, without a project.
+    fn with_the_client(body: impl FnOnce(&mut Adapter<'_>, &str) -> Result<()>) -> Result<()> {
+        let exe = std::env::var_os("NEXTEDA_EDA_CLI").unwrap_or_else(|| "lceda-pro".into());
+        let mut programs = |want: &[ProgramWant]| {
+            let run = |want: &ProgramWant| {
+                let end = std::process::Command::new(&exe).args(&want.args).output();
+                let end = end.map_err(|e| e.to_string())?;
+                let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+                Ok(ProgramEnd {
+                    exit_code: end.status.code(),
+                    stdout: text(&end.stdout),
+                    stderr: text(&end.stderr),
+                    ..Default::default()
+                })
+            };
+            want.iter().map(run).collect()
+        };
+        let dir = tempfile::tempdir()?;
+        let mut cli = Adapter::connect(&mut programs, dir.path(), dir.path())?;
+        let done = cli.with_session(None, body);
+        cli.finish(done)
+    }
 
     /// Text of 219 KB arrived with 3 to 8 characters lost, an answer of 231 KB with 2.
     #[test]
     #[ignore = "requires the official JLCEDA desktop CLI in half-offline mode; opens no project"]
     fn live_large_texts_arrive_whole_in_both_directions() -> Result<()> {
-        let exe = std::env::var_os("NEXTEDA_EDA_CLI").map(std::path::PathBuf::from);
-        let mut adapter = Adapter::connect_ephemeral(exe.as_deref())?;
-        adapter.with_session(None, |cli, id| {
+        with_the_client(|cli, id| {
             for (unit, pad) in [
                 ("阻", ""),
                 ("阻", "a"),
@@ -231,9 +425,7 @@ mod tests {
     #[test]
     #[ignore = "requires the official JLCEDA desktop CLI in half-offline mode; opens no project"]
     fn live_long_answers_come_whole_in_pieces() -> Result<()> {
-        let exe = std::env::var_os("NEXTEDA_EDA_CLI").map(std::path::PathBuf::from);
-        let mut adapter = Adapter::connect_ephemeral(exe.as_deref())?;
-        adapter.with_session(None, |cli, id| {
+        with_the_client(|cli, id| {
             let script =
                 r#"return "a".repeat(5000000) + '"'.repeat(3000000) + "\u963b".repeat(500000);"#;
             let answer = cli.invoke(id, "echo", script, json!({}), NORMAL)?;
@@ -242,26 +434,5 @@ mod tests {
             ensure!(text == expected, "the long answer changed");
             Ok(())
         })
-    }
-
-    #[test]
-    fn the_editor_keeps_an_answer_one_piece_cannot_carry() {
-        assert!(ANSWER_JS.contains(&format!(".length <= {PIECE}) return")));
-    }
-
-    #[test]
-    fn an_answer_is_read_whole_or_refused() {
-        let read = |text: &str| read_answer(&json!(text)).map_err(|e| format!("{e:#}"));
-        assert_eq!(
-            read(r#"{"\u963b":["\ud83d\ude00","\ufffd"]}"#),
-            Ok(json!({"阻":["😀","\u{fffd}"]}))
-        );
-        for damaged in ["{\"a\":\"\u{fffd}\"}", "{\"a\":\"阻\"}"] {
-            assert!(read(damaged).unwrap_err().contains("at byte 6 of"));
-        }
-        for broken in [json!({"a": 1}), json!(null), json!("{\"a\":")] {
-            let error = format!("{:#}", read_answer(&broken).unwrap_err());
-            assert!(error.starts_with("not JSON text"), "{error}");
-        }
     }
 }

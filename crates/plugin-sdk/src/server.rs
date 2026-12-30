@@ -2,11 +2,12 @@
 //! output, without threads or an async runtime, so that it also runs as WebAssembly. A tool may
 //! ask the host for the web while it runs ([`Call::http`]), or to run a program ([`Call::run`]).
 
-use crate::RUN_DIR_META_KEY;
 use crate::programs::{PROGRAMS_META_KEY, ProgramEnd, ProgramWant, RUN_METHOD};
 use crate::web::{HTTP_METHOD, NETWORK_META_KEY, WebWant};
+use crate::{DATA_DIR_META_KEY, FILES_CHANGED_META_KEY, FILES_READ_META_KEY, RUN_DIR_META_KEY};
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
@@ -25,16 +26,26 @@ pub struct WebAnswer {
     pub body: Option<String>,
 }
 
+/// Sends the host requests of one kind, all at once, and waits for the answer to each.
+pub type Ask<'a> = dyn FnMut(&str, Vec<Value>) -> Vec<Result<Value, String>> + 'a;
+
 /// One tool call while it runs.
 pub struct Call<'a> {
     meta: Value,
-    /// Sends a request to the host and waits for its answer.
-    host: &'a mut dyn FnMut(&str, Value) -> Result<Value, String>,
+    host: &'a mut Ask<'a>,
+    /// Goes into the answer's `_meta`: what was read beyond the arguments, and what was changed.
+    pub files_read: Vec<String>,
+    pub files_changed: Vec<String>,
 }
 
 impl<'a> Call<'a> {
-    pub fn new(meta: Value, host: &'a mut dyn FnMut(&str, Value) -> Result<Value, String>) -> Self {
-        Self { meta, host }
+    pub fn new(meta: Value, host: &'a mut Ask<'a>) -> Self {
+        Self {
+            meta,
+            host,
+            files_read: Vec::new(),
+            files_changed: Vec::new(),
+        }
     }
 
     /// Where this call may write files, when the manifest says `"output": "run-dir"`.
@@ -42,21 +53,44 @@ impl<'a> Call<'a> {
         self.meta[RUN_DIR_META_KEY].as_str().map(Path::new)
     }
 
+    /// Where the plugin keeps what is its own from one call to the next, when the manifest says
+    /// `"data": "plugin-data"`.
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.meta[DATA_DIR_META_KEY].as_str().map(Path::new)
+    }
+
     /// The error is the host's, written for the user.
     pub fn http(&mut self, want: &WebWant) -> Result<WebAnswer, String> {
-        let mut params = json!(want);
-        params["call"] = self.meta[NETWORK_META_KEY]["call"].clone();
-        let answer = (self.host)(HTTP_METHOD, params)?;
-        serde_json::from_value(answer).map_err(|e| format!("the host's answer is not one: {e}"))
+        self.ask(HTTP_METHOD, NETWORK_META_KEY, &[want]).remove(0)
     }
 
     /// Runs a program the manifest names, in the call's run directory. The error, such as that it
     /// is not on this computer, is the host's, written for the user.
     pub fn run(&mut self, want: &ProgramWant) -> Result<ProgramEnd, String> {
-        let mut params = json!(want);
-        params["call"] = self.meta[PROGRAMS_META_KEY]["call"].clone();
-        let answer = (self.host)(RUN_METHOD, params)?;
-        serde_json::from_value(answer).map_err(|e| format!("the host's answer is not one: {e}"))
+        self.run_all(std::slice::from_ref(want)).remove(0)
+    }
+
+    /// Runs several at the same time; returns when the last has ended.
+    pub fn run_all(&mut self, want: &[ProgramWant]) -> Vec<Result<ProgramEnd, String>> {
+        self.ask(RUN_METHOD, PROGRAMS_META_KEY, want)
+    }
+
+    fn ask<A: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        key: &str,
+        want: &[impl Serialize],
+    ) -> Vec<Result<A, String>> {
+        let params = want.iter().map(|want| {
+            let mut params = json!(want);
+            params["call"] = self.meta[key]["call"].clone();
+            params
+        });
+        let answers = (self.host)(method, params.collect());
+        let read = |answer| {
+            serde_json::from_value(answer).map_err(|e| format!("the host's answer is not one: {e}"))
+        };
+        answers.into_iter().map(|a| a.and_then(read)).collect()
     }
 }
 
@@ -95,37 +129,60 @@ pub fn serve(
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools })),
             "tools/call" => {
-                let mut host = |method: &str, params: Value| {
-                    asked += 1;
-                    let id = format!("ask-{asked}");
-                    let ask =
-                        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-                    let gone = |_| "the host is gone".to_owned();
-                    writeln!(out, "{ask}").map_err(gone)?;
-                    out.flush().map_err(gone)?;
-                    for line in lines.by_ref() {
-                        let mut message = parse(&line.map_err(gone)?);
-                        if message["id"] != id || message.get("method").is_some() {
-                            later.push_back(message);
-                        } else if let Some(error) = message.get("error") {
-                            let why = error["message"].as_str().unwrap_or("the host refused");
-                            return Err(why.to_owned());
-                        } else {
-                            return Ok(message["result"].take());
+                let mut host = |method: &str, all: Vec<Value>| {
+                    let gone = || Err("the host is gone".to_owned());
+                    let mut answers: Vec<_> = all.iter().map(|_| gone()).collect();
+                    let mut open = Vec::new();
+                    for (at, params) in all.into_iter().enumerate() {
+                        asked += 1;
+                        let id = format!("ask-{asked}");
+                        let ask = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+                        if writeln!(out, "{ask}").is_err() {
+                            return answers;
                         }
+                        open.push((id, at));
                     }
-                    Err("the host is gone".to_owned())
+                    if out.flush().is_err() {
+                        return answers;
+                    }
+                    while !open.is_empty() {
+                        let Some(Ok(line)) = lines.next() else { break };
+                        let mut message = parse(&line);
+                        let mine = open.iter().position(|(id, _)| message["id"] == *id);
+                        let Some(mine) = mine.filter(|_| message.get("method").is_none()) else {
+                            later.push_back(message);
+                            continue;
+                        };
+                        let (_, at) = open.swap_remove(mine);
+                        answers[at] = match message.get("error") {
+                            Some(error) => {
+                                let why = error["message"].as_str().unwrap_or("the host refused");
+                                Err(why.to_owned())
+                            }
+                            None => Ok(message["result"].take()),
+                        };
+                    }
+                    answers
                 };
                 let mut this = Call::new(params["_meta"].clone(), &mut host);
                 let tool = params["name"].as_str().unwrap_or_default();
                 let answer = call(tool, params["arguments"].clone(), &mut this);
                 let failed = answer.is_err();
                 let (Ok(answer) | Err(answer)) = answer;
-                Ok(json!({
+                let mut result = json!({
                     "content": [{ "type": "text", "text": answer.to_string() }],
                     "structuredContent": answer,
                     "isError": failed,
-                }))
+                });
+                for (key, files) in [
+                    (FILES_READ_META_KEY, this.files_read),
+                    (FILES_CHANGED_META_KEY, this.files_changed),
+                ] {
+                    if !files.is_empty() {
+                        result["_meta"][key] = json!(files);
+                    }
+                }
+                Ok(result)
             }
             _ => Err(json!({ "code": -32601, "message": format!("unknown method {method}") })),
         };
@@ -233,5 +290,42 @@ mod tests {
             out[4]["result"]["structuredContent"]["error"],
             "the host is gone"
         );
+    }
+    #[test]
+    fn programs_asked_for_at_once_are_answered_in_order_and_files_go_into_the_meta() {
+        let mut input = String::new();
+        for line in [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "x",
+                "_meta": { "io.nexteda/programs": { "call": "t" }, "io.nexteda/dataDir": "/d" } } }),
+            json!({ "jsonrpc": "2.0", "id": "ask-3", "result": { "exitCode": 3, "timedOut": false,
+                "durationMs": 1, "stdout": "c", "stderr": "", "path": "p" } }),
+            json!({ "jsonrpc": "2.0", "id": "ask-1", "error": { "message": "not here" } }),
+            json!({ "jsonrpc": "2.0", "id": "ask-2", "result": 7 }),
+        ] {
+            input.push_str(&format!("{line}\n"));
+        }
+        let mut out = Vec::new();
+        let call = |_: &str, _: Value, call: &mut Call| {
+            let want = |name: &str| ProgramWant {
+                program: name.to_owned(),
+                ..Default::default()
+            };
+            let ends = call.run_all(&[want("a"), want("b"), want("c")]);
+            assert_eq!(ends[0], Err("not here".to_owned()));
+            assert!(ends[1].as_ref().is_err_and(|why| why.contains("not one")));
+            assert_eq!(ends[2].as_ref().unwrap().exit_code, Some(3));
+            assert_eq!(call.data_dir(), Some(Path::new("/d")));
+            call.files_changed.push("/c/a".to_owned());
+            Ok(json!({}))
+        };
+        serve(("t", "1"), &json!([]), call, input.as_bytes(), &mut out).unwrap();
+        let lines = std::str::from_utf8(&out).unwrap().lines();
+        let lines: Vec<Value> = lines.map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(
+            lines[1]["params"],
+            json!({ "call": "t", "program": "b", "args": [] })
+        );
+        let meta = json!({ "io.nexteda/filesChanged": ["/c/a"] });
+        assert_eq!(lines[3]["result"]["_meta"], meta);
     }
 }

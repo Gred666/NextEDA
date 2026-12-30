@@ -141,12 +141,12 @@ fn a_program_runs_in_the_call_folder_and_says_how_it_ended() {
         (&Value::Null, &json!(3))
     );
 
-    let end = call.ask(json!({ "program": "tool", "args": ["bytes", "3000000"] }));
+    let end = call.ask(json!({ "program": "tool", "args": ["bytes", "17000000"] }));
     let end = end.unwrap();
     assert_eq!((&end["exitCode"], &end["cut"]), (&json!(0), &json!(true)));
     assert_eq!(
         end["stdout"].as_str().unwrap().chars().count(),
-        2 * 1024 * 1024
+        16 * 1024 * 1024
     );
 
     for (want, says) in [

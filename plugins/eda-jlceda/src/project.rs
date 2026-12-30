@@ -1,4 +1,3 @@
-use crate::warm::Lease;
 use crate::{Adapter, process::NORMAL};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -7,12 +6,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use tempfile::TempDir;
 
 const MAX_PROJECT_ENTRIES: usize = 16_384;
 const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 pub(crate) type Hashes = BTreeMap<PathBuf, Option<[u8; 32]>>;
 
@@ -32,22 +28,21 @@ impl<'a> From<Option<&'a str>> for PageChoice<'a> {
     }
 }
 
-/// An unpublished working directory. Failures leave it intact for inspection.
+/// The project of one call: a copy of the host's work copy, which the host puts back only when the
+/// call says what it changed. So nothing here has to be undone.
 pub struct Project {
     pub(crate) manifest: PathBuf,
     pub(crate) target: Value,
     baseline: Hashes,
 }
 
+/// A path the way the host and the editor write it.
 pub(crate) fn cli_path(path: &Path) -> Result<String> {
-    let p = path.to_str().context("non-Unicode project path")?;
-    #[cfg(windows)]
-    if let Some(unc) = p.strip_prefix(r"\\?\UNC\") {
-        return Ok(format!("//{}", unc.replace('\\', "/")));
-    }
-    #[cfg(windows)]
-    let p = p.strip_prefix(r"\\?\").unwrap_or(p);
-    Ok(p.replace(std::path::MAIN_SEPARATOR, "/"))
+    let path = path.to_str().context("non-Unicode path")?;
+    Ok(match cfg!(windows) {
+        true => path.replace('\\', "/"),
+        false => path.to_owned(),
+    })
 }
 
 fn bounded_read(path: &Path, remaining: u64, out: &mut impl Write) -> Result<u64> {
@@ -79,21 +74,8 @@ pub(crate) fn inventory(root: &Path) -> Result<Hashes> {
                 "project entry limit exceeded at {}",
                 entry.path().display()
             );
+            // Of a link itself: it is neither a folder nor a file.
             let meta = fs::symlink_metadata(entry.path())?;
-            ensure!(
-                !meta.is_symlink(),
-                "project contains a symbolic link: {}",
-                rel.display()
-            );
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                ensure!(
-                    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-                    "reparse point in project: {}",
-                    rel.display()
-                );
-            }
             if meta.is_dir() {
                 pending.push(rel.clone());
                 hashes.insert(rel, None);
@@ -141,156 +123,23 @@ pub(crate) fn design_files(manifest: &Path, boards: bool) -> Vec<String> {
     files
 }
 
-fn copy_project(src: &Path, dst: &Path, hashes: &Hashes) -> Result<()> {
-    let mut remaining = MAX_PROJECT_BYTES;
-    for (rel, hash) in hashes {
-        if hash.is_some() {
-            remaining -= bounded_read(
-                &src.join(rel),
-                remaining,
-                &mut fs::File::create_new(dst.join(rel))?,
-            )?;
-        } else {
-            fs::create_dir(dst.join(rel))?;
-        }
-    }
+/// The project `manifest` is in, which must hold no other.
+fn checked_manifest(manifest: &Path) -> Result<Hashes> {
+    let is_manifest =
+        |path: &Path| (path.extension()).is_some_and(|v| v.eq_ignore_ascii_case("eprj3"));
     ensure!(
-        inventory(dst)? == *hashes && inventory(src)? == *hashes,
-        "source changed during copy"
-    );
-    Ok(())
-}
-
-fn ensure_no_reparse_point(path: &Path, meta: &fs::Metadata) -> Result<()> {
-    ensure!(
-        !meta.is_symlink(),
-        "refusing symlinked path: {}",
-        path.display()
-    );
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        ensure!(
-            meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-            "refusing reparse-point path: {}",
-            path.display()
-        );
-    }
-    Ok(())
-}
-
-fn ensure_no_parent_traversal(path: &Path) -> Result<()> {
-    ensure!(
-        !path.components().any(|c| match c {
-            std::path::Component::ParentDir => true,
-            // On Windows, verbatim (`\\?\...`) paths emit `..` as `Component::Normal("..")`.
-            std::path::Component::Normal(s) => s == "..",
-            _ => false,
-        }),
-        "refusing parent-dir traversal in path: {}",
-        path.display()
-    );
-    Ok(())
-}
-
-fn ensure_ancestors_not_redirected(path: &Path) -> Result<()> {
-    for ancestor in path.ancestors() {
-        if ancestor.parent().is_none() || ancestor.as_os_str().is_empty() {
-            break;
-        }
-        let meta = fs::symlink_metadata(ancestor)
-            .with_context(|| format!("inspect path component {}", ancestor.display()))?;
-        ensure_no_reparse_point(ancestor, &meta)?;
-    }
-    Ok(())
-}
-
-/// Whether a canonical path lies below `.nexteda/workcopy/<runId>/`, where `nexteda-host`
-/// `create_workcopy` puts every copy (`crates/host/src/workspace.rs`). Opening a project can
-/// rewrite its files even without an edit (measured: a CRLF `.eprj3` comes back LF), so a path
-/// into the user's own tree is refused before any session starts. This is a layout check, not
-/// proof that the host made the copy; names compare without case, as on Windows and macOS.
-fn in_host_workcopy(path: &Path) -> bool {
-    let named = |p: Option<&Path>, name: &str| {
-        p.and_then(Path::file_name)
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case(name))
-    };
-    path.ancestors().skip(1).any(|run| {
-        let workcopy = run.parent();
-        named(workcopy, "workcopy")
-            && named(workcopy.and_then(Path::parent), ".nexteda")
-            && run.file_name().and_then(|n| n.to_str()).is_some_and(|id| {
-                // `validate_run_id` in the host; `.staging-*` copies are still being made.
-                (1..=64).contains(&id.len())
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            })
-    })
-}
-
-pub(crate) fn validate_workcopy_manifest(workcopy_manifest: &Path) -> Result<PathBuf> {
-    validate_isolated_manifest(workcopy_manifest, |manifest| {
-        ensure!(
-            in_host_workcopy(manifest),
-            "{} is not inside a host workcopy (<project>/.nexteda/workcopy/<runId>/); \
-             ask the NextEDA host for a workcopy instead of opening the project itself",
-            manifest.display()
-        );
-        Ok(())
-    })
-}
-
-fn validate_isolated_manifest(
-    workcopy_manifest: &Path,
-    located: impl FnOnce(&Path) -> Result<()>,
-) -> Result<PathBuf> {
-    ensure!(
-        workcopy_manifest.is_absolute(),
-        "workcopy manifest path must be absolute: {}",
-        workcopy_manifest.display()
-    );
-    ensure_no_parent_traversal(workcopy_manifest)?;
-    let meta = fs::symlink_metadata(workcopy_manifest).with_context(|| {
-        format!(
-            "workcopy manifest not found: {}",
-            workcopy_manifest.display()
-        )
-    })?;
-    ensure_no_reparse_point(workcopy_manifest, &meta)?;
-    ensure!(
-        meta.is_file(),
-        "workcopy manifest must be a regular file: {}",
-        workcopy_manifest.display()
-    );
-    ensure_ancestors_not_redirected(workcopy_manifest)?;
-    let manifest = workcopy_manifest.canonicalize()?;
-    ensure!(
-        manifest.is_file()
-            && manifest
-                .extension()
-                .is_some_and(|v| v.eq_ignore_ascii_case("eprj3")),
-        "expected a host-isolated .eprj3 manifest: {}",
+        is_manifest(manifest) && manifest.is_file(),
+        "expected the .eprj3 file of a work copy: {}",
         manifest.display()
     );
-    located(&manifest)?;
-    let dir = manifest.parent().context("missing workcopy directory")?;
-    let hashes = inventory(dir)?;
-    let eprj3_count = hashes
-        .keys()
-        .filter(|p| {
-            p.extension()
-                .is_some_and(|v| v.eq_ignore_ascii_case("eprj3"))
-        })
-        .count();
-    let manifest_name = manifest.file_name().context("missing manifest filename")?;
+    let dir = manifest.parent().context("missing project folder")?;
+    let files = inventory(dir)?;
     ensure!(
-        eprj3_count == 1 && hashes.contains_key(Path::new(manifest_name)),
-        "expected an isolated single-manifest workcopy directory at {}",
+        files.keys().filter(|p| is_manifest(p)).count() == 1,
+        "more than one .eprj3 project in {}",
         dir.display()
     );
-    Ok(manifest)
+    Ok(files)
 }
 
 impl Project {
@@ -299,78 +148,6 @@ impl Project {
         nexteda_plugin_sdk::canonical_sha256(&self.baseline)
     }
 
-    /// The checked inventory of the working directory.
-    pub(crate) fn baseline(&self) -> &Hashes {
-        &self.baseline
-    }
-
-    pub(crate) fn validate_output(&self, parent: &Path) -> Result<()> {
-        ensure!(
-            !parent.starts_with(self.manifest.parent().unwrap()),
-            "export directory must be outside the project tree"
-        );
-        Ok(())
-    }
-
-    /// Validate that `output_dir` is not redirected by symlinks/reparse points and falls outside
-    /// all project trees WITHOUT creating any directories on disk.
-    pub(crate) fn validate_output_path(&self, output_dir: &Path) -> Result<PathBuf> {
-        ensure!(
-            !output_dir.as_os_str().is_empty(),
-            "export directory path cannot be empty"
-        );
-        ensure_no_parent_traversal(output_dir)?;
-        let abs = if output_dir.is_absolute() {
-            output_dir.to_path_buf()
-        } else {
-            std::env::current_dir()?.join(output_dir)
-        };
-        let mut tail = Vec::new();
-        let mut existing = abs.as_path();
-        loop {
-            match fs::symlink_metadata(existing) {
-                Ok(meta) => {
-                    ensure_no_reparse_point(existing, &meta)?;
-                    ensure!(
-                        meta.is_dir(),
-                        "export directory path is not a directory: {}",
-                        existing.display()
-                    );
-                    break;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    let name = existing
-                        .file_name()
-                        .context("export directory has no existing ancestor")?;
-                    tail.push(name.to_os_string());
-                    existing = existing
-                        .parent()
-                        .context("export directory has no existing ancestor")?;
-                }
-                Err(e) => {
-                    return Err(e)
-                        .with_context(|| format!("inspect export path {}", existing.display()));
-                }
-            }
-        }
-        ensure_ancestors_not_redirected(existing)?;
-        let mut candidate = existing.canonicalize()?;
-        for seg in tail.into_iter().rev() {
-            candidate.push(seg);
-        }
-        self.validate_output(&candidate)?;
-        Ok(abs)
-    }
-
-    /// Validate `output_dir` before touching disk, then create it if absent and re-verify.
-    pub(crate) fn prepare_output_dir(&self, output_dir: &Path) -> Result<PathBuf> {
-        let abs = self.validate_output_path(output_dir)?;
-        fs::create_dir_all(&abs)?;
-        ensure_ancestors_not_redirected(&abs)?;
-        let out_abs = abs.canonicalize()?;
-        self.validate_output(&out_abs)?;
-        Ok(out_abs)
-    }
     pub fn board(&self) -> &str {
         self.target["board"].as_str().unwrap()
     }
@@ -378,226 +155,53 @@ impl Project {
     pub fn page(&self) -> &str {
         self.target["pageName"].as_str().unwrap()
     }
-    /// Path retained on failure. The host publishes it with `promote_workcopy`.
-    pub fn working_manifest(&self) -> &Path {
-        &self.manifest
-    }
-    /// Copy the working files, as checked, to a temporary directory.
-    pub(crate) fn save_files(&self) -> Result<SavedFiles> {
-        let dir = tempfile::Builder::new()
-            .prefix("nexteda-before-")
-            .tempdir()?;
-        copy_project(self.manifest.parent().unwrap(), dir.path(), &self.baseline)?;
-        Ok(SavedFiles {
-            dir,
-            hashes: self.baseline.clone(),
-        })
+    fn dir(&self) -> &Path {
+        self.manifest.parent().unwrap_or(Path::new(""))
     }
 
-    /// Make the working directory hold exactly `saved` again. Refuses while a session is open on
-    /// it, because the editor keeps an open project in sync with the disk both ways.
-    pub(crate) fn restore_files(&mut self, cli: &mut Adapter, saved: &SavedFiles) -> Result<()> {
-        self.check(cli, false)?;
-        restore_files(self.manifest.parent().unwrap(), saved)?;
-        self.baseline = saved.hashes.clone();
-        cli.record(json!({"event":"restored","manifest":self.manifest,"hashes":self.baseline}))
+    /// For the host: everything in here may differ now, and is to be kept.
+    pub(crate) fn changed(&self) -> Result<String> {
+        cli_path(self.dir())
     }
 
-    pub(crate) fn check(&self, cli: &mut Adapter, check_work: bool) -> Result<()> {
-        let dir = self.manifest.parent().unwrap();
-        cli.ensure_closed(&[dir])?;
-        if check_work {
-            check_working_inventory(dir, &self.baseline)?;
-        }
+    /// The files are still those that were read.
+    pub(crate) fn check(&self) -> Result<()> {
+        ensure!(
+            inventory(self.dir())? == self.baseline,
+            "working project changed: {}",
+            self.dir().display()
+        );
         Ok(())
     }
-    pub(crate) fn refreshed(&mut self, cli: &mut Adapter) -> Result<()> {
-        self.check(cli, false)?;
-        self.baseline = inventory(self.manifest.parent().unwrap())?;
-        cli.record(json!({"event":"checkpoint","manifest":self.manifest,"hashes":self.baseline}))
+
+    /// Take the files as they are now, with no session open on them that would still save.
+    pub(crate) fn refresh(&mut self) -> Result<()> {
+        self.baseline = inventory(self.dir())?;
+        Ok(())
     }
 }
 
-/// The working files as they were before an edit, gone when dropped.
-pub(crate) struct SavedFiles {
-    dir: TempDir,
-    hashes: Hashes,
-}
-
-/// Touches only entries that differ from `saved`; `dir` is a host workcopy.
-fn restore_files(dir: &Path, saved: &SavedFiles) -> Result<()> {
-    let now = inventory(dir)?;
-    // Children sort after their directory.
-    for (rel, hash) in now.iter().rev() {
-        if saved.hashes.get(rel).map(Option::is_some) != Some(hash.is_some()) {
-            let path = dir.join(rel);
-            if hash.is_some() {
-                fs::remove_file(path)?;
-            } else {
-                fs::remove_dir(path)?;
-            }
-        }
-    }
-    for (rel, hash) in &saved.hashes {
-        if now.get(rel) == Some(hash) {
-            continue;
-        }
-        if hash.is_some() {
-            fs::copy(saved.dir.path().join(rel), dir.join(rel))?;
-        } else {
-            fs::create_dir(dir.join(rel))?;
-        }
-    }
-    check_working_inventory(dir, &saved.hashes)
-}
-
-fn check_working_inventory(dir: &Path, baseline: &Hashes) -> Result<()> {
-    ensure!(
-        inventory(dir)? == *baseline,
-        "working project changed: {}",
-        dir.display()
-    );
-    Ok(())
-}
-
-/// Whether a path or a window title of the editor names something inside `dir`.
-fn names_inside(text: &str, dir: &Path) -> Result<bool> {
-    let plain = |text: &str| text.replace('\\', "/").to_lowercase();
-    Ok(plain(text).contains(&format!("{}/", plain(&cli_path(dir)?))))
-}
-
-/// `kept` is the session this server keeps open between calls: the one session allowed on
-/// these directories. A session without a path has no project open, such as a part search or the
-/// start page: one opened on a project carries the path from the first moment, and shows it in its
-/// title once loaded (measured on 4.1.128).
-fn session_paths_closed(value: &Value, dirs: &[&Path], kept: Option<&Lease>) -> Result<()> {
-    for row in value.as_array().context("invalid session list")? {
-        if row["status"] == "closed" || kept.is_some_and(|lease| lease.matches(row)) {
-            continue;
-        }
-        let shown = |key: &str| row[key].as_str().filter(|v| !v.is_empty());
-        let (path, title) = (shown("path"), shown("title"));
-        ensure!(
-            path.is_some() || title.is_some(),
-            "cannot identify project in another open editor session"
-        );
-        // The same file can be named in two ways, and one that is gone has only its name.
-        let file = path.and_then(|p| Path::new(p).canonicalize().ok());
-        for dir in dirs {
-            let mut used = file.as_ref().is_some_and(|file| file.starts_with(dir));
-            for text in [path, title].into_iter().flatten() {
-                used |= names_inside(text, dir)?;
-            }
-            ensure!(
-                !used,
-                "project is in use: {}",
-                path.or(title).unwrap_or_default()
-            );
-        }
-    }
-    Ok(())
-}
-
-impl Adapter {
-    /// Check whether any editor session uses one of the supplied project directories.
-    pub fn ensure_closed(&mut self, dirs: &[&Path]) -> Result<()> {
-        let canonical = dirs
-            .iter()
-            .map(|dir| dir.canonicalize())
-            .collect::<std::io::Result<Vec<_>>>()?;
-        let dirs = canonical.iter().map(PathBuf::as_path).collect::<Vec<_>>();
-        let value = self.command(&["session", "list"], NORMAL)?;
-        session_paths_closed(&value, &dirs, self.warm_lease())
-    }
-
-    /// Initialize a uniquely named local project under the editor's configured roots.
-    pub fn create(&mut self) -> Result<Project> {
-        let roots = self.project_roots()?;
-        let name = format!("nexteda-{}", uuid::Uuid::new_v4().simple());
-        let candidates: Vec<_> = roots.iter().map(|d| Path::new(d).join(&name)).collect();
-        for dir in &candidates {
-            ensure!(!dir.try_exists()?, "project name collision");
-        }
-        let created = self
-            .with_session(None, |cli, id| {
-                cli.invoke(
-                    id,
-                    "create",
-                    crate::capability::CREATE_JS,
-                    json!({"name":name}),
-                    NORMAL,
-                )
-            })
-            .with_context(|| format!("initialize {name}; inspect {candidates:?}"))?;
-        let paths: Vec<_> = candidates
-            .iter()
-            .map(|p| p.join(format!("{name}.eprj3")))
-            .filter(|p| p.is_file())
-            .collect();
-        ensure!(paths.len() == 1, "cannot locate new project {name}");
-        // A disposable probe must never follow a redirected project or manifest to another tree.
-        let manifest = paths[0].canonicalize()?;
-        let root = paths[0]
-            .parent()
-            .and_then(Path::parent)
-            .context("missing project root")?;
-        ensure!(
-            manifest
-                == root
-                    .canonicalize()?
-                    .join(&name)
-                    .join(format!("{name}.eprj3")),
-            "new project path changed: {}",
-            manifest.display()
-        );
-        let p = self
-            .track(manifest, created["board"].as_str(), PageChoice::Only)
-            .with_context(|| format!("track new project {}", paths[0].display()))?;
-        ensure!(
-            p.target["projectId"] == created["id"],
-            "new project identity changed"
-        );
-        Ok(p)
-    }
-
-    /// Open a host-managed isolated workcopy `.eprj3` manifest directly without creating a
-    /// duplicate sibling `nexteda-*` copy in the user's `hardware/` directory.
-    pub fn open_workcopy(
-        &mut self,
-        workcopy_manifest: &Path,
-        board: Option<&str>,
-    ) -> Result<Project> {
-        self.open_workcopy_page(workcopy_manifest, board, PageChoice::Only)
+impl Adapter<'_> {
+    /// Open the project of a call.
+    pub fn open_workcopy(&mut self, manifest: &Path, board: Option<&str>) -> Result<Project> {
+        self.open_workcopy_page(manifest, board, PageChoice::Only)
     }
 
     /// Same, on the schematic page `page` picks.
     pub(crate) fn open_workcopy_page(
         &mut self,
-        workcopy_manifest: &Path,
-        board: Option<&str>,
-        page: PageChoice<'_>,
-    ) -> Result<Project> {
-        let manifest = validate_workcopy_manifest(workcopy_manifest)?;
-        // A session a crashed server kept open would otherwise make the workcopy look in use.
-        self.close_orphans()?;
-        // `track` calls `refreshed` -> `ensure_closed` before opening any editor session.
-        self.track(manifest, board, page)
-    }
-
-    fn track(
-        &mut self,
-        manifest: PathBuf,
+        manifest: &Path,
         board: Option<&str>,
         page: PageChoice<'_>,
     ) -> Result<Project> {
         let mut p = Project {
-            manifest,
+            baseline: checked_manifest(manifest)?,
+            manifest: manifest.to_owned(),
             target: Value::Null,
-            baseline: Hashes::new(),
         };
-        p.refreshed(self)?;
         p.target = self.on_project(&p, board, page, |_, _, t| Ok(t.clone()))?;
-        p.refreshed(self)?;
+        // The editor may have saved its own format when it opened the files.
+        p.refresh()?;
         Ok(p)
     }
 
@@ -608,7 +212,6 @@ impl Adapter {
         page: PageChoice<'_>,
         f: impl FnOnce(&mut Self, &str, &Value) -> Result<T>,
     ) -> Result<T> {
-        p.check(self, true)?;
         let (page, first_page) = match page {
             PageChoice::Only => (None, false),
             PageChoice::Named(name) => (Some(name), false),
@@ -678,8 +281,8 @@ impl Adapter {
             );
             f(cli, id, &target)
         };
-        if self.reuse_sessions {
-            self.with_warm_session(p, &path, body)
+        if self.share_sessions {
+            self.with_shared_session(&path, body)
         } else {
             self.with_session(Some(&path), body)
         }
@@ -690,157 +293,38 @@ impl Adapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn only_paths_below_a_host_workcopy_run_are_workcopies() {
-        let ok = [
-            "/p/.nexteda/workcopy/run-1/hardware/board/board.eprj3",
-            "/p/.nexteda/workcopy/run_2/board.eprj3",
-            "/p/.NEXTEDA/Workcopy/R3/b/b.eprj3",
-        ];
-        for path in ok {
-            assert!(in_host_workcopy(Path::new(path)), "{path}");
-        }
-        let refused = [
-            "/p/hardware/board/board.eprj3",
-            "/p/.nexteda/workcopy/board.eprj3",
-            "/p/.nexteda/workcopy/.staging-run-1/board/board.eprj3",
-            "/p/.nexteda/workcopy/run.1/board/board.eprj3",
-            "/p/nexteda/workcopy/run-1/board/board.eprj3",
-            "/p/.nexteda/workcopies/run-1/board/board.eprj3",
-            "/p/.nexteda/runs/eda-jlceda/run-1/board.eprj3",
-            "/p/workcopy/run-1/board/board.eprj3",
-        ];
-        for path in refused {
-            assert!(!in_host_workcopy(Path::new(path)), "{path}");
-        }
-        let long = format!("/p/.nexteda/workcopy/{}/b.eprj3", "r".repeat(65));
-        assert!(!in_host_workcopy(Path::new(&long)));
-    }
 
     #[test]
-    fn restoring_undoes_changed_added_removed_and_swapped_entries_only() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let work = temp.path().join("work");
-        fs::create_dir_all(work.join("a/deep"))?;
-        fs::create_dir(work.join("empty"))?;
-        for name in ["board.eprj3", "same", "a/one", "a/deep/two", "swap"] {
-            fs::write(work.join(name), name)?;
-        }
-        let hashes = inventory(&work)?;
+    fn a_folder_with_no_project_or_two_is_refused() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        copy_project(&work, dir.path(), &hashes)?;
-        let saved = SavedFiles { dir, hashes };
-        let untouched = fs::metadata(work.join("same"))?.modified()?;
-
-        fs::write(work.join("board.eprj3"), "changed")?;
-        fs::remove_dir_all(work.join("a"))?;
-        fs::write(work.join("a"), "now a file")?;
-        fs::remove_dir(work.join("empty"))?;
-        fs::remove_file(work.join("swap"))?;
-        fs::create_dir_all(work.join("swap/inner"))?;
-        fs::write(work.join("swap/inner/file"), "x")?;
-        fs::write(work.join("extra"), "x")?;
-
-        restore_files(&work, &saved)?;
-        assert_eq!(inventory(&work)?, saved.hashes);
-        assert_eq!(fs::read_to_string(work.join("a/deep/two"))?, "a/deep/two");
-        assert_eq!(fs::metadata(work.join("same"))?.modified()?, untouched);
-
-        // A damaged backup is never taken for the state before.
-        fs::write(work.join("same"), "changed")?;
-        fs::write(saved.dir.path().join("same"), "damaged")?;
-        assert!(restore_files(&work, &saved).is_err());
+        let manifest = dir.path().join("board.eprj3");
+        let refused = |manifest: &Path| format!("{:#}", checked_manifest(manifest).unwrap_err());
+        assert!(refused(&manifest).contains("expected the .eprj3"));
+        fs::write(&manifest, "{}")?;
+        fs::write(dir.path().join("notes.txt"), "x")?;
+        assert_eq!(checked_manifest(&manifest)?.len(), 2);
+        assert!(refused(&dir.path().join("notes.txt")).contains("expected the .eprj3"));
+        fs::create_dir(dir.path().join("other"))?;
+        fs::write(dir.path().join("other/b.EPRJ3"), "{}")?;
+        assert!(refused(&manifest).contains("more than one"));
         Ok(())
     }
 
     #[test]
-    fn session_guard_covers_source_copy_and_unknown_windows() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path().canonicalize()?;
-        let (src, work, other) = (root.join("proj"), root.join("work"), root.join("proj-2"));
-        for dir in [&src, &work, &other] {
-            fs::create_dir(dir)?;
-            fs::write(dir.join("board.eprj3"), "")?;
-        }
-        let dirs = [src.as_path(), work.as_path()];
-        let check = |row: Value| session_paths_closed(&json!([row]), &dirs, None);
-        let manifest = |dir: &Path| cli_path(&dir.join("board.eprj3"));
-        let title = |dir: &Path| -> Result<String> {
-            Ok(format!("{} | EDA - V4", cli_path(&dir.join("board"))?))
-        };
-        for dir in dirs {
-            // One way or the other, in any spelling, also when the file is gone.
-            for row in [
-                json!({"path": manifest(dir)?}),
-                json!({"path": format!("{}/../{}/board.eprj3", cli_path(&other)?, dir.file_name().unwrap().display())}),
-                json!({"path": manifest(dir)?.to_uppercase()}),
-                json!({"path": cli_path(&dir.join("gone.eprj3"))?}),
-                json!({"path": cli_path(&dir.join("gone.eprj3"))?.to_uppercase()}),
-                json!({"path": null, "title": title(dir)?}),
-                json!({"path": "", "title": format!("P1 | {}", title(dir)?.replace('/', "\\"))}),
-                json!({"path": manifest(&other)?, "title": title(dir)?}),
-            ] {
-                let error = check(row.clone()).expect_err(&row.to_string());
-                let named = ["path", "title"].map(|key| row[key].as_str().unwrap_or_default());
-                let named = named.into_iter().find(|v| !v.is_empty()).unwrap();
-                assert_eq!(error.to_string(), format!("project is in use: {named}"));
-            }
-        }
-        for row in [
-            json!({}),
-            json!({"path": "", "title": ""}),
-            json!({"path": null}),
-        ] {
-            assert!(check(row.clone()).is_err(), "{row}");
-        }
-        for row in [
-            json!({"status": "closed"}),
-            json!({"path": null, "title": "EDA - V4"}),
-            json!({"path": manifest(&other)?, "title": title(&other)?}),
-            json!({"path": cli_path(&root.join("deleted/board.eprj3"))?}),
-        ] {
-            check(row.clone()).with_context(|| row.to_string())?;
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn only_the_kept_session_may_stay_open_on_the_workcopy() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let work = temp.path().canonicalize()?.join("work");
-        let manifest = work.join("board.eprj3");
-        let kept = Lease {
-            endpoint: "e".into(),
-            build: "b".into(),
-            id: "s7".into(),
-            render: 7,
-            path: Some(manifest.to_string_lossy().into_owned()),
-        };
-        let ours =
-            json!({"sessionId":"s7","renderId":7,"origin":"cli","status":"open","path":manifest});
-        let dirs = [work.as_path()];
-        let check = |rows: Value| session_paths_closed(&rows, &dirs, Some(&kept));
-        check(json!([ours]))?;
-        for (key, value) in [
-            ("origin", json!("user")),
-            ("renderId", json!(8)),
-            ("sessionId", json!("s8")),
-        ] {
-            let mut other = ours.clone();
-            other[key] = value;
-            assert!(check(json!([ours, other])).is_err(), "{key}");
-        }
-        assert!(session_paths_closed(&json!([ours]), &dirs, None).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn changed_working_inventory_is_rejected() -> Result<()> {
+    fn a_change_under_a_read_is_noticed() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let baseline = inventory(dir.path())?;
+        let manifest = dir.path().join("board.eprj3");
+        fs::write(&manifest, "{}")?;
+        let mut project = Project {
+            baseline: checked_manifest(&manifest)?,
+            manifest,
+            target: Value::Null,
+        };
+        project.check()?;
         fs::write(dir.path().join("changed"), b"changed")?;
-        assert!(check_working_inventory(dir.path(), &baseline).is_err());
-        Ok(())
+        assert!(project.check().is_err());
+        project.refresh()?;
+        project.check()
     }
 
     #[test]
@@ -852,95 +336,6 @@ mod tests {
             error.contains("byte limit") && error.contains("large"),
             "{error}"
         );
-        Ok(())
-    }
-
-    #[test]
-    fn copy_detects_source_change_and_preserves_subdirectories() -> Result<()> {
-        let a = tempfile::tempdir()?;
-        let b = tempfile::tempdir()?;
-        fs::create_dir(a.path().join("sch"))?;
-        fs::write(a.path().join("sch/page"), b"checkpoint")?;
-        let hashes = inventory(a.path())?;
-        copy_project(a.path(), b.path(), &hashes)?;
-        assert_eq!(inventory(b.path())?, hashes);
-        fs::write(a.path().join("sch/page"), b"changed")?;
-        let c = tempfile::tempdir()?;
-        let error = copy_project(a.path(), c.path(), &hashes).unwrap_err();
-        assert!(error.to_string().contains("source changed"), "{error:#}");
-        Ok(())
-    }
-
-    #[test]
-    fn prepare_output_dir_rejects_inside_project_traversal_and_redirected_dirs() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path().canonicalize()?;
-        let proj_dir = root.join("proj");
-        fs::create_dir_all(&proj_dir)?;
-        let manifest = proj_dir.join("proj.eprj3");
-        fs::write(&manifest, b"{}")?;
-        let project = Project {
-            manifest: manifest.canonicalize()?,
-            target: Value::Null,
-            baseline: Hashes::new(),
-        };
-
-        // Inside-project directory must be rejected WITHOUT creating it on disk.
-        let inside = proj_dir.join("nested").join("renders");
-        assert!(project.prepare_output_dir(&inside).is_err());
-        assert!(!proj_dir.join("nested").exists());
-
-        // Parent traversal must be rejected.
-        let trav = PathBuf::from(format!(
-            "{}{}..{}out",
-            root.display(),
-            std::path::MAIN_SEPARATOR,
-            std::path::MAIN_SEPARATOR
-        ));
-        assert!(project.prepare_output_dir(&trav).is_err());
-
-        // Existing regular file cannot be an output directory.
-        let regular_file = root.join("not_a_dir");
-        fs::write(&regular_file, b"hi")?;
-        assert!(project.prepare_output_dir(&regular_file).is_err());
-
-        // Symlinked / junction output directory must be rejected.
-        let real_out = root.join("real_out");
-        fs::create_dir_all(&real_out)?;
-        let link_out = root.join("link_out");
-        #[cfg(windows)]
-        {
-            let status = std::process::Command::new("cmd")
-                .args([
-                    "/C",
-                    "mklink",
-                    "/J",
-                    &link_out.to_string_lossy(),
-                    &real_out.to_string_lossy(),
-                ])
-                .stdout(std::process::Stdio::null())
-                .status()?;
-            ensure!(status.success(), "mklink /J failed");
-        }
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&real_out, &link_out)?;
-        }
-        let link_res = project.prepare_output_dir(&link_out.join("sub"));
-        #[cfg(windows)]
-        {
-            let _ = std::process::Command::new("cmd")
-                .args(["/C", "rmdir", &link_out.to_string_lossy()])
-                .stdout(std::process::Stdio::null())
-                .status();
-        }
-        assert!(link_res.is_err());
-        assert!(!real_out.join("sub").exists());
-
-        // Legitimate sibling output directory succeeds and gets created.
-        let ok_out = root.join("clean_renders").join("before");
-        let prepared = project.prepare_output_dir(&ok_out)?;
-        assert!(prepared.is_dir());
         Ok(())
     }
 }

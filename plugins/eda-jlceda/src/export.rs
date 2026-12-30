@@ -1,6 +1,5 @@
-use crate::actions::action_args;
-use crate::process::port_failure;
-use crate::types::{AdapterError, AdapterOperation};
+use crate::actions::{action_args, failed};
+use crate::types::AdapterOperation;
 use crate::{Adapter, Capability, Project};
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
@@ -8,8 +7,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{Cursor, Read, Write};
-use std::path::{Path, PathBuf};
+use std::io::{Cursor, Read};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const MAX_RENDER_BYTES: usize = 32 * 1024 * 1024;
@@ -106,19 +105,35 @@ fn verify_render_payload(data: &[u8], kind: RenderKind, key: &str) -> Result<&'s
     Ok(kind.default_ext())
 }
 
-fn atomic_write_verified(out_abs: &Path, file_name: &str, data: &[u8]) -> Result<PathBuf> {
-    let target = out_abs.join(file_name);
-    let mut tmp = tempfile::NamedTempFile::new_in(out_abs)?;
-    tmp.write_all(data)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(&target)
-        .map_err(|e| e.error)
-        .with_context(|| format!("atomically persist {file_name}"))?;
+/// Files of the call's outcome, in a folder of its run directory. Their names are relative to that.
+pub(crate) struct Folder {
+    dir: PathBuf,
+    name: String,
+}
+
+impl Folder {
+    pub(crate) fn write(&self, file: &str, data: &[u8]) -> Result<String> {
+        fs::write(self.dir.join(file), data).with_context(|| format!("write {file}"))?;
+        Ok(format!("{}/{file}", self.name))
+    }
+}
+
+fn from_base64(value: &Value, what: &str) -> Result<Vec<u8>> {
+    let text = value.as_str().with_context(|| format!("no {what}"))?;
+    let data = base64::engine::general_purpose::STANDARD.decode(text);
+    data.with_context(|| format!("invalid base64 for {what}"))
+}
+
+/// As the editor hands over a rendered file: base64, and how many bytes that is.
+fn from_sized(file: &Value, what: &str) -> Result<Vec<u8>> {
+    let data = from_base64(&file["base64"], what)?;
+    let size = file.get("size").and_then(Value::as_u64);
     ensure!(
-        fs::read(&target)? == data,
-        "disk verification failed: {file_name}"
+        size.is_none_or(|size| size == data.len() as u64),
+        "size mismatch for {what}: declared {size:?}, decoded {}",
+        data.len()
     );
-    Ok(target)
+    Ok(data)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -452,7 +467,6 @@ fn verify_zip(bytes: &[u8], design: &Value) -> Result<()> {
 #[serde(rename_all = "camelCase")]
 pub struct Exported3d {
     pub output_dir: String,
-    pub format: String,
     pub obj_file: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mtl_file: Option<String>,
@@ -461,7 +475,6 @@ pub struct Exported3d {
     pub face_count: usize,
     pub material_count: usize,
     pub elapsed_ms: u64,
-    pub beta_api: bool,
 }
 
 struct Verified3dObj {
@@ -608,19 +621,19 @@ fn verify_and_extract_3d_obj(data: &[u8]) -> Result<Verified3dObj> {
     })
 }
 
-/// A verified manufacturing bundle.
-#[derive(Debug)]
-pub struct Exported {
-    pub dir: PathBuf,
-    /// Components without pads that only the board has. The position file lists them, the BOM does not.
-    pub printed: Vec<String>,
-}
+impl Adapter<'_> {
+    pub(crate) fn folder(&self, name: &str) -> Result<Folder> {
+        let dir = self.run_dir.join(name);
+        fs::create_dir_all(&dir).with_context(|| format!("create {name}"))?;
+        let name = name.to_owned();
+        Ok(Folder { dir, name })
+    }
 
-impl Adapter {
-    /// Stage and verify every output before returning the bundle.
-    pub fn export(&mut self, p: &Project, parent: &Path) -> Result<Exported> {
+    /// Write [`EXPORT_FILES`] into the folder `export`, every one verified before any is written.
+    /// Returns the components without pads that only the board has: the position file lists them,
+    /// the BOM does not.
+    pub(crate) fn export(&mut self, p: &Project) -> Result<Vec<String>> {
         self.require(&[Capability::ExportMfg])?;
-        let parent = p.prepare_output_dir(parent)?;
         let result = self.action(
             p,
             "export",
@@ -630,48 +643,35 @@ impl Adapter {
         )?;
         let design = &result["design"];
         verify_connectivity(design)?;
-        let dir = tempfile::Builder::new()
-            .prefix("nexteda-export-")
-            .tempdir_in(parent)?;
+        let mut files = Vec::new();
         for name in EXPORT_FILES {
-            let data = base64::engine::general_purpose::STANDARD
-                .decode(result["files"][name].as_str().context("missing export")?)?;
-            let path = dir.path().join(name);
-            fs::write(&path, &data)?;
-            let actual = fs::read(&path)?;
-            ensure!(
-                actual == data && !data.is_empty(),
-                "disk verification failed: {name}"
-            );
+            let data = from_base64(&result["files"][name], name)?;
             match name {
-                "board.enet" => verify_enet(design, &actual)?,
-                "bom.csv" => verify_table(design, &actual, true)?,
-                "positions.csv" => verify_table(design, &actual, false)?,
-                "gerber.zip" => verify_zip(&actual, design)?,
-                _ => ensure!(actual.starts_with(b"!PADS-"), "invalid PADS header"),
+                "board.enet" => verify_enet(design, &data)?,
+                "bom.csv" => verify_table(design, &data, true)?,
+                "positions.csv" => verify_table(design, &data, false)?,
+                "gerber.zip" => verify_zip(&data, design)?,
+                _ => ensure!(data.starts_with(b"!PADS-"), "invalid PADS header"),
             }
+            files.push((name, data));
         }
-        p.check(self, true)?;
-        self.record(json!({"event":"exportVerified","path":dir.path(),"manifest":p.manifest}))?;
-        Ok(Exported {
-            printed: printed(design)?.into_iter().map(str::to_owned).collect(),
-            dir: dir.keep(),
-        })
+        let printed = printed(design)?.into_iter().map(str::to_owned).collect();
+        p.check()?;
+        let folder = self.folder("export")?;
+        for (name, data) in files {
+            folder.write(name, &data)?;
+        }
+        Ok(printed)
     }
 
-    /// Export rendered schematic SVG/PNG and optional PCB PDF via official JLCEDA CLI into a new
-    /// `nexteda-render-*` folder under an output directory outside the project tree, so a render
-    /// never overwrites files already there and a failed one leaves nothing behind.
-    pub fn render_visuals(&mut self, p: &Project, output_dir: &Path) -> Result<RenderArtifacts> {
+    /// Render the schematic (SVG, PNG) and, where the editor can, the PCB (PDF) into `folder`.
+    pub(crate) fn render_visuals(&mut self, p: &Project, folder: &str) -> Result<RenderArtifacts> {
         self.require(&[Capability::RenderVisuals])?;
-        self.run_render_visuals(p, output_dir).map_err(|e| {
-            let cause = port_failure(AdapterOperation::Render, &e, "render failed");
-            e.context(AdapterError::Failed(cause))
-        })
+        self.run_render_visuals(p, folder)
+            .map_err(|e| failed(AdapterOperation::Render, e))
     }
 
-    fn run_render_visuals(&mut self, p: &Project, output_dir: &Path) -> Result<RenderArtifacts> {
-        let parent = p.prepare_output_dir(output_dir)?;
+    fn run_render_visuals(&mut self, p: &Project, folder: &str) -> Result<RenderArtifacts> {
         let result = self.action(
             p,
             "render",
@@ -679,132 +679,75 @@ impl Adapter {
             action_args(&p.target, &[])?,
             Duration::from_secs(60),
         )?;
-        let dir = tempfile::Builder::new()
-            .prefix("nexteda-render-")
-            .tempdir_in(&parent)?;
-        let out_abs = dir.path().to_path_buf();
-        let write_optional = |key: &str, stem: &str, kind: RenderKind| -> Result<Option<String>> {
-            let Some(obj) = result.get(key).filter(|v| v.is_object()) else {
-                return Ok(None);
+        let verified = |key: &str, stem: &str, kind: RenderKind| {
+            let file = result.get(key).filter(|v| v.is_object());
+            let verified = |file| {
+                let data = from_sized(file, key)?;
+                let ext = verify_render_payload(&data, kind, key)?;
+                anyhow::Ok((format!("{stem}.{ext}"), data))
             };
-            let b64 = obj["base64"]
-                .as_str()
-                .with_context(|| format!("missing base64 payload for {key}"))?;
-            let data = base64::engine::general_purpose::STANDARD
-                .decode(b64)
-                .with_context(|| format!("invalid base64 payload for {key}"))?;
-            if let Some(declared_size) = obj.get("size").and_then(Value::as_u64) {
-                ensure!(
-                    declared_size == data.len() as u64,
-                    "rendered payload size mismatch for {key}: declared {declared_size}, decoded {}",
-                    data.len()
-                );
-            }
-            let ext = verify_render_payload(&data, kind, key)?;
-            let path = atomic_write_verified(&out_abs, &format!("{stem}.{ext}"), &data)?;
-            Ok(Some(crate::project::cli_path(&path)?))
+            file.map(verified).transpose()
         };
-
-        let schematic_svg = write_optional("schematicSvg", "schematic-svg", RenderKind::Svg)?;
-        let schematic_png = write_optional("schematicPng", "schematic-png", RenderKind::Png)?;
-        let pcb_pdf = write_optional("pcbPdf", "pcb-pdf", RenderKind::Pdf)?;
+        let svg = verified("schematicSvg", "schematic-svg", RenderKind::Svg)?;
+        let png = verified("schematicPng", "schematic-png", RenderKind::Png)?;
+        let pdf = verified("pcbPdf", "pcb-pdf", RenderKind::Pdf)?;
         let pcb_pdf_error = result["pcbPdfError"].as_str().map(str::to_owned);
         ensure!(
-            pcb_pdf.is_some() != pcb_pdf_error.is_some(),
+            pdf.is_some() != pcb_pdf_error.is_some(),
             "render must return either a PCB PDF or the reason it is missing"
         );
         ensure!(
-            schematic_svg.is_some() || schematic_png.is_some(),
+            svg.is_some() || png.is_some(),
             "render produced no schematic visual artifacts"
         );
-        p.check(self, true)?;
-        let out_abs = dir.keep();
-        self.record(json!({"event":"renderVisuals","dir":out_abs,"manifest":p.manifest}))?;
+        p.check()?;
+        let folder = self.folder(folder)?;
+        let write = |file: Option<(String, Vec<u8>)>| {
+            let write = |(name, data): (String, Vec<u8>)| folder.write(&name, &data);
+            file.map(write).transpose()
+        };
         Ok(RenderArtifacts {
-            output_dir: crate::project::cli_path(&out_abs)?,
-            schematic_svg,
-            schematic_png,
-            pcb_pdf,
+            schematic_svg: write(svg)?,
+            schematic_png: write(png)?,
+            pcb_pdf: write(pdf)?,
             pcb_pdf_error,
+            output_dir: folder.name.clone(),
         })
     }
 
-    /// Export 3D OBJ (+ optional MTL) via JLCEDA BETA `PCB_ManufactureData.get3DFile` into a new
-    /// `nexteda-3d-*` folder outside the project tree. Only `"obj"` is supported in v1.
-    pub fn export_3d(
-        &mut self,
-        p: &Project,
-        output_dir: &Path,
-        format: &str,
-    ) -> Result<Exported3d> {
-        ensure!(
-            format == "obj",
-            "unsupported 3D export format {format:?}: only \"obj\" (OBJ+MTL) is supported (STEP is not supported)"
-        );
+    /// Export a 3D OBJ (and MTL) through the BETA `PCB_ManufactureData.get3DFile` into the folder
+    /// `model`.
+    pub(crate) fn export_3d(&mut self, p: &Project) -> Result<Exported3d> {
         self.require(&[Capability::Export3d])?;
         let started = Instant::now();
-        let parent = p.prepare_output_dir(output_dir)?;
         let result = self.action(
             p,
             "export_3d",
             crate::capability::EXPORT_3D_JS,
-            json!({ "target": p.target, "changes": [], "format": format }),
+            json!({ "target": p.target, "changes": [], "format": "obj" }),
             Duration::from_secs(120),
         )?;
-        let b64 = result["base64"]
-            .as_str()
-            .context("BETA get3DFile returned no base64 payload")?;
-        let data = base64::engine::general_purpose::STANDARD
-            .decode(b64)
-            .context("invalid base64 payload from BETA get3DFile")?;
-        if let Some(declared_size) = result.get("size").and_then(Value::as_u64) {
-            ensure!(
-                declared_size == data.len() as u64,
-                "3D export payload size mismatch: declared {declared_size}, decoded {}",
-                data.len()
-            );
-        }
-        let verified = verify_and_extract_3d_obj(&data)?;
-        let dir = tempfile::Builder::new()
-            .prefix("nexteda-3d-")
-            .tempdir_in(&parent)?;
-        let out_abs = dir.path().to_path_buf();
-        let obj_path = atomic_write_verified(&out_abs, "board.obj", &verified.obj)?;
-        let mtl_path = match &verified.mtl {
-            Some(mtl) => Some(atomic_write_verified(&out_abs, "board.mtl", mtl)?),
-            None => None,
-        };
-        p.check(self, true)?;
-        let out_abs = dir.keep();
-        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.record(json!({
-            "event": "export3dVerified",
-            "dir": out_abs,
-            "manifest": p.manifest,
-            "faces": verified.face_count,
-            "materials": verified.material_count,
-            "elapsedMs": elapsed_ms,
-        }))?;
+        let verified = verify_and_extract_3d_obj(&from_sized(&result, "BETA get3DFile")?)?;
+        p.check()?;
+        let folder = self.folder("model")?;
+        let mtl = verified.mtl.as_ref();
         Ok(Exported3d {
-            output_dir: crate::project::cli_path(&out_abs)?,
-            format: format.to_owned(),
-            obj_file: crate::project::cli_path(&obj_path)?,
-            mtl_file: mtl_path
-                .as_deref()
-                .map(crate::project::cli_path)
-                .transpose()?,
+            obj_file: folder.write("board.obj", &verified.obj)?,
+            mtl_file: mtl.map(|mtl| folder.write("board.mtl", mtl)).transpose()?,
+            output_dir: folder.name,
             obj_bytes: verified.obj.len(),
-            mtl_bytes: verified.mtl.as_ref().map_or(0, Vec::len),
+            mtl_bytes: mtl.map_or(0, Vec::len),
             face_count: verified.face_count,
             material_count: verified.material_count,
-            elapsed_ms,
-            beta_api: true,
+            elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         })
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write as _;
     use zip::write::SimpleFileOptions;
 
     fn table(text: &str) -> Vec<u8> {

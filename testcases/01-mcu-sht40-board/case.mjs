@@ -116,7 +116,7 @@ export async function offline(ctx) {
     checks.push(row('c1-usb-impedance', usbTitle, usbExpected, usb.isError ? `调用失败：${JSON.stringify(usb.content).slice(0, 120)}` : `status ${out.status}：${[...ohms, ...tally].join('，')}`, !usb.isError && out.status === 'pass' && ohms.length > 0, `${IMPEDANCE} imp_check_board`, [ctx.writeEvidence('usb-impedance.json', out)]));
   }
 
-  checks.push(unverified('c1-draw', '这一次运行里在嘉立创客户端上画原理图并回读核对', '回读网表与 schematic.json 一致', '要本机嘉立创客户端，运行器不驱动它：cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_draws -- --ignored', 'plugins/eda-jlceda jlceda_apply_schematic'));
+  checks.push(unverified('c1-draw', '这一次运行里在嘉立创客户端上画原理图并回读核对', '回读网表与 schematic.json 一致', '要本机嘉立创客户端，运行器不驱动它：cargo test --locked -p nexteda-eda-jlceda --test live testcase_1 -- --ignored', 'plugins/eda-jlceda jlceda_apply_schematic'));
   // 6. Requirements and traceability. A pass in the table stays a pass only while the checks it names
   // passed in this run, so the table cannot claim what the run did not show. Listed first.
   const ids = requirementIds(ctx.readFixture('fixtures/design.md'));

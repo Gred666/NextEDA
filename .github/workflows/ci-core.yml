@@ -37,6 +37,11 @@ jobs:
         run: |
           ./target/debug/nexteda-host --version
           ./target/debug/nexteda-host plugins "$(node scripts/build-plugins.mjs)"
+      - name: The JLCEDA plugin as it is shipped, against the stand-in editor
+        shell: bash
+        run: |
+          NEXTEDA_TEST_WASM="$PWD/target/debug/nexteda-wasm" \
+            cargo test --locked -p nexteda-eda-jlceda --test connecting --test reading --test editing
       - name: Verify schematic review pack against upstream and the engine
         run: node --test "plugins/pack-schematic-review/tests/*.test.mjs"
       - name: Verify the bring-up checklist and script check plugins

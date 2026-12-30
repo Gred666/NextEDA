@@ -1264,57 +1264,6 @@
       },
       "params": []
     },
-    "DMT_Project.createProject": {
-      "isAsync": true,
-      "returns": {
-        "type": "string | undefined"
-      },
-      "params": [
-        {
-          "name": "projectFriendlyName",
-          "type": "string",
-          "required": true
-        },
-        {
-          "name": "projectName",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "teamUuid",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "folderUuid",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "description",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "collaborationMode",
-          "type": "EDMT_ProjectCollaborationMode",
-          "required": false,
-          "enumValues": {
-            "STRICT": 3,
-            "FREE": 1
-          }
-        },
-        {
-          "name": "fileFormat",
-          "type": "EDMT_ProjectFileFormat",
-          "required": false,
-          "enumValues": {
-            "EPRJ2": "eprj2",
-            "EPRJ3": "eprj3"
-          }
-        }
-      ]
-    },
     "DMT_Project.getAllProjectsUuid": {
       "isAsync": true,
       "returns": {
@@ -2783,41 +2732,6 @@
         "type": "boolean"
       },
       "params": []
-    },
-    "SYS_FileSystem.getProjectsPaths": {
-      "isAsync": true,
-      "returns": {
-        "type": "Array<string>"
-      },
-      "params": []
-    },
-    "SYS_Timer.setTimeoutTimer": {
-      "isAsync": false,
-      "returns": {
-        "type": "boolean"
-      },
-      "params": [
-        {
-          "name": "id",
-          "type": "string",
-          "required": true
-        },
-        {
-          "name": "timeout",
-          "type": "number",
-          "required": true
-        },
-        {
-          "name": "callFn",
-          "type": "(...args: any) => void",
-          "required": true
-        },
-        {
-          "name": "args",
-          "type": "any",
-          "required": true
-        }
-      ]
     }
   }
 }

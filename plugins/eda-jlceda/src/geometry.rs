@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(crate) type Point = (f64, f64);
 /// An outside contour and the voids in it.
@@ -47,15 +47,12 @@ pub(crate) const SNAPSHOT_FILE: &str = "board-snapshot.json";
 pub(crate) const GEOMETRY_FILE: &str = "pcb-geometry.json";
 
 impl Geometry {
-    /// Both files in a new folder under `parent`, which must lie outside the project.
-    pub(crate) fn save(&self, project: &Project, parent: &Path) -> Result<PathBuf> {
-        let dir = tempfile::Builder::new()
-            .prefix("nexteda-geometry-")
-            .tempdir_in(project.prepare_output_dir(parent)?)?;
+    /// Both files, in `dir`.
+    pub(crate) fn save(&self, dir: &Path) -> Result<()> {
         for (name, value) in [(SNAPSHOT_FILE, &self.snapshot), (GEOMETRY_FILE, &self.pcb)] {
-            fs::write(dir.path().join(name), serde_json::to_vec(value)?)?;
+            fs::write(dir.join(name), serde_json::to_vec(value)?)?;
         }
-        Ok(dir.keep())
+        Ok(())
     }
 
     pub(crate) fn summary(&self) -> Value {
@@ -206,7 +203,7 @@ pub(crate) struct Via {
     pub(crate) blind: bool,
 }
 
-impl Adapter {
+impl Adapter<'_> {
     /// One read for both the checked snapshot (with its digest and revision) and the geometry.
     pub(crate) fn observe_geometry(
         &mut self,
@@ -228,7 +225,7 @@ impl Adapter {
         let design = value["design"].take();
         crate::actions::check_tables(&design)?;
         let geometry = convert(&design, value["geometry"].take())?;
-        project.check(self, true)?;
+        project.check()?;
         Ok((self.observed(project, design)?, geometry))
     }
 }

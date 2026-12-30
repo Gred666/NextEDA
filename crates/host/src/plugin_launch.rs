@@ -171,13 +171,7 @@ impl LaunchContext {
     pub(crate) fn hands_copies(&self, plugin: &LoadedPlugin) -> Result<bool> {
         Ok(match plugin.manifest.permissions.filesystem {
             FilesystemScope::None => false,
-            // A program next to the host opens the work copy itself, until #579 step 5 is done.
-            FilesystemScope::WorkcopyOnly => {
-                let entry = plugin.manifest.entry.as_deref();
-                entry
-                    .and_then(|entry| own_executable(entry, self))
-                    .is_none()
-            }
+            FilesystemScope::WorkcopyOnly => true,
             FilesystemScope::ProjectReadonly => {
                 plugin.manifest.kind == PluginKind::Wasm || self.contains(&plugin.dir)?.is_some()
             }
@@ -1000,14 +994,6 @@ mod tests {
             ]
         );
         assert!(slug_runs.is_dir());
-
-        // What changes a work copy gets a copy of it, but not yet the program next to the host.
-        for (entry, copies) in [("main.mjs", true), ("eda", false)] {
-            let edits =
-                json!({ "files": ["main.mjs"], "permissions": { "filesystem": "workcopy-only" } });
-            let edits = plugin(&plug, entry, edits);
-            assert_eq!(ctx.hands_copies(&edits).unwrap(), copies, "{entry}");
-        }
 
         let other = json!({ "files": ["eda.exe"] });
         assert!(err("main.mjs", other, &ctx).contains("not listed in files"));

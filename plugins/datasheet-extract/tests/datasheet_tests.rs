@@ -18,7 +18,7 @@ fn load(path: &Path) -> Result<LoadedPdf> {
 }
 
 fn ask(tool: &str, arguments: Value, run_dir: Option<&Path>) -> Result<Value> {
-    let mut host = |method: &str, _: Value| panic!("asked the host for {method}");
+    let mut host = |method: &str, _: Vec<Value>| panic!("asked the host for {method}");
     let meta = json!({ "io.nexteda/runDir": run_dir });
     tools::call(tool, arguments, &mut Call::new(meta, &mut host))
 }

@@ -27,8 +27,8 @@ const MAX_RUNS_PER_CALL: u64 = 200;
 const MAX_AT_ONCE: usize = 8;
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const MAX_TIMEOUT_SECS: u64 = 600;
-/// Of each of the two outputs.
-const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+/// Of each of the two outputs. The editor of JLCEDA answers with up to 8 MiB at once.
+const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const LAST_OUTPUT: Duration = Duration::from_secs(1);
 
 fn main() -> Result<()> {

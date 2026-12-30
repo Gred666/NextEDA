@@ -1,49 +1,36 @@
 {
   "schemaVersion": 1,
   "id": "nexteda.eda-jlceda",
-  "name": "嘉立创EDA 原生 CLI 适配器",
-  "version": "0.1.0",
-  "kind": "process",
+  "name": "嘉立创EDA",
+  "description": "用你电脑上的嘉立创EDA 专业版读板、画原理图、摆件布线、跑 ERC 和 DRC、导出生产文件",
+  "version": "0.2.0",
+  "kind": "wasm",
   "license": "Apache-2.0",
-  "entry": "nexteda-eda-jlceda",
+  "entry": "nexteda-eda-jlceda.wasm",
   "files": [
-    "templates/v1/answer.js",
-    "templates/v1/api.json",
-    "templates/v1/check.js",
-    "templates/v1/common.js",
-    "templates/v1/create.js",
-    "templates/v1/draw.js",
-    "templates/v1/edit.js",
-    "templates/v1/export.js",
-    "templates/v1/export_3d.js",
-    "templates/v1/geometry.js",
-    "templates/v1/inspect.js",
-    "templates/v1/layout.js",
-    "templates/v1/layout_edit.js",
-    "templates/v1/library.js",
-    "templates/v1/parts.js",
-    "templates/v1/ratlines.js",
-    "templates/v1/render.js",
-    "templates/v1/resolve.js",
-    "templates/v1/review.js",
-    "templates/v1/search.js",
-    "templates/v1/target.js"
+    "README.md",
+    "THIRD-PARTY-NOTICES.txt",
+    "nexteda-eda-jlceda.wasm"
   ],
-  "contentSha256": "987b95928d179b1c685217b6a10c36d9baf9577f172dac641504d1bdeaa90628",
   "permissions": {
     "filesystem": "workcopy-only",
     "output": "run-dir",
+    "data": "plugin-data",
     "network": "none",
-    "externalBinary": [
-      "lceda-pro",
-      "easyeda-pro"
-    ]
+    "programs": {
+      "lceda-pro": [
+        "lceda-pro",
+        "easyeda-pro"
+      ]
+    }
   },
   "observationTools": [
     "jlceda_check_design",
     "jlceda_read_ratlines"
   ],
-  "reviewFirstTools": ["jlceda_export_manufacturing"],
+  "reviewFirstTools": [
+    "jlceda_export_manufacturing"
+  ],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"

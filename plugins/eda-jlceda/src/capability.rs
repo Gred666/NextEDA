@@ -14,7 +14,6 @@ pub(crate) const RESOLVE_JS: &str = concat!(
 );
 pub(crate) const INSPECT_JS: &str = include_str!("../templates/v1/inspect.js");
 pub(crate) const DRAW_JS: &str = include_str!("../templates/v1/draw.js");
-pub(crate) const CREATE_JS: &str = include_str!("../templates/v1/create.js");
 pub(crate) const CHECK_JS: &str = include_str!("../templates/v1/check.js");
 pub(crate) const EDIT_JS: &str = concat!(
     include_str!("../templates/v1/library.js"),
@@ -43,7 +42,6 @@ pub(crate) const PARTS_JS: &str = concat!(
 pub enum Capability {
     /// `target.js` and `common.js`: every tool that opens a project runs both.
     CoreSession,
-    ProjectCreate,
     /// `geometry.js`: outlines, copper, pads and holes on top of the plain board read.
     BoardGeometry,
     CheckDesign,
@@ -77,9 +75,8 @@ pub enum CapabilityState {
 }
 
 impl Capability {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 13] = [
         Self::CoreSession,
-        Self::ProjectCreate,
         Self::BoardGeometry,
         Self::CheckDesign,
         Self::SchematicWrite,
@@ -97,7 +94,6 @@ impl Capability {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::CoreSession => "core_session",
-            Self::ProjectCreate => "project_create",
             Self::BoardGeometry => "board_geometry",
             Self::CheckDesign => "check_design",
             Self::SchematicWrite => "schematic_write",
@@ -117,7 +113,6 @@ impl Capability {
     fn sources(self) -> &'static [&'static str] {
         match self {
             Self::CoreSession => &[TARGET_JS, COMMON_JS],
-            Self::ProjectCreate => &[CREATE_JS, crate::session::ENVIRONMENT],
             Self::BoardGeometry => &[GEOMETRY_JS],
             Self::CheckDesign => &[CHECK_JS],
             Self::SchematicWrite => &[EDIT_JS],
@@ -144,7 +139,6 @@ impl Capability {
     pub(crate) fn operation(self) -> AdapterOperation {
         match self {
             Self::CoreSession => AdapterOperation::Read,
-            Self::ProjectCreate => AdapterOperation::Open,
             Self::BoardGeometry | Self::Ratlines => AdapterOperation::Read,
             Self::CheckDesign => AdapterOperation::Check,
             Self::SchematicWrite | Self::SchematicDraw | Self::PcbLayout => AdapterOperation::Apply,
