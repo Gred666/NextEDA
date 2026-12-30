@@ -82,13 +82,14 @@ describe("带给助手的那一句", () => {
     expect(caveatOf("after", "approved", true)).toBe("图可能不是最新");
   });
 
-  it("料号用读原理图读到的；读过之后改过的位号不说旧料号", () => {
-    const parts = ["R1", "R2", "R3"].map((ref) => ({ ref, pins: [] }));
-    const found = withSupplierParts(
-      { parts, caveat: undefined },
-      { R1: { supplierPart: "C1" }, R2: { supplierPart: "C2", changed: true } },
-    );
-    expect(found.parts.map((p) => p.supplierPart)).toEqual(["C1", undefined, undefined]);
+  it("料号用读原理图读到的；读过之后工程又改过，就不说旧料号", () => {
+    const parts = ["R1", "R2"].map((ref) => ({ ref, pins: [] }));
+    const said = (read: Parameters<typeof withSupplierParts>[1]) =>
+      withSupplierParts({ parts, caveat: undefined }, read).parts.map((p) => p.supplierPart);
+    const list = { R1: { supplierPart: "C1" } };
+    expect(said({ list })).toEqual(["C1", undefined]);
+    expect(said({ list, edited: true })).toEqual([undefined, undefined]);
+    expect(said(null)).toEqual([undefined, undefined]);
   });
 
   it("没选中就没有这一句", () => {

@@ -23,13 +23,12 @@ import {
 import { KEY_ENV } from "../shared/settings";
 import { AgentSession, secretRedactor, sessionUsage } from "./agent-session";
 import { BoardFeed, boardOptions } from "./board";
-import { DesignFacts } from "./design-facts";
-import { diffOf, isDecisionDiff } from "./diff-card";
+import { askedBy, type CardParts, diffOf } from "./diff-card";
 import { authorizePlugin, EDA_PLUGIN_ID, EdaProbe } from "./eda-probe";
-import { lookupExperience } from "./experience";
 import { exportBundle } from "./export-bundle";
 import { explainModelError } from "./model-errors";
 import { reportModels } from "./model-list";
+import { PartsFeed } from "./parts";
 import { PluginPages } from "./plugin-pages";
 import { customWindowProbe, providerRegistry } from "./registry";
 import { loadRoles } from "./roles";
@@ -105,7 +104,7 @@ async function createSession(
   hostStatus: HostStatus;
   board: BoardFeed | undefined;
   eda: EdaProbe | undefined;
-  facts: DesignFacts;
+  parts: PartsFeed;
   pages: PluginPages | undefined;
   roles: ServerMessage;
   exportTo: (outputPath: string) => void;
@@ -132,15 +131,12 @@ async function createSession(
   // 决策卡：运行时的副作用审批和宿主的确认都经这个会话发给用户
   let session: AgentSession | undefined;
   let board: BoardFeed | undefined;
-  // 检查页和物料页的数据从工具调用里读
-  const facts = new DesignFacts(send);
+  // 物料页的数据从工具调用里读
+  const parts = new PartsFeed(send);
   const ask = (request: DecisionCardRequest, options?: { signal?: AbortSignal }) => {
     if (!session) throw new Error("会话还没准备好");
     const { attachment, ...card } = request;
-    return session.requestDecision(
-      { ...card, ...(isDecisionDiff(attachment) ? { diff: attachment } : {}) },
-      options,
-    );
+    return session.requestDecision({ ...card, ...(attachment as CardParts | undefined) }, options);
   };
   const policy = new PolicyEngine({ untrustedReadonlyMode: config.readonly, approvalHandler: ask });
   const { host: rawHost, status: hostStatus } = await connectHost(
@@ -149,13 +145,15 @@ async function createSession(
     async (r, context) => {
       // 宿主连上之后才会问；运行时把它当不透明的 attachment 带过来
       const diff = await diffOf(r.card, rawHost);
-      return policy.confirmHostRequest({ ...r, ...(diff ? { attachment: diff } : {}) }, context);
+      const asks = askedBy(r.card);
+      const attachment: CardParts = { ...(diff ? { diff } : {}), ...(asks ? { asks } : {}) };
+      return policy.confirmHostRequest({ ...r, attachment }, context);
     },
   );
   // 插件的页面：助手做出来的文件，哪个页面画得了就交给它
   const pages = rawHost ? new PluginPages(rawHost, send) : undefined;
-  // 检查结果经这一层被记下来；看板等别的用途仍用原来的连接
-  const host = rawHost && pages ? facts.wrap(pages.wrap(rawHost)) : undefined;
+  // 助手的调用经过这两层；看板等别的用途仍用原来的连接
+  const host = rawHost && pages ? parts.wrap(pages.wrap(rawHost)) : undefined;
   // 项目要连宿主却没连上：宿主管的球权和写保护都没了，退回只读，不放开本机命令
   if (config.host && config.projectDir && !host) policy.setUntrustedReadonly(true);
   // 宿主打开项目时补好了角色文件的保护，之后才读
@@ -237,11 +235,6 @@ async function createSession(
     (err) => explainModelError(err, spec.provider, spec.model),
     {
       recheckEda: () => void eda?.check(),
-      lookupExperience: (query) => {
-        const key = query.lcsc ?? query.model ?? "";
-        const answer = host ? lookupExperience(host, query) : Promise.resolve({ error: "没有连上项目" });
-        void answer.then((a) => send({ type: "experience", key, answer: a }));
-      },
       authorizePlugin: (pluginId) => {
         if (!host) return;
         const done =
@@ -280,7 +273,7 @@ async function createSession(
     hostStatus,
     board,
     eda,
-    facts,
+    parts,
     pages,
     roles: { type: "roles", ...roles.report },
     exportTo,
@@ -295,7 +288,7 @@ async function main(): Promise<void> {
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const { session, hostStatus, board, eda, facts, pages, roles, exportTo, latestModels } =
+  const { session, hostStatus, board, eda, parts, pages, roles, exportTo, latestModels } =
     await createSession(config, send);
 
   parentPort.on("message", (event) => {
@@ -321,7 +314,7 @@ async function main(): Promise<void> {
     const latest = board?.latest();
     if (latest) port.postMessage({ type: "board", ...latest });
     if (eda) port.postMessage({ type: "eda", status: eda.latest() });
-    const known = facts.latest();
+    const known = parts.latest();
     if (known) port.postMessage(known);
     void pages?.latest().then((shown) => {
       for (const message of shown) port.postMessage(message);

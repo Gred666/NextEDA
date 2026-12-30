@@ -7,6 +7,7 @@ use crate::changes::{CHANGES_META_KEY, Changes};
 use crate::instrument::{
     DEVICE_META_KEY, DEVICE_METHOD, DeviceGot, DeviceWant, INSTRUMENT_META_KEY, InstrumentCall,
 };
+use crate::parts::{PARTS_META_KEY, Parts};
 use crate::programs::{PROGRAMS_META_KEY, ProgramEnd, ProgramWant, RUN_METHOD};
 use crate::web::{HTTP_METHOD, NETWORK_META_KEY, WebWant};
 use crate::{
@@ -46,6 +47,8 @@ pub struct Call<'a> {
     pub files_changed: Vec<String>,
     /// What the change did, for the user.
     pub changes: Option<Changes>,
+    /// The parts of the design, from a tool that read them.
+    pub parts: Parts,
 }
 
 impl<'a> Call<'a> {
@@ -56,6 +59,7 @@ impl<'a> Call<'a> {
             files_read: Vec::new(),
             files_changed: Vec::new(),
             changes: None,
+            parts: Parts::new(),
         }
     }
 
@@ -231,6 +235,9 @@ fn serve_as(
                 }
                 if let Some(changes) = this.changes {
                     result["_meta"][CHANGES_META_KEY] = json!(changes);
+                }
+                if !this.parts.is_empty() {
+                    result["_meta"][PARTS_META_KEY] = json!(this.parts);
                 }
                 Ok(result)
             }

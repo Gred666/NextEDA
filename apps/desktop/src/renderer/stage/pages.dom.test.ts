@@ -36,15 +36,13 @@ function mount() {
   const pageLink = { desk: new PageDesk(), open, call: () => {} };
   const props = {
     figure: null,
-    facts: null,
-    experience: {},
-    onLookup: () => {},
-    onAuthorize: () => {},
+    parts: null,
     offline: false,
     hasProject: false,
     actions: {} as ProjectActions,
     pageLink,
     wanted: null as { uri: string } | null,
+    onAuthorize: vi.fn(),
     shown: { pages: {} as Record<string, PageResult>, latest: null as string | null },
   };
   const draw = (pages: Record<string, string>, over: Partial<typeof props> = {}) =>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
-import type { PageCall, PartQuery } from "../../shared/agent-protocol";
+import type { PageCall } from "../../shared/agent-protocol";
 import { PageDesk } from "../page/page-bridge";
 import { type AgentConnection, connectAgent } from "./agent-connection";
 import { chatReducer, initialChatState } from "./chat-state";
@@ -66,11 +66,6 @@ export function useAgentChat() {
     connection.current?.send({ type: "plugin/authorize", pluginId });
   }, []);
 
-  const lookupPart = useCallback(
-    (query: PartQuery) => connection.current?.send({ type: "experience/query", ...query }),
-    [],
-  );
-
   const forgetProject = useCallback((chat: boolean) => dispatch({ type: "forget-project", chat }), []);
 
   const restart = useCallback(() => {
@@ -86,7 +81,6 @@ export function useAgentChat() {
     recheckEda,
     authorizePlugin,
     forgetProject,
-    lookupPart,
     pageLink,
   };
 }

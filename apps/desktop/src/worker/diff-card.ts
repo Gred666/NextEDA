@@ -1,7 +1,7 @@
 // 确认卡上的「改了什么」：改动是哪个插件做的，就由它自己说；宿主把这些话记在工作副本上，转正时随确认一起给
 // （宿主的 `io.nexteda/card`，格式见 docs/插件规范.md）。这里只核对格式、取回改前改后的图。
 import type { HostMcpGateway } from "@nexteda/agent-runtime";
-import type { DecisionDiff, DiffImage } from "../shared/agent-protocol";
+import type { DecisionDiff, DecisionRequest, DiffImage } from "../shared/agent-protocol";
 
 /** 一张 PNG 最大解码后字节数；超了不放进卡片（卡片经 MessagePort 发给界面，每次页面重载还会重发） */
 export const MAX_IMAGE_BYTES = 1_500_000;
@@ -89,7 +89,12 @@ const isPng = (bytes: Buffer) =>
   bytes.length > 8 &&
   bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
 
-/** 运行时的 `attachment` 是不透明的，这里认出自己放进去的 */
-export function isDecisionDiff(value: unknown): value is DecisionDiff {
-  return isObject(value) && Array.isArray(value.changes) && Array.isArray(value.untold);
+/** 宿主的确认带来的、卡上除原文外还画的；经运行时的 `attachment` 原样带过来 */
+export type CardParts = Pick<DecisionRequest, "diff" | "asks">;
+
+/** 插件请人确认：谁说的、说了什么。宿主已经把控制字符换掉了 */
+export function askedBy(card: unknown): DecisionRequest["asks"] {
+  if (!isObject(card) || card.kind !== "pluginConfirm") return undefined;
+  const says = strings(card.says).filter((line) => line.trim());
+  return says.length > 0 ? { by: String(card.pluginName), says } : undefined;
 }

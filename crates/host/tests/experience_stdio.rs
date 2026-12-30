@@ -45,7 +45,7 @@ fn experience_plugins_dir(root: &Path) -> Result<PathBuf> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/experience-library");
     let target = root.join("plugins/experience-library");
     fs::create_dir_all(&target)?;
-    for name in ["nexteda-plugin.json", "README.md"] {
+    for name in ["nexteda-plugin.json", "README.md", "page.html"] {
         fs::copy(source.join(name), target.join(name))?;
     }
     Ok(root.join("plugins"))

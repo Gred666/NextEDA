@@ -89,6 +89,8 @@ export interface HostToolResult {
   resourceLinks?: HostResourceLink[];
   /** `image` content blocks, base64 as the host sent them. Present only when there were any. */
   images?: HostImage[];
+  /** The result's `_meta`: what a plugin says to the client, not to the model. */
+  meta?: Record<string, unknown>;
 }
 
 export interface HostImage {
@@ -327,6 +329,7 @@ export class StdioMcpClient implements HostMcpGateway {
       structuredContent: structured,
       ...(resourceLinks.length > 0 ? { resourceLinks } : {}),
       ...(images.length > 0 ? { images } : {}),
+      ...(result._meta ? { meta: result._meta } : {}),
     };
   }
 

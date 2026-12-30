@@ -90,7 +90,7 @@ export function App() {
     chat.state.figure !== null ||
     chat.state.shown.latest !== null ||
     wantedPage !== null ||
-    chat.state.facts !== null ||
+    chat.state.parts !== null ||
     (chat.state.board?.snapshot?.evidence.length ?? 0) > 0 ||
     (chat.state.board?.snapshot?.logProblems.length ?? 0) > 0;
 
@@ -181,10 +181,7 @@ export function App() {
             <Stage
               figure={chat.state.figure}
               board={chat.state.board}
-              facts={chat.state.facts}
-              experience={chat.state.experience}
-              onLookup={chat.lookupPart}
-              onAuthorize={chat.authorizePlugin}
+              parts={chat.state.parts}
               onRedo={
                 chat.state.worker.phase === "ready" && chat.state.activeTurnId === null && !keyMissing
                   ? () => chat.send(REDO)
@@ -196,6 +193,7 @@ export function App() {
               shown={chat.state.shown}
               pageLink={chat.pageLink}
               wanted={wantedPage}
+              onAuthorize={chat.authorizePlugin}
             />
           </ErrorBoundary>
         )}

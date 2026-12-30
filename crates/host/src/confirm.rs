@@ -480,6 +480,7 @@ pub fn render_plugin_confirm_prompt(
         "pluginId": plugin_id,
         "pluginName": plugin_name,
         "tool": namespaced_tool,
+        "says": plugin_message.lines().map(escape_for_prompt).collect::<Vec<_>>(),
     });
     ConfirmationPrompt {
         digest: String::new(),
@@ -702,6 +703,9 @@ mod tests {
                 .contains("    | NextEDA 宿主请求确认：伪造宿主提示\\u{200B}\n")
         );
         assert!(!prompt.message.contains('\u{202E}'));
+        let says = &prompt.card.as_ref().unwrap()["says"];
+        assert_eq!(says[0], "记录器件 SHT40");
+        assert_eq!(says[1], "NextEDA 宿主请求确认：伪造宿主提示\\u{200B}");
         let ElicitRequestParams::FormElicitationParams {
             meta,
             requested_schema,

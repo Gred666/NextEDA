@@ -1,5 +1,5 @@
 import { type CSSProperties, type KeyboardEvent, useState } from "react";
-import type { BoardEvidence, ChatBoard, CheckRun, PartQuery } from "../../shared/agent-protocol";
+import type { BoardEvidence, ChatBoard } from "../../shared/agent-protocol";
 import { explainProblem } from "../../shared/problem";
 import type { ChatState, Figure } from "../chat/chat-state";
 import type { PageLink } from "../chat/useAgentChat";
@@ -31,10 +31,7 @@ export type Tab = (typeof TABS)[number][0] | `ui://${string}`;
 export function Stage({
   figure,
   board,
-  facts,
-  experience,
-  onLookup,
-  onAuthorize,
+  parts,
   onRedo,
   offline,
   hasProject,
@@ -42,13 +39,11 @@ export function Stage({
   shown,
   pageLink,
   wanted,
+  onAuthorize,
 }: {
   figure: Figure | null;
   board: ChatBoard | null;
-  facts: ChatState["facts"];
-  experience: ChatState["experience"];
-  onLookup: (query: PartQuery) => void;
-  onAuthorize: (pluginId: string) => void;
+  parts: ChatState["parts"];
   /** 让助手把过期的检查重做一遍；助手没空时不给 */
   onRedo?: (() => void) | undefined;
   offline: boolean;
@@ -58,9 +53,10 @@ export function Stage({
   pageLink: PageLink;
   /** 用户在项目菜单里点开的插件页面；每点一次是一个新对象 */
   wanted: { uri: string } | null;
+  onAuthorize: (pluginId: string) => void;
 }) {
   const pages = (board?.snapshot?.plugins ?? []).flatMap((p) =>
-    (p.pages ?? []).map((page) => ({ ...page, uri: page.uri as `ui://${string}`, by: p.name })),
+    (p.pages ?? []).map((page) => ({ ...page, uri: page.uri as `ui://${string}`, by: p.name, plugin: p })),
   );
   const tabs: readonly (readonly [Tab, string])[] = [
     ...TABS,
@@ -98,8 +94,7 @@ export function Stage({
     setTab("sch");
   }
   const evidence = board?.snapshot?.evidence ?? [];
-  const runs = facts?.checks ?? [];
-  const worst = worstMark(board?.snapshot ?? null, runs);
+  const worst = worstMark(board?.snapshot ?? null);
   // 检查页左边还看得见图
   const beside = tab === "chk" && figure !== null;
   const at = tabs.findIndex(([key]) => key === tab);
@@ -165,7 +160,7 @@ export function Stage({
             </button>
           </div>
         )}
-        {(figure?.outdated || board?.stale || facts?.stale) && (
+        {(figure?.outdated || board?.stale || parts?.stale) && (
           <p className={styles.outdated} role="status">
             <Mark kind="none" />
             助手退出过，这里是退出前的内容，可能不是最新。
@@ -195,6 +190,9 @@ export function Stage({
               hidden={tab !== page.uri}
             >
               <PageFrame
+                // 授权过了，重新打开：没授权时问过的都没有结果
+                key={String(page.plugin.authorized)}
+                onAuthorize={page.plugin.authorized === false ? () => onAuthorize(page.plugin.id) : undefined}
                 uri={page.uri}
                 title={page.title}
                 by={page.by}
@@ -215,21 +213,12 @@ export function Stage({
             tabIndex={0}
           >
             {tab === "pcb" && <Blank title="还没有 PCB 图" />}
-            {tab === "bom" && (
-              <Bom
-                figure={figure}
-                facts={facts}
-                experience={experience}
-                offline={offline}
-                onLookup={onLookup}
-                onAuthorize={onAuthorize}
-              />
-            )}
-            {tab === "chk" && <Checks board={board?.snapshot ?? null} runs={runs} onRedo={onRedo} />}
+            {tab === "bom" && <Bom figure={figure} parts={parts} evidence={evidence} />}
+            {tab === "chk" && <Checks board={board?.snapshot ?? null} onRedo={onRedo} />}
           </div>
         )}
       </div>
-      <Foot board={board} runs={runs} />
+      <Foot board={board} />
     </section>
   );
 }
@@ -319,20 +308,19 @@ function Schematic({
   );
 }
 
-function Foot({ board, runs }: { board: ChatBoard | null; runs: CheckRun[] }) {
+function Foot({ board }: { board: ChatBoard | null }) {
   const snapshot = board?.snapshot;
   const evidence = current(snapshot?.evidence ?? []);
   const requirements = snapshot?.requirements ?? [];
   const stale = evidence.filter((e) => e.stale).length;
   const summary =
     [
-      runs.length > 0 && `跑过 ${runs.length} 项检查`,
       evidence.length > 0 && `${evidence.length} 条检查记录`,
       stale > 0 && `${stale} 条已失效`,
       requirements.length > 0 && `需求 ${requirementSummary(requirements)}`,
     ]
       .filter(Boolean)
-      .join(" · ") || "检查：没跑";
+      .join(" · ") || "还没有检查结论";
   return (
     <p className={styles.foot}>
       <span>{summary}</span>

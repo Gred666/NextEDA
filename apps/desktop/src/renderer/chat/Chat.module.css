@@ -422,21 +422,17 @@
 }
 
 /* 经验库的条目：正文自带编号，不再加圆点 */
-.entries {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+/* 插件的话照原样排：缩进和换行是它写的 */
+.asked {
   margin: 0;
-  padding: 0;
-  list-style: none;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-container);
+  font: inherit;
   font-size: var(--text-sm);
   line-height: var(--text-sm-line);
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.subLine {
-  display: block;
-  color: var(--color-on-surface-variant);
 }
 
 .decisionSource {

@@ -2,7 +2,6 @@ import { Fragment } from "react";
 import type { DecisionDiff, DiffImage } from "../../shared/agent-protocol";
 import styles from "./Chat.module.css";
 import type { AgentPart } from "./chat-state";
-import { experienceList } from "./host-confirm";
 import { Refs } from "./Markdown";
 
 type Decision = Extract<AgentPart, { type: "decision" }>;
@@ -114,13 +113,16 @@ const KNOWN_ACTIONS: Record<string, { title: string; lead: string; approve?: str
 /**
  * 卡片标题、后果和同意按钮上的字；不认识的动作退回「类别：动作名」，没归类的宿主确认只说「需要你确认」
  */
-export function cardText(decision: Pick<Decision, "category" | "action" | "summary">): {
+export function cardText(decision: Pick<Decision, "category" | "action" | "asks">): {
   title: string;
   lead?: string;
   approve?: string;
 } {
-  const list = experienceList(decision.action, decision.summary);
-  if (list) return { title: list.title, approve: list.approve };
+  if (decision.asks)
+    return {
+      title: `插件「${decision.asks.by}」请你确认`,
+      lead: "上面是插件自己的话。不同意的话，它就不做。",
+    };
   const known = KNOWN_ACTIONS[decision.action];
   if (known) return known;
   const kind = CATEGORY_TITLE[decision.category];
@@ -128,7 +130,7 @@ export function cardText(decision: Pick<Decision, "category" | "action" | "summa
 }
 
 /** 卡上问的那一句 */
-export function question(decision: Pick<Decision, "category" | "action" | "summary">): string {
+export function question(decision: Pick<Decision, "category" | "action" | "asks">): string {
   const { title } = cardText(decision);
   return decision.action === "workspace_promote_workcopy" ? `${title}？` : title;
 }
@@ -153,30 +155,16 @@ export function DecisionCard({
 }) {
   const { title, lead, approve } = cardText(decision);
   const diff = decision.diff;
-  const list = experienceList(decision.action, decision.summary);
-  // 有改动清单、图或排好的条目就先让人看那个，原文收起；否则原文就是唯一的说明，默认展开
+  // 有改动清单、图或插件的话就先让人看那个，原文收起；否则原文就是唯一的说明，默认展开
   const plainFirst =
-    list !== undefined || (diff !== undefined && (diff.changes.length > 0 || diff.before || diff.after));
+    decision.asks !== undefined ||
+    (diff !== undefined && (diff.changes.length > 0 || diff.before || diff.after));
   return (
     <section className={styles.decision} aria-label={title} data-decision="">
       <div className={styles.decisionScroll}>
         <h2 className={styles.decisionTitle}>{question(decision)}</h2>
         {diff && <Changes diff={diff} />}
-        {list && <p className={styles.decisionLead}>{list.lead}</p>}
-        {list && (
-          <ul className={styles.entries}>
-            {list.items.map((item) => (
-              <li key={item.text}>
-                {item.text}
-                {item.sub.map((line) => (
-                  <span key={line} className={styles.subLine}>
-                    {line}
-                  </span>
-                ))}
-              </li>
-            ))}
-          </ul>
-        )}
+        {decision.asks && <pre className={styles.asked}>{decision.asks.says.join("\n")}</pre>}
         {!shownBeside && (diff?.before || diff?.after) ? (
           <div className={styles.diffImages}>
             <DiffFigure image={diff.before} caption="改前" />
@@ -188,9 +176,7 @@ export function DecisionCard({
             {note}
           </p>
         ))}
-        <p className={styles.decisionSource}>
-          {list ? (list.note ?? "不同意就不写。") : (lead ?? "不同意就不执行，助手会收到被拒绝的结果。")}
-        </p>
+        <p className={styles.decisionSource}>{lead ?? "不同意就不执行，助手会收到被拒绝的结果。"}</p>
         <details className={styles.technical} open={!plainFirst}>
           <summary className={styles.technicalSummary}>技术细节，你同意的就是这份原文</summary>
           <p className={styles.decisionSource}>宿主给的原文（路径、校验值、授权轮次），一个字没改。</p>

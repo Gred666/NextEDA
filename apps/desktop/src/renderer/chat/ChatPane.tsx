@@ -378,7 +378,7 @@ function Composer({
   const picked = useSheetFocus((s) => s.pointing);
   const asked = useSheetFocus((s) => s.asked);
   const [dropped, setDropped] = useState<number>();
-  const pointing = picked && dropped !== asked ? withSupplierParts(picked, state.facts?.parts) : null;
+  const pointing = picked && dropped !== asked ? withSupplierParts(picked, state.parts) : null;
   const line = pointingLine(pointing);
   const name = pointing ? pointingName(pointing) : "";
 
