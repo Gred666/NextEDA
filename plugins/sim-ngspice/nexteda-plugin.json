@@ -19,6 +19,11 @@
       "ngspice"
     ]
   },
+  "observationTools": [
+    "ngspice_run",
+    "ngspice_buck_analyze",
+    "ngspice_check_netlist_models"
+  ],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"

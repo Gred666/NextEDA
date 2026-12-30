@@ -1,8 +1,9 @@
-import type {
-  ExperienceAnswer,
-  ExperienceRecord,
-  SelectionFact,
-  SelectionStatus,
+import {
+  EXPERIENCE_PLUGIN_ID,
+  type ExperienceAnswer,
+  type ExperienceRecord,
+  type SelectionFact,
+  type SelectionStatus,
 } from "../../shared/agent-protocol";
 import { Mark, type MarkKind } from "../Mark";
 import { Explained } from "../Technical";
@@ -24,7 +25,7 @@ const STATUS: Record<SelectionStatus, { mark: MarkKind; text: string }> = {
   fail: { mark: "fail", text: "不过" },
 };
 
-/** 经验库的等级（`crates/host/src/experience.rs` 的 `level_label`） */
+/** 经验库的等级（`plugins/experience-library/src/store/entry.rs` 的 `level_label`） */
 const LEVELS: Record<string, { mark: MarkKind; text: string }> = {
   datasheet_checked: { mark: "partial", text: "手册核对过" },
   board_built: { mark: "pass", text: "上过板" },
@@ -62,6 +63,7 @@ export function PartHistory({
   experience,
   stale,
   offline,
+  onAuthorize,
 }: {
   /** 助手进程没就绪 */
   offline: boolean;
@@ -71,6 +73,7 @@ export function PartHistory({
   /** 还没回来是 undefined */
   experience: ExperienceAnswer | undefined;
   stale: boolean;
+  onAuthorize: (pluginId: string) => void;
 }) {
   if (!known) return <p className={styles.meta}>料号和型号都还没读到，查不了。让助手读一次原理图。</p>;
   return (
@@ -109,6 +112,13 @@ export function PartHistory({
         <h3>经验库</h3>
         {experience === undefined ? (
           <p className={styles.meta}>{offline ? "助手没在运行，现在查不了。" : "正在查…"}</p>
+        ) : experience.unauthorized ? (
+          <div className={styles.meta}>
+            <p>经验库是一个插件，在这个项目里要先授权才能查。授权前会给你看它的工具说明。</p>
+            <button type="button" className={styles.quiet} onClick={() => onAuthorize(EXPERIENCE_PLUGIN_ID)}>
+              授权经验库
+            </button>
+          </div>
         ) : experience.error !== undefined ? (
           <div className={styles.meta}>
             <Explained what="经验库没查成：" raw={experience.error} />

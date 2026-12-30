@@ -27,6 +27,8 @@ pub struct AlsoInput {
     pub quotes: Vec<QuoteInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measurement: Option<MeasurementInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supersedes: Vec<String>,
 }
 
 pub fn needs_person(source: EvidenceSource) -> bool {
@@ -68,6 +70,7 @@ pub(crate) fn split(mut input: EvidenceInput) -> Result<Vec<EvidenceInput>> {
             also: Vec::new(),
             run: first.run.clone(),
             quotes: more.quotes,
+            supersedes: more.supersedes,
             found: first.found.clone(),
             review: first.review.clone(),
         });
@@ -130,12 +133,18 @@ fn digest_of(records: &[EvidenceRecord]) -> Result<String> {
 }
 
 /// The card: structured for a client that lays it out, and the same content as text.
-pub(super) fn prompt(records: &[EvidenceRecord]) -> Result<ConfirmationPrompt> {
+///
+/// `replaced`: for each record, what it takes the place of, in words.
+pub(super) fn prompt(
+    records: &[EvidenceRecord],
+    replaced: &[Vec<String>],
+) -> Result<ConfirmationPrompt> {
     let first = records.first().context("nothing to confirm")?;
     let measured = first.source == EvidenceSource::Measurement;
     let items: Vec<Value> = records
         .iter()
-        .map(|r| {
+        .zip(replaced)
+        .map(|(r, replaced)| {
             let units: Vec<Value> = r
                 .depends_on
                 .iter()
@@ -153,6 +162,9 @@ pub(super) fn prompt(records: &[EvidenceRecord]) -> Result<ConfirmationPrompt> {
             });
             if let Some(measured) = &r.measurement {
                 item["measurement"] = json!(measured);
+            }
+            if !replaced.is_empty() {
+                item["replaces"] = json!(replaced);
             }
             item
         })
@@ -183,7 +195,7 @@ pub(super) fn prompt(records: &[EvidenceRecord]) -> Result<ConfirmationPrompt> {
     if let Some(instrument) = &first.instrument {
         let _ = writeln!(message, "仪器：{}", e(instrument));
     }
-    for (n, r) in records.iter().enumerate() {
+    for (n, (r, replaced)) in records.iter().zip(replaced).enumerate() {
         let units: Vec<String> = r
             .depends_on
             .iter()
@@ -214,6 +226,9 @@ pub(super) fn prompt(records: &[EvidenceRecord]) -> Result<ConfirmationPrompt> {
             let _ = writeln!(message, "原话：{}", e(&r.reference));
             let _ = writeln!(message, "     记为：{}｜{}", e(&r.subject), e(&r.verdict));
         }
+        for old in replaced {
+            let _ = writeln!(message, "     代替，以后不再提醒：{}", e(old));
+        }
     }
     for (path, sha256) in &first.bound_files {
         let _ = writeln!(message, "绑定文件：{}（{}）", e(path), short_digest(sha256));
@@ -230,7 +245,22 @@ impl WorkspaceSession {
     /// What to ask the person before a `measurement` or `user` batch is written.
     pub(crate) fn attest_prompt(&mut self, input: EvidenceInput) -> Result<ConfirmationPrompt> {
         let records = self.draft_evidence(split(input)?)?;
-        prompt(&records)
+        let replaced: Vec<Vec<String>> = records
+            .iter()
+            .map(|r| self.in_words(&r.supersedes))
+            .collect::<Result<_>>()?;
+        prompt(&records, &replaced)
+    }
+
+    fn in_words(&self, replaced: &[String]) -> Result<Vec<String>> {
+        if replaced.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conclusions = match self {
+            Self::Readonly(ws) => &ws.conclusions,
+            Self::Managed(ws) => &ws.conclusions,
+        };
+        judge::in_words(replaced, &conclusions.read()?)
     }
 
     /// Write the batch the person approved, if it is still the one they saw.

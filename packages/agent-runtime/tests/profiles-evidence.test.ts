@@ -13,7 +13,9 @@ describe("the lead records the dependencies a tool gave", () => {
     // A check of the exports themselves (the manufacturing cross-check) lists them; they are bound too.
     expect(lead?.systemPrompt).toContain("every file a suggestion lists in its own `files`");
     expect(lead?.systemPrompt).toContain("written relative to the project root");
-    expect(lead?.systemPrompt).toContain("Never write a `dependsOn` that no tool gave you");
+    expect(lead?.systemPrompt).toContain("Write no other `dependsOn` that no tool gave you");
+    // The host works out from these which requirements nobody has looked at (#588).
+    expect(lead?.systemPrompt).toContain("Add `req:R-3` for every numbered requirement");
   });
 
   it("is told to cite the run and to call its own scripts inference (#452)", () => {

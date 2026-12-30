@@ -3,6 +3,7 @@
 //! open.
 
 use crate::plugins::{LoadedPlugin, load_plugins};
+use crate::trust::PINNED_ROOTS;
 use crate::user_plugins::{PluginProblem, load_user_plugins, state_record};
 use anyhow::Result;
 use std::collections::BTreeSet;
@@ -16,7 +17,7 @@ pub(crate) struct Loaded {
     /// Installed plugins that did not load, and how to fix each.
     pub problems: Vec<PluginProblem>,
     /// The record the above was read from.
-    record: Option<Vec<u8>>,
+    record: [Option<Vec<u8>>; 2],
 }
 
 #[derive(Clone)]
@@ -39,8 +40,8 @@ impl PluginSet {
         })
     }
 
-    fn load(builtins: &[LoadedPlugin], data_dir: &Path, record: Option<Vec<u8>>) -> Loaded {
-        let (user, problems) = load_user_plugins(data_dir, builtins);
+    fn load(builtins: &[LoadedPlugin], data_dir: &Path, record: [Option<Vec<u8>>; 2]) -> Loaded {
+        let (user, problems) = load_user_plugins(data_dir, builtins, PINNED_ROOTS);
         for problem in &problems {
             eprintln!("nexteda-host warning: plugin not loaded: {problem}");
         }
@@ -65,7 +66,7 @@ impl PluginSet {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Load again if `state.json` changed. `apply` runs before anyone else sees the new set.
+    /// Load again if `state.json` or who is trusted changed. `apply` runs before anyone else sees the new set.
     pub fn refresh(&self, apply: impl FnOnce(&Loaded)) {
         let mut now = self.lock();
         let record = state_record(&self.data_dir);

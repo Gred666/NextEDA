@@ -87,6 +87,8 @@ export function evidenceOf(report, reference) {
 /** The most entries one `experience_write` confirmation takes, and the longest text it keeps. */
 const MAX_ENTRIES = 100;
 const MAX_TEXT = 500;
+/** The host refuses to show a person more than 64,000 characters at once; labels need some of them. */
+const MAX_SHOWN = 50_000;
 const clip = text => ([...text].length > MAX_TEXT ? `${[...text].slice(0, MAX_TEXT - 1).join('')}…` : text);
 
 /**
@@ -117,7 +119,18 @@ export function experienceOf(report, enet, boardVersion, reference) {
   }
   const all = [...parts.values()];
   const experience = [];
-  for (let i = 0; i < all.length; i += MAX_ENTRIES) experience.push({ action: 'record', parts: all.slice(i, i + MAX_ENTRIES) });
+  let shown = 0;
+  for (const entry of all) {
+    const length = JSON.stringify(entry).length;
+    const call = experience.at(-1);
+    if (call && call.parts.length < MAX_ENTRIES && shown + length <= MAX_SHOWN) {
+      call.parts.push(entry);
+      shown += length;
+    } else {
+      experience.push({ action: 'record', parts: [entry] });
+      shown = length;
+    }
+  }
   return { experience, ...(unnamed.length && { experienceUnnamed: unnamed.sort() }) };
 }
 

@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "id": "nexteda.pack-mcu-hardware-skills",
   "name": "小型 MCU 硬件工程技能包与踩坑反例库",
+  "description": "提供小型 MCU 电源、时钟、I2C、USB-C 工程技能与踩坑反例库",
   "version": "0.1.0",
   "kind": "pack",
   "license": "CC-BY-4.0",

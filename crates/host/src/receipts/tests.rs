@@ -21,7 +21,10 @@ impl Project {
         for file in files {
             put(&root.join(file), file)?;
         }
-        let book = ReceiptBook::new(&root, &root.join(".nexteda/runs"));
+        let own = nexteda_evidence::Identity::load_or_create(&dir.path().join("data"))?;
+        let notary = Notary::new(own, Default::default(), "p");
+        let receipts = Receipts::new(root.join(".nexteda/runs"), notary);
+        let book = ReceiptBook::new(&root, receipts);
         Ok(Self { dir, root, book })
     }
 
@@ -51,7 +54,21 @@ impl Project {
                 files: None,
             },
         )?;
-        Ok(load_receipt(&self.runs(), &run)?.context("receipt")?.0)
+        Ok(self.load(&run)?.receipt)
+    }
+
+    fn load(&self, run: &RunUri) -> Result<ReadReceipt> {
+        self.book.receipts.load(run)?.context("receipt")
+    }
+}
+
+impl Receipts {
+    /// The same project on the computer of somebody else.
+    pub(crate) fn of_another(&self, seed: u8) -> Result<(Self, String)> {
+        let other = nexteda_evidence::Identity::from_seed(&[seed; 32])?;
+        let key = other.public_key().to_owned();
+        let notary = Notary::new(other, Default::default(), self.notary.project());
+        Ok((Self::new(self.runs_root.clone(), notary), key))
     }
 }
 
@@ -75,6 +92,9 @@ pub(crate) fn manifest() -> PluginManifest {
         permissions: PluginPermissions {
             filesystem: FilesystemScope::ProjectReadonly,
             output: OutputScope::None,
+            data: nexteda_plugin_sdk::DataScope::None,
+            confirm: false,
+            packs: vec![],
             network: "none".into(),
             credentials: vec![],
             external_binary: vec![],
@@ -84,9 +104,8 @@ pub(crate) fn manifest() -> PluginManifest {
             publisher: "test".into(),
             status: "unsigned-local".into(),
         },
-        object_fingerprints: None,
+        observation_tools: None,
         output_tools: Vec::new(),
-        observation_tools: Vec::new(),
         views: Vec::new(),
     }
 }
@@ -122,6 +141,12 @@ fn a_named_file_brings_its_folder_and_a_named_folder_brings_all_of_it() -> Resul
         "top.sch*",
     ];
     assert_eq!(seen(&top), all, "a design may lie at the top");
+    // The project's own documents lie at its root and are no manifest of anything (#588, 4).
+    for doc in PROJECT_DOCS {
+        put(&p.root.join(doc), "x")?;
+        assert_eq!(seen(&p.open(json!({ "text": doc }))?), [format!("{doc}*")]);
+        fs::remove_file(p.root.join(doc))?;
+    }
     let word = p.open(json!({ "kind": "rules", "folder": "./b" }))?;
     assert_eq!(seen(&word), ["b/b.sch*"], "a word is not a folder");
     let whole = p.open(json!({ "root": p.abs("") }))?;
@@ -169,6 +194,30 @@ fn work_copies_and_runs_are_told_apart_and_outside_files_are_only_named() -> Res
         skipped.iter().all(|s| !s.path.contains('/')),
         "no outside paths"
     );
+    Ok(())
+}
+
+#[test]
+fn the_project_s_own_folder_is_not_written_down() -> Result<()> {
+    let p = Project::new(&["a/a.sch"])?;
+    // Another folder that begins alike is another folder.
+    let beside = format!("{}-old/a.sch", p.root.display());
+    let arguments = json!({
+        "project": p.root.join("a").join("a.sch"),
+        "folders": [p.root, format!("{}/a", display_path(&p.root))],
+        "beside": beside,
+        "link": "a/a.sch",
+    });
+    let receipt = p.open(arguments)?.receipt;
+    assert_eq!(receipt.inputs[0].path, "a/a.sch");
+    let kept = json!({
+        "project": "<project>/a/a.sch",
+        "folders": ["<project>", "<project>/a"],
+        "beside": beside,
+        "link": "a/a.sch",
+    });
+    assert_eq!(receipt.arguments_sha256, canonical_sha256(&kept)?);
+    assert_eq!(receipt.arguments, Some(kept));
     Ok(())
 }
 
@@ -272,7 +321,11 @@ fn the_receipt_says_who_ran_what_and_what_came_out() -> Result<()> {
         },
     )?;
     let run = parse_run_uri(&uri)?;
-    let (receipt, sha) = load_receipt(&p.runs(), &run)?.context("receipt")?;
+    let ReadReceipt {
+        receipt,
+        sha256: sha,
+        ..
+    } = p.load(&run)?;
     assert_eq!(receipt.run, uri);
     assert_eq!(receipt.plugin.id, "acme.check");
     assert_eq!(receipt.plugin.version, "1.2.3");
@@ -302,7 +355,7 @@ fn the_receipt_says_who_ran_what_and_what_came_out() -> Result<()> {
 
     // The index of a run without a directory still opens, with the receipt and the answer in it.
     let read = |uri: &str| -> Result<Value> {
-        match read_run(&p.runs(), uri)?.context("index")? {
+        match read_run(&p.book.receipts, uri)?.context("index")? {
             ResourceContents::TextResourceContents { text, .. } => Ok(serde_json::from_str(&text)?),
             other => panic!("{other:?}"),
         }
@@ -319,7 +372,7 @@ fn the_receipt_says_who_ran_what_and_what_came_out() -> Result<()> {
     assert!(read(&uri)?.get("result").is_none());
     assert!(
         read_run(
-            &p.runs(),
+            &p.book.receipts,
             "nexteda://run/acme_check/0000000001000-00000000/"
         )?
         .is_none()
@@ -350,7 +403,7 @@ fn failures_and_oversized_data_are_recorded_as_such() -> Result<()> {
         let run = parse_run_uri(open.run())?;
         let error = "why".to_owned();
         p.book.close(open, CallEnd::Unanswered { outcome, error })?;
-        let (receipt, _) = load_receipt(&p.runs(), &run)?.context("receipt")?;
+        let receipt = p.load(&run)?.receipt;
         assert_eq!(
             (receipt.outcome, receipt.error.as_deref()),
             (outcome, Some("why"))

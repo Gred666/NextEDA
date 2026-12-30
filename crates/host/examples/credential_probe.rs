@@ -9,12 +9,21 @@ use rmcp::model::{
 use rmcp::service::{RequestContext, RoleServer, ServiceExt};
 use rmcp::{ErrorData as McpError, object};
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set by the mode `linger`.
+static LINGER: AtomicBool = AtomicBool::new(false);
 
 struct Probe;
 
 impl ServerHandler for Probe {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let mut capabilities = ServerCapabilities::builder().enable_tools().build();
+        if std::path::Path::new("keep-running").exists() {
+            let name = nexteda_plugin_sdk::KEEP_RUNNING_CAPABILITY.to_owned();
+            capabilities.experimental = Some([(name, object!({}))].into());
+        }
+        ServerConfig::new(capabilities)
     }
 
     async fn list_tools(
@@ -77,6 +86,10 @@ impl ServerHandler for Probe {
                     .map_err(|e| McpError::internal_error(e.to_string(), None))?;
                 ok("written".into())
             }
+            "linger" => {
+                LINGER.store(true, Ordering::Relaxed);
+                ok("will take a second to end".into())
+            }
             _ => ok(format!("mode {}", text("mode"))),
         }
     }
@@ -86,5 +99,8 @@ impl ServerHandler for Probe {
 async fn main() {
     if let Ok(service) = Probe.serve(rmcp::transport::stdio()).await {
         let _ = service.waiting().await;
+    }
+    if LINGER.load(Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }

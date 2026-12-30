@@ -1,5 +1,6 @@
-//! Append-only logs (`evidence.jsonl`, `audit.jsonl`) in which later changes show (#452,
-//! `docs/证据链.md` C).
+//! Append-only logs in which later changes show (#452, `docs/证据链.md` C): `audit.jsonl`, and
+//! `evidence.jsonl` with the conclusions from before each became a signed record of its own (#588,
+//! [`crate::conclusions`]). Nothing is added to the latter any more.
 //!
 //! - Every line ends in the host's mark ([`crate::seal`]): a line written or edited by anything
 //!   else has none, or a wrong one.
@@ -73,6 +74,8 @@ pub enum Integrity {
     BeforeMarks,
     /// Marked with another key, so this computer cannot check it.
     OtherKey,
+    /// Signed, and not changed since, by a key nobody here has said the owner of.
+    Unconfirmed,
     /// Marked here, by a NextEDA that knows more than this one.
     Newer,
     /// Not written by NextEDA, changed since, or copied here from elsewhere.
@@ -90,6 +93,9 @@ impl Integrity {
             Self::Sound | Self::BeforeMarks => None,
             Self::OtherKey => Some(
                 "recorded with another key (on another computer, or before this computer's key was lost), which this computer cannot check",
+            ),
+            Self::Unconfirmed => Some(
+                "recorded on another computer, and nobody here has confirmed whose it is (workspace_confirm_signer)",
             ),
             Self::Newer => Some("written by a newer NextEDA; update NextEDA to use it"),
             Self::Altered => Some("not written by NextEDA, or changed since"),
@@ -120,7 +126,7 @@ impl<T: Logged> Reading<T> {
             let number = record.number();
             match integrity {
                 Integrity::Sound | Integrity::Newer => Some(number),
-                Integrity::BeforeMarks | Integrity::OtherKey => {
+                Integrity::BeforeMarks | Integrity::OtherKey | Integrity::Unconfirmed => {
                     (number < HIGHEST_UNCHECKED).then_some(number)
                 }
                 Integrity::Altered => None,
@@ -165,6 +171,10 @@ impl Vault {
             key: Arc::new(SealKey::load_or_create(data_dir)?),
             dir: data_dir.join("logs").join(&id[..32]),
         })
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
     }
 }
 
@@ -256,10 +266,6 @@ impl LogFile {
         Ok(judge(&self.bytes()?, &self.vault.key, seen.as_ref()))
     }
 
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-
     fn bytes(&self) -> Result<Vec<u8>> {
         read_if_there(&self.path)
     }
@@ -280,6 +286,29 @@ impl LogFile {
     /// since.
     pub(crate) fn notes(&self, of: &str) -> Result<HashSet<String>> {
         Ok(self.read_notes(of)?.0)
+    }
+
+    /// Keep `items` named by records about to be written (`of` what), so that it stays known what
+    /// they named when they are later changed or removed. Only new items are added.
+    pub(crate) fn note(&self, of: &str, items: &[String]) -> Result<()> {
+        let (known, torn) = self.read_notes(of)?;
+        let mut new: Vec<&String> = items.iter().filter(|i| !known.contains(*i)).collect();
+        new.sort_unstable();
+        new.dedup();
+        if new.is_empty() {
+            return Ok(());
+        }
+        let path = self.notes_path(of);
+        let told = || format!("note what the records name in {}", path.display());
+        fs::create_dir_all(&self.vault.dir).with_context(told)?;
+        let mut file = append_to(&path)?;
+        // A line cut short stays one line of its own.
+        let lines: String = (torn.then_some("\n").into_iter())
+            .chain(new.iter().map(|i| i.as_str()).flat_map(|i| [i, "\n"]))
+            .collect();
+        file.write_all(lines.as_bytes())
+            .and_then(|()| file.sync_data())
+            .with_context(told)
     }
 
     /// And whether something follows the last newline.
@@ -693,29 +722,6 @@ impl<T: Logged> Log<T> {
         self.lines += records.len() as u64;
         self.remember();
         Ok(())
-    }
-
-    /// Keep `items` named by records about to be written (`of` what), so that it stays known what
-    /// they named when they are later changed or removed. Only new items are added.
-    pub(crate) fn note(&self, of: &str, items: &[String]) -> Result<()> {
-        let (known, torn) = self.at.read_notes(of)?;
-        let mut new: Vec<&String> = items.iter().filter(|i| !known.contains(*i)).collect();
-        new.sort_unstable();
-        new.dedup();
-        if new.is_empty() {
-            return Ok(());
-        }
-        let path = self.at.notes_path(of);
-        let told = || format!("note what the records name in {}", path.display());
-        fs::create_dir_all(&self.at.vault.dir).with_context(told)?;
-        let mut file = append_to(&path)?;
-        // A line cut short stays one line of its own.
-        let lines: String = (torn.then_some("\n").into_iter())
-            .chain(new.iter().map(|i| i.as_str()).flat_map(|i| [i, "\n"]))
-            .collect();
-        file.write_all(lines.as_bytes())
-            .and_then(|()| file.sync_data())
-            .with_context(told)
     }
 
     /// No reason to fail when it does not work: the records stand, and only lines removed later

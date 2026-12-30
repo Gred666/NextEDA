@@ -100,7 +100,8 @@ const idsIn = (text: string): string[] => [...new Set(text.match(/s1\/fold-[0-9a
 const dirOf = (root: string) => path.join(root, ".nexteda", "tool-outputs", "s1");
 const reader = (root: string) =>
   new ToolOutputGate({ projectRoot: root, sessionId: "s1", untrustedReadonly: false });
-const small = { highWaterTokens: 3_000, lowWaterTokens: 1_000 };
+// Room for the system prompt and a few turns.
+const small = { highWaterTokens: 3_400, lowWaterTokens: 1_000 };
 const filler = "please keep the layout tidy. ".repeat(150);
 
 describe("a fold keeps the originals of what it folds", () => {
@@ -214,7 +215,8 @@ describe("a fold keeps the originals of what it folds", () => {
     const [file] = readdirSync(dirOf(root));
     const text = readFileSync(path.join(dirOf(root), file as string), "utf8");
     expect(text).toContain("[hidden-secret:");
-    expect(text).not.toContain("plain-words");
+    // Cut at 500 characters, the call keeps only the first nine of the key.
+    expect(text).not.toContain("plain-");
   });
 
   it("still folds when the original cannot be written, and says so", async () => {

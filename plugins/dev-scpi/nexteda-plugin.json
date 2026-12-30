@@ -23,6 +23,7 @@
       "tcp"
     ]
   },
+  "observationTools": [],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"

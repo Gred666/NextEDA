@@ -1032,14 +1032,9 @@ M30
 
 ---
 
-## 证据的对象指纹（#357 第 3 步，2026-12-23）
+## 证据的对象指纹（#357 第 3 步，2026-12-23；已撤，#588）
 
-新工具 `jlceda_object_fingerprints`，只给 NextEDA 宿主用（清单里的 `objectFingerprints`，见[插件规范](插件规范.md)第七节和[证据按对象过期](证据按对象过期.md)）：
-
-- **输入**：`{projectRoot, files: [一个 .eprj3], objects: ["part:R5", "net:3V3", ...]}`，`projectRoot` 必须是这次调用运行目录里的 `copy/`。工具对所有客户端可见，`projectRoot` 可能来自模型：不是本机盘上的绝对路径（网络共享、设备名、相对路径、带 `.` 或 `..`）时，在碰文件系统之前就拒绝，因为在 Windows 上光是查一下 `\\server\share` 的路径就会去连那台机器（审查时补，2026-12-23）。只打开宿主放在那里的副本，工程本身、工作副本、带 `..` 的路径都拒绝；没有运行目录也拒绝。
-- **读什么**：问到 `net:`、`placement:` 时只做一次普通回读；问到 `part:`、`via:`、`vias:`、`tracks:`、`pour:` 时加读几何（封装、焊盘、过孔网络、走线、铺铜），问到 `part:` 时再读一次 `inspect` 拿原理图属性；问到 `stackup:board` 时跑一遍设计检查，用它读到的叠层。
-- **输出**：`{objects: {键: SHA-256}, unknown: {键: 原因}}`。丝印、设计规则暂时都是 `unknown`（3b 再扩）。
-- **未验证**：只在模拟 CLI 上跑过；真机上 `inspect` 属性里有没有会自己变化的项，要在 Windows 上确认。
+工具 `jlceda_object_fingerprints` 只给宿主用，在板子的副本上给器件、网络、过孔、铺铜算指纹。2026-12-30 连同代码一起删了，原因和替代办法见 [证据体系重构](证据体系架构重构.md#重新导出没变下游结论就还有效)。
 
 ## v2 Layer 2 标准 MCP 封装、宿主工作副本接入与视觉 Diff（#228，2026-12-14）
 
@@ -1806,7 +1801,7 @@ M30
 - 同位号但符号不同，或两个符号是同一个子部件，仍然拒绝，错误里写明位号。
 - 只放了一半的器件，只列放了的那一半的脚。以前会把没放的那几个脚也列出来，坐标还和别的脚重合。
 - 画图时每一半的外框都要避开；不连接标到引脚所在的那一半；属性每一半都写，回读也逐一核对。
-- 语义差异里第二半的变化写成 `LM358AWPT.2 x` 这样的字段；`part:` 指纹把每一半的子部件名、引脚和属性都算进去，位置不算。
+- 语义差异里第二半的变化写成 `LM358AWPT.2 x` 这样的字段。
 
 真机（`4.1.128.eafc08c8`，隐藏运行，用例 1 的临时副本里加了一颗 LM358，经真宿主）：读板通过，8 个脚的坐标和画布一致；更新到 PCB 后 `U4` 进板，导出五份文件通过，BOM 里 `U4` 只占一行。一次 `jlceda_apply_schematic` 里把第二半的 6、7 脚连成 `BUF`，把第一半的 1 脚标成不连接，再写一条属性，结果 `verified`（172.2 s），再读板 `BUF` 正好是 `U4.6`、`U4.7`。
 
@@ -2025,3 +2020,11 @@ NEXTEDA_EDA_PROJECT=<工程目录> cargo test -p nexteda-host --test mcp_stdio l
 - **名单里的接口有没有参数能间接碰文件**，例如导出路径，要逐个核对。
 
 在这之前，批量修改继续用已有的、逐项核对过的工具。#358 的四条验收都还没有做到。
+
+## 3D OBJ+MTL 导出（#448，2026-12-27）
+
+- 新增 MCP 工具 `jlceda_export_3d`（能力域 `export_3d` 独立门控，调用官方 BETA 接口 `PCB_ManufactureData.get3DFile("board", "obj", ["Component Model", "Via", "Silkscreen", "Wire In Signal Layer"], "Outfit", true)`）；仅支持 `format: "obj"`（STEP 等格式在开会话前即拒绝），超 4 MB 载荷走现有 `answer.js` 分段回传，落盘前校验 ZIP 防穿越、64 MiB 解压上限与 OBJ/MTL 结构，输出 `board.obj` 与可选 `board.mtl` 到宿主 `runDir` 下的 `nexteda-3d-*` 目录。OBJ 里的 `mtllib` 行统一写成 `mtllib board.mtl`（没有材质文件时去掉），其余字节不动，这样用别的软件打开也找得到材质。
+- Windows 国内版 `4.1.128.eafc08c8`（半离线）无头实测（隔离临时工作副本，跑后 `OPEN_SESSIONS=0`）：
+  - 双电阻夹具 `nexteda-6Cao3R6GWP3hr1Zy`：耗时 11.6 s，`board.obj` 321,233 B（3,207 面）、`board.mtl` 585 B（7 种材质）。
+  - 25 器件用例 1 完整板（空白种子副本套用 `schematic.json` + `case1-layout.json`）：耗时 20.1 s，`board.obj` 3,479,857 B（36,191 面）、`board.mtl` 2,527 B（31 种材质）；坐标系为 mm（X 0.01..51.96、Y 0.01..30.47、Z -1.75..3.25，`+Z` 为顶面高度），含 `mtllib board.mtl`。
+  - 实板在 `plugins/view-3d`（#563 沙箱 CSP iframe，Intel UHD Graphics 集显 ANGLE D3D11）首帧渲染 114.2 ms、60 帧轨道均帧 5.96 ms（167.7 FPS）、外网请求 0，点击准确拾取 `U1`、`J1`。BETA 接口行为随编辑器版本变化风险以独立 `export_3d` 能力域隔离。

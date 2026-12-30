@@ -1,22 +1,28 @@
 //! Portable delivery ZIP bundle export for non-Git handoff to factories or users.
+//!
+//! All workspace containment, readonly/handover checks, symlink validation, and manifest/evidence
+//! assembly run in `nexteda-host`; the final streaming DEFLATE ZIP packing is delegated to the
+//! sibling `nexteda-pkg pack-zip` binary so `nexteda-host` carries zero `zip`/`flate2` code (#595).
+//!
+//! Every file of the package, the manifest with the conclusions included, is a subject of one
+//! statement this computer signs (#588). Whoever receives it checks it with [`VERIFY`], which needs
+//! Python and nothing else.
 
-use crate::evidence_dag::bundle_export::build_portable_dag_artifacts;
-use crate::evidence_dag::keys::DeviceSigner;
+use crate::pkg_helper::{clean_stderr, pkg_exe};
 use crate::workspace::{
-    EvidenceList, PROJECT_DOCS, WorkspaceSession, create_unique_temp_file, display_path,
-    is_link_or_reparse, is_zero, path_is_within, validate_no_symlink_components,
+    EvidenceList, PROJECT_DOCS, WorkspaceSession, display_path, is_link_or_reparse, is_zero,
+    path_is_within, validate_no_symlink_components,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use nexteda_evidence::{Kind, Subject};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs;
+use std::io::Write;
 use std::path::Path;
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipWriter};
-
-const STREAM_BUF_BYTES: usize = 64 * 1024;
+use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +48,11 @@ impl Default for BundleExportOptions {
     }
 }
 
+const MANIFEST: &str = "MANIFEST.json";
+const SIGNED: &str = "MANIFEST.dsse.json";
+const VERIFY_NAME: &str = "verify.py";
+const VERIFY: &str = include_str!("bundle/verify.py");
+
 fn default_true() -> bool {
     true
 }
@@ -53,6 +64,9 @@ pub struct BundleReport {
     pub file_count: usize,
     pub total_bytes: u64,
     pub manifest_sha256: String,
+    /// Short id of the key this computer signed the package with. Whoever receives it has to hear
+    /// it by another way than the package.
+    pub key_id: String,
     pub evidence_count: usize,
     /// Of those, how many this computer cannot vouch for: changed outside NextEDA, or recorded on
     /// another computer.
@@ -64,21 +78,18 @@ pub struct BundleReport {
     /// Originals that are gone or were changed, and so not in the package.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub originals_not_included: Vec<String>,
+    /// Files in the package that name a folder of this computer, and with it often the user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names_local_folders: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log_problems: Vec<String>,
-    /// Immutable DSSE v1 + in-toto v1 DAG objects included under `evidence/dag/objects/` (#588).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub dag_objects: usize,
-    /// Content-addressed node ID of the signed SLSA VSA (`evidence/vsa.dsse.json`), when signed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vsa_node_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BundleManifest {
     schema_version: u32,
-    project_root: String,
+    project: String,
     mode: String,
     approval_epoch: u64,
     files: BTreeMap<String, String>,
@@ -86,30 +97,11 @@ struct BundleManifest {
     evidence: EvidenceList,
 }
 
-/// Export a self-contained portable delivery ZIP archive (written atomically via unique temp +
-/// rename), including immutable DSSE Ed25519 DAG objects, public keys, SLSA VSA, and the
-/// zero-dependency `verify_evidence.py` offline verifier (#588).
+/// Export a self-contained portable delivery ZIP archive (written atomically via unique temp + rename).
 pub fn export_bundle(
     session: &mut WorkspaceSession,
     output_path: &Path,
     options: &BundleExportOptions,
-) -> Result<BundleReport> {
-    let data_dir = if cfg!(test) {
-        std::env::var_os("NEXTEDA_DATA_DIR")
-            .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from)
-    } else {
-        crate::data_dir::default_data_dir().ok()
-    };
-    export_bundle_with_data_dir(session, output_path, options, data_dir.as_deref())
-}
-
-/// Same as [`export_bundle`], using an explicit `data_dir` for signing `evidence/vsa.dsse.json`.
-pub fn export_bundle_with_data_dir(
-    session: &mut WorkspaceSession,
-    output_path: &Path,
-    options: &BundleExportOptions,
-    data_dir: Option<&Path>,
 ) -> Result<BundleReport> {
     ensure!(
         !output_path.as_os_str().is_empty(),
@@ -167,13 +159,6 @@ pub fn export_bundle_with_data_dir(
     }
 
     let project_root_display = display_path(session.root());
-    // Redact local machine directory paths (e.g. `C:/Users/<name>/...`) from portable delivery manifests.
-    let redacted_project_name = session
-        .root()
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "project".to_owned());
     let mode = session.mode_str().to_owned();
     let approval_epoch = session.approval_epoch();
     let all_fp = session.fingerprints_only()?;
@@ -228,125 +213,199 @@ pub fn export_bundle_with_data_dir(
         }
     }
 
-    let delivered_files: BTreeMap<String, String> = (selected.iter())
-        .chain(originals.iter().map(|(name, (_, sha256))| (name, sha256)))
-        .map(|(name, sha256)| (name.clone(), sha256.clone()))
-        .collect();
-
-    let dag_dir = session
-        .runs_dir()
-        .parent()
-        .map(|p| p.join("dag"))
-        .unwrap_or_else(|| session.root().join(".nexteda/dag"));
-    let signer = data_dir.and_then(|dir| DeviceSigner::load_or_create(dir).ok());
-    let verification_passed = evidence.log_problems.is_empty()
-        && evidence
-            .evidence
-            .iter()
-            .all(|e| e.integrity.problem().is_none());
-    let portable_dag = build_portable_dag_artifacts(
-        &dag_dir,
-        &delivered_files,
-        signer.as_ref(),
-        &redacted_project_name,
-        verification_passed,
-    )?;
-
-    let mut manifest_files = delivered_files;
-    for (rel, bytes) in &portable_dag.entries {
-        manifest_files.insert(rel.clone(), nexteda_plugin_sdk::hex_sha256(bytes));
-    }
-
     let manifest = BundleManifest {
         schema_version: 2,
-        project_root: redacted_project_name,
+        project: (session.root().file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         mode,
         approval_epoch,
-        files: manifest_files,
+        files: (selected.iter())
+            .chain(originals.iter().map(|(name, (_, sha256))| (name, sha256)))
+            .map(|(name, sha256)| (name.clone(), sha256.clone()))
+            .collect(),
         evidence,
     };
     let mut manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
     manifest_bytes.push(b'\n');
     let manifest_sha256 = nexteda_plugin_sdk::hex_sha256(&manifest_bytes);
+    let manifest_json =
+        String::from_utf8(manifest_bytes).context("encode bundle manifest UTF-8")?;
 
-    let (tmp_path, tmp_file) = create_unique_temp_file(&canonical_parent, &file_name)?;
-    let write_res = (|| -> Result<u64> {
-        let mut zip = ZipWriter::new(tmp_file);
-        let zip_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let mut subjects: Vec<Subject> = (manifest.files.iter())
+        .map(|(name, sha256)| Subject::new(name, sha256))
+        .collect();
+    subjects.push(Subject::new(MANIFEST, &manifest_sha256));
+    subjects.push(Subject::new(
+        VERIFY_NAME,
+        nexteda_plugin_sdk::hex_sha256(VERIFY.as_bytes()),
+    ));
+    let notary = session.kept_runs().receipts().notary().clone();
+    let sealed = notary.seal(Kind::Delivery, subjects, &Delivery {})?;
+    let signed = String::from_utf8(sealed.bytes).context("encode the signed list as UTF-8")?;
 
-        let mut total_bytes: u64 = 0;
-        let mut buf = [0u8; STREAM_BUF_BYTES];
-        let project = selected
-            .iter()
-            .map(|(rel, sha)| (rel, session.root().join(rel), sha));
-        let behind = originals
-            .iter()
-            .map(|(name, (path, sha))| (name, path.clone(), sha));
-        for (rel, src, expected_sha) in project.chain(behind) {
-            if selected.contains_key(rel) {
-                validate_no_symlink_components(session.root(), rel)?;
-            }
-            let meta = fs::symlink_metadata(&src)
-                .with_context(|| format!("stat bundle source file {rel}"))?;
-            ensure!(
-                !is_link_or_reparse(&meta) && meta.is_file(),
-                "bundle source file is not a regular file: {rel}"
-            );
-            zip.start_file(rel, zip_opts)?;
-            let mut reader = File::open(&src)?;
-            let mut hasher = Sha256::new();
-            loop {
-                let n = reader.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&buf[..n]);
-                zip.write_all(&buf[..n])?;
-                total_bytes += n as u64;
-            }
-            let live_sha = format!("{:x}", hasher.finalize());
-            ensure!(
-                &live_sha == expected_sha,
-                "bundle source file changed during export: {rel}"
-            );
-        }
-
-        for (rel, bytes) in &portable_dag.entries {
-            zip.start_file(rel, zip_opts)?;
-            zip.write_all(bytes)?;
-            total_bytes += bytes.len() as u64;
-        }
-
-        zip.start_file("MANIFEST.json", zip_opts)?;
-        zip.write_all(&manifest_bytes)?;
-        total_bytes += manifest_bytes.len() as u64;
-
-        let file = zip.finish()?;
-        file.sync_data()?;
-        drop(file);
-        fs::rename(&tmp_path, &final_path)?;
-        Ok(total_bytes)
-    })();
-
-    match write_res {
-        Ok(total_bytes) => Ok(BundleReport {
-            output_path: display_path(&final_path),
-            file_count: selected.len() + originals.len(),
-            original_files: originals.len(),
-            originals_not_included: originals_not_included.into_iter().collect(),
-            total_bytes,
-            manifest_sha256,
-            evidence_count: manifest.evidence.evidence.len(),
-            evidence_not_counted: (manifest.evidence.evidence.iter())
-                .filter(|e| e.integrity.problem().is_some())
-                .count(),
-            log_problems: manifest.evidence.log_problems,
-            dag_objects: portable_dag.exported_object_count,
-            vsa_node_id: portable_dag.vsa_node_id,
-        }),
-        Err(err) => {
-            let _ = fs::remove_file(&tmp_path);
-            Err(err)
+    let local = LocalFolders::of(session.root());
+    let mut names_local_folders = Vec::new();
+    if local.named_in(manifest_json.as_bytes()) {
+        names_local_folders.push(MANIFEST.to_owned());
+    }
+    for (name, (path, _)) in &originals {
+        let bytes = fs::read(path).with_context(|| format!("read {name}"))?;
+        if local.named_in(&bytes) || payload_of(&bytes).is_some_and(|p| local.named_in(&p)) {
+            names_local_folders.push(name.clone());
         }
     }
+
+    let mut entries = Vec::with_capacity(selected.len() + originals.len());
+    let project = selected
+        .iter()
+        .map(|(rel, sha)| (rel, session.root().join(rel), sha));
+    let behind = originals
+        .iter()
+        .map(|(name, (path, sha))| (name, path.clone(), sha));
+    for (rel, src, expected_sha) in project.chain(behind) {
+        if selected.contains_key(rel) {
+            validate_no_symlink_components(session.root(), rel)?;
+        }
+        let meta =
+            fs::symlink_metadata(&src).with_context(|| format!("stat bundle source file {rel}"))?;
+        ensure!(
+            !is_link_or_reparse(&meta) && meta.is_file(),
+            "bundle source file is not a regular file: {rel}"
+        );
+        entries.push(ZipPackEntry {
+            archive_path: rel.clone(),
+            source_path: src.to_string_lossy().into_owned(),
+            expected_sha256: expected_sha.clone(),
+        });
+    }
+
+    let total_bytes = run_pkg_pack_zip(&ZipPackRequest {
+        output_path: final_path.to_string_lossy().into_owned(),
+        entries,
+        texts: BTreeMap::from([
+            (MANIFEST.to_owned(), manifest_json),
+            (SIGNED.to_owned(), signed),
+            (VERIFY_NAME.to_owned(), VERIFY.to_owned()),
+        ]),
+    })?;
+
+    Ok(BundleReport {
+        output_path: display_path(&final_path),
+        file_count: selected.len() + originals.len(),
+        original_files: originals.len(),
+        originals_not_included: originals_not_included.into_iter().collect(),
+        total_bytes,
+        manifest_sha256,
+        key_id: notary.identity().key_id().to_owned(),
+        names_local_folders,
+        evidence_count: manifest.evidence.evidence.len(),
+        evidence_not_counted: (manifest.evidence.evidence.iter())
+            .filter(|e| e.integrity.problem().is_some())
+            .count(),
+        log_problems: manifest.evidence.log_problems,
+    })
 }
+
+/// Nothing beyond the list of files: what there is to say stands in the manifest, which is on it.
+#[derive(Serialize)]
+struct Delivery {}
+
+/// What a receipt says, out of its envelope.
+fn payload_of(bytes: &[u8]) -> Option<Vec<u8>> {
+    let envelope: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    BASE64.decode(envelope.get("payload")?.as_str()?).ok()
+}
+
+/// The folders of this computer whose names say something about it or its user: the one the project
+/// is in, and the user's own.
+struct LocalFolders(Vec<String>);
+
+impl LocalFolders {
+    fn of(project: &Path) -> Self {
+        let home = std::env::home_dir();
+        let folders = project.parent().into_iter().chain(home.as_deref());
+        let mut forms = Vec::new();
+        for folder in folders {
+            // A drive or the root names nobody.
+            if folder.parent().is_none() {
+                continue;
+            }
+            let plain = display_path(folder).to_ascii_lowercase();
+            for slash in ["/", "\\", "\\\\"] {
+                forms.push(plain.replace('/', slash) + slash);
+            }
+        }
+        Self(forms)
+    }
+
+    fn named_in(&self, bytes: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+        self.0.iter().any(|form| text.contains(form))
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ZipPackEntry {
+    archive_path: String,
+    source_path: String,
+    expected_sha256: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ZipPackRequest {
+    output_path: String,
+    entries: Vec<ZipPackEntry>,
+    texts: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ZipPackResponse {
+    total_bytes: u64,
+}
+
+fn run_pkg_pack_zip(req: &ZipPackRequest) -> Result<u64> {
+    let exe = pkg_exe()?;
+    let payload = serde_json::to_vec(req)?;
+    let mut cmd = Command::new(&exe);
+    cmd.arg("pack-zip")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("start package helper {}", exe.display()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(&payload)
+            .context("send pack-zip request to nexteda-pkg")?;
+    }
+    let output = child
+        .wait_with_output()
+        .context("wait for nexteda-pkg pack-zip")?;
+    if !output.status.success() {
+        let why = clean_stderr(&output.stderr);
+        if why.is_empty() {
+            bail!("package helper ended with {}", output.status);
+        }
+        bail!("{why}");
+    }
+    let resp: ZipPackResponse =
+        serde_json::from_slice(&output.stdout).context("parse nexteda-pkg pack-zip response")?;
+    Ok(resp.total_bytes)
+}
+
+#[cfg(test)]
+mod tests;
