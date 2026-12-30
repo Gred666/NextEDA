@@ -10,8 +10,6 @@ use crate::confirm::{self, HumanConfirmer, Refusal};
 use crate::datasheets::{self, DatasheetCache};
 use crate::evidence_quote::{self, Found};
 
-/// How long a listing, recheck plan, bundle or record waits for plugins to answer for objects
-/// before judging the rest by whole files (marked `objectsPending`).
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{Contain, LaunchContext};
 use crate::plugin_proxy::{
@@ -416,7 +414,7 @@ impl HostMcpServer {
                         },
                         "run": {
                             "type": "string",
-                            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host checks that the call succeeded, reported nothing against the conclusion and read every one of `files` as they are now. A script or command you ran yourself is source inference, not tool."
+                            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host checks that the call succeeded, reported nothing against the conclusion and read every one of `files` as they are now. A script or command you ran yourself is source inference, not tool, unless a plugin tool ran the script for you."
                         },
                         "supersedes": {
                             "type": "array",

@@ -114,6 +114,7 @@ export const parseEvidence = (raw: Record<string, unknown>): BoardEvidence[] =>
         version: str(run.pluginVersion),
         tool: str(run.tool),
         at: num(run.endedUnixMs),
+        ...(run.script === true ? { script: true as const } : {}),
       };
     if (str(e.archived)) evidence.archived = str(e.archived);
     if (e.sourceUnverified === true) evidence.sourceUnverified = true;

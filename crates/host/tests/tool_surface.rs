@@ -98,6 +98,11 @@ fn impedance_check_tool_surface_matches_the_snapshot() {
 }
 
 #[test]
+fn script_check_tool_surface_matches_the_snapshot() {
+    node_plugin_surface("script-check", "nexteda-script-check");
+}
+
+#[test]
 fn bringup_tool_surface_matches_the_snapshot() {
     node_plugin_surface("bringup", "nexteda-bringup");
 }
@@ -159,10 +164,14 @@ fn every_plugin_says_which_of_its_tools_check() {
             let read_only = &tool["annotations"]["readOnlyHint"];
             assert_eq!(*read_only, true, "{id}: {name} changes something");
         }
-        for name in &manifest.review_first_tools {
+        for name in manifest
+            .review_first_tools
+            .iter()
+            .chain(&manifest.script_tools)
+        {
             let known = tools.iter().any(|t| t["name"] == *name);
             assert!(known, "{id}: there is no tool {name}");
         }
     }
-    assert!(seen >= 11, "only {seen} plugins found");
+    assert!(seen >= 12, "only {seen} plugins found");
 }

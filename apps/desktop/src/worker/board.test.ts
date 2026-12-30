@@ -347,7 +347,14 @@ describe("BoardFeed", () => {
         subject: "供电",
         integrity: "从没见过的",
         archived: "#3 took its place",
-        run: { plugin: "acme.rules", pluginVersion: "1.2.0", tool: "drc", endedUnixMs: 5, uri: "x" },
+        run: {
+          plugin: "acme.rules",
+          pluginVersion: "1.2.0",
+          tool: "drc",
+          endedUnixMs: 5,
+          uri: "x",
+          script: true,
+        },
       },
       { ...base, id: 1, subject: "旧记录" },
       { ...base, id: 1, subject: "旧记录" },
@@ -382,7 +389,7 @@ describe("BoardFeed", () => {
     expect(snapshot?.evidence[1]).toMatchObject({
       integrity: "newer",
       archived: "#3 took its place",
-      by: { plugin: "acme.rules", version: "1.2.0", tool: "drc", at: 5 },
+      by: { plugin: "acme.rules", version: "1.2.0", tool: "drc", at: 5, script: true },
     });
     expect(new Set(snapshot?.evidence.map((e) => e.key)).size).toBe(4);
     expect(snapshot?.requirements).toEqual([

@@ -312,8 +312,8 @@ export interface BoardEvidence {
   reference: string;
   stale: boolean;
   staleReasons: string[];
-  /** 是哪个工具查的；宿主核过那次运行才有 */
-  by?: { plugin: string; version: string; tool: string; at: number };
+  /** 是哪个工具查的；宿主核过那次运行才有。`script` 是工具跑的助手自己写的脚本 */
+  by?: { plugin: string; version: string; tool: string; at: number; script?: true };
   /** 唯一的名字；`id` 只是给人看的序号，两个分支合到一起时会重 */
   key: string;
   /** 不写就是 `sound` */

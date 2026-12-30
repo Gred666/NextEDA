@@ -2,7 +2,7 @@
 
 只记录当前 v2 主干实际可执行的验证命令；v0 历史验证记录保存在 Git tag `archive/v0-legacy`。
 
-## 一、Rust 后端与两层插件（`ci-core`）
+## 一、Rust 后端与插件（`ci-core`）
 
 CI 里分成两个并行任务：`core` 跑 Rust 测试和清单核对，`core lint` 跑格式、Clippy 和两组 Node 测试。合在一起时 Windows 会撞上 15 分钟上限（2026-12-25）。
 
