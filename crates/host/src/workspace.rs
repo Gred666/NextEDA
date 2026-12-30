@@ -299,8 +299,8 @@ pub struct EvidenceInput {
     /// The words of a datasheet this rests on (`datasheet` only); see `evidence_quote`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quotes: Vec<QuoteInput>,
-    /// Conclusions this one takes the place of, by `recordId`, or by `id` where only one has it;
-    /// see `judge`.
+    /// Conclusions a person sets aside with this one, by `recordId`, or by `id` where only one has
+    /// it; see `judge`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supersedes: Vec<String>,
     /// What the host found of the datasheets named here. It fills this in itself; a client cannot.
@@ -650,8 +650,7 @@ impl ReadonlyWorkspace {
         };
         if !input.supersedes.is_empty() {
             let all = self.conclusions.read()?;
-            record.supersedes =
-                judge::may_supersede(&input.supersedes, &record, &all, self.kept.receipts())?;
+            record.supersedes = judge::set_aside_by_person(&input.supersedes, record.source, &all)?;
         }
         self.kept.hold(&mut record)?;
         Ok(record)
@@ -1538,8 +1537,7 @@ impl ManagedWorkspace {
         };
         if !input.supersedes.is_empty() {
             let all = self.conclusions.read()?;
-            record.supersedes =
-                judge::may_supersede(&input.supersedes, &record, &all, self.kept.receipts())?;
+            record.supersedes = judge::set_aside_by_person(&input.supersedes, record.source, &all)?;
         }
         self.kept.hold(&mut record)?;
         Ok(record)

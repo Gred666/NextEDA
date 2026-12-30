@@ -310,6 +310,8 @@ export interface BoardEvidence {
   reference: string;
   stale: boolean;
   staleReasons: string[];
+  /** 是哪个工具查的；宿主核过那次运行才有 */
+  by?: { plugin: string; version: string; tool: string; at: number };
   /** 唯一的名字；`id` 只是给人看的序号，两个分支合到一起时会重 */
   key: string;
   /** 不写就是 `sound` */
@@ -341,6 +343,8 @@ export interface BoardRequirement {
   title: string;
   state: "failed" | "passed" | "outdated" | "open" | "unchecked" | "ambiguous";
   evidenceIds: number[];
+  /** 有的说满足，有的说不满足；在他们一致或用户拍板之前算不满足 */
+  disputed?: boolean;
 }
 
 export interface BoardPlugin {

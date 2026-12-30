@@ -17,7 +17,11 @@ import {
 
 describe("看板的人话", () => {
   it("六级证据来源都有中文名，没见过的原样给", () => {
-    expect(["measurement", "tool", "datasheet", "user", "inference", "unverified"].map(sourceLabel)).toEqual([
+    expect(
+      ["measurement", "tool", "datasheet", "user", "inference", "unverified"].map((source) =>
+        sourceLabel({ source }),
+      ),
+    ).toEqual([
       "用仪器或实物量过",
       "检查程序跑出来的",
       "对照器件手册原页核的",
@@ -25,7 +29,14 @@ describe("看板的人话", () => {
       "AI 推断的，没有实际核过",
       "还没有人核过",
     ]);
-    expect(sourceLabel("whatever")).toBe("whatever");
+    expect(sourceLabel({ source: "whatever" })).toBe("whatever");
+    const by = {
+      plugin: "acme.rules",
+      version: "1.2.0",
+      tool: "drc",
+      at: new Date(2026, 11, 30, 9, 5).getTime(),
+    };
+    expect(sourceLabel({ source: "tool", by })).toBe("acme.rules 1.2.0 的 drc 查的，12-30 09:05");
   });
 
   it("球权：只读、你在改、助手可以动手", () => {
@@ -64,7 +75,13 @@ describe("看板的人话", () => {
       ["work copy ", " was discarded"],
       "工作副本 r-1 已经扔掉",
     ],
-    ["#7 took its place", "workspace/judge.rs", [" took its place"], "第 7 条代替了它"],
+    ["#7 took its place", "workspace/judge.rs", [" took its place"], "你定了以第 7 条为准"],
+    [
+      "#7 is the same check made later",
+      "workspace/judge.rs",
+      [" is the same check made later"],
+      "第 7 条是后来重做的同一项检查",
+    ],
     [
       "requirement [R-1] changed in project.md",
       "evidence_deps.rs",

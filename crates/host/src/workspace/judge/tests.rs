@@ -41,22 +41,28 @@ fn archived(views: &[EvidenceView]) -> Vec<Option<&str>> {
 fn a_fixed_fault_is_set_aside_by_the_check_that_shows_it() -> Result<()> {
     let mut lab = Lab::new()?;
     let before = lab.run(json!({ "project": "hw/a.sch" }))?;
-    let fail = lab.conclude(json!({ "run": before }))?;
-    let id = fail.record_id.clone().expect("a record id");
+    lab.conclude(json!({ "run": before }))?;
     lab.change("hw/a.sch", "R1 22k!")?;
     let after = lab.run(json!({ "project": "hw/a.sch" }))?;
-    let pass = json!({ "run": after, "verdict": "pass", "supersedes": [id] });
+    let pass = json!({ "run": after, "verdict": "pass", "subject": "in other words" });
     let pass = lab.conclude(pass)?;
-    assert_eq!(pass.supersedes, [id]);
     let views = lab.list()?;
-    assert_eq!(archived(&views), [Some("#2 took its place"), None]);
+    let why = "#2 is the same check made later";
+    assert_eq!(archived(&views), [Some(why), None]);
     assert!(views[0].stale && !views[1].stale);
-    assert_eq!(views[0].stale_reasons[0], "#2 took its place");
+    assert_eq!(views[0].stale_reasons[0], why);
     let plan = recheck_plan(&views, lab.ws.receipts(), "/p");
     assert_eq!(
         (plan.stale_count, plan.items, plan.steps),
         (0, vec![], vec![])
     );
+
+    // The change was taken back: the board has the fault again, and the pass is the outdated one.
+    lab.change("hw/a.sch", "R1 10k")?;
+    let views = lab.list()?;
+    assert_eq!(archived(&views), [None, None]);
+    assert!(!views[0].stale && views[1].stale);
+    lab.change("hw/a.sch", "R1 22k!")?;
 
     // Without the one that took its place it is back.
     let path = format!(".nexteda/evidence/{}.json", pass.record_id.expect("id"));
@@ -67,62 +73,100 @@ fn a_fixed_fault_is_set_aside_by_the_check_that_shows_it() -> Result<()> {
     Ok(())
 }
 
+/// Nothing outranks anything: what another source says stands beside it.
 #[test]
-fn nothing_weaker_takes_the_place_of_a_finding() -> Result<()> {
+fn only_the_same_check_made_again_sets_a_finding_aside() -> Result<()> {
     let mut lab = Lab::new()?;
+    lab.change("project.md", "- [R-1] 5 V.\n")?;
     let run = |lab: &Lab, tool: &str, args: Value| -> Result<String> {
+        // The host tells two runs apart by when they ended.
+        std::thread::sleep(std::time::Duration::from_millis(2));
         let call = lab.start_as(tool, true, args)?;
         lab.answer(call, &CallToolResult::default())
     };
-    let on_a = json!({ "project": "hw/a.sch" });
+    let on_a = json!({ "project": "hw/a.sch", "limits": { "track": 0.1 } });
     let first = run(&lab, "check", on_a.clone())?;
-    lab.conclude(json!({ "run": first }))?;
-    let again = run(&lab, "check", on_a.clone())?;
+    let keys = json!(["req:R-1", "part:R1"]);
+    lab.conclude(json!({ "run": first, "dependsOn": keys }))?;
     let other = run(&lab, "probe", on_a.clone())?;
-    let on_b = run(&lab, "check", json!({ "project": "hw/b.sch", "note": "x" }))?;
-    let mut replace = |with: Value, why: &str| {
-        let mut with = with;
-        with["supersedes"] = json!(["1"]);
-        says(lab.conclude(with), why);
-    };
-    replace(
-        json!({ "source": "inference" }),
-        "a new run of the same tool",
-    );
-    replace(json!({ "source": "tool" }), "a new run of the same tool");
-    replace(json!({ "run": other }), "a new run of the same tool");
-    replace(
-        json!({ "run": again, "verdict": "unverified" }),
-        "says less than",
-    );
-    let narrowed = json!({ "run": again, "dependsOn": ["part:R9"] });
-    replace(narrowed, "only about the objects it names");
-    replace(
-        json!({ "run": again, "files": ["hw/b.sch"] }),
-        "does not name in `files`",
-    );
-    replace(
-        json!({ "run": on_b, "files": [] }),
-        "was given files the new one was not",
-    );
-    assert_eq!(archived(&lab.list()?), [None], "and nothing was written");
-
-    // What rests on a requirement is not replaced by what forgot it.
-    lab.change("project.md", "- [R-1] 5 V.\n")?;
-    lab.conclude(json!({ "run": first, "dependsOn": ["req:R-1", "part:R1"] }))?;
-    for (keys, why) in [
-        (json!(["part:R1"]), "req:R-1"),
-        (json!(["req:R-1", "part:R2"]), "part:R1"),
+    let looser = json!({ "project": "hw/a.sch", "limits": { "track": 0.05 } });
+    let looser = run(&lab, "check", looser)?;
+    let again = run(&lab, "check", on_a.clone())?;
+    let pass =
+        |run: &str, keys: &Value| json!({ "run": run, "verdict": "pass", "dependsOn": keys });
+    for beside in [
+        json!({ "source": "inference", "dependsOn": keys }),
+        // Of the same run, and of an earlier one recorded late.
+        pass(&first, &keys),
+        pass(&other, &keys),
+        pass(&looser, &keys),
+        json!({ "run": again, "verdict": "unverified", "dependsOn": keys }),
+        // It forgets the requirement, or is about another part.
+        pass(&again, &json!(["part:R1"])),
+        pass(&again, &json!(["req:R-1", "part:R2"])),
     ] {
-        let with = json!({ "run": again, "supersedes": ["2"], "dependsOn": keys });
-        says(lab.conclude(with), &format!("rests on {why}"));
+        let record = lab.conclude(beside.clone())?;
+        assert_eq!(lab.list()?[0].archived, None, "{beside}");
+        let path = format!(".nexteda/evidence/{}.json", record.record_id.expect("id"));
+        fs::remove_file(lab.root.join(path))?;
     }
-    lab.conclude(json!({ "run": again, "supersedes": ["#2"], "dependsOn": ["req:R-1"] }))?;
+    let requirement = |lab: &mut Lab| -> Result<_> {
+        let of_all = lab.ws.evidence_list()?.requirements;
+        Ok((of_all[0].state, of_all[0].disputed))
+    };
+    assert_eq!(requirement(&mut lab)?, (Failed, false));
+    let beside = lab.conclude(pass(&other, &keys))?;
+    assert_eq!(requirement(&mut lab)?, (Failed, true), "two tools disagree");
+    // It answers for all parts when it names none.
+    let last = lab.conclude(pass(&again, &json!(["req:R-1"])))?;
+    let views = lab.list()?;
+    let why = format!("#{} is the same check made later", last.id);
+    assert_eq!(archived(&views), [Some(&*why), None, None]);
+    assert_eq!(views[1].record.id, beside.id);
+    assert_eq!(requirement(&mut lab)?, (Passed, false));
 
-    // What is not there cannot be meant.
-    for name in ["9", "log:1", "abc"] {
-        let with = json!({ "run": again, "supersedes": [name] });
-        says(lab.conclude(with), "no such conclusion");
+    // Only a person sets a conclusion aside by its name.
+    says(
+        lab.conclude(json!({ "run": again, "supersedes": ["1"] })),
+        "only the user",
+    );
+    Ok(())
+}
+
+/// Where the same thing is looked at does not make another check of it: not which work copy, not
+/// which run made the export, not how the path is written.
+#[test]
+fn a_check_is_known_again_by_what_it_asks() -> Result<()> {
+    let of = |arguments: Value| -> Result<Option<String>> {
+        let lab = Lab::new()?;
+        let run = lab.run(json!({ "project": "hw/a.sch" }))?;
+        let receipt = lab.ws.receipts().load(&parse_run_uri(&run)?)?;
+        let mut receipt = receipt.expect("a receipt").receipt;
+        receipt.arguments = Some(arguments);
+        crate::evidence_run::question(&receipt)
+    };
+    let same = [
+        json!({ "in": ["hw/a.net"], "n": 1 }),
+        json!({ "n": 1, "in": ["<project>/hw/a.net"] }),
+        json!({ "in": ["<project>/.nexteda/workcopy/w-1/hw/a.net"], "n": 1 }),
+        json!({ "in": [".nexteda\\workcopy\\w-2\\hw\\a.net"], "n": 1 }),
+    ];
+    let first = of(same[0].clone())?;
+    for one in &same {
+        assert_eq!(of(one.clone())?, first, "{one}");
+    }
+    let export =
+        |run: &str, file: &str| json!({ "in": format!("nexteda://run/acme_check/{run}/{file}") });
+    let (a, b) = ("1798621849126-d189c16e", "1798621849127-d189c16f");
+    let made = of(export(a, "x1/a.net"))?;
+    assert_eq!(of(export(b, "y2/a.net"))?, made);
+    for other in [
+        export(a, "x1/b.net"),
+        json!({ "in": ["hw/b.net"], "n": 1 }),
+        json!({ "in": ["hw/a.net"], "n": 2 }),
+    ] {
+        assert_ne!(of(other.clone())?, first, "{other}");
+        assert_ne!(of(other.clone())?, made, "{other}");
     }
     Ok(())
 }
@@ -139,53 +183,91 @@ fn a_number_two_conclusions_share_names_neither() -> Result<()> {
     let mut lab = lab.reopened()?;
     assert_eq!(lab.conclude(json!({ "source": "inference" }))?.id, 1);
     fs::write(&kept, bytes)?;
-    let mut with = json!({ "source": "inference", "supersedes": ["1"] });
-    says(lab.conclude(with.clone()), "give the `recordId`");
-    with["supersedes"] = json!([mine.record_id]);
-    lab.conclude(with)?;
-    let set_aside = lab.list()?.into_iter().filter(|v| v.archived.is_some());
-    let set_aside: Vec<_> = set_aside.map(|v| v.record.record_id).collect();
-    assert_eq!(set_aside, [mine.record_id]);
+    let all = lab.ws.conclusions.read()?;
+    let by_person = |name: &str| set_aside_by_person(&[name.to_owned()], User, &all);
+    let refused = by_person("1").expect_err("two have it").to_string();
+    assert!(refused.contains("give the `recordId`"), "{refused}");
+    let name = mine.record_id.expect("id");
+    assert_eq!(by_person(&name)?, std::slice::from_ref(&name));
+    for name in ["9", "log:1", "abc"] {
+        let refused = by_person(name).expect_err(name).to_string();
+        assert!(refused.contains("no such conclusion"), "{refused}");
+    }
     Ok(())
 }
 
 /// Two calls without a project file could be about anything.
 #[test]
-fn calls_without_files_replace_each_other_only_under_one_subject() -> Result<()> {
+fn calls_without_files_are_one_check_only_under_one_subject() -> Result<()> {
     let mut lab = Lab::new()?;
     let narrow = lab.run(json!({ "width": 0.2 }))?;
+    std::thread::sleep(std::time::Duration::from_millis(2));
     let wide = lab.run(json!({ "width": 0.3 }))?;
     lab.conclude(json!({ "run": narrow, "files": [], "subject": "USB pair" }))?;
-    let mut with = json!({ "run": wide, "files": [], "subject": "clock", "supersedes": ["1"] });
-    says(lab.conclude(with.clone()), "the same `subject`");
+    let mut with = json!({ "run": wide, "files": [], "subject": "clock" });
+    lab.conclude(with.clone())?;
+    assert_eq!(archived(&lab.list()?), [None, None]);
     with["subject"] = json!("USB pair");
     lab.conclude(with)?;
-    assert!(lab.list()?[0].archived.is_some());
+    let why = "#3 is the same check made later";
+    assert_eq!(archived(&lab.list()?), [Some(why), None, None]);
+    Ok(())
+}
+
+/// The assistant may think better of what it said itself.
+#[test]
+fn the_latest_opinion_on_a_subject_is_the_assistant_s() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let opinion = |subject: &str, verdict: &str| json!({ "source": "inference", "subject": subject, "verdict": verdict });
+    lab.conclude(opinion("R1 too small", "fail"))?;
+    lab.conclude(opinion("R2 too small", "fail"))?;
+    // What a tool or a datasheet says under the same words is another source.
+    lab.conclude(json!({ "source": "datasheet", "subject": "R1 too small" }))?;
+    lab.conclude(opinion("R1 too small ", "unverified"))?;
+    let why = "#4 is the same check made later";
+    assert_eq!(archived(&lab.list()?), [Some(why), None, None, None]);
+    lab.conclude(json!({ "source": "tool", "subject": "R1 too small" }))?;
+    assert_eq!(archived(&lab.list()?)[2], None);
     Ok(())
 }
 
 #[test]
-fn an_independent_review_is_replaced_only_by_another() -> Result<()> {
+fn a_review_answers_another_once_what_was_reviewed_has_changed() -> Result<()> {
     let mut lab = Lab::new()?;
-    let review = |outcome: &str| -> Result<Review> {
-        Ok(serde_json::from_value(
+    let review = |outcome: &str, verdict: &str, files: &[&str]| -> Result<EvidenceInput> {
+        let input = json!({ "subject": "s", "verdict": verdict, "source": "inference",
+            "reference": "r", "files": files });
+        let mut input: EvidenceInput = serde_json::from_value(input)?;
+        input.review = Some(serde_json::from_value(
             json!({ "role": "reviewer", "model": "m",
             "independent": true, "outcome": outcome, "client": "c" }),
-        )?)
+        )?);
+        Ok(input)
     };
-    let mut by_review: EvidenceInput = serde_json::from_value(json!({ "subject": "s",
-        "verdict": "fail", "source": "inference", "reference": "r", "files": A }))?;
-    by_review.review = Some(review("issues_found")?);
-    lab.ws.record_evidence(by_review.clone())?;
-    let opinion = json!({ "source": "inference", "supersedes": ["1"] });
-    says(lab.conclude(opinion), "only by another");
-    by_review.verdict = "unverified".into();
-    by_review.supersedes = vec!["1".into()];
-    by_review.review = Some(review("incomplete")?);
-    says(lab.ws.record_evidence(by_review.clone()), "finished one");
-    by_review.review = Some(review("no_issues")?);
-    lab.ws.record_evidence(by_review)?;
-    assert!(lab.list()?[0].archived.is_some());
+    let clean = || review("no_issues", "unverified", A);
+    lab.ws.record_evidence(review("issues_found", "fail", A)?)?;
+    lab.ws.record_evidence(clean()?)?;
+    assert_eq!(archived(&lab.list()?), [None, None], "both stand");
+    lab.change("hw/a.sch", "R1 22k")?;
+    lab.conclude(json!({ "source": "inference", "subject": "s" }))?;
+    lab.ws
+        .record_evidence(review("incomplete", "unverified", A)?)?;
+    lab.ws
+        .record_evidence(review("no_issues", "unverified", &[])?)?;
+    lab.ws
+        .record_evidence(review("no_issues", "unverified", &["hw/b.sch"])?)?;
+    assert_eq!(archived(&lab.list()?)[..2], [None, None]);
+    lab.ws.record_evidence(clean()?)?;
+    let why = Some("#7 is the same check made later");
+    assert_eq!(archived(&lab.list()?)[..3], [why, why, None]);
+
+    // One that named a part is not answered by one that does not.
+    let mut about = review("issues_found", "fail", A)?;
+    about.depends_on = vec!["part:R1".into()];
+    lab.ws.record_evidence(about)?;
+    lab.change("hw/a.sch", "R1 33k")?;
+    lab.ws.record_evidence(clean()?)?;
+    assert_eq!(archived(&lab.list()?)[7], None);
     Ok(())
 }
 
@@ -199,9 +281,13 @@ fn a_check_on_a_work_copy_replaces_nothing_until_it_is_promoted() -> Result<()> 
     let file = Path::new(&copy.path).join("hw/a.sch");
     fs::write(&file, "R1 22k!")?;
     let after = lab.run(json!({ "project": file }))?;
-    let pass = json!({ "run": after, "runId": "w1", "verdict": "pass", "supersedes": ["1"] });
+    let pass = json!({ "run": after, "runId": "w1", "verdict": "pass" });
     lab.conclude(pass)?;
     assert_eq!(archived(&lab.list()?), [None, None]);
+    // Nor when the finding itself is out of date by then.
+    lab.change("hw/a.sch", "R1 15k")?;
+    assert_eq!(archived(&lab.list()?), [None, None]);
+    lab.change("hw/a.sch", "R1 10k")?;
     let on_copy = lab.ws.evidence_list_on("w1")?.evidence;
     assert!(on_copy[0].archived.is_some());
     let plan = lab.ws.plan_promote("w1", 1)?;
@@ -321,7 +407,7 @@ fn the_plan_exports_before_it_checks() -> Result<()> {
     lab.pass(&review, A, &[])?;
     // The same check made twice is one step.
     let twice = lab.run_linked(json!({ "netlist": link, "rules": ["short"] }))?;
-    lab.record("fail", Some(&twice), A, &[])?;
+    lab.record("fail", Some(&twice), A, &["part:R1"])?;
     lab.pass(&direct, &["hw/b.sch"], &[])?;
     assert_eq!(
         recheck_plan(&lab.list()?, lab.ws.receipts(), "/p").steps,
@@ -361,6 +447,8 @@ fn every_requirement_shows_where_it_stands() -> Result<()> {
         &format!("{}- [R-8] twice\n", doc.collect::<String>()),
     )?;
     let run = lab.run(json!({ "project": "hw/a.sch" }))?;
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let later = lab.run(json!({ "project": "hw/a.sch" }))?;
     let mut about = |n: u32, with: Value| {
         let mut with = with;
         with["dependsOn"] = json!([format!("req:R-{n}")]);
@@ -375,10 +463,7 @@ fn every_requirement_shows_where_it_stands() -> Result<()> {
         json!({ "run": run, "verdict": "pass", "files": ["hw/a.sch", "project.md"] }),
     )?;
     about(5, json!({ "run": run }))?;
-    about(
-        5,
-        json!({ "run": run, "verdict": "pass", "supersedes": ["6"] }),
-    )?;
+    about(5, json!({ "run": later, "verdict": "pass" }))?;
     about(6, json!({ "run": run, "verdict": "insufficient" }))?;
     let states = |lab: &mut Lab| -> Result<Vec<_>> {
         let all = lab.ws.evidence_list()?.requirements;
@@ -430,8 +515,9 @@ fn a_stranger_s_claim_neither_passes_nor_hides_anything() -> Result<()> {
     let run = lab.run(json!({ "project": "hw/a.sch" }))?;
     let keys = json!(["req:R-1"]);
     let fail = lab.conclude(json!({ "run": run, "dependsOn": keys }))?;
-    let mut pass = lab.conclude(json!({ "run": run, "verdict": "pass", "dependsOn": keys,
-        "supersedes": ["1"] }))?;
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let later = lab.run(json!({ "project": "hw/a.sch" }))?;
+    let mut pass = lab.conclude(json!({ "run": later, "verdict": "pass", "dependsOn": keys }))?;
     let mine: PathBuf = lab.root.join(".nexteda/evidence");
     let of = |r: &EvidenceRecord| mine.join(format!("{}.json", r.record_id.as_deref().unwrap()));
     assert!(lab.list()?[0].archived.is_some());
@@ -450,8 +536,9 @@ fn a_stranger_s_claim_neither_passes_nor_hides_anything() -> Result<()> {
     assert_eq!(archived(&list.evidence), [None, None]);
     assert_eq!(list.requirements[0].state, Failed);
     // Nor can one of ours take the place of a claim that counts for nothing here.
-    let with = json!({ "run": run, "dependsOn": keys, "supersedes": [sealed.id] });
-    says(lab.conclude(with), "does not count here");
+    let all = lab.ws.conclusions.read()?;
+    let refused = set_aside_by_person(&[sealed.id], User, &all).expect_err("a claim");
+    assert!(refused.to_string().contains("does not count here"));
     assert!(of(&fail).exists());
     Ok(())
 }

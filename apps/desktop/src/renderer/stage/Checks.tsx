@@ -78,6 +78,7 @@ export function Checks({
                     </span>
                     <span className={styles.meta}>
                       {text}
+                      {r.disputed && "，有分歧，也有检查说满足"}
                       {r.evidenceIds.length > 0 && `（第 ${r.evidenceIds.join("、")} 条）`}
                     </span>
                   </span>
@@ -207,7 +208,7 @@ function Finding({ e, missing }: { e: BoardEvidence; missing: string[] }) {
       <span>
         <span className={styles.subject}>{e.subject}</span>
         <span className={styles.meta}>
-          第 {e.id} 条 · {verdictLabel(e.verdict)} · {sourceLabel(e.source)}
+          第 {e.id} 条 · {verdictLabel(e.verdict)} · {sourceLabel(e)}
         </span>
         {e.reference && <span className={styles.meta}>依据：{e.reference}</span>}
         {missing.length > 0 && <span className={styles.meta}>现在这张图上没有 {missing.join("、")}</span>}
