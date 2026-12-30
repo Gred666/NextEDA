@@ -8,6 +8,7 @@ describe("决策卡的标题", () => {
       "workspace_promote_workcopy",
       "workspace_reclaim_from_user",
       "plugins_verify_tool_pins",
+      "plugins_set_program",
       "workspace_confirm_signer",
     ]) {
       const { title, lead } = cardText({ category: "native_eda_write", action, summary: "" });

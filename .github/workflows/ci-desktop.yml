@@ -76,7 +76,7 @@ jobs:
       # e2e/host.spec.ts 用真的宿主程序（含导出交付包调用的同目录 nexteda-pkg），没有就跳过；这里编出来，作业才真的覆盖它
       - if: runner.os == 'Windows'
         working-directory: .
-        run: cargo build --locked -p nexteda-host -p nexteda-pkg -p nexteda-wasm -p nexteda-experience
+        run: cargo build --locked -p nexteda-host -p nexteda-pkg -p nexteda-wasm -p nexteda-run -p nexteda-experience
       - if: runner.os == 'Windows'
         run: pnpm exec playwright test
       - name: The tests left the user's own data folder alone

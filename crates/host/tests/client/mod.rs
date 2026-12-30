@@ -1,0 +1,99 @@
+//! The host as its client sees it, with a person who answers its questions.
+#![allow(dead_code)]
+
+use serde_json::{Value, json};
+use std::ffi::OsStr;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+pub struct Client {
+    child: Child,
+    stdin: ChildStdin,
+    lines: std::io::Lines<BufReader<ChildStdout>>,
+    id: u32,
+    /// What the person was asked.
+    pub asked: Vec<String>,
+    /// What they answer; at first yes to everything.
+    pub says_yes: bool,
+}
+
+impl Client {
+    pub fn start(project: &Path, plugins: &Path, data: &Path) -> Self {
+        Self::start_with(project, plugins, data, &[])
+    }
+
+    pub fn start_with(project: &Path, plugins: &Path, data: &Path, env: &[(&str, &OsStr)]) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+            .args(["mcp", "--project"])
+            .arg(project)
+            .arg("--plugins")
+            .arg(plugins)
+            .env("NEXTEDA_DATA_DIR", data)
+            .envs(env.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut client = Client {
+            stdin: child.stdin.take().unwrap(),
+            lines: BufReader::new(child.stdout.take().unwrap()).lines(),
+            child,
+            id: 0,
+            asked: Vec::new(),
+            says_yes: true,
+        };
+        client.request(
+            "initialize",
+            json!({ "protocolVersion": "2025-06-18", "capabilities": { "elicitation": {} },
+                    "clientInfo": { "name": "test", "version": "0" } }),
+        );
+        client.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        client
+    }
+
+    pub fn send(&mut self, message: Value) {
+        writeln!(self.stdin, "{message}").unwrap();
+    }
+
+    /// Sends a request without waiting for its result.
+    pub fn ask(&mut self, method: &str, params: Value) -> u32 {
+        self.id += 1;
+        let id = self.id;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        id
+    }
+
+    /// The result of one request; the person approves whatever the host asks meanwhile.
+    pub fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.ask(method, params);
+        loop {
+            let message: Value =
+                serde_json::from_str(&self.lines.next().unwrap().unwrap()).unwrap();
+            if message["method"] == "elicitation/create" {
+                self.asked
+                    .push(message["params"]["message"].as_str().unwrap().to_owned());
+                let answer = match self.says_yes {
+                    true => json!({ "action": "accept", "content": { "approve": true } }),
+                    false => json!({ "action": "decline" }),
+                };
+                self.send(json!({ "jsonrpc": "2.0", "id": message["id"], "result": answer }));
+            } else if message["id"] == id && message.get("method").is_none() {
+                assert!(message.get("error").is_none(), "{method}: {message}");
+                return message["result"].clone();
+            }
+        }
+    }
+
+    pub fn call(&mut self, name: &str, arguments: Value) -> Value {
+        self.request(
+            "tools/call",
+            json!({ "name": name, "arguments": arguments }),
+        )
+    }
+
+    pub fn close(mut self) {
+        drop(self.stdin);
+        self.child.wait().unwrap();
+    }
+}

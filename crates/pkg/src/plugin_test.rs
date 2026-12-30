@@ -13,6 +13,7 @@ use nexteda_host::runs::allocate_run_dir;
 use nexteda_host::sandbox::{Inputs, input_dir};
 use nexteda_host::user_plugins::inspect_plugin;
 use nexteda_host::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
+use nexteda_plugin_sdk::programs::{PROGRAMS_META_KEY, RUN_METHOD};
 use nexteda_plugin_sdk::web::{HTTP_METHOD, NETWORK_META_KEY};
 use nexteda_plugin_sdk::{
     DATA_DIR_META_KEY, DataScope, FilesystemScope, McpToolDescriptor, OutputScope, PACKS_META_KEY,
@@ -310,9 +311,10 @@ impl Session {
                 }
             } else if message.get("id").is_some() {
                 // A plugin waiting for a page or an answer would otherwise hang.
-                let (code, why) = match message["method"] == HTTP_METHOD {
-                    true => (-32600, "自检不联网"),
-                    false => (-32601, "自检里没有人能回答"),
+                let (code, why) = match message["method"].as_str() {
+                    Some(HTTP_METHOD) => (-32600, "自检不联网"),
+                    Some(RUN_METHOD) => (-32600, "自检不起别的程序"),
+                    _ => (-32601, "自检里没有人能回答"),
                 };
                 let error = json!({ "code": code, "message": why });
                 self.send(&json!({ "jsonrpc": "2.0", "id": message["id"], "error": error }))
@@ -581,6 +583,9 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
         }
         if plugin.manifest.permissions.network != "none" {
             params["_meta"][NETWORK_META_KEY] = json!({ "call": "self-check" });
+        }
+        if !plugin.manifest.permissions.programs.is_empty() {
+            params["_meta"][PROGRAMS_META_KEY] = json!({ "call": "self-check" });
         }
         if !plugin.manifest.permissions.packs.is_empty() {
             // None is installed here; a plugin has to do without.

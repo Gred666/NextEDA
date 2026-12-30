@@ -192,9 +192,12 @@ impl Call {
         loop {
             let line = self.lines.next_line().await.unwrap().expect("a line");
             match serde_json::from_str(&line).unwrap() {
-                WebLine::Request { n, request } => _ = self.requests.insert(n, request),
-                WebLine::Page { id, page } => return (id, Ok(page)),
-                WebLine::Refused { id, why } => return (id, Err(why)),
+                AskLine::Entry { n, entry } => {
+                    let request = serde_json::from_value(entry).unwrap();
+                    self.requests.insert(n, request);
+                }
+                AskLine::Answer { id, answer } => return (id, Ok(answer)),
+                AskLine::Refused { id, why } => return (id, Err(why)),
             }
         }
     }
@@ -437,9 +440,10 @@ async fn when_the_call_is_over_so_is_what_is_under_way() {
     drop(call.input);
     // It was sent, so it is on record even though nobody waited for the answer.
     let line = call.lines.next_line().await.unwrap().unwrap();
-    let WebLine::Request { n: 0, request } = serde_json::from_str(&line).unwrap() else {
+    let AskLine::Entry { n: 0, entry } = serde_json::from_str(&line).unwrap() else {
         panic!("{line}");
     };
+    let request: WebRequest = serde_json::from_value(entry).unwrap();
     assert_eq!((request.sent, request.status), (true, None));
     assert!(request.error.unwrap().contains("调用就结束了"));
     // The last ask is still waiting for its turn; the input is only seen to close after that.

@@ -1,8 +1,9 @@
 //! The MCP server of a plugin that answers one call at a time: a loop over standard input and
 //! output, without threads or an async runtime, so that it also runs as WebAssembly. A tool may
-//! ask the host for the web while it runs ([`Call::http`]).
+//! ask the host for the web while it runs ([`Call::http`]), or to run a program ([`Call::run`]).
 
 use crate::RUN_DIR_META_KEY;
+use crate::programs::{PROGRAMS_META_KEY, ProgramEnd, ProgramWant, RUN_METHOD};
 use crate::web::{HTTP_METHOD, NETWORK_META_KEY, WebWant};
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -46,6 +47,15 @@ impl<'a> Call<'a> {
         let mut params = json!(want);
         params["call"] = self.meta[NETWORK_META_KEY]["call"].clone();
         let answer = (self.host)(HTTP_METHOD, params)?;
+        serde_json::from_value(answer).map_err(|e| format!("the host's answer is not one: {e}"))
+    }
+
+    /// Runs a program the manifest names, in the call's run directory. The error, such as that it
+    /// is not on this computer, is the host's, written for the user.
+    pub fn run(&mut self, want: &ProgramWant) -> Result<ProgramEnd, String> {
+        let mut params = json!(want);
+        params["call"] = self.meta[PROGRAMS_META_KEY]["call"].clone();
+        let answer = (self.host)(RUN_METHOD, params)?;
         serde_json::from_value(answer).map_err(|e| format!("the host's answer is not one: {e}"))
     }
 }

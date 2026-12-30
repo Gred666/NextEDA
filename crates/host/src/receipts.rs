@@ -18,9 +18,11 @@ use crate::workspace::{
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_evidence::{Kind, Notary, Standing, Subject};
 use nexteda_plugin_sdk::instrument::InstrumentCall;
-use nexteda_plugin_sdk::web::WebRequest;
+use nexteda_plugin_sdk::programs::{ProgramRun, RUN_METHOD};
+use nexteda_plugin_sdk::web::{HTTP_METHOD, WebRequest};
 use nexteda_plugin_sdk::{FILES_READ_META_KEY, PluginManifest, canonical_sha256, hex_sha256};
 use rmcp::model::{CallToolResult, JsonObject, ResourceContents};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -94,6 +96,9 @@ pub struct Receipt {
     /// What was requested from the web for the plugin during this call, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub web_requests: Vec<WebRequest>,
+    /// Programs run for the plugin during this call, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<ProgramRun>,
     /// Files the plugin left in its run directory.
     pub outputs: Vec<ReceiptOutput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -277,8 +282,17 @@ impl OpenReceipt {
         self.receipt.instrument = instrument;
     }
 
-    pub(crate) fn set_web_requests(&mut self, requests: Vec<WebRequest>) {
-        self.receipt.web_requests = requests;
+    /// What was done for the plugin that it asked for by `method`, in order.
+    pub(crate) fn set_done(&mut self, method: &str, entries: Vec<Value>) {
+        fn read<T: DeserializeOwned>(entries: Vec<Value>) -> Vec<T> {
+            let entries = entries.into_iter().map(serde_json::from_value);
+            entries.filter_map(Result::ok).collect()
+        }
+        match method {
+            HTTP_METHOD => self.receipt.web_requests = read(entries),
+            RUN_METHOD => self.receipt.programs = read(entries),
+            _ => {}
+        }
     }
 
     pub(crate) fn run(&self) -> &str {
@@ -370,6 +384,7 @@ impl ReceiptBook {
                 inputs,
                 inputs_skipped,
                 web_requests: Vec::new(),
+                programs: Vec::new(),
                 outputs: Vec::new(),
                 result: None,
                 reported_failures: Vec::new(),

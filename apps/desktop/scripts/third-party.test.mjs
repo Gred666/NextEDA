@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildThirdPartyNotices } from "./stage-resources.mjs";
+import { buildThirdPartyNotices, HOST_PROGRAMS } from "./stage-resources.mjs";
 import {
   cargoMetadata,
   collectNpmPackages,
@@ -316,13 +316,7 @@ test("this repository: the crates of every executable the installer stages have 
     .filter((m) => m.kind === "process" && /^[A-Za-z0-9_-]+$/.test(m.entry))
     .map((m) => m.entry);
   assert.ok(pluginBins.length >= 3, `bare-name plugin executables: ${pluginBins}`);
-  const crates = cratesFromMetadata(metadata, [
-    "nexteda-host",
-    "nexteda-cred",
-    "nexteda-pkg",
-    "nexteda-wasm",
-    ...pluginBins,
-  ]);
+  const crates = cratesFromMetadata(metadata, [...HOST_PROGRAMS, ...pluginBins]);
   const hostOnly = cratesFromMetadata(metadata, ["nexteda-host"]);
   for (const excluded of [
     "keyring-core",

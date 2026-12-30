@@ -29,12 +29,13 @@ pub mod mcp;
 pub mod measurement;
 pub mod names;
 pub mod pkg_helper;
+mod plugin_asks;
 pub mod plugin_launch;
 pub mod plugin_process;
 pub(crate) mod plugin_proxy;
 mod plugin_set;
-mod plugin_web;
 pub mod plugins;
+mod programs;
 pub mod receipts;
 pub mod runs;
 pub use nexteda_sandbox::sandbox;
@@ -796,6 +797,7 @@ mod tests {
                     submit: Vec::new(),
                     site_auth: None,
                     external_binary: vec![],
+                    programs: Default::default(),
                     devices: Vec::new(),
                 },
                 signature: PluginSignature {
@@ -962,6 +964,7 @@ mod tests {
                 submit: Vec::new(),
                 site_auth: None,
                 external_binary: vec![],
+                programs: Default::default(),
                 devices: Vec::new(),
             },
             signature: PluginSignature {
@@ -1354,6 +1357,7 @@ mod tests {
                     submit: Vec::new(),
                     site_auth: None,
                     external_binary: vec![],
+                    programs: Default::default(),
                     devices: Vec::new(),
                 },
                 signature: PluginSignature {

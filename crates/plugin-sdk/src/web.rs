@@ -1,12 +1,10 @@
 //! The web for plugins (#545, #579, `docs/用户插件.md` 第十三节). A plugin's own process stays
 //! offline. During a tool call it may ask the host, on the connection they already have, to get a
 //! page from one of the sites its manifest names, or to send something to an address written there.
-//! The host passes that on to `nexteda-pkg web-call`, one process per call, which does it; the
-//! lines between those two are here as well.
+//! The host passes that on to `nexteda-pkg web-call`, one process per call, which does it.
 
 use crate::site_auth::SiteLogin;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// The request a plugin sends the host: `{ "call": <token>, "url": "https://…" }`, and to send
 /// something `method`, `body` and `contentType` (JSON unless it says otherwise). Answered with
@@ -173,26 +171,6 @@ pub struct WebWant {
     pub body: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
-}
-
-/// One line to `web-call`.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WebAsk {
-    pub id: u64,
-    pub want: WebWant,
-}
-
-/// One line from `web-call`.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum WebLine {
-    /// Request number `n` of this call: before it is sent, and again when it is known how it went.
-    Request { n: u64, request: WebRequest },
-    /// What the plugin gets for ask `id`.
-    Page { id: u64, page: Value },
-    /// Why it gets nothing, for the plugin's author and the model.
-    Refused { id: u64, why: String },
 }
 
 #[cfg(test)]

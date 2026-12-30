@@ -104,6 +104,39 @@
       }
     },
     {
+      "name": "plugins_set_program",
+      "description": "Tell the host where on this computer a program is that a plugin runs (`permissions.programs` in plugins_list), after the user confirms it. Only needed when a plugin reports that a program was not found, or to use another one than the first on PATH. Leave out `path` to go back to looking for it.",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Absolute path of the program file, outside the project.",
+            "type": "string"
+          },
+          "pluginId": {
+            "type": "string"
+          },
+          "program": {
+            "description": "Its name in permissions.programs.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pluginId",
+          "program"
+        ],
+        "type": "object"
+      },
+      "_meta": {
+        "io.nexteda/humanConfirmation": "elicitation"
+      }
+    },
+    {
       "name": "plugins_verify_tool_pins",
       "description": "Verify a Layer 2 MCP plugin's tools/list metadata SHA-256 and namespaced tool names against Tool Poisoning / Shadowing. If the plugin is not pinned yet or its metadata changed, the host shows the user the full old and new descriptions through MCP elicitation (form) and pins only after approval; clients without elicitation support get an error. For a plugin the host runs (see plugins_list `process`), the host pins the tools/list it read itself and ignores `tools`; its tools appear as `<plugin_slug>__<tool>` once pinned. `approve` is deprecated and ignored. Allow the call up to 10 minutes for the human review.",
       "annotations": {

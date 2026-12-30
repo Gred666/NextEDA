@@ -40,6 +40,7 @@ const ACTIONS: Record<string, (a: Args) => string> = {
   workspace_export_bundle: () => "导出交付包",
   plugins_list: () => "查看插件",
   plugins_verify_tool_pins: () => "请你核对插件要用的工具",
+  plugins_set_program: (a) => `请你确认${quoted(a.program)}在哪`,
   pack_read: (a) => `查资料${text(a.path) ? `：${shorten(text(a.path) as string)}` : ""}`,
   exec_project_command: (a) =>
     `运行命令${text(a.command) ? `：${shorten(text(a.command) as string, 80)}` : ""}`,

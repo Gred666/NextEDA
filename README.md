@@ -119,7 +119,7 @@ python -I testcases/t1-model-adapter/check.py all
 
 | 目录 | 职责 |
 | --- | --- |
-| `crates/` | Rust 薄工程宿主（`nexteda-host`）、存取服务密钥的独立程序（`nexteda-cred`，由宿主启动）、安装和检查插件的独立程序（`nexteda-pkg`，由宿主启动）、共用的 Ed25519 和 DSSE 签名库（`nexteda-crypto-ed25519`）、结论和回执的签名存取（`nexteda-evidence`）、命令护栏和插件隔离（`nexteda-sandbox`）、运行 WASM 插件的独立程序（`nexteda-wasm`，由宿主启动）与插件 SDK（`nexteda-plugin-sdk`） |
+| `crates/` | Rust 薄工程宿主（`nexteda-host`）、存取服务密钥的独立程序（`nexteda-cred`，由宿主启动）、安装和检查插件的独立程序（`nexteda-pkg`，由宿主启动）、共用的 Ed25519 和 DSSE 签名库（`nexteda-crypto-ed25519`）、结论和回执的签名存取（`nexteda-evidence`）、命令护栏和插件隔离（`nexteda-sandbox`）、运行 WASM 插件的独立程序（`nexteda-wasm`，由宿主启动）、代插件起电脑上程序的独立程序（`nexteda-run`，由宿主启动）与插件 SDK（`nexteda-plugin-sdk`） |
 | `plugins/` | 数据包 `pack-jlceda-basics`、`pack-mcu-hardware-skills`、`pack-stackup-jlcpcb`、`pack-schematic-review`、`pack-scpi-instruments`；页面 `view-3d`；进程插件 `eda-jlceda`、`review-schematic`、`datasheet-extract`、`mfg-check`、`impedance-check`、`sim-ngspice`、`bringup`、`dev-scpi`、`dev-ut61eplus`、`supply-jlcpcb`、`experience-library`、`script-check` |
 | `packs-trial/` | 试用中的经验包（`pack-jlceda-behaviors`）：宿主和安装包默认不加载，对照证明有用后移进 `plugins/`（#373） |
 | `packages/` | TS / Node Agent 编排运行时（`agent-runtime`） |

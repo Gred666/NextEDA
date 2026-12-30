@@ -444,6 +444,25 @@ fn what_a_user_plugin_may_not_be() {
     );
     refused(&|m| (wasm(m), m["id"] = json!("pack-tools")).1, "撞上");
     refused(&process("id", json!("pack-tools")), "撞上");
+    let runs = |programs: Value| {
+        move |m: &mut Value| {
+            wasm(m);
+            m["permissions"]["programs"] = programs.clone();
+        }
+    };
+    assert_eq!(check(&runs(json!({ "ngspice": ["ngspice"] }))), Ok(()));
+    refused(&runs(json!({ "ngspice": ["C:/x.exe"] })), "要起的程序");
+    refused(
+        &|m| {
+            runs(json!({ "ngspice": ["ngspice"] }))(m);
+            m["permissions"]["output"] = json!("none");
+        },
+        "要起的程序",
+    );
+    refused(
+        &|m| m["permissions"]["programs"] = json!({ "ngspice": ["ngspice"] }),
+        "要起的程序",
+    );
     // Whoever installs a plugin can have it say which of its tools check, like any other.
     assert_eq!(check(&process("observationTools", json!(["drc"]))), Ok(()));
     refused(&process("observationTools", json!(["No"])), "tool name");

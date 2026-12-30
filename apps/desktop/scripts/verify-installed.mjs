@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { HOST_PROGRAMS } from "./stage-resources.mjs";
 
 const KNOWN_FLAGS = new Set(["--install-dir", "--timeout-ms", "--expect-ngspice"]);
 
@@ -239,18 +240,13 @@ async function sleep(ms) {
 export async function verifyInstalled(opts) {
   const installDir = path.resolve(opts.installDir);
   const resourcesDir = path.join(installDir, "resources");
-  const hostExe = path.join(resourcesDir, process.platform === "win32" ? "nexteda-host.exe" : "nexteda-host");
-  const credExe = path.join(resourcesDir, process.platform === "win32" ? "nexteda-cred.exe" : "nexteda-cred");
-  const pkgExe = path.join(resourcesDir, process.platform === "win32" ? "nexteda-pkg.exe" : "nexteda-pkg");
-  const wasmExe = path.join(resourcesDir, process.platform === "win32" ? "nexteda-wasm.exe" : "nexteda-wasm");
+  const program = (name) => path.join(resourcesDir, process.platform === "win32" ? `${name}.exe` : name);
+  const hostExe = program("nexteda-host");
   const nodeExe = path.join(resourcesDir, process.platform === "win32" ? "node.exe" : "node");
   const pluginsDir = path.join(resourcesDir, "plugins");
   const noticesFile = path.join(resourcesDir, "THIRD-PARTY-NOTICES.txt");
 
-  assertFileAsset(hostExe, "nexteda-host");
-  assertFileAsset(credExe, "nexteda-cred");
-  assertFileAsset(pkgExe, "nexteda-pkg");
-  assertFileAsset(wasmExe, "nexteda-wasm");
+  for (const name of HOST_PROGRAMS) assertFileAsset(program(name), name);
   assertFileAsset(nodeExe, "bundled Node 26 runtime");
   assertDirAsset(pluginsDir, "staged plugins directory");
   assertFileAsset(noticesFile, "THIRD-PARTY-NOTICES.txt");

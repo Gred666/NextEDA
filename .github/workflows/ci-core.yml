@@ -227,7 +227,7 @@ jobs:
           pnpm -C packages/agent-runtime build
       # The runner drives the real host and built-in native plugins over MCP, so the binaries have to exist.
       - name: Build the host, package helper, and native simulation plugin
-        run: cargo build --locked -p nexteda-host -p nexteda-pkg -p nexteda-wasm -p nexteda-sim-ngspice
+        run: cargo build --locked -p nexteda-host -p nexteda-pkg -p nexteda-wasm -p nexteda-run -p nexteda-sim-ngspice
       - name: Plugin conformance command and the example plugin
         run: cargo test --locked -p nexteda-pkg --test plugin_test -- --nocapture
       # What an installed plugin can and cannot reach; only Node 25+ can prove the network part.

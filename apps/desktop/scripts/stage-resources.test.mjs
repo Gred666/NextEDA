@@ -10,6 +10,7 @@ import { buildPlugins } from "../../../scripts/build-plugins.mjs";
 import { computePluginContentSha256, sha256File } from "../../../scripts/plugin-files.mjs";
 import {
   authenticodeEnv,
+  HOST_PROGRAMS,
   NET_PROBE_SCRIPT,
   parseCliArgs,
   parseHostPluginsOutput,
@@ -38,10 +39,7 @@ function makeFakeSandbox() {
   fs.mkdirSync(pluginsDir, { recursive: true });
 
   // Fake binaries (tests run with skipHostCheck/skipSignatureCheck/skipNetProbe for pure offline speed)
-  writeFile(path.join(targetDir, "nexteda-host.exe"), "fake-host-exe");
-  writeFile(path.join(targetDir, "nexteda-cred.exe"), "fake-cred-exe");
-  writeFile(path.join(targetDir, "nexteda-pkg.exe"), "fake-pkg-exe");
-  writeFile(path.join(targetDir, "nexteda-wasm.exe"), "fake-wasm-exe");
+  for (const name of HOST_PROGRAMS) writeFile(path.join(targetDir, `${name}.exe`), `fake-${name}`);
   writeFile(path.join(targetDir, "nexteda-eda-jlceda.exe"), "fake-eda-exe");
   writeFile(fakeNode, "fake-node-26-binary");
   const fakeNodeSha = sha256File(fakeNode);
@@ -131,10 +129,7 @@ test("whitelist staging strips non-manifest files, auto-discovers bare .exe, and
       thirdParty: NO_THIRD_PARTY,
     });
     assert.deepEqual(res.bareExecutables, ["nexteda-eda-jlceda.exe"]);
-    assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-host.exe")));
-    assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-cred.exe")));
-    assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-pkg.exe")));
-    assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-wasm.exe")));
+    for (const name of HOST_PROGRAMS) assert.ok(fs.existsSync(path.join(box.outDir, `${name}.exe`)), name);
     assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-eda-jlceda.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "node.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "plugins/eda-jlceda/templates/v1/api.json")));
@@ -267,6 +262,7 @@ test("staging fails when the staged program refuses the seed cache", {
     );
     script("nexteda-cred.exe", "exit 0");
     script("nexteda-wasm.exe", "exit 0");
+    script("nexteda-run.exe", "exit 0");
     script("nexteda-host.exe", '[ "$1" = plugins ] && printf "nexteda.eda-jlceda\\tProcess\\n"; exit 0');
     script("nexteda-pkg.exe", '[ "$1" = plugin ] && { echo "no root key" >&2; exit 1; }; exit 0');
     await assert.rejects(stage, /does not take this seed cache \(1\): no root key/);

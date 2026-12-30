@@ -4,87 +4,17 @@
 
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Command, Stdio};
 
 mod built_plugins;
+mod client;
+
+use client::Client;
 
 const ID: &str = "nexteda.supply-jlcpcb";
 const TOOL: &str = "nexteda_supply_jlcpcb__stock_check";
-
-struct Client {
-    child: Child,
-    stdin: ChildStdin,
-    lines: std::io::Lines<BufReader<ChildStdout>>,
-    id: u32,
-    asked: Vec<String>,
-}
-
-impl Client {
-    fn start(project: &Path, plugins: &Path, data: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
-            .args(["mcp", "--project"])
-            .arg(project)
-            .arg("--plugins")
-            .arg(plugins)
-            .env("NEXTEDA_DATA_DIR", data)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut client = Client {
-            stdin: child.stdin.take().unwrap(),
-            lines: BufReader::new(child.stdout.take().unwrap()).lines(),
-            child,
-            id: 0,
-            asked: Vec::new(),
-        };
-        client.request(
-            "initialize",
-            json!({ "protocolVersion": "2025-06-18", "capabilities": { "elicitation": {} },
-                    "clientInfo": { "name": "test", "version": "0" } }),
-        );
-        client.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-        client
-    }
-
-    fn send(&mut self, message: Value) {
-        writeln!(self.stdin, "{message}").unwrap();
-    }
-
-    /// The result of one request; the person approves whatever the host asks meanwhile.
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        self.id += 1;
-        let id = self.id;
-        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
-        loop {
-            let message: Value =
-                serde_json::from_str(&self.lines.next().unwrap().unwrap()).unwrap();
-            if message["method"] == "elicitation/create" {
-                self.asked
-                    .push(message["params"]["message"].as_str().unwrap().to_owned());
-                let answer = json!({ "action": "accept", "content": { "approve": true } });
-                self.send(json!({ "jsonrpc": "2.0", "id": message["id"], "result": answer }));
-            } else if message["id"] == id && message.get("method").is_none() {
-                assert!(message.get("error").is_none(), "{method}: {message}");
-                return message["result"].clone();
-            }
-        }
-    }
-
-    fn call(&mut self, name: &str, arguments: Value) -> Value {
-        self.request(
-            "tools/call",
-            json!({ "name": name, "arguments": arguments }),
-        )
-    }
-
-    fn close(mut self) {
-        drop(self.stdin);
-        self.child.wait().unwrap();
-    }
-}
 
 /// The plugin alone in a folder.
 fn plugins_dir(root: &Path) -> std::path::PathBuf {
