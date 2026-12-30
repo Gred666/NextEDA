@@ -1,23 +1,17 @@
-//! Layer 2 standard MCP process plugin (`nexteda.datasheet-extract`) for verifiable
-//! semiconductor datasheet parameter extraction and 200 DPI PNG cropping.
+//! `nexteda.datasheet-extract`: reads parameter tables and text out of datasheets and crops their
+//! pages to PNG. A WebAssembly plugin like any other.
 //!
-//! Pure safe Rust dual-engine architecture (zero external DLLs, zero network crates):
+//! Two parsers that share no code read every page and check each other:
 //! - Path 1: `pdfplumber` 0.4.1 (`lopdf 0.44` + `encoding_rs`) for structured vector tables & bboxes.
 //! - Path 2: `hayro` 0.10.0 (`hayro-syntax` + `hayro-cmap` + `hayro-font` + `vello_cpu`) for
 //!   independent content-stream glyph/coordinate cross-verification and native PNG cropping.
 
 pub mod engine;
 pub mod io;
-pub mod mcp;
 pub mod selection;
+pub mod tools;
 
-pub use engine::{
-    AgreementState, CropReport, DualPdf, ExtractOptions, ExtractReport, FactRecord, PageSummary,
-    ParserInfo, ReadTextReport, ScanPageInfo, ScanReport, TargetCandidate, TextCheckState,
-    TextLayerState,
-};
-pub use io::{LoadedPdf, load_pdf_bytes, validate_run_dir};
-pub use mcp::{DatasheetMcpServer, serve_stdio};
+pub use tools::serve_stdio;
 
 pub const MAX_PDF_BYTES: u64 = 50 * 1024 * 1024;
 pub const MAX_RECORD_BYTES: u64 = 1024 * 1024;

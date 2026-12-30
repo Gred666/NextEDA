@@ -42,7 +42,7 @@ node testcases/run.mjs all --offline          # 跑全部离线部分；也可�
 | `tpd4e05u06.pdf` | `NEXTEDA_DATASHEET_TPD4E05U06` | <https://www.ti.com/lit/ds/symlink/tpd4e05u06.pdf> | `798ab5d3cf58d18abb1de446de304b402e794f10dbdba0d04bc40ea256002df8` |
 
 ```bash
-cargo build --locked -p nexteda-host -p nexteda-datasheet
+cargo build --locked -p nexteda-host -p nexteda-wasm
 NEXTEDA_DATASHEET_DIR=<目录> node testcases/run.mjs all --offline
 ```
 

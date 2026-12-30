@@ -79,7 +79,6 @@ export function locate(ctx, sheet) {
 export async function checkDatasheets(ctx, wants) {
   const checks = [];
   const ready = [];
-  const binary = path.join(path.dirname(ctx.hostBinary), process.platform === 'win32' ? 'nexteda-datasheet.exe' : 'nexteda-datasheet');
   for (const want of wants) {
     const sheet = DATASHEETS[want.key];
     const kinds = [
@@ -101,10 +100,6 @@ export async function checkDatasheets(ctx, wants) {
     const sha = sha256File(file);
     if (sha !== sheet.sha256) {
       checks.push(...kinds.map(k => ({ id: k.id, title: k.title, expected: expected(k), actual: `不是锁定的那份手册：SHA-256 为 ${sha.slice(0, 12)}…`, status: 'fail', source, evidence: [] })));
-      continue;
-    }
-    if (!fs.existsSync(binary)) {
-      checks.push(...kinds.map(k => notRun(k.id, k.title, expected(k), '缺抽取插件的构建产物：cargo build --locked -p nexteda-datasheet -p nexteda-host', source)));
       continue;
     }
     ready.push({ want, sheet, file, kinds, expected, source });

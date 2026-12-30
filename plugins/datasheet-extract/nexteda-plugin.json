@@ -1,20 +1,21 @@
 {
   "schemaVersion": 1,
   "id": "nexteda.datasheet-extract",
-  "name": "器件手册双引擎参数抽取与切片插件",
-  "version": "0.1.0",
-  "kind": "process",
+  "name": "读器件手册",
+  "description": "从 PDF 手册里抽参数表和文字、截图，用两个解析器互相核对，并检查选型记录",
+  "version": "0.2.0",
+  "kind": "wasm",
   "license": "Apache-2.0",
-  "entry": "nexteda-datasheet",
+  "entry": "nexteda-datasheet.wasm",
   "files": [
-    "README.md"
+    "README.md",
+    "THIRD-PARTY-NOTICES.txt",
+    "nexteda-datasheet.wasm"
   ],
-  "contentSha256": "268a233a7e1094aca81a2062ad27f5f0e2c260ab34d2dc8dd294483a31cbd69b",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",
-    "network": "none",
-    "externalBinary": []
+    "network": "none"
   },
   "observationTools": [
     "datasheet_check_selection"

@@ -24,7 +24,7 @@
 ## 运行命令
 
 ```bash
-cargo build --locked -p nexteda-host -p nexteda-datasheet
+cargo build --locked -p nexteda-host -p nexteda-wasm
 node testcases/run.mjs 4 --offline
 ```
 

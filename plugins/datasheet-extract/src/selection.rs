@@ -3,15 +3,14 @@
 //! proof: identity comes from the library file, numbers from a line of the cited page, stock from the
 //! query file, and margins are computed here.
 
-use crate::engine::{CancelCheck, DualPdf};
+use crate::engine::DualPdf;
 pub use crate::engine::{Line, Word};
-use crate::io::{LoadedPdf, load_pdf_bytes};
+use crate::io::{LoadedPdf, load_pdf};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use exmex::{BinOp, Express, FlatEx, MakeOperators, Operator, ops_factory};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A stock figure older than this is not evidence that the part can be bought now.
@@ -243,28 +242,26 @@ fn evidence(
 }
 
 /// The datasheets a call was given, by their hash; a file is opened when a record cites it.
-pub struct GivenDatasheets<'a> {
+pub struct GivenDatasheets {
     files: BTreeMap<String, LoadedPdf>,
     open: BTreeMap<String, DualPdf>,
-    is_cancelled: CancelCheck<'a>,
 }
 
-impl<'a> GivenDatasheets<'a> {
-    pub fn load(paths: &[&str], is_cancelled: CancelCheck<'a>) -> Result<Self> {
+impl GivenDatasheets {
+    pub fn load(paths: &[String]) -> Result<Self> {
         let mut files = BTreeMap::new();
         for path in paths {
-            let pdf = load_pdf_bytes(Path::new(path), None)?;
+            let pdf = load_pdf(path, None)?;
             files.insert(pdf.sha256.clone(), pdf);
         }
         Ok(Self {
             files,
             open: BTreeMap::new(),
-            is_cancelled,
         })
     }
 }
 
-impl Pages for GivenDatasheets<'_> {
+impl Pages for GivenDatasheets {
     fn page(&mut self, sha256: &str, page: usize) -> Result<Option<Vec<Line>>> {
         ensure!(
             sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -277,7 +274,7 @@ impl Pages for GivenDatasheets<'_> {
         let Some(pdf) = self.open.get(&sha) else {
             return Ok(None);
         };
-        Ok(Some(pdf.read_lines(page, self.is_cancelled)?))
+        Ok(Some(pdf.read_lines(page)?))
     }
 }
 

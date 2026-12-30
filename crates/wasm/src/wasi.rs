@@ -897,7 +897,15 @@ pub fn link(linker: &mut Linker<State>) -> Anyhow<()> {
         "path_create_directory",
         |c: Call<'_>, fd: i32, name: u32, len: u32| simple(c, |m, s| {
             let name = get_name(m, name, len)?;
-            Ok(fs::create_dir(s.locate_to_change(fd, &name)?)?)
+            let (path, write) = s.locate(fd, &name)?;
+            // Programs make sure of a folder by making it, and go on when it is there already.
+            if path.is_dir() {
+                return errno(EEXIST);
+            }
+            if !write {
+                return errno(EROFS);
+            }
+            Ok(fs::create_dir(path)?)
         })
     );
     wasi!(

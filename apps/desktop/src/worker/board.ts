@@ -123,7 +123,10 @@ export const parseEvidence = (raw: Record<string, unknown>): BoardEvidence[] =>
     if (strings(e.dependsOn).length > 0) evidence.dependsOn = strings(e.dependsOn);
     if (str(e.instrument)) evidence.instrument = str(e.instrument);
     if (str(e.reading)) evidence.reading = str(e.reading);
-    const quotes = records(e.quotes).map((q) => ({ ...(num(q.page) > 0 ? { page: num(q.page) } : {}), text: str(q.text) }));
+    const quotes = records(e.quotes).map((q) => ({
+      ...(num(q.page) > 0 ? { page: num(q.page) } : {}),
+      text: str(q.text),
+    }));
     if (quotes.length > 0) evidence.quotes = quotes;
     if (review)
       evidence.review = {
