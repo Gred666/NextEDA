@@ -346,7 +346,7 @@ fn what_a_user_plugin_may_not_be() {
         move |m: &mut Value| {
             script(m);
             match key {
-                "entry" | "objectFingerprints" | "kind" | "id" => m[key] = value.clone(),
+                "entry" | "observationTools" | "kind" | "id" => m[key] = value.clone(),
                 _ => m["permissions"][key] = value.clone(),
             }
         }
@@ -403,10 +403,9 @@ fn what_a_user_plugin_may_not_be() {
     );
     refused(&|m| (wasm(m), m["id"] = json!("pack-tools")).1, "撞上");
     refused(&process("id", json!("pack-tools")), "撞上");
-    refused(
-        &process("objectFingerprints", json!({ "tool": "t", "files": ["a"] })),
-        "证据",
-    );
+    // Whoever installs a plugin can have it say which of its tools check, like any other.
+    assert_eq!(check(&process("observationTools", json!(["drc"]))), Ok(()));
+    refused(&process("observationTools", json!(["No"])), "tool name");
 }
 
 #[test]

@@ -73,6 +73,10 @@
       "node"
     ]
   },
+  "observationTools": [
+    "schreview_run",
+    "schreview_merge"
+  ],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"

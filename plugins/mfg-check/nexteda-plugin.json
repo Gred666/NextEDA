@@ -33,6 +33,11 @@
       "node"
     ]
   },
+  "observationTools": [
+    "mfg_cross_check",
+    "mfg_dfm_check",
+    "mfg_pad_copper"
+  ],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"

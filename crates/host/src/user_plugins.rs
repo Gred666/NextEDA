@@ -393,13 +393,6 @@ fn broken_rule(
             "改成 \"none\" 或 \"project-readonly\"",
         ));
     }
-    if m.object_fingerprints.is_some() {
-        return Some((
-            "objectFingerprints",
-            "它决定证据过没过期，只接受自带插件声明",
-            "删掉这一项",
-        ));
-    }
     match m.kind {
         PluginKind::Pack => None,
         PluginKind::Process | PluginKind::Wasm => {

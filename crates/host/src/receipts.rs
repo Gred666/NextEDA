@@ -65,6 +65,10 @@ pub struct Receipt {
     pub tool: String,
     /// The tool was marked `readOnlyHint: true` in what the plugin reported.
     pub read_only: bool,
+    /// Whether the plugin's manifest names the tool as one that checks (`observationTools`);
+    /// absent when the plugin does not say, and in receipts from before #591.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observes: Option<bool>,
     /// What the host told the plugin about the workbench instrument it was to read (#296).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrument: Option<InstrumentCall>,
@@ -299,6 +303,7 @@ impl ReceiptBook {
                 },
                 tool: tool.to_owned(),
                 read_only,
+                observes: plugin.observes(tool),
                 instrument: None,
                 arguments_sha256: canonical_sha256(&arguments)?,
                 arguments: small.then_some(arguments),

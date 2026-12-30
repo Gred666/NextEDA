@@ -22,6 +22,9 @@
       "node"
     ]
   },
+  "observationTools": [
+    "bringup_check_readings"
+  ],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"

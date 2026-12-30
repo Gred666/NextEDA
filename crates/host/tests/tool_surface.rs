@@ -4,6 +4,7 @@
 //! Needs `node` (override with `NEXTEDA_NODE`); no EDA software and no network.
 
 use nexteda_plugin_sdk::tool_surface::{assert_tool_surface, list_tools_over_stdio};
+use nexteda_plugin_sdk::{PluginKind, PluginManifest};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -127,4 +128,37 @@ fn every_process_plugin_has_a_snapshot_and_no_snapshot_is_orphaned() {
         expected, present,
         "tool-surface/ must hold exactly one <plugin directory>.json per process plugin, plus host.json and plugin-manager.json"
     );
+}
+
+/// #588: a "pass" rests only on tools their plugin names as checks, so every plugin here says
+/// which these are, and names none that does not exist or that changes the design.
+#[test]
+fn every_plugin_says_which_of_its_tools_check() {
+    let read =
+        |path: &Path| -> Value { serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap() };
+    let surfaces = std::fs::read_dir(repo_root().join("tool-surface")).unwrap();
+    let mut tools: Vec<Value> = Vec::new();
+    for surface in surfaces {
+        let surface = read(&surface.unwrap().path());
+        tools.extend(surface["tools"].as_array().unwrap().iter().cloned());
+    }
+    let mut seen = 0;
+    for dir in std::fs::read_dir(repo_root().join("plugins")).unwrap() {
+        let file = dir.unwrap().path().join("nexteda-plugin.json");
+        let manifest: PluginManifest = serde_json::from_value(read(&file)).unwrap();
+        if manifest.kind == PluginKind::Pack {
+            continue;
+        }
+        seen += 1;
+        let id = &manifest.id;
+        let checks = manifest.observation_tools;
+        let checks = checks.unwrap_or_else(|| panic!("{id} has no observationTools"));
+        for name in checks {
+            let tool = tools.iter().find(|t| t["name"] == *name);
+            let tool = tool.unwrap_or_else(|| panic!("{id}: there is no tool {name}"));
+            let read_only = &tool["annotations"]["readOnlyHint"];
+            assert_eq!(*read_only, true, "{id}: {name} changes something");
+        }
+    }
+    assert!(seen >= 11, "only {seen} plugins found");
 }

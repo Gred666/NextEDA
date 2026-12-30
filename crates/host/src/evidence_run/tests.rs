@@ -4,7 +4,7 @@ use crate::receipts::tests::manifest;
 use crate::receipts::{CallEnd, OpenReceipt};
 use crate::runs::{RunDir, allocate_run_dir};
 use crate::workspace::{EvidenceRecord, ManagedWorkspace, RequirementState};
-use nexteda_plugin_sdk::OutputScope;
+use nexteda_plugin_sdk::{OutputScope, PluginManifest};
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -82,7 +82,16 @@ impl Lab {
     }
 
     pub(crate) fn start_as(&self, tool: &str, read_only: bool, arguments: Value) -> Result<Call> {
-        let mut plugin = manifest();
+        self.start_of(manifest(), tool, read_only, arguments)
+    }
+
+    fn start_of(
+        &self,
+        mut plugin: PluginManifest,
+        tool: &str,
+        read_only: bool,
+        arguments: Value,
+    ) -> Result<Call> {
         plugin.permissions.output = OutputScope::RunDir;
         let dir = allocate_run_dir(&self.ws.runs_dir(), &plugin)?;
         let arguments = arguments.as_object();
@@ -176,7 +185,7 @@ fn a_pass_needs_a_run_the_host_saw() -> Result<()> {
     let mut lab = Lab::new()?;
     refused(
         lab.record("pass", None, &[], &[]),
-        "No plugin call has succeeded",
+        "No plugin call that checks something has succeeded",
     );
     let made_up = "nexteda://run/acme_check/1765843200000-1a2b3c4d/";
     refused(
@@ -313,12 +322,49 @@ fn files_the_tool_was_not_given_are_named() -> Result<()> {
         lab.pass(&sums, &["hw/a.sch"], &[]),
         "was not given hw/a.sch",
     );
-    assert!(
-        lab.pass(&sums, &[], &[])?
-            .run
-            .expect("run")
-            .read_no_project_file
-    );
+    // Nor is a calculation with no file of the project any word about the project (#588, 1B).
+    refused(lab.pass(&sums, &[], &[]), "shows nothing about the project");
+    let kept = lab.record("insufficient", Some(&sums), &[], &[])?;
+    assert!(kept.run.expect("run").read_no_project_file);
+    Ok(())
+}
+
+/// #588, 1B: a call that reads the board out or exports it succeeds on any board.
+#[test]
+fn only_a_tool_that_checks_carries_a_pass() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let mut plugin = manifest();
+    plugin.observation_tools = Some(vec!["check".into()]);
+    let run = |lab: &Lab, tool: &str| {
+        let arguments = json!({ "project": "hw/a.sch" });
+        let call = lab.start_of(plugin.clone(), tool, true, arguments)?;
+        lab.answer(call, &CallToolResult::default())
+    };
+    let export = run(&lab, "export")?;
+    refused(lab.pass(&export, &["hw/a.sch"], &[]), "checks nothing");
+    let check = run(&lab, "check")?;
+    // Only what would do is offered.
+    let offered = lab.pass(&export, &["hw/a.sch"], &[]).expect_err("refused");
+    let offered = format!("{offered:#}");
+    assert!(offered.contains(&check), "{offered}");
+    assert_eq!(offered.matches(&export).count(), 1, "{offered}");
+    lab.pass(&check, &["hw/a.sch"], &[])?;
+    // What it did not find is still worth keeping.
+    lab.record("fail", Some(&export), &["hw/a.sch"], &[])?;
+
+    // A check that reads what the export made.
+    let call = lab.start_of(
+        plugin.clone(),
+        "export",
+        true,
+        json!({ "project": "hw/a.sch" }),
+    )?;
+    let net = call.dir().join("a.net");
+    fs::write(&net, "NET")?;
+    lab.answer(call, &CallToolResult::default())?;
+    let call = lab.start_of(plugin, "check", true, json!({ "netlist": net }))?;
+    let review = lab.answer(call, &CallToolResult::default())?;
+    lab.pass(&review, &["hw/a.sch"], &[])?;
     Ok(())
 }
 

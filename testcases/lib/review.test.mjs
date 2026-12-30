@@ -63,7 +63,8 @@ async function setup(t) {
       target: { provider: 'deepseek', model: 'm', effort: 'medium' },
       transport,
       host,
-      policy: new runtime.PolicyEngine({ approvalHandler: async () => true }),
+      // The reminder comes before the question, so the steps it is about need not happen.
+      policy: new runtime.PolicyEngine({ approvalHandler: async r => ({ approved: r.action === 'workspace_discard_workcopy' }) }),
       profiles: profiles ?? new runtime.AgentProfileRegistry(),
       onEvent: e => events.push(e),
     });
@@ -220,5 +221,16 @@ test('a review of the work copy covers its promote and stays valid afterwards', 
   assert.deepEqual(run.reminders, [], JSON.stringify(run.history));
   assert.equal(fs.readFileSync(path.join(project, 'board.txt'), 'utf8'), 'R1 1k\n', 'promoted');
   assert.equal(run.evidence[0]?.workcopy, runId);
+  assert.deepEqual((await session([exportBundle])).reminders, []);
+});
+
+test('what a review found on a discarded work copy is not held against the project', { skip: blocked ?? false }, async t => {
+  const { session, project } = await setup(t);
+  await session([delegate()], { verdict: clean });
+  const verdict = { ...clean, outcome: 'issues_found', files: [`.nexteda/workcopy/${runId}/board.txt`] };
+  const tried = await session(inCopy(project, { 'board.txt': 'R1 1k\n' }, delegate(), exportBundle), { verdict });
+  assert.notDeepEqual(tried.reminders, [], 'the copy may still be promoted');
+  const dropped = await session([['workspace_discard_workcopy', { runId }]]);
+  assert.match(dropped.evidence[1]?.archived ?? '', /discarded/, JSON.stringify(dropped.evidence));
   assert.deepEqual((await session([exportBundle])).reminders, []);
 });

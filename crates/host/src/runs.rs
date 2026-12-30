@@ -588,7 +588,7 @@ mod tests {
                 publisher: "official".into(),
                 status: "unsigned-local".into(),
             },
-            object_fingerprints: None,
+            observation_tools: None,
             output_tools: Vec::new(),
             views: Vec::new(),
             description: None,

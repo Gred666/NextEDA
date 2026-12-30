@@ -27,6 +27,9 @@
       "node"
     ]
   },
+  "observationTools": [
+    "imp_check_board"
+  ],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"

@@ -104,7 +104,7 @@ pub(crate) fn manifest() -> PluginManifest {
             publisher: "test".into(),
             status: "unsigned-local".into(),
         },
-        object_fingerprints: None,
+        observation_tools: None,
         output_tools: Vec::new(),
         views: Vec::new(),
     }

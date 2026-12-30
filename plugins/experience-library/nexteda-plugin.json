@@ -20,6 +20,7 @@
     "credentials": [],
     "externalBinary": []
   },
+  "observationTools": [],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"

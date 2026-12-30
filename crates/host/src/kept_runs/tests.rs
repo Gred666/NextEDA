@@ -139,8 +139,8 @@ fn a_cited_run_stays_and_others_make_room() -> Result<()> {
     for readonly in [false, true] {
         let mut lab = Lab::new(readonly)?;
         let (cited, other) = (
-            lab.call(json!({}), "3.31 V")?,
-            lab.call(json!({}), "3.30 V")?,
+            lab.call(json!({ "board": "board.sch" }), "3.31 V")?,
+            lab.call(json!({ "board": "board.sch" }), "3.30 V")?,
         );
         lab.record(json!({ "run": cited.uri() }))?;
         lab.calls(25)?;
@@ -167,12 +167,12 @@ fn a_cited_run_stays_and_others_make_room() -> Result<()> {
 #[test]
 fn whatever_names_a_run_keeps_it() -> Result<()> {
     let mut lab = Lab::new(false)?;
-    let first = lab.call(json!({}), "netlist")?;
+    let first = lab.call(json!({ "board": "board.sch" }), "netlist")?;
     let second = lab.call(
         json!({ "netlist": format!("{}exchange.log", first.uri()) }),
         "review",
     )?;
-    let mentioned = lab.call(json!({}), "photo")?;
+    let mentioned = lab.call(json!({ "board": "board.sch" }), "photo")?;
     let record = lab.record(json!({ "run": second.uri() }))?;
     assert_eq!(record.runs, [second.uri(), first.uri()]);
     let text = format!("see {}exchange.log, page 2", mentioned.uri());
@@ -243,7 +243,7 @@ fn damage_to_the_log_frees_no_cited_run() -> Result<()> {
         for (what, harm) in harms {
             let mut lab = Lab::new(readonly)?;
             let old: Vec<RunDir> = (0..7)
-                .map(|_| lab.call(json!({}), "3.31 V"))
+                .map(|_| lab.call(json!({ "board": "board.sch" }), "3.31 V"))
                 .collect::<Result<_>>()?;
             lab.record(json!({ "run": old[0].uri() }))?;
             lab.record(json!({ "run": old[1].uri() }))?;
@@ -277,7 +277,7 @@ fn damage_to_the_log_frees_no_cited_run() -> Result<()> {
 #[test]
 fn only_runs_are_deleted() -> Result<()> {
     let lab = Lab::new(false)?;
-    let first = lab.call(json!({}), "3.31 V")?;
+    let first = lab.call(json!({ "board": "board.sch" }), "3.31 V")?;
     let runs = lab.ws.runs_dir().join(SLUG);
     fs::create_dir(runs.join("keep-me"))?;
     fs::write(lab.receipts().join("notes.json"), "{}")?;
@@ -315,7 +315,7 @@ fn only_runs_are_deleted() -> Result<()> {
 #[test]
 fn a_log_that_cannot_be_read_keeps_everything_old() -> Result<()> {
     let lab = Lab::new(false)?;
-    let old = lab.call(json!({}), "3.31 V")?;
+    let old = lab.call(json!({ "board": "board.sch" }), "3.31 V")?;
     lab.calls(30)?;
     let newest = fs::read_dir(lab.ws.runs_dir().join(SLUG))?.count();
     let elsewhere = lab.dir.path().join("elsewhere");
@@ -377,7 +377,7 @@ fn a_deleted_or_changed_original_is_said() -> Result<()> {
     ];
     for (i, (harm, state, named)) in harms.into_iter().enumerate() {
         let mut lab = Lab::new(false)?;
-        let run = lab.call(json!({}), "3.31 V")?;
+        let run = lab.call(json!({ "board": "board.sch" }), "3.31 V")?;
         lab.record(json!({ "run": run.uri() }))?;
         assert_eq!(lab.states()?, [Some(Kept)], "{i}");
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -401,7 +401,7 @@ fn a_deleted_or_changed_original_is_said() -> Result<()> {
 #[test]
 fn a_run_cannot_go_between_its_check_and_the_record() -> Result<()> {
     let lab = Lab::new(false)?;
-    let run = lab.call(json!({}), "3.31 V")?;
+    let run = lab.call(json!({ "board": "board.sch" }), "3.31 V")?;
     let kept = lab.ws.kept_runs();
     let mut draft: EvidenceRecord = serde_json::from_value(json!({
         "id": 0, "subject": "s", "verdict": "pass", "source": "measurement", "reference": "r",
@@ -427,7 +427,7 @@ fn a_run_cannot_go_between_its_check_and_the_record() -> Result<()> {
 #[test]
 fn a_run_a_call_reads_stays_for_that_call() -> Result<()> {
     let lab = Lab::new(false)?;
-    let input = lab.call(json!({}), "netlist")?;
+    let input = lab.call(json!({ "board": "board.sch" }), "netlist")?;
     let link = format!("{}exchange.log", input.uri());
     let reading = lab.ws.kept_runs().in_use([link.as_str()]);
     lab.calls(30)?;
@@ -441,7 +441,7 @@ fn a_run_a_call_reads_stays_for_that_call() -> Result<()> {
 #[test]
 fn what_was_deleted_goes_on_record_once() -> Result<()> {
     let mut lab = Lab::new(false)?;
-    let first = lab.call(json!({}), "3.31 V")?;
+    let first = lab.call(json!({ "board": "board.sch" }), "3.31 V")?;
     // Room is made only once there are enough to delete at once.
     lab.calls(MAX_RUNS_KEPT_PER_PLUGIN + CLEANED_AT_ONCE - 2)?;
     assert!(lab.whole(&first), "not for a few only");
@@ -469,16 +469,16 @@ fn another_host_s_conclusions_keep_their_runs_too() -> Result<()> {
         dir: tempdir()?,
         plugin: plugin(),
     };
-    let before = lab.call(json!({}), "3.31 V")?;
+    let before = lab.call(json!({ "board": "board.sch" }), "3.31 V")?;
     lab.calls(30)?;
     assert!(lab.nothing_left(&before), "the log was read once already");
-    let run = lab.call(json!({}), "3.31 V")?;
+    let run = lab.call(json!({ "board": "board.sch" }), "3.31 V")?;
     other.record(json!({ "run": run.uri() }))?;
     lab.calls(30)?;
     assert!(lab.whole(&run));
     let busy = File::open(lab.logs().join("lock"))?;
     busy.lock()?;
-    let held = lab.call(json!({}), "3.31 V")?;
+    let held = lab.call(json!({ "board": "board.sch" }), "3.31 V")?;
     lab.calls(30)?;
     assert!(
         lab.whole(&held),
@@ -490,8 +490,8 @@ fn another_host_s_conclusions_keep_their_runs_too() -> Result<()> {
 #[test]
 fn a_delivery_carries_the_originals() -> Result<()> {
     let mut lab = Lab::new(false)?;
-    let run = lab.call(json!({}), "3.31 V")?;
-    let harmed = lab.call(json!({}), "3.30 V")?;
+    let run = lab.call(json!({ "board": "board.sch" }), "3.31 V")?;
+    let harmed = lab.call(json!({ "board": "board.sch" }), "3.30 V")?;
     lab.record(json!({ "run": run.uri() }))?;
     lab.record(json!({ "run": harmed.uri() }))?;
     fs::write(harmed.path.join("exchange.log"), "3.33 V")?;
@@ -532,8 +532,8 @@ fn a_delivery_leaves_out_what_only_a_made_up_line_names() -> Result<()> {
     let _before = crate::conclusions::tests::BeforeSigning::begin();
     let mut lab = Lab::new(false)?;
     let (cited, private) = (
-        lab.call(json!({}), "3.31 V")?,
-        lab.call(json!({}), "not for others")?,
+        lab.call(json!({ "board": "board.sch" }), "3.31 V")?,
+        lab.call(json!({ "board": "board.sch" }), "not for others")?,
     );
     lab.record(json!({ "run": cited.uri() }))?;
     let path = lab.logs().join("evidence.jsonl");

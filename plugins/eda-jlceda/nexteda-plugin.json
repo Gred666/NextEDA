@@ -40,14 +40,12 @@
       "easyeda-pro"
     ]
   },
+  "observationTools": [
+    "jlceda_check_design",
+    "jlceda_read_ratlines"
+  ],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"
-  },
-  "objectFingerprints": {
-    "tool": "jlceda_object_fingerprints",
-    "files": [
-      "**/*.eprj3"
-    ]
   }
 }

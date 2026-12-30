@@ -100,6 +100,13 @@ pub(crate) fn cited_run(
             named(&receipt),
             receipt.error.as_deref().unwrap_or("no answer")
         );
+        ensure!(
+            receipt.observes != Some(false),
+            "{} checks nothing: its plugin does not list {} among the tools whose answer settles whether something holds (`observationTools`), so it cannot carry a \"pass\". {}",
+            named(&receipt),
+            receipt.tool,
+            recent_runs(receipts)
+        );
         outputs_unchanged(runs_root, &run, &receipt)?;
         nothing_reported_against(&receipt, input)?;
     }
@@ -111,6 +118,7 @@ pub(crate) fn cited_run(
         &mut reads,
     );
     let given = |path: &String| reads.iter().any(|r| r.files.contains_key(path));
+    let read_no_project_file = reads.iter().all(|r| r.files.is_empty());
     let files_not_read: Vec<String> = bound.keys().filter(|p| !given(p)).cloned().collect();
     if must_hold {
         origin?;
@@ -126,6 +134,12 @@ pub(crate) fn cited_run(
             list(unread),
             left_out(&receipt)
         );
+        ensure!(
+            !read_no_project_file,
+            "{} was given no file of this project, so it shows nothing about the project. {}Run the tool on the project's own files, or on what an earlier call made from them.",
+            named(&receipt),
+            left_out(&receipt)
+        );
         for read in &reads {
             read.matches(bound, current, input.run_id.as_deref())?;
         }
@@ -133,7 +147,7 @@ pub(crate) fn cited_run(
     Ok(Some(EvidenceRun {
         uri,
         receipt_sha256,
-        read_no_project_file: reads.iter().all(|r| r.files.is_empty()),
+        read_no_project_file,
         files_not_read,
         plugin: receipt.plugin.id,
         plugin_version: receipt.plugin.version,
@@ -405,14 +419,15 @@ fn recent_runs(receipts: &Receipts) -> String {
         .filter_map(|run| receipts.load(run).ok().flatten())
         .filter(|read| read.must_count().is_ok())
         .map(|read| read.receipt)
-        .filter(|receipt| receipt.outcome == Outcome::Ok)
+        .filter(|r| r.outcome == Outcome::Ok && r.observes != Some(false))
         .take(RECENT_RUNS)
         .map(|receipt| format!("{} {}", receipt.tool, receipt.run))
         .collect();
     if recent.is_empty() {
-        return "No plugin call has succeeded in this project recently.".to_owned();
+        return "No plugin call that checks something has succeeded in this project recently."
+            .to_owned();
     }
-    format!("Latest successful calls: {}.", recent.join("; "))
+    format!("Latest successful checks: {}.", recent.join("; "))
 }
 
 #[cfg(test)]
