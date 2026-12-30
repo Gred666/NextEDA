@@ -114,7 +114,7 @@ fn a_plugin_has_a_program_run_that_the_user_pointed_at() {
     let refused = host.call("plugins_set_program", set(&probe));
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(
-        host.asked[0].contains(probe.to_str().unwrap()),
+        host.asked[0].contains(&probe.to_str().unwrap().replace('\\', "/")),
         "{:?}",
         host.asked
     );
