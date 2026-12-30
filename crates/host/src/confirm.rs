@@ -303,6 +303,9 @@ pub fn render_prompt(
     }
 }
 
+/// Many edits of one work copy would push the rest of the message out of sight.
+const MAX_TOLD_IN_MESSAGE: usize = 200;
+
 /// Adds what plugins said they changed, as theirs: quoted line by line behind `| `.
 pub fn with_told(
     mut prompt: ConfirmationPrompt,
@@ -315,8 +318,11 @@ pub fn with_told(
     }
     let message = &mut prompt.message;
     message.push_str("\n改了什么，插件自己是这样说的，宿主没有核对，以上面的清单为准：");
+    let mut quoted = 0;
     for (n, one) in (1..).zip(told) {
-        let _ = write!(message, "\n插件「{}」说：", escape_for_prompt(&one.by));
+        if quoted < MAX_TOLD_IN_MESSAGE {
+            let _ = write!(message, "\n插件「{}」说：", escape_for_prompt(&one.by));
+        }
         // A later change made what an earlier one said of it out of date.
         let now = if n == told.len() {
             &one.changes.now[..]
@@ -330,8 +336,15 @@ pub fn with_told(
             .chain(&one.changes.notes)
             .chain(now)
         {
-            let _ = write!(message, "\n| {}", escape_for_prompt(line));
+            quoted += 1;
+            if quoted <= MAX_TOLD_IN_MESSAGE {
+                let _ = write!(message, "\n| {}", escape_for_prompt(line));
+            }
         }
+    }
+    if quoted > MAX_TOLD_IN_MESSAGE {
+        let left = quoted - MAX_TOLD_IN_MESSAGE;
+        let _ = write!(message, "\n插件另外还说了 {left} 行，这里没有列出。");
     }
     if !untold.is_empty() {
         let _ = write!(
@@ -606,6 +619,16 @@ mod tests {
         let prompt = with_told(render_prompt("确认", &[], &"cd".repeat(32)), &all, &[]);
         let quoted = prompt.message.lines().filter(|l| l.starts_with("| "));
         assert_eq!(quoted.collect::<Vec<_>>(), ["| 一", "| 二", "| 都接上了"]);
+        // Of very many edits the first are quoted, and the rest are counted.
+        let many = vec![told("一", "还差 2 处"); MAX_TOLD_IN_MESSAGE + 5];
+        let prompt = with_told(render_prompt("确认", &[], &"cd".repeat(32)), &many, &[]);
+        let quoted = prompt.message.lines().filter(|l| l.starts_with("| "));
+        assert_eq!(quoted.count(), MAX_TOLD_IN_MESSAGE);
+        assert!(
+            prompt.message.contains("另外还说了 6 行"),
+            "{}",
+            prompt.message
+        );
     }
 
     #[test]
