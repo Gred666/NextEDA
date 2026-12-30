@@ -13,6 +13,7 @@ pub mod plugin_install;
 pub mod plugin_manager;
 pub mod plugin_test;
 pub mod seed_cache;
+mod system_proxy;
 pub mod trust;
 pub(crate) mod vendors;
 pub mod web_get;

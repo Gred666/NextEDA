@@ -277,9 +277,13 @@ fn again(old: &EvidenceView, new: &EvidenceView, recorded_later: bool) -> bool {
             if (&a.plugin, &a.tool) != (&b.plugin, &b.tool) || a.ended_unix_ms >= b.ended_unix_ms {
                 return false;
             }
+            // The same tool says the same of the same files, so under another name it is about
+            // something else it said.
+            let saw_the_same = a.read_sha256 == b.read_sha256
+                && a.plugin_content_sha256 == b.plugin_content_sha256;
             // Other arguments are another question, say with looser limits. A tool that was given
             // no file was given the design itself in them.
-            a.check.is_some() && a.check == b.check
+            a.check.is_some() && a.check == b.check && (same_subject || !saw_the_same)
                 || a.read_no_project_file && b.read_no_project_file && same_subject
         }
         (Some(_), None) => false,

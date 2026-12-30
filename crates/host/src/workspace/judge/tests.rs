@@ -143,7 +143,7 @@ fn a_check_is_known_again_by_what_it_asks() -> Result<()> {
         let receipt = lab.ws.receipts().load(&parse_run_uri(&run)?)?;
         let mut receipt = receipt.expect("a receipt").receipt;
         receipt.arguments = Some(arguments);
-        crate::evidence_run::question(&receipt)
+        crate::evidence_run::question(lab.ws.receipts(), &receipt)
     };
     let same = [
         json!({ "in": ["hw/a.net"], "n": 1 }),
@@ -155,19 +155,79 @@ fn a_check_is_known_again_by_what_it_asks() -> Result<()> {
     for one in &same {
         assert_eq!(of(one.clone())?, first, "{one}");
     }
-    let export =
-        |run: &str, file: &str| json!({ "in": format!("nexteda://run/acme_check/{run}/{file}") });
-    let (a, b) = ("1798621849126-d189c16e", "1798621849127-d189c16f");
-    let made = of(export(a, "x1/a.net"))?;
-    assert_eq!(of(export(b, "y2/a.net"))?, made);
     for other in [
-        export(a, "x1/b.net"),
         json!({ "in": ["hw/b.net"], "n": 1 }),
         json!({ "in": ["hw/a.net"], "n": 2 }),
     ] {
         assert_ne!(of(other.clone())?, first, "{other}");
-        assert_ne!(of(other.clone())?, made, "{other}");
     }
+
+    // The same export made again is the same; another file of it is not, nor is one that nobody
+    // has a record of.
+    let lab = Lab::new()?;
+    let of = |link: String| -> Result<Option<String>> {
+        let run = lab.run_linked(json!({ "in": link }))?;
+        let receipt = lab.ws.receipts().load(&parse_run_uri(&run)?)?;
+        crate::evidence_run::question(lab.ws.receipts(), &receipt.expect("a receipt").receipt)
+    };
+    let export = |folder: &str| -> Result<String> {
+        let call = lab.start_as("export", true, json!({ "project": "hw/a.sch" }))?;
+        fs::create_dir(call.dir().join(folder))?;
+        for file in ["a.net", "b.net"] {
+            fs::write(call.dir().join(folder).join(file), folder)?;
+        }
+        Ok(format!(
+            "{}{folder}",
+            lab.answer(call, &CallToolResult::default())?
+        ))
+    };
+    let (x, y) = (export("x1")?, export("y2")?);
+    let made = of(format!("{x}/a.net"))?;
+    assert_eq!(of(format!("{y}/a.net"))?, made);
+    assert_ne!(of(format!("{x}/b.net"))?, made);
+    let receipts = lab.root.join(".nexteda/receipts/acme_check");
+    let id = y.trim_end_matches("/y2").rsplit('/').next().expect("id");
+    fs::remove_file(receipts.join(format!("{id}.json")))?;
+    assert_ne!(of(format!("{y}/a.net"))?, made);
+    Ok(())
+}
+
+/// Two boards of one project export under the same file name.
+#[test]
+fn a_check_of_one_board_does_not_answer_for_another() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let export = |lab: &Lab, board: &str| -> Result<String> {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let call = lab.start_as("export", true, json!({ "project": board }))?;
+        fs::write(call.dir().join("board.enet"), board)?;
+        let run = lab.answer(call, &CallToolResult::default())?;
+        lab.run_linked(json!({ "netlist": format!("{run}board.enet") }))
+    };
+    let (a, b) = (export(&lab, "hw/a.sch")?, export(&lab, "hw/b.sch")?);
+    lab.conclude(json!({ "run": a, "subject": "review" }))?;
+    let pass = json!({ "run": b, "verdict": "pass", "files": ["hw/b.sch"], "subject": "review" });
+    lab.conclude(pass)?;
+    assert_eq!(archived(&lab.list()?), [None, None]);
+    // The same board, exported and reviewed again, does.
+    lab.change("hw/a.sch", "R1 22k!")?;
+    let a = export(&lab, "hw/a.sch")?;
+    lab.conclude(json!({ "run": a, "verdict": "pass", "subject": "review" }))?;
+    let why = "#3 is the same check made later";
+    assert_eq!(archived(&lab.list()?), [Some(why), None, None]);
+    Ok(())
+}
+
+/// The same tool says the same of the same files: a pass beside its finding is about something else.
+#[test]
+fn a_pass_on_an_unchanged_file_hides_no_finding_of_another_name() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let first = lab.run(json!({ "project": "hw/a.sch" }))?;
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let again = lab.run(json!({ "project": "hw/a.sch" }))?;
+    lab.conclude(json!({ "run": first, "subject": "R1 runs too hot" }))?;
+    let pass = json!({ "run": again, "verdict": "pass", "subject": "the netlist can be read" });
+    lab.conclude(pass)?;
+    assert_eq!(archived(&lab.list()?), [None, None]);
     Ok(())
 }
 

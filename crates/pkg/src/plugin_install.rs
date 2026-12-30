@@ -776,6 +776,24 @@ impl Installer<'_> {
         };
         let repo = git2::Repository::init_bare(staging.join("repo")).map_err(network)?;
         let mut remote = repo.remote_anonymous(url).map_err(network)?;
+        let mut proxy = git2::ProxyOptions::new();
+        // libgit2 finds the variables and git's own setting, not the system's proxy.
+        let system = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|url| crate::system_proxy::proxy_for(&url));
+        match &system {
+            Some(system) if system.scheme().starts_with("http") => {
+                proxy.url(system.as_str()).map_err(|e| {
+                    bad(
+                        format!("代理设置用不了：{}", e.message()),
+                        "检查系统的代理设置",
+                    )
+                })?;
+            }
+            _ => {
+                proxy.auto();
+            }
+        }
         let mut callbacks = git2::RemoteCallbacks::new();
         // Never the user's credentials: without this libgit2 signs in to intranet hosts with
         // the Windows login. It does not cover this computer: see `is_this_computer`.
@@ -786,8 +804,6 @@ impl Installer<'_> {
             !too_big.get() && !(self.cancelled)()
         });
         let mut options = git2::FetchOptions::new();
-        let mut proxy = git2::ProxyOptions::new();
-        proxy.auto();
         options
             .remote_callbacks(callbacks)
             .proxy_options(proxy)
