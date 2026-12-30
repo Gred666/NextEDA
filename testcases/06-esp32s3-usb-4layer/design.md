@@ -40,8 +40,8 @@
 | `fixtures/fault_antenna_keepout.json` | `L3` 地平面右边界延展至 `x = 46 mm`，侵入天线净空框 `6 mm` | 仅 `SI-003`（`P0`，1 条，`layers: ["L3"]`，无额外层或规则误报） |
 | `fixtures/fault_impedance_out_of_spec.json` | `USB_DP`/`USB_DM` 线宽改为 `0.26 mm`（2D FVM `signoff` 实算 `66.37 Ω`，`-26.26%`）、`RF_50` 线宽改为 `0.30 mm`（实算 `35.25 Ω`，`-29.50%`） | 仅 `SI-004`（`P0`，2 条，均超 ±10% 容差，无额外误报） |
 
-## 4. 后续 `jlceda_read_board` 几何导出接入边界
+## 4. 从真实的板子取几何
 
-当前 `plugins/eda-jlceda` 的 `jlceda_read_board` 仅返回器件摆放、不含网络名的过孔及 PADS 网表，尚未输出 PCB 铜走线（`PCB_PrimitiveLine`）、内电层铺铜/挖空（`PCB_PrimitivePoured`/`PCB_PrimitiveFill`）、禁布区（`PCB_PrimitiveRegion`）与过孔网络归属（详见 [叠层与受控阻抗检查插件](../../docs/叠层与受控阻抗检查插件.md#12-对照-originmain27a4f44的事实核实)）。
+`jlceda_read_board` 带 `geometry: true` 时，把板框、层数、钻孔、焊盘、走线、铺铜和禁布区写成 `imp_check_board` 能直接读的 `pcbGeometry` 文件（做法和真机记录见 [嘉立创CLI适配器](../../docs/嘉立创CLI适配器.md)）。
 
-因此本用例离线部分采用标准 `pcbGeometry` JSON 夹具（字段契约 `{ layerCount, traces, planes, vias, pads }`）驱动真实 `nexteda-host` 与 `nexteda.impedance-check`。待后续 `eda-jlceda` 扩展 `jlceda_read_board` 输出同构 `pcbGeometry` 字段后，可直接把导出的几何 JSON 接入同一条 `imp_check_board` 链路，无需改动检查规则与判定口径。
+本用例的离线部分仍用手写的 `pcbGeometry` 夹具（字段 `{ layerCount, traces, planes, vias, pads }`）驱动真实的 `nexteda-host` 和 `nexteda.impedance-check`，因为还没有一块真的 ESP32-S3 四层板。真机读回的几何只在用例 1 的板和官方四层板上跑过。
