@@ -78,8 +78,8 @@ async fn a_helper_that_is_gone_leaves_nobody_waiting() {
         return eprintln!("skipped: no node");
     };
     let web = web(&node);
-    // The second still reads what it is asked, so that asking it again does not fail by itself.
-    for end in ["https://a.example/quit", "https://a.example/hush"] {
+    // After the second the helper still runs and takes what it is asked, but nobody listens to it.
+    for end in ["https://a.example/quit", "https://a.example/babble"] {
         let call = web.open().unwrap();
         for _ in 0..2 {
             let answer = tokio::time::timeout(Duration::from_secs(10), web.answer(ask(&call, end)));
