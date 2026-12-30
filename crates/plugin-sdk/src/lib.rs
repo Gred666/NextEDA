@@ -37,19 +37,27 @@ pub const PACKS_META_KEY: &str = "io.nexteda/packs";
 pub const PLUGIN_CONFIRM_META_KEY: &str = "io.nexteda/pluginConfirm";
 pub const MAX_DECLARED_PACKS: usize = 16;
 
+impl PluginKind {
+    /// Whether the plugin is a program the host starts and calls.
+    pub fn runs(self) -> bool {
+        self != Self::Pack
+    }
+}
+
 /// `initialize` capability (`experimental`, any object) of a process plugin that keeps something
 /// in memory from one call to the next: the host does not stop it for being idle.
 pub const KEEP_RUNNING_CAPABILITY: &str = "io.nexteda/keepRunning";
 
 /// Plugin classification enforced by the Rust host.
-/// Active layers in NextEDA v2: `Pack` (Layer 1) and `Process` (Layer 2 standard MCP).
-/// `Wasm` is retained as a reserved schema slot (deferred; host rejects loading it explicitly).
+/// `Process` and `Wasm` both are programs speaking standard MCP on stdio; they differ in what runs
+/// them and in what holds them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PluginKind {
     /// Layer 1: pure data & hardware engineering skills (JSON/Markdown, zero executable code).
     Pack,
-    /// Reserved schema slot for future deterministic WASM computation (deferred in v2).
+    /// Layer 2: a WebAssembly module (WASI preview 1) that `nexteda-wasm` interprets. The same file
+    /// runs on every system, and reaches only the folders its permissions name.
     Wasm,
     /// Layer 2: supervised subprocess speaking standard MCP with least-privilege permissions.
     Process,
@@ -322,7 +330,7 @@ impl PluginManifest {
             "contentSha256 must be 64 lowercase hex chars"
         );
         match self.kind {
-            PluginKind::Pack | PluginKind::Wasm => {
+            PluginKind::Pack => {
                 ensure!(
                     self.permissions.filesystem == FilesystemScope::None,
                     "{:?} plugin {} must declare filesystem=none",
@@ -367,12 +375,27 @@ impl PluginManifest {
                     self.id
                 );
             }
-            PluginKind::Process => {
+            PluginKind::Process | PluginKind::Wasm => {
                 ensure!(
                     self.entry.as_deref().is_some_and(|e| !e.trim().is_empty()),
-                    "process plugin {} must declare a non-empty entry",
+                    "{:?} plugin {} must declare a non-empty entry",
+                    self.kind,
                     self.id
                 );
+                if self.kind == PluginKind::Wasm {
+                    ensure!(
+                        self.permissions.network == "none"
+                            && self.permissions.credentials.is_empty()
+                            && self.permissions.external_binary.is_empty(),
+                        "wasm plugin {} cannot request network, credentials or external binaries",
+                        self.id
+                    );
+                    ensure!(
+                        self.permissions.filesystem != FilesystemScope::WorkcopyOnly,
+                        "wasm plugin {} cannot request filesystem=workcopy-only",
+                        self.id
+                    );
+                }
                 if self.permissions.data == DataScope::PluginData {
                     ensure!(
                         self.permissions.network == "none",
@@ -536,61 +559,50 @@ mod tests {
     }
 
     #[test]
-    fn pack_and_wasm_cannot_request_filesystem_or_network() {
-        let mut manifest = PluginManifest {
-            schema_version: 1,
-            id: "nexteda.sample-wasm".into(),
-            name: "Sample WASM".into(),
-            version: "0.1.0".into(),
-            kind: PluginKind::Wasm,
-            license: "Apache-2.0".into(),
-            entry: Some("check.wasm".into()),
-            files: vec!["check.wasm".into()],
-            content_sha256: "0".repeat(64),
-            permissions: PluginPermissions {
-                filesystem: FilesystemScope::None,
-                output: OutputScope::None,
-                data: DataScope::None,
-                confirm: false,
-                packs: vec![],
-                network: "none".into(),
-                credentials: vec![],
-                external_binary: vec![],
-                devices: Vec::new(),
-            },
-            signature: PluginSignature {
-                publisher: "official".into(),
-                status: "unsigned-local".into(),
-            },
-            object_fingerprints: None,
-            output_tools: Vec::new(),
-            views: Vec::new(),
-            description: None,
+    fn a_pack_asks_for_nothing_and_wasm_only_for_folders() {
+        let ok = |change: &dyn Fn(&mut PluginManifest)| {
+            let mut m = process_manifest();
+            m.object_fingerprints = None;
+            m.permissions.filesystem = FilesystemScope::None;
+            m.permissions.output = OutputScope::None;
+            change(&mut m);
+            m.validate().is_ok()
         };
-        assert!(manifest.validate().is_ok());
-
-        manifest.permissions.filesystem = FilesystemScope::ProjectReadonly;
-        assert!(manifest.validate().is_err());
-
-        manifest.permissions.filesystem = FilesystemScope::None;
-        manifest.permissions.output = OutputScope::RunDir;
-        assert!(manifest.validate().is_err());
-
-        manifest.permissions.output = OutputScope::None;
-        manifest.permissions.network = "allowlist:example.com".into();
-        assert!(manifest.validate().is_err());
-
-        manifest.permissions.network = "none".into();
-        manifest.permissions.data = DataScope::PluginData;
-        assert!(manifest.validate().is_err());
-
-        manifest.permissions.data = DataScope::None;
-        manifest.permissions.confirm = true;
-        assert!(manifest.validate().is_err());
-
-        manifest.permissions.confirm = false;
-        manifest.permissions.packs = vec!["nexteda.pack-a".into()];
-        assert!(manifest.validate().is_err());
+        let folders: [fn(&mut PluginManifest); 5] = [
+            |m| m.permissions.filesystem = FilesystemScope::ProjectReadonly,
+            |m| m.permissions.output = OutputScope::RunDir,
+            |m| m.permissions.data = DataScope::PluginData,
+            |m| m.permissions.confirm = true,
+            |m| m.permissions.packs = vec!["nexteda.pack-a".into()],
+        ];
+        let never: [fn(&mut PluginManifest); 5] = [
+            |m| m.permissions.filesystem = FilesystemScope::WorkcopyOnly,
+            |m| m.permissions.network = "allowlist:example.com".into(),
+            |m| m.permissions.credentials = vec!["key".into()],
+            |m| m.permissions.external_binary = vec!["node".into()],
+            |m| m.permissions.devices = vec!["tcp:5025".into()],
+        ];
+        for kind in [PluginKind::Pack, PluginKind::Wasm] {
+            assert!(ok(&|m| m.kind = kind));
+            for (at, change) in folders.iter().enumerate() {
+                let allowed = ok(&|m| {
+                    m.kind = kind;
+                    change(m);
+                });
+                assert_eq!(allowed, kind == PluginKind::Wasm, "{kind:?} {at}");
+            }
+            for (at, change) in never.iter().enumerate() {
+                let allowed = ok(&|m| {
+                    m.kind = kind;
+                    change(m);
+                });
+                assert!(!allowed, "{kind:?} {at}");
+            }
+        }
+        assert!(!ok(&|m| {
+            m.kind = PluginKind::Wasm;
+            m.entry = None;
+        }));
     }
 
     #[test]

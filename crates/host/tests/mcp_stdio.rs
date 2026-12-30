@@ -2948,7 +2948,7 @@ fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<
     assert_eq!(card["previousVersion"], "1.0.0");
     assert_eq!(
         card["adds"],
-        json!(["运行插件自带的脚本", "读这个项目里的文件"])
+        json!(["运行插件自带的程序", "读这个项目里的文件"])
     );
     // A vendor's name is allowed, and the card says nobody checked it.
     assert_eq!(card["brands"], json!(["嘉立创"]));

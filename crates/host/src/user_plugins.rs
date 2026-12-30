@@ -35,6 +35,7 @@ const MAX_VERSION_CHARS: usize = 32;
 pub const MAX_DESCRIPTION_CHARS: usize = 80;
 pub const NODE_EXTENSIONS: [&str; 3] = [".mjs", ".cjs", ".js"];
 pub const PYTHON_EXTENSION: &str = ".py";
+pub const WASM_EXTENSION: &str = ".wasm";
 
 /// Why an installed plugin did not load: which plugin, which file and line, and what to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -382,7 +383,7 @@ fn broken_rule(
     if p.filesystem == FilesystemScope::WorkcopyOnly {
         return Some((
             "filesystem",
-            "Node 插件还不支持 workcopy-only",
+            "自己装的插件还不支持 workcopy-only",
             "改成 \"none\" 或 \"project-readonly\"",
         ));
     }
@@ -395,16 +396,18 @@ fn broken_rule(
     }
     match m.kind {
         PluginKind::Pack => None,
-        PluginKind::Wasm => Some((
-            "kind",
-            "wasm 插件还不能运行",
-            "改用 \"pack\" 或 \"process\"",
-        )),
-        PluginKind::Process => {
+        PluginKind::Process | PluginKind::Wasm => {
             let entry = m.entry.as_deref().unwrap_or_default();
+            let is_wasm = m.kind == PluginKind::Wasm;
             let is_node = NODE_EXTENSIONS.iter().any(|ext| entry.ends_with(ext));
             let is_python = entry.ends_with(PYTHON_EXTENSION);
-            if !is_node && !is_python {
+            if is_wasm && !entry.ends_with(WASM_EXTENSION) {
+                Some((
+                    "entry",
+                    "wasm 插件的 entry 要是 .wasm 文件",
+                    "entry 写编译好的 .wasm 文件",
+                ))
+            } else if !is_wasm && !is_node && !is_python {
                 Some((
                     "entry",
                     "只收 Node (.mjs/.cjs/.js) 或 Python (.py) 脚本",

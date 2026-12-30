@@ -83,8 +83,9 @@ fn refused(problem: &PluginProblem) -> Value {
 fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
     let mut wont = vec!["联网", "改你的文件", "运行别的程序"];
     if m.permissions.filesystem == FilesystemScope::ProjectReadonly {
-        // On Windows it gets copies of what a call names (`sandbox`), elsewhere the whole project.
-        let project = match cfg!(windows) {
+        // On Windows, and as WebAssembly, it gets copies of what a call names (`sandbox`), elsewhere
+        // the whole project.
+        let project = match cfg!(windows) || m.kind == PluginKind::Wasm {
             true => "这个项目里调用时点名的文件（给它一份副本），和插件自己的文件夹",
             false => "这个项目里的文件，和插件自己的文件夹",
         };
@@ -118,9 +119,9 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<&'static str> {
     let project = |m: &PluginManifest| m.permissions.filesystem == FilesystemScope::ProjectReadonly;
     let output = |m: &PluginManifest| m.permissions.output == OutputScope::RunDir;
     let data = |m: &PluginManifest| m.permissions.data == DataScope::PluginData;
-    let code = |m: &PluginManifest| m.kind == PluginKind::Process;
+    let code = |m: &PluginManifest| m.kind.runs();
     [
-        (code(new) && !code(old), "运行插件自带的脚本"),
+        (code(new) && !code(old), "运行插件自带的程序"),
         (project(new) && !project(old), "读这个项目里的文件"),
         (output(new) && !output(old), "在项目里保存结果文件"),
         (data(new) && !data(old), "跨项目保存插件自己的数据"),

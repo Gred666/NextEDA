@@ -42,6 +42,7 @@ function makeFakeSandbox() {
   writeFile(path.join(targetDir, "nexteda-host.exe"), "fake-host-exe");
   writeFile(path.join(targetDir, "nexteda-cred.exe"), "fake-cred-exe");
   writeFile(path.join(targetDir, "nexteda-pkg.exe"), "fake-pkg-exe");
+  writeFile(path.join(targetDir, "nexteda-wasm.exe"), "fake-wasm-exe");
   writeFile(path.join(targetDir, "nexteda-eda-jlceda.exe"), "fake-eda-exe");
   writeFile(fakeNode, "fake-node-26-binary");
   const fakeNodeSha = sha256File(fakeNode);
@@ -134,6 +135,7 @@ test("whitelist staging strips non-manifest files, auto-discovers bare .exe, and
     assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-host.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-cred.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-pkg.exe")));
+    assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-wasm.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-eda-jlceda.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "node.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "plugins/eda-jlceda/templates/v1/api.json")));
@@ -265,6 +267,7 @@ test("staging fails when the staged program refuses the seed cache", {
       JSON.stringify({ claim: { id: "nexteda.review-schematic", version: "0.1.0" } }),
     );
     script("nexteda-cred.exe", "exit 0");
+    script("nexteda-wasm.exe", "exit 0");
     script("nexteda-host.exe", '[ "$1" = plugins ] && printf "nexteda.eda-jlceda\\tProcess\\n"; exit 0');
     script("nexteda-pkg.exe", '[ "$1" = plugin ] && { echo "no root key" >&2; exit 1; }; exit 0');
     await assert.rejects(stage, /does not take this seed cache \(1\): no root key/);

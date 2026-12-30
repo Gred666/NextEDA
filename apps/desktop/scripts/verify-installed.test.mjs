@@ -17,11 +17,13 @@ function makeFakeInstall({ includeNgspice = false, extraPlugins = [] } = {}) {
   const hostName = process.platform === "win32" ? "nexteda-host.exe" : "nexteda-host";
   const credName = process.platform === "win32" ? "nexteda-cred.exe" : "nexteda-cred";
   const pkgName = process.platform === "win32" ? "nexteda-pkg.exe" : "nexteda-pkg";
+  const wasmName = process.platform === "win32" ? "nexteda-wasm.exe" : "nexteda-wasm";
   const nodeName = process.platform === "win32" ? "node.exe" : "node";
 
   writeFile(path.join(resourcesDir, hostName), "fake-host-binary");
   writeFile(path.join(resourcesDir, credName), "fake-cred-binary");
   writeFile(path.join(resourcesDir, pkgName), "fake-pkg-binary");
+  writeFile(path.join(resourcesDir, wasmName), "fake-wasm-binary");
   writeFile(path.join(resourcesDir, nodeName), "fake-node-binary");
   writeFile(path.join(resourcesDir, "THIRD-PARTY-NOTICES.txt"), "Notices\n");
 
@@ -295,8 +297,8 @@ test("verifyInstalled rejects missing or empty required installed assets", async
     );
 
     // Without the credential helper the online plugins find no key; without the package helper
-    // nothing can be installed
-    for (const helper of ["nexteda-cred", "nexteda-pkg"]) {
+    // nothing can be installed; without the runtime no WebAssembly plugin starts
+    for (const helper of ["nexteda-cred", "nexteda-pkg", "nexteda-wasm"]) {
       const exe = path.join(box.resourcesDir, process.platform === "win32" ? `${helper}.exe` : helper);
       fs.renameSync(exe, `${exe}.away`);
       await assert.rejects(

@@ -10,10 +10,11 @@ use nexteda_host::plugins::{
     LoadedPlugin, compute_plugin_content_sha256, compute_tool_pin_sha256, plugin_tool_slug,
 };
 use nexteda_host::runs::allocate_run_dir;
+use nexteda_host::sandbox::{Inputs, input_dir};
 use nexteda_host::user_plugins::inspect_plugin;
 use nexteda_host::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
 use nexteda_plugin_sdk::{
-    DATA_DIR_META_KEY, DataScope, McpToolDescriptor, OutputScope, PACKS_META_KEY,
+    DATA_DIR_META_KEY, DataScope, FilesystemScope, McpToolDescriptor, OutputScope, PACKS_META_KEY,
     PROJECT_ROOT_META_KEY, PluginKind, PluginManifest,
 };
 use serde_json::{Value, json};
@@ -35,9 +36,11 @@ const CANARY: &str = "nexteda-canary-5b1f0c";
 const DENIED: &[&str] = &[
     "ERR_ACCESS_DENIED",
     "Access to this API has been restricted",
+    // What `nexteda-wasm` answers, in the words of every libc.
+    "Capabilities insufficient",
 ];
 /// What a refusal names when the tool tried to write, or to read.
-const DENIED_WRITE: &[&str] = &["FileSystemWrite", "allow-fs-write"];
+const DENIED_WRITE: &[&str] = &["FileSystemWrite", "allow-fs-write", "Read-only file system"];
 const DENIED_READ: &[&str] = &["FileSystemRead", "allow-fs-read"];
 const EXIT_GRACE: Duration = Duration::from_secs(3);
 
@@ -541,8 +544,19 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
         .filter(|t| t.annotations["readOnlyHint"] == true)
         .collect();
     for tool in &read_only {
-        let mut params = json!({ "name": tool.name,
-            "arguments": sample_arguments(&tool.input_schema, &project, &sample) });
+        let mut arguments = sample_arguments(&tool.input_schema, &project, &sample);
+        // As the host does it: the module never sees the project, only copies of what is named.
+        let _copies = match (&plugin.manifest, arguments.as_object_mut()) {
+            (m, Some(arguments))
+                if m.kind == PluginKind::Wasm
+                    && m.permissions.filesystem == FilesystemScope::ProjectReadonly =>
+            {
+                let dir = input_dir(&runs, &plugin_tool_slug(&m.id)?)?;
+                Some(Inputs::stage(arguments, &project, &runs, &dir)?)
+            }
+            _ => None,
+        };
+        let mut params = json!({ "name": tool.name, "arguments": arguments });
         if plugin.manifest.permissions.output == OutputScope::RunDir {
             let run = allocate_run_dir(&runs, &plugin.manifest)?;
             let (key, value) = run.request_meta();

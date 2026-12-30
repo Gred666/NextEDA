@@ -242,6 +242,7 @@ export async function verifyInstalled(opts) {
   const hostExe = path.join(resourcesDir, process.platform === "win32" ? "nexteda-host.exe" : "nexteda-host");
   const credExe = path.join(resourcesDir, process.platform === "win32" ? "nexteda-cred.exe" : "nexteda-cred");
   const pkgExe = path.join(resourcesDir, process.platform === "win32" ? "nexteda-pkg.exe" : "nexteda-pkg");
+  const wasmExe = path.join(resourcesDir, process.platform === "win32" ? "nexteda-wasm.exe" : "nexteda-wasm");
   const nodeExe = path.join(resourcesDir, process.platform === "win32" ? "node.exe" : "node");
   const pluginsDir = path.join(resourcesDir, "plugins");
   const noticesFile = path.join(resourcesDir, "THIRD-PARTY-NOTICES.txt");
@@ -249,6 +250,7 @@ export async function verifyInstalled(opts) {
   assertFileAsset(hostExe, "nexteda-host");
   assertFileAsset(credExe, "nexteda-cred");
   assertFileAsset(pkgExe, "nexteda-pkg");
+  assertFileAsset(wasmExe, "nexteda-wasm");
   assertFileAsset(nodeExe, "bundled Node 26 runtime");
   assertDirAsset(pluginsDir, "staged plugins directory");
   assertFileAsset(noticesFile, "THIRD-PARTY-NOTICES.txt");

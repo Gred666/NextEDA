@@ -1,4 +1,4 @@
-//! Two-layer plugin discovery (`pack` + `process`; `wasm` reserved in schema),
+//! Two-layer plugin discovery (`pack`; `process` and `wasm`),
 //! manifest SHA-256 verification, Layer 1 pack access, and OWASP MCP supply-chain security
 //! (tool namespacing + canonical `tools/list` metadata SHA-256 pinning).
 
@@ -58,7 +58,6 @@ impl LoadedPlugin {
 }
 
 /// Discovers and verifies `nexteda-plugin.json` manifests in a plugins root directory.
-/// Rejects reserved `wasm` plugins explicitly until WASM execution is enabled.
 pub fn load_plugins(plugins_root: &Path) -> Result<Vec<LoadedPlugin>> {
     let mut loaded = Vec::new();
     let mut seen_ids = BTreeSet::new();
@@ -100,12 +99,6 @@ pub fn load_plugins(plugins_root: &Path) -> Result<Vec<LoadedPlugin>> {
         let manifest: PluginManifest = serde_json::from_str(&raw)
             .with_context(|| format!("parse {}", manifest_path.display()))?;
         manifest.validate()?;
-        if manifest.kind == PluginKind::Wasm {
-            bail!(
-                "plugin {:?} uses kind='wasm', which is reserved in manifest schema v1 and deferred in NextEDA v2; use kind='pack' or kind='process'",
-                manifest.id
-            );
-        }
         ensure!(
             seen_ids.insert(manifest.id.clone()),
             "duplicate plugin id {:?} in {}",

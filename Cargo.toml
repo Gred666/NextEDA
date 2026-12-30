@@ -6,6 +6,7 @@ members = [
     "crates/sandbox",
     "crates/host",
     "crates/pkg",
+    "crates/wasm",
     "plugins/eda-jlceda",
     "plugins/datasheet-extract",
     "plugins/sim-ngspice",
@@ -13,6 +14,7 @@ members = [
     "plugins/dev-ut61eplus",
     "plugins/experience-library",
     "plugins/supply-jlcpcb",
+    "examples/plugins/minimal-wasm",
 ]
 resolver = "3"
 
@@ -39,6 +41,10 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 
 # Hashing the 220 MB editor executable (self-test cache key) took 9 s unoptimized.
 [profile.dev.package.sha2]
+opt-level = 3
+
+# An interpreter without optimization takes ten times as long for everything a plugin does.
+[profile.dev.package.wasmi]
 opt-level = 3
 
 [profile.release]

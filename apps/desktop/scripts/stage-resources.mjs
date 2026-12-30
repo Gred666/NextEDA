@@ -3,7 +3,7 @@
 // Zero third-party dependencies (Node built-ins only).
 //
 // Stages into `<out>` (mapped to `resources/` via electron-builder extraResources):
-//   - `nexteda-host[.exe]`, and `nexteda-cred[.exe]` and `nexteda-pkg[.exe]`, which it starts from the same directory
+//   - `nexteda-host[.exe]`, and `nexteda-cred`, `nexteda-pkg` and `nexteda-wasm`, which it starts from the same directory
 //     (verified non-empty and via `--version`)
 //   - Official Node 26 LTS `node.exe` (verified via pinned SHA-256, OpenJS Authenticode signature,
 //     and `--permission` network-denial probe)
@@ -506,13 +506,14 @@ export async function stageResources(opts) {
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 
-  // 1. Stage nexteda-host, nexteda-cred, and nexteda-pkg (must be non-empty regular files) and verify --version.
+  // 1. Stage nexteda-host and the helpers it starts (must be non-empty regular files) and verify --version.
   const hostName = `nexteda-host${exeSuffix}`;
   const hostDest = path.join(outDir, hostName);
   for (const [name, what] of [
     [hostName, "host"],
     [`nexteda-cred${exeSuffix}`, "credential helper"],
     [`nexteda-pkg${exeSuffix}`, "package helper"],
+    [`nexteda-wasm${exeSuffix}`, "WebAssembly runtime"],
   ]) {
     const src = path.join(targetDir, name);
     if (!lstatOrNull(src)) {
@@ -765,6 +766,7 @@ export async function stageResources(opts) {
             "nexteda-host",
             "nexteda-cred",
             "nexteda-pkg",
+            "nexteda-wasm",
             ...[...bareExecutables].map((b) => b.slice(0, b.length - exeSuffix.length)),
           ],
         }));

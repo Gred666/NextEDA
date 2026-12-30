@@ -1,6 +1,6 @@
 //! How the host starts a `process` plugin: which program, which arguments, which directory.
 //!
-//! Three entry forms exist, and nothing is looked up on `PATH`:
+//! Four entry forms exist, and nothing is looked up on `PATH`:
 //! - a bare name (`[A-Za-z0-9_-]+`): the executable of that name next to the host, no arguments;
 //! - a `.mjs`/`.cjs`/`.js` file listed in `files`, with `externalBinary` naming `node`: run by the
 //!   host's Node (`NEXTEDA_NODE`, else `node` next to the host) under `--permission` (plus Windows
@@ -8,7 +8,10 @@
 //! - a `.py` file listed in `files`, with `externalBinary` naming `python`: run by the host's
 //!   Python (`NEXTEDA_PYTHON`, `<data_dir>/runtimes/python/python[.exe]`, or `python` next to the
 //!   host) with `-E -s -B -X utf8 -u` inside Windows AppContainer (no network, no child processes,
-//!   staged inputs only).
+//!   staged inputs only);
+//! - for `kind: wasm`, a `.wasm` file listed in `files`: run by `nexteda-wasm` next to the host, which
+//!   gives it the folders of its permissions and nothing else, on every system; inside the Windows
+//!   AppContainer as well when installed.
 //!
 //! The working directory is always the plugin directory.
 //!
@@ -21,7 +24,7 @@ use crate::plugins::{
 };
 use crate::runs::plugin_runs_dir;
 use crate::sandbox::{input_dir, sweep_inputs};
-use crate::user_plugins::{NODE_EXTENSIONS, PYTHON_EXTENSION};
+use crate::user_plugins::{NODE_EXTENSIONS, PYTHON_EXTENSION, WASM_EXTENSION};
 use crate::workspace::{display_path, is_link_or_reparse};
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::{DataScope, FilesystemScope, OutputScope, PluginKind};
@@ -160,6 +163,11 @@ impl LaunchContext {
         Ok(self.installed(plugin_dir)?.filter(|_| cfg!(windows)))
     }
 
+    /// Whether `plugin` gets copies of the files a call names, in place of the project.
+    pub(crate) fn hands_copies(&self, plugin: &LoadedPlugin) -> Result<bool> {
+        Ok(plugin.manifest.kind == PluginKind::Wasm || self.contains(&plugin.dir)?.is_some())
+    }
+
     /// The rule for installed plugins, if `plugin_dir` is one. Not being able to tell is an
     /// error: taking it for one of ours would start it outside.
     pub(crate) fn installed(&self, plugin_dir: &Path) -> Result<Option<&Contain>> {
@@ -289,22 +297,22 @@ pub(crate) fn build_id(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<Str
     Ok(build)
 }
 
-/// How to start a `process` plugin (see the module docs for the entry forms). A Node entry runs
+/// How to start a plugin that is a program (see the module docs for the entry forms). A Node entry runs
 /// under `--permission`, reading only its own directory (plus the project for
 /// `project-readonly`) and reading and writing only `runs/<pluginSlug>/` for `output: run-dir`:
 /// no child processes, workers, addons or (Node 25+) network.
 pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchSpec> {
     let manifest = &plugin.manifest;
     ensure!(
-        manifest.kind == PluginKind::Process,
-        "plugin {} is not a process plugin",
+        manifest.kind.runs(),
+        "plugin {} is not a program",
         manifest.id
     );
     crate::credentials::credential_for(manifest)?;
     let entry = manifest
         .entry
         .as_deref()
-        .with_context(|| format!("process plugin {} has no entry", manifest.id))?;
+        .with_context(|| format!("plugin {} has no entry", manifest.id))?;
     let cwd = plain_path(
         &plugin
             .dir
@@ -323,7 +331,8 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
     } else {
         None
     };
-    if let Some(program) = own_executable(entry, ctx) {
+    let is_wasm = manifest.kind == PluginKind::Wasm;
+    if let Some(program) = own_executable(entry, ctx).filter(|_| !is_wasm) {
         ensure!(
             program.is_file(),
             "plugin {} executable {} not found next to the host",
@@ -343,7 +352,12 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
     let is_node = NODE_EXTENSIONS.iter().any(|ext| entry.ends_with(ext));
     let is_python = entry.ends_with(PYTHON_EXTENSION);
     ensure!(
-        is_node || is_python,
+        !is_wasm || entry.ends_with(WASM_EXTENSION),
+        "wasm plugin {} entry {entry:?} is not a .wasm file",
+        manifest.id
+    );
+    ensure!(
+        is_wasm || is_node || is_python,
         "plugin {} entry {entry:?} is neither an executable name next to the host nor a Node/Python script",
         manifest.id
     );
@@ -361,6 +375,9 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
     );
     verify_regular_plugin_file(&plugin.dir, entry)?;
 
+    if is_wasm {
+        return launch_wasm(plugin, entry, cwd, persistent_data, ctx);
+    }
     if is_python {
         return launch_python(plugin, entry, cwd, persistent_data, ctx);
     }
@@ -474,6 +491,59 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         None => Ok(spec),
         Some(contain) => enclose(spec, contain, &folders, None)
             .with_context(|| format!("contain plugin {}", manifest.id)),
+    }
+}
+
+/// A `.wasm` plugin. The interpreter opens the folders named here for it, and the module sees them
+/// under the paths they have; its own folder it always gets.
+fn launch_wasm(
+    plugin: &LoadedPlugin,
+    entry: &str,
+    cwd: PathBuf,
+    persistent_data: Option<PathBuf>,
+    ctx: &LaunchContext,
+) -> Result<LaunchSpec> {
+    let permissions = &plugin.manifest.permissions;
+    let slug = plugin_tool_slug(&plugin.manifest.id)?;
+    let program = own_executable("nexteda-wasm", ctx)
+        .filter(|p| p.is_file())
+        .with_context(|| {
+            format!(
+                "plugin {} needs nexteda-wasm next to the host",
+                plugin.manifest.id
+            )
+        })?;
+    let mut folders = Vec::new();
+    // Never the project itself: a call's files are copied in (`sandbox`).
+    if permissions.filesystem == FilesystemScope::ProjectReadonly {
+        let dir = input_dir(&ctx.runs_root, &slug)?;
+        sweep_inputs(&dir)?;
+        folders.push((dir, false));
+    }
+    if permissions.output == OutputScope::RunDir {
+        folders.push((plugin_runs_dir(&ctx.runs_root, &slug)?, true));
+    }
+    folders.extend(persistent_data.map(|data| (data, true)));
+    let packs = permissions.packs.iter();
+    folders.extend(packs.filter_map(|id| Some((ctx.pack_dirs.get(id)?.dir.clone(), false))));
+    let mut args = vec![cwd.join(entry).into_os_string()];
+    for (dir, change) in &folders {
+        args.push(if *change { "--write" } else { "--read" }.into());
+        args.push(display_path(dir).into());
+    }
+    let spec = LaunchSpec {
+        program,
+        args,
+        cwd,
+        extra_env: Vec::new(),
+        warning: None,
+        #[cfg(windows)]
+        container: None,
+    };
+    match ctx.contains(&plugin.dir)? {
+        None => Ok(spec),
+        Some(contain) => enclose(spec, contain, &folders, None)
+            .with_context(|| format!("contain plugin {}", plugin.manifest.id)),
     }
 }
 

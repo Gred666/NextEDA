@@ -36,6 +36,10 @@ const FORBIDDEN_DIRECT_DEPS: &[&str] = &[
     "jiff",
     "chrono",
     "time",
+    // WebAssembly runtimes (belong in `nexteda-wasm`)
+    "wasmi",
+    "wasmtime",
+    "wasmer",
     // ML / embedding inference runtimes (belong in isolated plugins, e.g. experience plugin)
     "rten",
     "ort",
@@ -65,6 +69,8 @@ const FORBIDDEN_TRANSITIVE_NORMAL_DEPS: &[&str] = &[
     "h2",
     // The delivery ZIP is packed by `nexteda-pkg pack-zip`; tests may still unpack one.
     "zip",
+    "wasmi",
+    "wasmtime",
     "rten",
     "ort",
     "candle-core",
@@ -93,6 +99,7 @@ const FORBIDDEN_USE_PREFIXES: &[&str] = &[
     "git2",
     "keyring_core",
     "rpassword",
+    "wasmi",
     "rten",
 ];
 

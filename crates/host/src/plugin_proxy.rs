@@ -31,7 +31,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
 use nexteda_plugin_sdk::{
     DATA_DIR_META_KEY, DataScope, FilesystemScope, KEEP_RUNNING_CAPABILITY, OutputScope,
-    PACKS_META_KEY, PROJECT_ROOT_META_KEY, PluginKind,
+    PACKS_META_KEY, PROJECT_ROOT_META_KEY,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ContentBlock, ElicitResult, ElicitationAction,
@@ -321,7 +321,7 @@ impl ProcessPlugins {
         }
         let wanted: BTreeMap<&str, &LoadedPlugin> = plugins
             .iter()
-            .filter(|p| p.manifest.kind == PluginKind::Process)
+            .filter(|p| p.manifest.kind.runs())
             .map(|p| (p.manifest.id.as_str(), p))
             .collect();
         let mut stopped = Vec::new();
@@ -436,10 +436,7 @@ impl ProcessPlugins {
             eager_start: options.eager_start,
             ..self
         };
-        for plugin in plugins
-            .iter()
-            .filter(|p| p.manifest.kind == PluginKind::Process)
-        {
+        for plugin in plugins.iter().filter(|p| p.manifest.kind.runs()) {
             this.host_one(plugin)?;
         }
         Ok(this)
@@ -1090,14 +1087,14 @@ impl ProcessPlugins {
                 Some(opened.await?)
             }
         };
-        let contained = match &self.launch {
-            Some(launch) => launch.contains(&plugin.dir)?.map(|_| launch.clone()),
+        let copies_for = match &self.launch {
+            Some(launch) => launch.hands_copies(plugin)?.then(|| launch.clone()),
             None => None,
         };
         // After the receipt has hashed the originals: a file saved in between then shows as changed
         // during the call, rather than the copy's older text passing for what was checked.
         // The copies are removed when this call is over, however it ends.
-        let inputs = match (contained, params.arguments.take()) {
+        let inputs = match (copies_for, params.arguments.take()) {
             (Some(launch), Some(mut handed))
                 if plugin.manifest.permissions.filesystem == FilesystemScope::ProjectReadonly =>
             {

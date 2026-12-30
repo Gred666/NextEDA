@@ -2,7 +2,7 @@
 //! - Open readable project workspace + `.nexteda/` runtime isolation, `racy-clean` incremental
 //!   fingerprints, scoped workcopy transactions, handover baton & audit log
 //! - Zero-intrusion readonly inspection with isolated app-cache evidence/audit & path-safe file tools
-//! - Two-layer plugin discovery (`pack` + `process`; `wasm` reserved), SHA-256 content binding,
+//! - Two-layer plugin discovery (`pack`; `process` and `wasm`), SHA-256 content binding,
 //!   and OWASP MCP tool namespacing / metadata SHA-256 pinning
 //! - Per-call plugin run directories served as `nexteda://run/...` resource links, each with the
 //!   host's own receipt of the call
@@ -608,53 +608,6 @@ mod tests {
         let v1 = plan_tool_pin(&pin_path, "nexteda.eda-jlceda", &tools_v1)?;
         assert!(v1.verification().is_some());
         assert_eq!(v1.pinned.and_then(|p| p.tools), None);
-        Ok(())
-    }
-
-    #[test]
-    fn wasm_plugin_is_explicitly_rejected_as_deferred() -> Result<()> {
-        let root = tempdir()?;
-        let d = root.path().join("wasm-demo");
-        fs::create_dir_all(&d)?;
-        fs::write(d.join("check.wasm"), b"\0asm")?;
-        let files = vec!["check.wasm".to_owned()];
-        let sha = compute_plugin_content_sha256(&d, &files)?;
-        let manifest = PluginManifest {
-            schema_version: 1,
-            id: "nexteda.wasm-demo".into(),
-            name: "WASM Demo".into(),
-            version: "0.1.0".into(),
-            kind: PluginKind::Wasm,
-            license: "Apache-2.0".into(),
-            entry: Some("check.wasm".into()),
-            files,
-            content_sha256: sha,
-            permissions: PluginPermissions {
-                filesystem: FilesystemScope::None,
-                output: OutputScope::None,
-                data: nexteda_plugin_sdk::DataScope::None,
-                confirm: false,
-                packs: vec![],
-                network: "none".into(),
-                credentials: vec![],
-                external_binary: vec![],
-                devices: Vec::new(),
-            },
-            signature: PluginSignature {
-                publisher: "official".into(),
-                status: "unsigned-local".into(),
-            },
-            object_fingerprints: None,
-            output_tools: Vec::new(),
-            views: Vec::new(),
-            description: None,
-        };
-        fs::write(
-            d.join("nexteda-plugin.json"),
-            serde_json::to_string_pretty(&manifest)?,
-        )?;
-        let err = load_plugins(root.path()).unwrap_err();
-        assert!(err.to_string().contains("deferred"));
         Ok(())
     }
 

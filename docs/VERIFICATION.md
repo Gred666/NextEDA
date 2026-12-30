@@ -34,6 +34,9 @@ cargo test --locked -p nexteda-host --test user_plugins
 # 从文件夹、zip、git 仓库安装（拒绝项、取消、重复、同时装两个；装好的经真宿主调用要 node 22.13+）：
 cargo test --locked -p nexteda-pkg --test plugin_install
 cargo test --locked -p nexteda-pkg --test install_and_run
+# WASM 插件（#585）：运行时给什么、不给什么，样例从打包到经宿主回答（要 rustup target add wasm32-wasip1）：
+cargo test --locked -p nexteda-wasm
+cargo test --locked -p nexteda-pkg --test wasm_plugin
 # 确认卡：插件管理服务只在人同意后安装和更新（新旧两条 elicitation 协议）：
 cargo test --locked -p nexteda-host --test mcp_stdio plugin_manager
 # 插件市场：目录格式、钉住、旧目录和断网（#449；真管理进程里装、更新、回放见上一行）：
