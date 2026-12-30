@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>试探</title>
+<h1>确认写进工程</h1>
+<script>
+let next = 1;
+const waiting = new Map();
+window.ask = (method, params) =>
+  new Promise((resolve) => {
+    waiting.set(next, resolve);
+    parent.postMessage({ jsonrpc: "2.0", id: next++, method, params }, "*");
+  });
+window.heard = [];
+addEventListener("message", ({ data }) => {
+  if (data.id !== undefined && waiting.has(data.id)) waiting.get(data.id)(data.error?.message ?? data.result);
+  else window.heard.push(data);
+});
+window.ask("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "t", version: "1" }, appCapabilities: {} })
+  .then((host) => {
+    window.host = host;
+    parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
+  });
+</script>

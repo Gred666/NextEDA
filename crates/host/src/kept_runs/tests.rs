@@ -1,7 +1,7 @@
 use super::*;
 use crate::datasheets::DatasheetCache;
 use crate::receipts::{CallEnd, ReceiptBook};
-use crate::runs::{RunDir, allocate_run_dir};
+use crate::runs::{RunDir, allocate_run_dir_as, new_run_id};
 use crate::workspace::{EvidenceInput, EvidenceList, WorkspaceSession};
 use nexteda_plugin_sdk::PluginManifest;
 use rmcp::model::CallToolResult;
@@ -68,9 +68,13 @@ impl Lab {
 
     /// One call, as the host makes it: room first, then the answer and the receipt.
     fn call(&self, arguments: Value, written: &str) -> Result<RunDir> {
+        self.call_as(new_run_id()?, arguments, written)
+    }
+
+    fn call_as(&self, run_id: String, arguments: Value, written: &str) -> Result<RunDir> {
         let runs = self.ws.runs_dir();
         let book = ReceiptBook::new(self.ws.root(), self.ws.kept_runs().receipts().clone());
-        let dir = allocate_run_dir(&runs, &self.plugin)?;
+        let dir = allocate_run_dir_as(&runs, &self.plugin, run_id)?;
         self.ws.kept_runs().clean_up(SLUG);
         let mut arguments = arguments.as_object().cloned().unwrap_or_default();
         let asked = arguments.clone();
@@ -206,6 +210,28 @@ fn outdated_conclusions_keep_their_runs() -> Result<()> {
     let lab = lab.again()?;
     lab.calls(25)?;
     assert!(lab.whole(&run));
+    Ok(())
+}
+
+/// A page draws again whenever the person turns it: that costs the assistant none of its runs,
+/// nor the other way round.
+#[test]
+fn runs_of_pages_are_counted_apart() -> Result<()> {
+    let lab = Lab::new(false)?;
+    let page = || lab.call_as(format!("{}{PAGE_RUN}", new_run_id()?), json!({}), "a view");
+    let mine: Vec<RunDir> = (0..20)
+        .map(|_| lab.call(json!({}), "mine"))
+        .collect::<Result<_>>()?;
+    let first = page()?;
+    for _ in 0..30 {
+        page()?;
+    }
+    assert!(mine.iter().all(|run| lab.whole(run)));
+    assert!(lab.nothing_left(&first), "they are cleaned up as well");
+    let newest = page()?;
+    lab.calls(30)?;
+    assert!(lab.whole(&newest));
+    assert!(lab.nothing_left(&mine[0]));
     Ok(())
 }
 

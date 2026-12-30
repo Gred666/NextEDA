@@ -39,20 +39,39 @@ try {
   showState("error", "WebGL2 不可用", String(err?.message || err));
 }
 
-function applyScene(params) {
-  const scene = readScene(params);
+let nextId = 1;
+const waiting = new Map();
+/** Ask the desktop, as an MCP client does. */
+const ask = (method, params) => new Promise((resolve, reject) => {
+  const id = nextId++;
+  waiting.set(id, { resolve, reject });
+  post({ jsonrpc: "2.0", id, method, params });
+});
+const readText = async (uri) => {
+  const { contents } = await ask("resources/read", { uri });
+  if (typeof contents?.[0]?.text !== "string") throw new Error("3D 文件不是文本格式");
+  return contents[0].text;
+};
+
+let newest = 0;
+async function applyScene(result) {
+  const scene = readScene(result);
   if (!scene) return;
+  const mine = ++newest;
   if (scene.kind !== "model") {
     viewer?.clearModel();
-    showState(scene.kind, scene.kind === "error" ? "无法显示 3D 模型" : "还没有 PCB 3D 文件", scene.text);
+    showState(scene.kind, "无法显示 3D 模型", scene.text);
     return;
   }
   try {
     if (!viewer) throw new Error("WebGL2 渲染器未初始化");
-    const info = viewer.loadModel(scene.objText, scene.mtlText);
+    if (!viewer.getState().hasModel) showState("loading", "正在读取 3D 模型", "大的板子要等几秒。");
+    const [objText, mtlText] = await Promise.all([readText(scene.obj), scene.mtl ? readText(scene.mtl) : undefined]);
+    if (mine !== newest) return; // a newer model came while this one was being read
+    viewer.loadModel(objText, mtlText);
     syncSideButtons("top"); showState(null);
-    post({ jsonrpc: "2.0", method: "nexteda/view-ready", params: info });
   } catch (err) {
+    if (mine !== newest) return;
     viewer?.clearModel();
     showState("error", "无法显示 3D 模型", String(err?.message || err));
   }
@@ -62,10 +81,14 @@ window.addEventListener("message", ({ data: msg, source }) => {
   // Only the desktop: the page of another plugin can reach this frame too, and could put its own model here.
   if (source !== window.parent) return;
   if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
-  if (msg.id === 1 && msg.result) { setTheme(msg.result.hostContext?.theme); post({ jsonrpc: "2.0", method: "ui/notifications/initialized" }); }
-  else if (msg.method === "ui/notifications/host-context-changed") setTheme(msg.params?.theme);
-  else if (msg.method === "ui/notifications/tool-result" || msg.method === "nexteda/scene") applyScene(msg.params);
-  else if (msg.method === "nexteda/get-state") post({ jsonrpc: "2.0", id: msg.id, result: { ...viewer?.getState(), stateKind: stateEl.dataset.kind || "ready", stateText: stateEl.textContent } });
+  if (msg.method === undefined) {
+    const asked = waiting.get(msg.id);
+    waiting.delete(msg.id);
+    if (msg.error) asked?.reject(new Error(msg.error.message));
+    else asked?.resolve(msg.result);
+  } else if (msg.method === "ui/notifications/host-context-changed") setTheme(msg.params?.theme);
+  else if (msg.method === "ui/notifications/tool-result") applyScene(msg.params);
+  else if (msg.method === "ui/resource-teardown") post({ jsonrpc: "2.0", id: msg.id, result: {} });
 });
 
 barEl.addEventListener("click", (e) => {
@@ -90,4 +113,7 @@ window.addEventListener("keydown", (e) => {
   else if (k === "arrowdown") viewer.orbitBy(0, -0.15);
 });
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => viewer?.syncTheme());
-post({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: { protocolVersion: "2026-01-26", appInfo: { name: "nexteda.view-3d", version: "0.1.0" }, appCapabilities: {} } });
+ask("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "nexteda.view-3d", version: "0.2.0" }, appCapabilities: {} }).then((host) => {
+  setTheme(host.hostContext?.theme);
+  post({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
+});

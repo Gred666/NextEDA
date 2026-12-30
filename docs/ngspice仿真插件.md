@@ -53,7 +53,7 @@
 > **本机实测直接踩出 3 个工程坑（将写入插件校验与测试守死）**：
 > 1. **`set units=degrees` 与 `cph()` 双重转换坑**：在 `ngspice-47` `.control` 块里设置 `set units=degrees` 后，`cph(t_loop)` **已经直接返回角度制**（`-104.35°`）；若按旧资料再乘 `180/pi`，相位会被静默放大 57.3 倍（实测输出 `-5978.6°`）。插件内置模板固定在 `set units=degrees` 下直接取 `cph()`，并用单测对已知一阶 RC 极点（`-45° @ f_c`）做数学回归校验。
 > 2. **电流源不可直接做 `i(Ixxx)` 测量**：SPICE 中只有电压源（`Vxxx`）可测量支路电流，初版用 `i(Iload_step)` 直接 `Fatal error` 退出；生成测试台必须统一在负载入口串联 0 V 电压源 `Vout_sense` 测输出电流。
-> 3. **原始瞬态 `wrdata` 体积逼近宿主 16 MiB 单文件上限**：2 ms @ 20 ns 全量 `wrdata` 达 **10.67 MB**，更长瞬态极易突破 `nexteda-host` `resources/read` 的 16 MiB 上限。插件默认在落盘后按等间隔/极值保留（LTTB / min-max envelope）降采样生成 ≤ 5,000 点（~200 KB）的 `waveform_summary.csv` 与离线矢量 `waveform.svg`，全量原始数据仅按需保留且标明体积。
+> 3. **原始瞬态 `wrdata` 体积偏大**：2 ms @ 20 ns 全量 `wrdata` 达 **10.67 MB**，更长的瞬态会更大（`resources/read` 单个文件最多 64 MiB）。插件默认在落盘后按等间隔/极值保留（LTTB / min-max envelope）降采样生成 ≤ 5,000 点（~200 KB）的 `waveform_summary.csv` 与离线矢量 `waveform.svg`，全量原始数据仅按需保留且标明体积。
 
 ## 3. 方案设计
 

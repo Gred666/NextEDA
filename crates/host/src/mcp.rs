@@ -66,6 +66,10 @@ pub const HUMAN_CONFIRMATION_META_KEY: &str = "io.nexteda/humanConfirmation";
 /// `reviewFirstTools` carry it, so no client needs a list of names.
 pub const REVIEW_FIRST_META_KEY: &str = "io.nexteda/reviewFirst";
 
+/// Request `_meta` key with which a client says that a page of the plugin asks, not the assistant.
+/// Such runs are counted apart when old ones are deleted.
+const PAGE_META_KEY: &str = "io.nexteda/page";
+
 /// The review this request says it is the result of, with the client's name filled in by the host.
 fn review_of(context: &RequestContext<RoleServer>) -> Result<Option<Review>> {
     let Some(claim) = context.meta.0.get(REVIEW_META_KEY) else {
@@ -1343,7 +1347,7 @@ impl HostMcpServer {
                 return Ok(CallArguments {
                     asked,
                     handed,
-                    links: Vec::new(),
+                    ..CallArguments::default()
                 });
             }
         };
@@ -1380,6 +1384,7 @@ impl HostMcpServer {
             asked,
             handed: Some(arguments),
             links: resolved?,
+            ..CallArguments::default()
         })
     }
 
@@ -1469,13 +1474,14 @@ impl ServerHandler for HostMcpServer {
             let name = request.name.to_string();
             if this.get_tool(&name).is_none() {
                 // Run links become paths before the gate; cards and audit show what was asked.
-                let arguments = match this
+                let mut arguments = match this
                     .resolve_run_arguments(&name, request.arguments.clone())
                     .await
                 {
                     Ok(arguments) => arguments,
                     Err(err) => return Ok(tool_error(format!("{err:#}"))),
                 };
+                arguments.page = context.meta.0.contains_key(PAGE_META_KEY);
                 return match this.processes.target(&name) {
                     Some(target) => {
                         let answer = this.call_plugin(target, request, arguments, context).await;

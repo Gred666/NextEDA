@@ -111,6 +111,36 @@ describe("端口消息", () => {
     expect(parseClientMessage({ type: "plugin/authorize", pluginId: 5 })).toBeUndefined();
   });
 
+  it("插件页面：地址、工具名、参数逐个核对", () => {
+    const uri = "ui://nexteda.view-3d/board3d";
+    expect(parseClientMessage({ type: "page/open", uri, x: 1 })).toEqual({ type: "page/open", uri });
+    for (const bad of ["file:///a", "ui://a", "ui://a/b/c", "ui://a/../b", "ui:///b", 5])
+      expect(parseClientMessage({ type: "page/open", uri: bad }), String(bad)).toBeUndefined();
+    const call = { type: "page/call", uri, id: "1", method: "tools/call", name: "look", arguments: { a: 1 } };
+    expect(parseClientMessage({ ...call, resource: "多带的" })).toEqual(call);
+    const read = {
+      type: "page/call",
+      uri,
+      id: "1",
+      method: "resources/read",
+      resource: "nexteda://run/a/1/b",
+    };
+    expect(parseClientMessage(read)).toEqual(read);
+    for (const bad of [
+      { uri: "x" },
+      { id: "" },
+      { method: "tools/list" },
+      { name: "a b" },
+      { name: undefined },
+      { arguments: [1] },
+      { arguments: null },
+      { arguments: { a: "x".repeat(200_001) } },
+    ])
+      expect(parseClientMessage({ ...call, ...bad }), Object.keys(bad)[0]).toBeUndefined();
+    expect(parseClientMessage({ ...read, resource: 5 })).toBeUndefined();
+    expect(parseClientMessage({ ...read, resource: "x".repeat(2049) })).toBeUndefined();
+  });
+
   it("输入正好到上限放行，超一个字或全是空白退回并带原因", () => {
     expect(
       parseClientMessage({ type: "turn/start", turnId: "t", input: "字".repeat(MAX_INPUT_CHARS) }),

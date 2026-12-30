@@ -1,7 +1,15 @@
-import { useCallback, useEffect, useReducer, useRef } from "react";
-import type { PartQuery } from "../../shared/agent-protocol";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import type { PageCall, PartQuery } from "../../shared/agent-protocol";
+import { PageDesk } from "../page/page-bridge";
 import { type AgentConnection, connectAgent } from "./agent-connection";
 import { chatReducer, initialChatState } from "./chat-state";
+
+/** 插件页面用的那一头：开页面、替页面问助手进程、收回答 */
+export interface PageLink {
+  desk: PageDesk;
+  open(uri: string): void;
+  call(call: PageCall): void;
+}
 
 /** 对话栏的全部状态和操作：连 Worker、发一轮、停止、重启 Worker */
 export function useAgentChat() {
@@ -10,17 +18,29 @@ export function useAgentChat() {
   const activeTurnId = useRef<string | null>(null);
   activeTurnId.current = state.activeTurnId;
 
+  const pageLink = useMemo<PageLink>(
+    () => ({
+      desk: new PageDesk(),
+      open: (uri) => connection.current?.send({ type: "page/open", uri }),
+      call: (call) => connection.current?.send({ type: "page/call", ...call }),
+    }),
+    [],
+  );
+
   useEffect(() => {
     const conn = connectAgent(window.nexteda.agent, window, {
       onState: (worker) => dispatch({ type: "worker", state: worker }),
-      onMessages: (messages) => dispatch({ type: "server", messages, at: Date.now() }),
+      onMessages: (all) => {
+        const messages = all.filter((message) => !pageLink.desk.deliver(message));
+        if (messages.length > 0) dispatch({ type: "server", messages, at: Date.now() });
+      },
     });
     connection.current = conn;
     return () => {
       conn.dispose();
       connection.current = null;
     };
-  }, []);
+  }, [pageLink]);
 
   const send = useCallback((text: string) => {
     const turnId = crypto.randomUUID();
@@ -57,5 +77,16 @@ export function useAgentChat() {
     void window.nexteda.agent.restart();
   }, []);
 
-  return { state, send, cancel, restart, decide, recheckEda, authorizePlugin, forgetProject, lookupPart };
+  return {
+    state,
+    send,
+    cancel,
+    restart,
+    decide,
+    recheckEda,
+    authorizePlugin,
+    forgetProject,
+    lookupPart,
+    pageLink,
+  };
 }

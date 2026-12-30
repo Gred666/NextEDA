@@ -339,3 +339,9 @@ Worker 比页面活得久。刷新后的窗口只靠 `hello.running.replay` 摆�
 界面按想象中的字段名和句子写，自己造的数据全过，接上真宿主一条都对不上：原来的检查页读 `signerTrust`、`openDefeaters`，宿主给的是 `integrity`、`requirements`；`staleReason` 只认两句，别的英文直接露给用户。例子要照宿主的原话写，并且让测试去读那份 Rust 源码，宿主改了说法就失败；字段靠真窗口接真宿主的用例守。
 
 守它的测试：`apps/desktop/src/renderer/board/labels.test.ts` 的 `宿主说「%s」：翻成人话，而且宿主现在还是这么说`；`apps/desktop/e2e/host.spec.ts` 的 `检查页：用户手改了证据绑定的文件，核对后标黄失效`
+
+## 关在框里、什么都不许连的页面，还能用 WebRTC 把东西送出去（2026-12-31，#579）
+
+`sandbox="allow-scripts"` 加 `connect-src 'none'`，`fetch`、图片、预连接、跳转都拦得住，`RTCPeerConnection` 拦不住：给它一个 `turn:` 地址，它就去连，登录名里能写任何内容。`webrtc 'block'` 这条策略 Electron 45 不认，`setWebRTCIPHandlingPolicy("disable_non_proxied_udp")` 只管 UDP，走 TCP 的 TURN 照样连得上（都实测过）。做法：窗口的会话设一个连不上的代理，加上那条 UDP 策略，两样缺一样都漏（`main/plugin-page.ts` 的 `keepOffline`）。测「出不去」要在本机真开端口数连接，看页面自己报的错没有用。
+
+守它的测试：`apps/desktop/e2e/host.spec.ts` 的 `插件的页面：联不上网、碰不到窗口、跳不走，只能用自己的只读工具，也只能读交给它的文件`

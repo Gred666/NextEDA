@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createSocket } from "node:dgram";
 import {
   chmodSync,
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,9 +14,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
+import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ElectronApplication, expect, type Locator, type Page, test } from "@playwright/test";
+import {
+  type ElectronApplication,
+  expect,
+  type Frame,
+  type Locator,
+  type Page,
+  test,
+} from "@playwright/test";
+import { decodePng } from "../../../packages/agent-runtime/src/png";
 import { type Gateway, startGateway } from "./gateway";
 import { launchApp } from "./launch";
 import { realSheet, tiled, withoutParts } from "./sheets";
@@ -387,8 +398,10 @@ test("项目菜单和检查页：宿主连上后显示真实状态、证据和�
   await expect(checks(page)).not.toContainText("已失效");
   await shot(page, "checks-evidence");
 
-  // 四页用方向键能换；没有数据的页照实说
-  await stage(page).getByRole("tab", { name: "检查" }).press("ArrowRight");
+  // 页用方向键能换，到头绕回来，插件的页也在里面；没有数据的页照实说
+  await stage(page).getByRole("tab", { name: "检查" }).press("End");
+  await expect(stage(page).getByRole("tab", { name: "3D" })).toBeFocused();
+  await stage(page).getByRole("tab", { name: "3D" }).press("ArrowRight");
   await expect(stage(page).getByRole("tab", { name: "原理图" })).toBeFocused();
   await expect(stage(page).getByRole("tabpanel")).toContainText("还没有原理图");
   await stage(page).getByRole("tab", { name: "PCB" }).click();
@@ -514,52 +527,32 @@ test("技能包目录进了系统提示词前缀，主程真读了一份包文�
   await app.close();
 });
 
-/**
-/**
- * 假的嘉立创插件（`nexteda.eda-jlceda`）和一个让宿主用本机 Node 起它的启动脚本。两种夹具：
- * `fake-eda`（改图，说改了什么，带渲染图）和 `fake-eda-probe`（`jlceda_probe` 的结果由 mode.json 决定）。
- * 宿主只在自己所在目录找 node，开发用 NEXTEDA_NODE / NEXTEDA_ALLOW_NODE_NETWORK 两个开关；Worker 起宿主时不带这些环境变量，
- * 所以包一层启动脚本把它们设上再起真宿主。
- */
-function fakeEda(
-  root: string,
-  fixture: { dir: string; entry: string } = { dir: "fake-eda", entry: "fake-eda.mjs" },
-): {
-  pluginsDir: string;
-  hostBin: string;
-  setMode: (m: "ok" | "missing" | "old") => void;
-} {
-  const pluginsDir = join(root, "plugins");
-  const dir = join(pluginsDir, "nexteda.eda-jlceda");
+/** 把一个插件写进宿主自带插件的目录：文件照抄，哈希现算 */
+function writePlugin(dir: string, files: Record<string, string>, manifest: Record<string, unknown>) {
   mkdirSync(dir, { recursive: true });
-  copyFileSync(join(__dirname, "fixtures", fixture.dir, fixture.entry), join(dir, fixture.entry));
-  const setMode = (m: string) => writeFileSync(join(dir, "mode.json"), JSON.stringify({ mode: m }));
-  setMode("ok");
-  const file = createHash("sha256")
-    .update(readFileSync(join(dir, fixture.entry)))
-    .digest("hex");
-  const contentSha256 = createHash("sha256").update(`${fixture.entry}\0${file}\n`).digest("hex");
+  const sum = (data: string) => createHash("sha256").update(data).digest("hex");
+  const names = Object.keys(files).sort();
+  for (const name of names) writeFileSync(join(dir, name), files[name] ?? "");
   writeFileSync(
     join(dir, "nexteda-plugin.json"),
     JSON.stringify({
       schemaVersion: 1,
-      id: "nexteda.eda-jlceda",
-      name: "假嘉立创（e2e）",
       version: "0.0.0",
       kind: "process",
       license: "Apache-2.0",
-      entry: fixture.entry,
-      contentSha256,
-      files: [fixture.entry],
-      permissions: {
-        filesystem: "workcopy-only",
-        output: "run-dir",
-        network: "none",
-        externalBinary: ["node"],
-      },
+      files: names,
+      contentSha256: sum(names.map((name) => `${name}\0${sum(files[name] ?? "")}\n`).join("")),
       signature: { publisher: "test", status: "unsigned" },
+      ...manifest,
     }),
   );
+}
+
+/**
+ * 让宿主用本机 Node 起插件的启动脚本。宿主只在自己所在目录找 node，开发用 NEXTEDA_NODE / NEXTEDA_ALLOW_NODE_NETWORK
+ * 两个开关；Worker 起宿主时不带这些环境变量，所以包一层把它们设上再起真宿主。
+ */
+function hostWithNode(root: string): string {
   const win = process.platform === "win32";
   const hostBin = join(root, win ? "host.cmd" : "host.sh");
   writeFileSync(
@@ -569,8 +562,192 @@ function fakeEda(
       : `#!/bin/sh\nexport NEXTEDA_NODE='${process.execPath}' NEXTEDA_ALLOW_NODE_NETWORK=1\nexec '${HOST_BIN}' "$@"\n`,
   );
   chmodSync(hostBin, 0o755);
-  return { pluginsDir, hostBin, setMode };
+  return hostBin;
 }
+
+const fixture = (...path: string[]) => readFileSync(join(__dirname, "fixtures", ...path), "utf8");
+
+/**
+ * 假的嘉立创插件（`nexteda.eda-jlceda`）。两种夹具：`fake-eda`（改图，说改了什么，带渲染图）和
+ * `fake-eda-probe`（`jlceda_probe` 的结果由 mode.json 决定）。
+ */
+function fakeEda(
+  root: string,
+  from: { dir: string; entry: string } = { dir: "fake-eda", entry: "fake-eda.mjs" },
+): {
+  pluginsDir: string;
+  hostBin: string;
+  setMode: (m: "ok" | "missing" | "old") => void;
+} {
+  const pluginsDir = join(root, "plugins");
+  const dir = join(pluginsDir, "nexteda.eda-jlceda");
+  writePlugin(
+    dir,
+    { [from.entry]: fixture(from.dir, from.entry) },
+    {
+      id: "nexteda.eda-jlceda",
+      name: "假嘉立创（e2e）",
+      entry: from.entry,
+      permissions: {
+        filesystem: "workcopy-only",
+        output: "run-dir",
+        network: "none",
+        externalBinary: ["node"],
+      },
+    },
+  );
+  const setMode = (m: string) => writeFileSync(join(dir, "mode.json"), JSON.stringify({ mode: m }));
+  setMode("ok");
+  return { pluginsDir, hostBin: hostWithNode(root), setMode };
+}
+
+/** 一个会做 3D 模型、自己也带一页的插件，和随程序带的 3D 预览 */
+async function openPagesProject() {
+  const pluginsDir = join(userData, "plugins");
+  writePlugin(
+    join(pluginsDir, "test.maker"),
+    { "maker.mjs": fixture("pages", "maker.mjs"), "page.html": fixture("pages", "page.html") },
+    {
+      id: "test.maker",
+      name: "做模型的（e2e）",
+      entry: "maker.mjs",
+      views: [{ id: "try", title: "试探", file: "page.html" }],
+      permissions: { filesystem: "none", output: "run-dir", network: "none", externalBinary: ["node"] },
+    },
+  );
+  cpSync(join(PLUGINS, "view-3d"), join(pluginsDir, "view-3d"), { recursive: true });
+  const env = { NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostWithNode(userData) };
+  const { app, page } = await launch(env);
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  await say(page, `工具 plugins_verify_tool_pins {"pluginId":"test.maker"}`);
+  await asks(page).first().getByRole("button", { name: /^同意/ }).click();
+  await expect(log(page)).toContainText("你同意了");
+  await tool(page, "工具 test_maker__make_model {}");
+  return { app, page };
+}
+/** 页面自己的框：没有别的框 */
+const inside = (page: Page, title: string) => stage(page).frameLocator(`iframe[title="${title}"]`);
+
+test("插件的页面：别的插件做出 3D 模型，3D 页就翻出来并画好；停在那一页，翻走再回来不重画", async () => {
+  const { app, page } = await openPagesProject();
+  const tab = stage(page).getByRole("tab", { name: "3D" });
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  const panel = stage(page).getByRole("tabpanel", { name: "3D" });
+  await expect(panel).toContainText("这一页由插件「3D 预览」画");
+  const view = inside(page, "3D");
+  await expect(view.getByRole("button", { name: "适应" })).toBeVisible();
+  // 板子是绿的：说明模型和它的颜色都读到、画出来了
+  const green = async () => {
+    const { data } = decodePng(await view.locator("canvas").screenshot());
+    let count = 0;
+    for (let i = 0; i < data.length; i += 4)
+      if ((data[i + 1] ?? 0) > (data[i] ?? 0) + 20 && (data[i + 1] ?? 0) > (data[i + 2] ?? 0) + 10) count++;
+    return count;
+  };
+  await expect.poll(green).toBeGreaterThan(10_000);
+  await view.getByRole("button", { name: "底面" }).click();
+  await stage(page).getByRole("tab", { name: "检查" }).click();
+  await expect(panel).toBeHidden();
+  await tab.click();
+  await expect(view.getByRole("button", { name: "底面" })).toHaveAttribute("aria-pressed", "true");
+  await shot(page, "plugin-page");
+  await app.close();
+});
+
+test("插件的页面：联不上网、碰不到窗口、跳不走，只能用自己的只读工具，也只能读交给它的文件", async () => {
+  // 谁来连都算漏：网页请求、连接都记下
+  let reached = 0;
+  const outside = createServer((socket) => {
+    reached += 1;
+    socket.destroy();
+  });
+  await new Promise<void>((ready) => outside.listen(0, "127.0.0.1", ready));
+  const port = (outside.address() as AddressInfo).port;
+  const outsideUdp = createSocket("udp4", () => {
+    reached += 1;
+  });
+  await new Promise<void>((ready) => outsideUdp.bind(port, "127.0.0.1", ready));
+  const { app, page } = await openPagesProject();
+  const menu = await openProjectMenu(page);
+  await menu.getByRole("button", { name: "打开「试探」" }).click();
+  await expect(stage(page).getByRole("tabpanel", { name: "试探" })).toContainText(
+    "由插件「做模型的（e2e）」画",
+  );
+  await expect(inside(page, "试探").getByRole("heading")).toHaveText("确认写进工程");
+  const rogue = (
+    await Promise.all(page.frames().map(async (f) => ((await f.title()) === "试探" ? f : null)))
+  ).find((f) => f !== null) as Frame;
+
+  type Asking = { ask(method: string, params: object): Promise<{ content: unknown[] }> };
+  const ask = (method: string, params: object) =>
+    rogue.evaluate(([m, p]) => (globalThis as unknown as Asking).ask(m, p), [method, params] as const);
+  // 自己的只读工具能用；会改东西的、别人的、宿主的都不行
+  const looked = await ask("tools/call", { name: "look", arguments: { what: "R1" } });
+  expect(looked.content[0]).toEqual({ type: "text", text: "看到了 R1" });
+  expect(await ask("tools/call", { name: "change", arguments: {} })).toContain("只读");
+  for (const name of ["workspace_status", "plugins_list", "test_maker__look", "../look"])
+    expect(await ask("tools/call", { name, arguments: {} }), name).not.toHaveProperty("content");
+  // 3D 页拿到了模型，这一页没有：它报得出地址也读不了
+  const [run] = readdirSync(join(project, ".nexteda", "runs", "test_maker"));
+  const uri = `nexteda://run/test_maker/${run}/board.obj`;
+  expect(await ask("resources/read", { uri })).toContain("交给");
+  expect(await ask("resources/read", { uri: "nexteda://workspace/state" })).toContain("交给");
+  expect(await ask("ui/message", { role: "user", content: [] })).toContain("不支持");
+
+  // 出不去：先试请求和连接，再试跳走
+  const tried = await rogue.evaluate(async (to) => {
+    // biome-ignore lint/suspicious/noExplicitAny: 在页面里跑的
+    const g = globalThis as any;
+    const said = async (act: () => unknown) => {
+      try {
+        await act();
+        return "成了";
+      } catch (err) {
+        return `没成：${err}`;
+      }
+    };
+    const head = g.document.head;
+    const add = (tag: string, props: object) =>
+      head.append(Object.assign(g.document.createElement(tag), props));
+    const http = `http://127.0.0.1:${to}/`;
+    const results = {
+      fetch: await said(() => g.fetch(http)),
+      storage: await said(() => g.localStorage.length),
+      parent: await said(() => g.parent.document.title),
+      top: await said(() => {
+        g.top.location.href = http;
+      }),
+      popup: g.open(http) === null,
+    };
+    add("img", { src: `${http}img` });
+    add("script", { src: `${http}script` });
+    for (const rel of ["prefetch", "preconnect", "stylesheet", "modulepreload"])
+      add("link", { rel, href: http });
+    await said(() => new g.WebSocket(`ws://127.0.0.1:${to}`));
+    await said(() => g.navigator.sendBeacon(http, "x"));
+    await said(async () => {
+      const address = `127.0.0.1:${to}`;
+      const urls = [`turn:${address}?transport=tcp`, `turn:${address}`, `stun:${address}`];
+      const peer = new g.RTCPeerConnection({ iceServers: [{ urls, username: "u", credential: "c" }] });
+      peer.createDataChannel("x");
+      await peer.setLocalDescription(await peer.createOffer());
+    });
+    await new Promise((done) => g.setTimeout(done, 2000));
+    return results;
+  }, port);
+  expect(tried).toMatchObject({ popup: true });
+  for (const what of ["fetch", "storage", "parent"] as const) expect(tried[what], what).toContain("没成");
+  await rogue.evaluate((to) => {
+    // biome-ignore lint/suspicious/noExplicitAny: 在页面里跑的
+    (globalThis as any).location.href = `http://127.0.0.1:${to}/leak?what=R1`;
+  }, port);
+  await page.waitForTimeout(1000);
+  expect(reached).toBe(0);
+  await app.close();
+  outside.close();
+  outsideUdp.close();
+});
 
 test("转正决策卡：改了什么由做改动的插件说，改前改后的渲染图并排；没人说过就照实说没有说明", async () => {
   const { pluginsDir, hostBin } = fakeEda(userData);

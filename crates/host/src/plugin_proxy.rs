@@ -23,8 +23,8 @@ use crate::plugins::{
 use crate::programs;
 use crate::receipts::{CallEnd, Outcome, ReceiptBook};
 use crate::runs::{
-    ResolvedLink, RunDir, RunIndex, allocate_run_dir, attach_run_artifacts, new_run_id,
-    run_index_uri,
+    PAGE_RUN, ResolvedLink, RunDir, RunIndex, allocate_run_dir_as, attach_run_artifacts,
+    new_run_id, run_index_uri,
 };
 use crate::sandbox::{Inputs, input_dir};
 use crate::seen_tools::SeenTools;
@@ -95,6 +95,8 @@ pub(crate) struct CallArguments {
     /// `asked` with local paths for `links`.
     pub(crate) handed: Option<JsonObject>,
     pub(crate) links: Vec<ResolvedLink>,
+    /// A page of the plugin asks, not the assistant.
+    pub(crate) page: bool,
 }
 
 /// What a call's receipt is written from.
@@ -936,6 +938,7 @@ impl ProcessPlugins {
             asked,
             handed,
             links,
+            page,
         } = arguments;
         let _reading =
             (self.kept.as_ref()).map(|kept| kept.in_use(links.iter().map(|l| l.link.as_str())));
@@ -954,6 +957,7 @@ impl ProcessPlugins {
             &target.id,
             &plugin,
             &target.tool,
+            page,
             move || {
                 // The runs given are kept for the call, but a person or another host may have
                 // deleted one since the link was resolved.
@@ -981,6 +985,7 @@ impl ProcessPlugins {
         id: &str,
         plugin: &LoadedPlugin,
         tool: &str,
+        page: bool,
         arguments: impl FnOnce() -> Result<Option<JsonObject>>,
         instrument: Option<InstrumentCall>,
         confirm: Option<PluginConfirmHandler>,
@@ -1035,8 +1040,16 @@ impl ProcessPlugins {
         } else {
             None
         };
+        let mut run_id = new_run_id()?;
+        if page {
+            run_id.push_str(PAGE_RUN);
+        }
         let run = match plugin.manifest.permissions.output {
-            OutputScope::RunDir => Some(allocate_run_dir(runs_root, &plugin.manifest)?),
+            OutputScope::RunDir => Some(allocate_run_dir_as(
+                runs_root,
+                &plugin.manifest,
+                run_id.clone(),
+            )?),
             OutputScope::None => None,
         };
         if let Some(kept) = self.kept.clone() {
@@ -1108,7 +1121,7 @@ impl ProcessPlugins {
             Some(Witness { book, asked, links }) => {
                 let uri = match &run {
                     Some(run) => run.uri(),
-                    None => run_index_uri(&plugin_tool_slug(id)?, &new_run_id()?),
+                    None => run_index_uri(&plugin_tool_slug(id)?, &run_id),
                 };
                 let (manifest, tool) = (plugin.manifest.clone(), tool.to_owned());
                 let opened = blocking(move || {

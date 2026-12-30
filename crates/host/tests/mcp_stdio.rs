@@ -1575,7 +1575,7 @@ fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
         json!({
             "name": "test_probe__probe",
             "arguments": {},
-            "_meta": { "io.nexteda/runDir": "C:/Windows" }
+            "_meta": { "io.nexteda/runDir": "C:/Windows", "io.nexteda/page": true }
         }),
     )?;
     let result = &call["result"];
@@ -1610,6 +1610,9 @@ fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
         .iter()
         .find(|c| c["type"] == "resource_link" && c["name"] == "probe.json")
         .context("probe.json link")?;
+    // The client said that a page of the plugin asked: such runs are counted apart.
+    let of_page = |uri: &Value| uri.as_str().is_some_and(|uri| uri.contains("-page/"));
+    assert!(of_page(&link["uri"]), "{link}");
     let read = client.request("resources/read", json!({ "uri": link["uri"] }))?;
     let text = read["result"]["contents"][0]["text"]
         .as_str()
@@ -3425,7 +3428,7 @@ fn mcp_stdio_serves_a_plugin_page_with_its_policy() -> Result<()> {
         &source,
         "1.0.0",
         json!({ "files": ["parts.md", "board.html"],
-                "views": [{ "id": "board3d", "title": "3D", "file": "board.html" }] }),
+                "views": [{ "id": "board3d", "title": "3D", "file": "board.html", "shows": ["model/obj"] }] }),
     )?;
     fs::write(source.join("board.html"), html)?;
     let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
@@ -3466,7 +3469,7 @@ fn mcp_stdio_serves_a_plugin_page_with_its_policy() -> Result<()> {
     let list = client.call_tool("plugins_list", json!({}))?;
     assert_eq!(
         list["structuredContent"]["plugins"][0]["views"],
-        json!([{ "id": "board3d", "title": "3D", "uri": uri }])
+        json!([{ "id": "board3d", "title": "3D", "uri": uri, "shows": ["model/obj"] }])
     );
     let listed = client.request("resources/list", json!({}))?;
     assert!(listed.to_string().contains(uri), "{listed}");
@@ -3516,6 +3519,24 @@ fn a_view_declaration_is_checked() {
     let view =
         |id: &str, title: &str, file: &str| json!({ "id": id, "title": title, "file": file });
     assert!(manifest(json!([view("a", "3D", "a.html")])).is_ok());
+    let shows = |kinds: Value| {
+        let mut one = view("a", "3D", "a.html");
+        one["shows"] = kinds;
+        manifest(json!([one])).is_ok()
+    };
+    assert!(shows(json!(["model/obj", "model/gltf+json"])));
+    for bad in [
+        "model/*",
+        "obj",
+        "a/b/c",
+        "/obj",
+        "model/",
+        "Model/obj",
+        "a/b; c",
+    ] {
+        assert!(!shows(json!([bad])), "{bad}");
+    }
+    assert!(!shows(json!(vec!["model/obj"; 9])));
     for bad in [
         json!([view("A", "3D", "a.html")]),
         json!([view("../x", "3D", "a.html")]),

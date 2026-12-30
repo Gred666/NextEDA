@@ -149,7 +149,10 @@ export type ClientMessage =
   /** 物料页点开一颗料：查经验库 */
   | ({ type: "experience/query" } & PartQuery)
   /** 授权一个插件的工具：宿主把它读到的工具描述给人看，人同意才放行（决策卡） */
-  | { type: "plugin/authorize"; pluginId: string };
+  | { type: "plugin/authorize"; pluginId: string }
+  /** 打开插件带的一个页面 */
+  | { type: "page/open"; uri: string }
+  | ({ type: "page/call" } & PageCall);
 
 /** 嘉立创专业版在界面上的状态 */
 export type EdaStatus =
@@ -349,7 +352,29 @@ export interface BoardPlugin {
   vouched: string;
   /** 插件的工具是否已经经人授权（知识包没有工具，不带这一项）；没授权助手用不了它的工具 */
   authorized?: boolean;
+  /** 它带的页面 */
+  pages?: { uri: string; title: string }[];
 }
+
+/** 插件页面的框里先放的空页（主进程给，自带策略）；页面的内容由界面送进去 */
+export const PAGE_SCHEME = "nexteda-page";
+export const PAGE_FRAME_URL = `${PAGE_SCHEME}://frame/`;
+
+/** 一次工具调用的结果，样子照 MCP 的 `CallToolResult`；文件只给链接，页面自己来读 */
+export interface PageResult {
+  content: (
+    | { type: "text"; text: string }
+    | { type: "resource_link"; uri: string; name?: string; mimeType?: string }
+  )[];
+  structuredContent?: Record<string, unknown>;
+  isError: boolean;
+}
+
+/** 插件页面要助手进程替它做的一件事：调自己的一个只读工具，或读一个交给过它的文件 */
+export type PageCall = { uri: string; id: string } & (
+  | { method: "tools/call"; name: string; arguments: Record<string, unknown> }
+  | { method: "resources/read"; resource: string }
+);
 
 export interface BoardSnapshot {
   /** 取到这份数据的时间（毫秒时间戳） */
@@ -483,6 +508,10 @@ export type ServerMessage =
   | ({ type: "models" } & ModelsReport)
   /** 能派哪些角色、哪些角色文件有问题；窗口接上时发，改了文件要重新打开项目才变 */
   | ({ type: "roles" } & RolesReport)
+  /** 助手做出了这个页面画得了的文件 */
+  | { type: "page/show"; uri: string; result: PageResult }
+  | { type: "page/opened"; uri: string; html?: string; error?: string }
+  | { type: "page/answer"; uri: string; id: string; result?: unknown; error?: string }
   /** 导出交付包进行到哪了 */
   | { type: "export"; status: ExportStatus }
   /** `at` 只在 `running.replay` 里有：这条当时发出的时间（毫秒时间戳），步骤耗时照它算 */

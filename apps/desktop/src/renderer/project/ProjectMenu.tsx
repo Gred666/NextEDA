@@ -46,6 +46,7 @@ export function ProjectMenu({
   host,
   board,
   onAuthorize,
+  onOpenPage,
 }: {
   dir: string;
   trusted: boolean;
@@ -54,6 +55,7 @@ export function ProjectMenu({
   host: HostView;
   board: ChatBoard | null;
   onAuthorize: (pluginId: string) => void;
+  onOpenPage: (uri: string) => void;
 }) {
   const snapshot = board?.snapshot ?? null;
   // 先收起菜单再做事：焦点回到顶栏的项目按钮，接着弹的对话框关掉时才有地方回（docs/PITFALLS/desktop.md）
@@ -124,7 +126,11 @@ export function ProjectMenu({
           <h3 className={styles.groupTitle}>
             插件 <span className={styles.quiet}>{snapshot.plugins.length} 个</span>
           </h3>
-          <Plugins plugins={snapshot.plugins} onAuthorize={(id) => closing(() => onAuthorize(id))()} />
+          <Plugins
+            plugins={snapshot.plugins}
+            onAuthorize={(id) => closing(() => onAuthorize(id))()}
+            onOpenPage={(uri) => closing(() => onOpenPage(uri))()}
+          />
         </section>
       )}
       <p className={styles.quiet}>助手的改动先在副本里做，你同意后才写进工程。</p>
@@ -182,9 +188,11 @@ function Status({ snapshot, error }: { snapshot: BoardSnapshot; error: string | 
 function Plugins({
   plugins,
   onAuthorize,
+  onOpenPage,
 }: {
   plugins: BoardPlugin[];
   onAuthorize: (pluginId: string) => void;
+  onOpenPage: (uri: string) => void;
 }) {
   if (plugins.length === 0) return <p className={styles.quiet}>没有加载插件。</p>;
   return (
@@ -206,6 +214,16 @@ function Plugins({
               授权
             </button>
           )}
+          {p.pages?.map((page) => (
+            <button
+              key={page.uri}
+              type="button"
+              className={styles.outlined}
+              onClick={() => onOpenPage(page.uri)}
+            >
+              打开「{page.title}」
+            </button>
+          ))}
         </li>
       ))}
     </ul>

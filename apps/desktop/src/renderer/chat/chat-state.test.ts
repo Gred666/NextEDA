@@ -595,6 +595,25 @@ describe("右边的图跟着卡在问的那一张", () => {
     expect(fresh.facts?.stale).toBeUndefined();
   });
 
+  it("给插件页面的结果每页留最近一个；进程崩溃后还在，换项目清掉", () => {
+    const [a, b] = ["ui://a.v/x", "ui://b.v/y"];
+    const show = (uri: string, text: string) => ({
+      type: "page/show" as const,
+      uri,
+      result: { content: [{ type: "text" as const, text }], isError: false },
+    });
+    const messages = [show(a, "旧"), show(b, "图"), show(a, "新")];
+    let s = chatReducer(initialChatState, { type: "server", messages });
+    expect(s.shown.latest).toBe(a);
+    expect(s.shown.pages[a]?.content).toEqual([{ type: "text", text: "新" }]);
+    expect(Object.keys(s.shown.pages)).toEqual([a, b]);
+    s = chatReducer(s, { type: "worker", state: { phase: "crashed", reason: "x" } });
+    s = chatReducer(s, { type: "worker", state: { phase: "starting" } });
+    expect(s.shown.latest).toBe(a);
+    for (const chat of [true, false])
+      expect(chatReducer(s, { type: "forget-project", chat }).shown).toEqual({ pages: {}, latest: null });
+  });
+
   it("经验库的查询结果按料号记；换项目清掉", () => {
     const answer = { records: [] };
     const known = run([ready, { type: "server", messages: [{ type: "experience", key: "C1", answer }] }]);

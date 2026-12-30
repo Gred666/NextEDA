@@ -7,6 +7,7 @@ import {
   MessageChannelMain,
   nativeTheme,
   safeStorage,
+  session,
   shell,
   utilityProcess,
   type WebContents,
@@ -56,6 +57,7 @@ import { externalUrl, ownPage } from "./guard";
 import { locateHost } from "./host-locate";
 import { readNotices } from "./notices";
 import { dropOverrides } from "./overrides";
+import { keepOffline, servePluginPages } from "./plugin-page";
 import { ProjectStore } from "./project-store";
 import { SettingsStore } from "./settings-store";
 import { parseSettingsUpdate } from "./settings-validate";
@@ -346,6 +348,8 @@ app
     settingsStore = new SettingsStore(app.getPath("userData"), secretCrypto);
     projectStore = new ProjectStore(app.getPath("userData"));
     await refreshLaunchSettings();
+    servePluginPages(session.defaultSession);
+    if (!DEV_URL) await keepOffline(session.defaultSession);
     worker.start();
     createWindow();
   })

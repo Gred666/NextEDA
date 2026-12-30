@@ -1,4 +1,4 @@
-// What a message from the desktop asks this page to show. No DOM here, so Node can test it.
+// What a tool result asks this page to show. No DOM here, so Node can test it.
 const NOTHING_YET = "先完成 PCB 并导出 3D 模型，这里会直接显示。";
 
 /** Texts of a failed tool call (MCP `CallToolResult`). */
@@ -8,20 +8,23 @@ const toolError = (result) =>
     .map((c) => c.text)
     .join("\n");
 
+const fileName = (link) => String(link.name ?? link.uri ?? "").split("/").pop().toLowerCase();
+
 /**
- * `null`: not about this page, leave what is on screen alone. That covers a successful
- * `jlceda_export_3d`: it names files, which only the desktop can read and send as `nexteda/scene`.
+ * What a tool result (MCP `CallToolResult`) brings: `null` when it is not about this page, so what
+ * is on screen stays. The files are only linked; the page reads them with `resources/read`.
  */
-export function readScene(params) {
-  if (!params || typeof params !== "object") return null;
-  if (params.isError === true) return { kind: "error", text: toolError(params) || "导出 3D 文件失败。" };
-  const scene = params.structuredContent ?? params;
-  if (!scene || typeof scene !== "object") return null;
-  // Before the model: a failed export has none, and its reason must not read as "nothing exported yet".
-  if (scene.status === "error") return { kind: "error", text: scene.errorMessage || "导出或读取 3D 文件失败。" };
-  if (scene.status === "empty") return { kind: "empty", text: scene.message || NOTHING_YET };
-  if (typeof scene.objText !== "string") return null;
-  return { kind: "model", objText: scene.objText, mtlText: scene.mtlText };
+export function readScene(result) {
+  if (!result || typeof result !== "object") return null;
+  if (result.isError === true) return { kind: "error", text: toolError(result) || "导出 3D 文件失败。" };
+  const links = (Array.isArray(result.content) ? result.content : []).filter((c) => c?.type === "resource_link" && typeof c.uri === "string");
+  const obj = links.find((link) => link.mimeType === "model/obj");
+  if (!obj) return null;
+  // The materials that go with it have its name; a run may hold several models.
+  const stem = fileName(obj).replace(/\.obj$/, "");
+  const materials = links.filter((link) => link.mimeType === "model/mtl");
+  const mtl = materials.find((link) => fileName(link) === `${stem}.mtl`) ?? (materials.length === 1 ? materials[0] : undefined);
+  return { kind: "model", obj: obj.uri, mtl: mtl?.uri };
 }
 
 export { NOTHING_YET };

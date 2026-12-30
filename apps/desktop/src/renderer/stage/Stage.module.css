@@ -47,11 +47,12 @@
   padding: 0 8px;
 }
 
-/* 四页等宽：指示条只要平移，不用量文字宽度 */
+/* 每页等宽：指示条只要平移，不用量文字宽度 */
 .tabs {
   position: relative;
+  min-width: 0;
   display: grid;
-  grid-template-columns: repeat(4, 72px);
+  grid-template-columns: repeat(var(--tab-count), var(--tab-width));
 }
 
 .tab {
@@ -65,6 +66,9 @@
   background: none;
   font: inherit;
   color: var(--color-on-surface-variant);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -84,7 +88,7 @@
 .indicator {
   position: absolute;
   inset: auto auto 6px 0;
-  width: 72px;
+  width: var(--tab-width);
   height: 2px;
   transition: transform var(--spring-duration) var(--spring);
 }
@@ -158,6 +162,10 @@
   /* 盖住图上浮着的「改前 / 改后」和缩放按钮（它们自己有层级） */
   z-index: 2;
   background: var(--color-surface);
+}
+
+.panel[hidden] {
+  display: none;
 }
 
 .panel:focus-visible {

@@ -1,6 +1,7 @@
 // 对渲染层的把关：哪个页面算自己的、传来的消息怎么核对（主进程和 Agent Worker 都用）。纯函数，不碰 electron，好单测。
 import { pathToFileURL } from "node:url";
 import type { ClientMessage } from "../shared/agent-protocol";
+import { PAGE_URI, parsePageCall } from "../shared/page-call";
 
 /** 请求是否来自本应用的页面：开发时只认开发服务器同源；否则只认自己的 index.html（去掉 `?`、`#` 后整串比对） */
 export function ownPage(pagePath: string, devUrl: string | undefined): (url: string | undefined) => boolean {
@@ -72,6 +73,14 @@ export function parseClientMessage(value: unknown): ClientMessage | RejectedTurn
   if (type === "plugin/authorize") {
     const p = fields(value, ["pluginId"]);
     return p && PLUGIN_ID.test(p.pluginId) ? { type, pluginId: p.pluginId } : undefined;
+  }
+  if (type === "page/open") {
+    const p = fields(value, ["uri"]);
+    return p && PAGE_URI.test(p.uri) ? { type, uri: p.uri } : undefined;
+  }
+  if (type === "page/call") {
+    const call = parsePageCall(value);
+    return call && { type, ...call };
   }
   if (type === "turn/start") {
     const p = fields(value, ["turnId", "input"]);

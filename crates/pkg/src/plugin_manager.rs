@@ -140,11 +140,17 @@ fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
             wont,
         )
     } else {
-        if alone {
+        if alone && shown(m).is_empty() {
             wont.insert(0, "看你的项目");
         }
         ("插件自己的文件夹", wont)
     }
+}
+
+/// The kinds of file its pages are given, whichever plugin made them.
+fn shown(m: &PluginManifest) -> Vec<&str> {
+    let kinds = m.views.iter().flat_map(|v| &v.shows);
+    kinds.map(String::as_str).collect()
 }
 
 /// What else it may do, beyond running and reading.
@@ -197,6 +203,12 @@ fn also(m: &PluginManifest) -> Vec<String> {
             m.permissions.packs.join("、")
         ));
     }
+    if !shown(m).is_empty() {
+        more.push(format!(
+            "页面显示别的插件做出来的文件（{}）：只在框里看，它发不出去",
+            shown(m).join("、")
+        ));
+    }
     more
 }
 
@@ -243,6 +255,10 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<String> {
                 .iter()
                 .any(|v| old.views.iter().all(|o| o.id != v.id)),
             "在项目上方加新的页面",
+        ),
+        (
+            shown(new).iter().any(|kind| !shown(old).contains(kind)),
+            "页面显示别的插件做出来的文件",
         ),
     ]
     .into_iter()
@@ -1063,6 +1079,18 @@ mod tests {
         };
         let plain = manifest(json!({ "filesystem": "none", "network": "none" }));
         assert!(also(&plain).is_empty());
+        let mut viewer = plain.clone();
+        viewer.views = serde_json::from_value(
+            json!([{ "id": "v", "title": "3D", "file": "v.html", "shows": ["model/obj"] }]),
+        )
+        .unwrap();
+        assert!(also(&viewer)[0].contains("别的插件做出来的文件（model/obj）"));
+        assert!(!reads_and_wont(&viewer).1.contains(&"看你的项目"));
+        let more = added(&plain, &viewer);
+        assert!(
+            more.contains(&"页面显示别的插件做出来的文件".to_owned()),
+            "{more:?}"
+        );
         let keeper = manifest(json!({ "filesystem": "none", "network": "none",
             "data": "plugin-data", "confirm": true, "packs": ["a.parts"] }));
         let said = also(&keeper).join("\n");

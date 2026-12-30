@@ -30,6 +30,7 @@ import { lookupExperience } from "./experience";
 import { exportBundle } from "./export-bundle";
 import { explainModelError } from "./model-errors";
 import { reportModels } from "./model-list";
+import { PluginPages } from "./plugin-pages";
 import { customWindowProbe, providerRegistry } from "./registry";
 import { loadRoles } from "./roles";
 import { leadTarget } from "./target";
@@ -105,6 +106,7 @@ async function createSession(
   board: BoardFeed | undefined;
   eda: EdaProbe | undefined;
   facts: DesignFacts;
+  pages: PluginPages | undefined;
   roles: ServerMessage;
   exportTo: (outputPath: string) => void;
   latestModels: () => ServerMessage | undefined;
@@ -150,8 +152,10 @@ async function createSession(
       return policy.confirmHostRequest({ ...r, ...(diff ? { attachment: diff } : {}) }, context);
     },
   );
+  // 插件的页面：助手做出来的文件，哪个页面画得了就交给它
+  const pages = rawHost ? new PluginPages(rawHost, send) : undefined;
   // 检查结果经这一层被记下来；看板等别的用途仍用原来的连接
-  const host = rawHost ? facts.wrap(rawHost) : undefined;
+  const host = rawHost && pages ? facts.wrap(pages.wrap(rawHost)) : undefined;
   // 项目要连宿主却没连上：宿主管的球权和写保护都没了，退回只读，不放开本机命令
   if (config.host && config.projectDir && !host) policy.setUntrustedReadonly(true);
   // 宿主打开项目时补好了角色文件的保护，之后才读
@@ -170,7 +174,11 @@ async function createSession(
   const eda = host ? new EdaProbe(host, (status) => send({ type: "eda", status })) : undefined;
   void eda?.check();
   // 助手用的连接：它在对话里授权、或插件出错时，提示和项目菜单跟着更新
-  const agentHost = host && eda ? eda.wrap(host, () => board?.reloadPlugins()) : host;
+  const reloadPlugins = () => {
+    pages?.reload();
+    board?.reloadPlugins();
+  };
+  const agentHost = host && eda ? eda.wrap(host, reloadPlugins) : host;
   const sessionStore =
     config.projectDir && !policy.isUntrustedReadonly()
       ? new JsonlSessionStore(config.projectDir, SESSION_ID)
@@ -240,9 +248,11 @@ async function createSession(
           eda && pluginId === EDA_PLUGIN_ID ? eda.authorize(pluginId) : authorizePlugin(host, pluginId);
         void done.then((message) => {
           if (message) send({ type: "plugin/authorize-failed", message });
-          board?.reloadPlugins();
+          reloadPlugins();
         });
       },
+      openPage: (uri) => void pages?.open(uri),
+      callFromPage: (call) => void pages?.call(call),
     },
   );
   // 看板：宿主连上了才有数据；不等第一份取完，免得拖慢就绪
@@ -271,6 +281,7 @@ async function createSession(
     board,
     eda,
     facts,
+    pages,
     roles: { type: "roles", ...roles.report },
     exportTo,
     latestModels: () => models,
@@ -284,10 +295,8 @@ async function main(): Promise<void> {
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const { session, hostStatus, board, eda, facts, roles, exportTo, latestModels } = await createSession(
-    config,
-    send,
-  );
+  const { session, hostStatus, board, eda, facts, pages, roles, exportTo, latestModels } =
+    await createSession(config, send);
 
   parentPort.on("message", (event) => {
     const data = event.data as { type?: unknown; outputPath?: unknown } | null;
@@ -314,6 +323,9 @@ async function main(): Promise<void> {
     if (eda) port.postMessage({ type: "eda", status: eda.latest() });
     const known = facts.latest();
     if (known) port.postMessage(known);
+    void pages?.latest().then((shown) => {
+      for (const message of shown) port.postMessage(message);
+    });
     const listed = latestModels();
     if (listed) port.postMessage(listed);
     board?.setActive(true);

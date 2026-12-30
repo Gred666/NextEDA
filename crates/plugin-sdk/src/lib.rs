@@ -220,6 +220,7 @@ pub struct PluginManifest {
 
 pub const MAX_VIEWS: usize = 4;
 pub const MAX_VIEW_TITLE_CHARS: usize = 12;
+pub const MAX_VIEW_SHOWS: usize = 8;
 
 /// One page: a self-contained HTML file listed in `files`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +230,10 @@ pub struct ViewDecl {
     /// The tab's label.
     pub title: String,
     pub file: String,
+    /// MIME types of files the page can draw, such as `model/obj`. When a tool of any plugin
+    /// makes one, the page is given that tool's result and may read the files it links to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shows: Vec<String>,
 }
 
 impl PluginManifest {
@@ -482,9 +487,29 @@ impl PluginManifest {
                 self.id,
                 view.file
             );
+            ensure!(
+                view.shows.len() <= MAX_VIEW_SHOWS && view.shows.iter().all(|kind| is_mime(kind)),
+                "plugin {}: view {:?} shows at most {MAX_VIEW_SHOWS} kinds of file, each a type such as model/obj",
+                self.id,
+                view.id
+            );
         }
         Ok(())
     }
+}
+
+/// One exact media type in lower case, with no wildcard and no parameters.
+fn is_mime(kind: &str) -> bool {
+    let word = |part: &str| {
+        !part.is_empty()
+            && part.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-')
+            })
+    };
+    kind.len() <= 64
+        && kind
+            .split_once('/')
+            .is_some_and(|(a, b)| word(a) && word(b))
 }
 
 /// Mandatory provenance grade attached to every workbench evidence entry.

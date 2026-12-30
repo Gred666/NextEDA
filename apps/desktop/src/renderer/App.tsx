@@ -32,6 +32,7 @@ export function App() {
   const projectState = useProject();
   const actions = useProjectActions(chat.state.exportStatus);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [wantedPage, setWantedPage] = useState<{ uri: string } | null>(null);
   const [settingsView, setSettingsView] = useState<SettingsView | null>(null);
   const [edaDismissed, setEdaDismissed] = useState(() => localStorage.getItem(EDA_DISMISSED_KEY) === "1");
   const loadSettings = useCallback(() => {
@@ -44,7 +45,10 @@ export function App() {
   const lastDir = useRef(dir);
   const { forgetProject } = chat;
   useEffect(() => {
-    if (lastDir.current !== undefined && lastDir.current !== dir) forgetProject(lastDir.current !== null);
+    if (lastDir.current !== undefined && lastDir.current !== dir) {
+      forgetProject(lastDir.current !== null);
+      setWantedPage(null);
+    }
     lastDir.current = dir;
   }, [dir, forgetProject]);
 
@@ -81,9 +85,11 @@ export function App() {
       setEdaDismissed(true);
     }
   };
-  // 有图或有检查结论才分出右边；都没有时只有居中的对话
+  // 有图、有检查结论或开着插件的页面才分出右边；都没有时只有居中的对话
   const hasStage =
     chat.state.figure !== null ||
+    chat.state.shown.latest !== null ||
+    wantedPage !== null ||
     chat.state.facts !== null ||
     (chat.state.board?.snapshot?.evidence.length ?? 0) > 0 ||
     (chat.state.board?.snapshot?.logProblems.length ?? 0) > 0;
@@ -141,6 +147,7 @@ export function App() {
           host={host}
           board={chat.state.board}
           onAuthorize={chat.authorizePlugin}
+          onOpenPage={(uri) => setWantedPage({ uri })}
         />
       )}
 
@@ -186,6 +193,9 @@ export function App() {
               offline={chat.state.worker.phase !== "ready"}
               hasProject={project.dir !== null}
               actions={actions}
+              shown={chat.state.shown}
+              pageLink={chat.pageLink}
+              wanted={wantedPage}
             />
           </ErrorBoundary>
         )}
