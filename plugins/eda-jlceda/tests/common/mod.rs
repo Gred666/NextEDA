@@ -235,16 +235,19 @@ fn plugin(root: &Path) -> Command {
     let Some(runner) = std::env::var_os("NEXTEDA_TEST_WASM") else {
         return Command::new(env!("CARGO_BIN_EXE_nexteda-eda-jlceda"));
     };
-    let shipped = "../../target/plugins/eda-jlceda/nexteda-eda-jlceda.wasm";
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2);
+    let shipped = "target/plugins/eda-jlceda/nexteda-eda-jlceda.wasm";
     let mut command = Command::new(runner);
     command
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(shipped))
+        .arg(repo.unwrap().join(shipped))
         .args(["--write", &slashes(root)]);
     command
 }
 
+/// As the host writes a path: also on Windows without what `canonicalize` puts before it.
 fn slashes(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    let path = path.to_string_lossy().replace('\\', "/");
+    path.strip_prefix("//?/").unwrap_or(&path).to_owned()
 }
 
 pub fn copy_dir(from: &Path, to: &Path) -> Result<()> {
