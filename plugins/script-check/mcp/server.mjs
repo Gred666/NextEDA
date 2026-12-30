@@ -13,7 +13,7 @@ const MAX_FILE_BYTES = 64 * 1024 * 1024;
 export const TOOLS = [
   {
     name: 'script_check',
-    title: 'Run a check you wrote',
+    title: '跑助手自己写的检查',
     description:
       'Run a check you wrote as JavaScript, over project files, where no other tool checks what you need. The host keeps the script, the files it opened and what came out, so the conclusion can be recorded with source "tool" and this run; people see that the check is your own. ' +
       'In the script: `files` (the paths given); text(file, encoding?), json(file) and bytes(file) open one; print(...) writes to the output; check(name, holds, detail) records one thing that has to hold, with holds true or false. ' +

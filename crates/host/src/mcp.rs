@@ -10,8 +10,6 @@ use crate::confirm::{self, HumanConfirmer, Refusal};
 use crate::datasheets::{self, DatasheetCache};
 use crate::evidence_quote::{self, Found};
 
-/// How long a listing, recheck plan, bundle or record waits for plugins to answer for objects
-/// before judging the rest by whole files (marked `objectsPending`).
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{Contain, LaunchContext};
 use crate::plugin_proxy::{

@@ -15,7 +15,7 @@ apps/desktop/.stage/
 apps/desktop/test-results/
 apps/desktop/playwright-report/
 packages/agent-runtime/dist/
-# Python 侧车（sidecar/）
+# Python
 .venv/
 __pycache__/
 .pytest_cache/

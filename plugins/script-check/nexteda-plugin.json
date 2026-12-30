@@ -11,7 +11,7 @@
     "lib/run.mjs",
     "mcp/server.mjs"
   ],
-  "contentSha256": "76b34d6b968fc25ea80633a953754fc3b04acb8767b0b3d8082caad4151887fc",
+  "contentSha256": "8d0b9ae12e5b673c1147fa4615e08eae2094447330256d43b36a4d852b4079b7",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",

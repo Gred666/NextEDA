@@ -125,7 +125,7 @@ export async function offline(ctx) {
   const results = traceResults(trace.rows, Object.fromEntries(checks.map(c => [c.id, c.status])));
   const by = r => results.filter(x => x.result === r);
   const summary = `${ids.length} 条都有；通过 ${by('pass').map(x => x.req).join('、') || '无'}；失败 ${by('fail').map(x => `${x.req}（${x.reason}）`).join('、') || '无'}；未验证 ${by('unverified').map(x => `${x.req}（${x.reason}）`).join('、') || '无'}`;
-  checks.unshift(row('c1-trace', '需求追溯：每条需求都有结果，没有静默漏项，缺数据不标通过', `${ids.length} 条需求各有一行，pass 都带本次运行里通过的工具或手册检查`, problems.length ? problems.join('；') : summary, problems.length === 0 && by('fail').length === 0, 'docs/决策记录 D17、D39；fixtures/design.md、fixtures/trace.json', [ctx.writeEvidence('trace.json', results)]));
+  checks.unshift(row('c1-trace', '需求追溯：每条需求都有结果，没有静默漏项，缺数据不标通过', `${ids.length} 条需求各有一行，pass 都带本次运行里通过的工具或手册检查`, problems.length ? problems.join('；') : summary, problems.length === 0 && by('fail').length === 0, 'v0 决策 D17、D39（tag archive/v0-legacy 的 docs/决策记录.md）；fixtures/design.md、fixtures/trace.json', [ctx.writeEvidence('trace.json', results)]));
   return checks;
 }
 
