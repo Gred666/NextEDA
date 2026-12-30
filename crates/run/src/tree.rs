@@ -48,22 +48,17 @@ pub use system::{end_all, end_with_this_program};
 
 #[cfg(unix)]
 mod system {
+    use std::collections::BTreeSet;
     use std::io::Result;
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command};
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
-    /// The process group of what runs now. Also `None` once the call is over.
-    static GROUP: Mutex<State> = Mutex::new(State::Idle);
+    /// The process groups of what runs now. `None` once the call is over.
+    static GROUPS: Mutex<Option<BTreeSet<i32>>> = Mutex::new(Some(BTreeSet::new()));
 
-    enum State {
-        Idle,
-        Running(i32),
-        Over,
-    }
-
-    fn state() -> MutexGuard<'static, State> {
-        GROUP.lock().unwrap_or_else(PoisonError::into_inner)
+    fn groups() -> MutexGuard<'static, Option<BTreeSet<i32>>> {
+        GROUPS.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn end_with_this_program() -> Result<()> {
@@ -76,12 +71,12 @@ mod system {
 
     pub fn spawn(command: &mut Command) -> Result<Child> {
         // Held while it starts, so that a call that ends meanwhile still finds it.
-        let mut state = state();
-        if matches!(*state, State::Over) {
+        let mut groups = groups();
+        let Some(groups) = groups.as_mut() else {
             return Err(std::io::Error::other("这次调用已经结束"));
-        }
+        };
         let child = command.spawn()?;
-        *state = State::Running(child.id().cast_signed());
+        groups.insert(child.id().cast_signed());
         Ok(child)
     }
 
@@ -91,15 +86,15 @@ mod system {
     }
 
     pub fn end(child: &mut Child) {
-        kill(child.id().cast_signed());
-        let mut state = state();
-        if matches!(*state, State::Running(_)) {
-            *state = State::Idle;
+        let group = child.id().cast_signed();
+        kill(group);
+        if let Some(groups) = groups().as_mut() {
+            groups.remove(&group);
         }
     }
 
     pub fn end_all() {
-        if let State::Running(group) = std::mem::replace(&mut *state(), State::Over) {
+        for group in groups().take().into_iter().flatten() {
             kill(group);
         }
     }

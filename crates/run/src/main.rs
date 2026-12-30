@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 use tree::Running;
 
 const MAX_RUNS_PER_CALL: u64 = 200;
+/// More wait for one of these to end.
+const MAX_AT_ONCE: usize = 8;
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const MAX_TIMEOUT_SECS: u64 = 600;
 /// Of each of the two outputs.
@@ -38,30 +40,41 @@ fn main() -> Result<()> {
     let scope = first.context("usage: nexteda-run <scope>, in the call's run directory")?;
     let scope: ProgramScope = serde_json::from_str(&scope).context("nexteda-run <scope>")?;
     tree::end_with_this_program()?;
-    let (asks, asked) = mpsc::channel::<Ask>();
-    let runner = std::thread::spawn(move || {
-        let mut runs = Runs::new(scope);
-        for ask in asked {
-            let id = ask.id;
-            tell(&match runs.answer(ask) {
-                Ok(end) => AskLine::Answer {
-                    id,
-                    answer: json!(end),
-                },
-                Err(why) => AskLine::Refused { id, why },
-            });
-        }
+    let runs = Arc::new(Runs {
+        scope,
+        hashes: Mutex::default(),
     });
-    for line in std::io::stdin().lock().lines() {
+    let (asks, asked) = mpsc::channel::<(u64, Ask)>();
+    let asked = Arc::new(Mutex::new(asked));
+    for _ in 0..MAX_AT_ONCE {
+        let (runs, asked) = (runs.clone(), asked.clone());
+        std::thread::spawn(move || {
+            while let Some((n, ask)) = next(&asked) {
+                let id = ask.id;
+                tell(&match runs.answer(n, ask) {
+                    Ok(end) => AskLine::Answer {
+                        id,
+                        answer: json!(end),
+                    },
+                    Err(why) => AskLine::Refused { id, why },
+                });
+            }
+        });
+    }
+    for (n, line) in (0..).zip(std::io::stdin().lock().lines()) {
         let Ok(line) = line else { break };
-        if asks.send(serde_json::from_str(&line)?).is_err() {
+        if asks.send((n, serde_json::from_str(&line)?)).is_err() {
             break;
         }
     }
     // The call is over.
     tree::end_all();
-    drop(runner);
     Ok(())
+}
+
+fn next(asked: &Mutex<mpsc::Receiver<(u64, Ask)>>) -> Option<(u64, Ask)> {
+    let asked = asked.lock().unwrap_or_else(PoisonError::into_inner);
+    asked.recv().ok()
 }
 
 /// Nobody is left to tell when this fails: the host has gone.
@@ -73,24 +86,14 @@ fn tell(line: &AskLine) {
 
 struct Runs {
     scope: ProgramScope,
-    made: u64,
-    hashes: HashMap<PathBuf, String>,
+    hashes: Mutex<HashMap<PathBuf, String>>,
 }
 
 impl Runs {
-    fn new(scope: ProgramScope) -> Self {
-        Self {
-            scope,
-            made: 0,
-            hashes: HashMap::new(),
-        }
-    }
-
-    fn answer(&mut self, ask: Ask) -> Result<ProgramEnd, String> {
+    /// Of the call's requests this is number `n`.
+    fn answer(&self, n: u64, ask: Ask) -> Result<ProgramEnd, String> {
         let want: ProgramWant = serde_json::from_value(ask.want)
             .map_err(|e| format!("参数是 {{ call, program, args, timeoutSecs }}：{e}"))?;
-        let n = self.made;
-        self.made += 1;
         if n >= MAX_RUNS_PER_CALL {
             return Err(format!("一次调用最多起 {MAX_RUNS_PER_CALL} 次程序"));
         }
@@ -126,19 +129,20 @@ impl Runs {
         ended
     }
 
-    fn ready(&mut self, want: &ProgramWant) -> Result<(PathBuf, String, Duration), String> {
+    fn ready(&self, want: &ProgramWant) -> Result<(PathBuf, String, Duration), String> {
         let limit = want.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS);
         if !(1..=MAX_TIMEOUT_SECS).contains(&limit) {
             return Err(format!("timeoutSecs 是 1 到 {MAX_TIMEOUT_SECS}"));
         }
-        let path = find(&self.scope, &want.program, std::env::var_os("PATH"))?;
-        let sha256 = match self.hashes.get(&path) {
+        let path = find(&self.scope, &want.program, |name| std::env::var_os(name))?;
+        let mut hashes = self.hashes.lock().unwrap_or_else(PoisonError::into_inner);
+        let sha256 = match hashes.get(&path) {
             Some(known) => known.clone(),
             None => {
                 let bytes =
                     std::fs::read(&path).map_err(|e| format!("读不了 {}：{e}", path.display()))?;
                 let sha256 = hex_sha256(&bytes);
-                self.hashes.insert(path.clone(), sha256.clone());
+                hashes.insert(path.clone(), sha256.clone());
                 sha256
             }
         };

@@ -385,13 +385,6 @@ fn broken_rule(
     if let Some(fix) = m.programs_problem() {
         return Some(("programs", "要起的程序写得不对", fix));
     }
-    if p.filesystem == FilesystemScope::WorkcopyOnly {
-        return Some((
-            "filesystem",
-            "自己装的插件还不支持 workcopy-only",
-            "改成 \"none\" 或 \"project-readonly\"",
-        ));
-    }
     match m.kind {
         PluginKind::Pack => None,
         PluginKind::Process | PluginKind::Wasm => {

@@ -29,6 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) mod attest;
 mod carry;
+pub(crate) mod edit;
 mod judge;
 mod logs;
 
@@ -1346,29 +1347,15 @@ impl ManagedWorkspace {
 
         let mut mutated_any = false;
         let apply_res = (|| -> Result<(BTreeMap<String, String>, FingerprintIndex)> {
-            // Apply removals first (plus empty parent dir cleanup) so Windows case-only renames
-            // and file<->directory replacements succeed cleanly without self-deletion or collision.
-            for rel in &applied.removed {
-                let dst = self.root.join(rel);
-                if let Ok(m) = fs::symlink_metadata(&dst) {
-                    ensure!(
-                        !is_link_or_reparse(&m) && m.is_file(),
-                        "refusing to remove non-regular or linked file {rel:?}"
-                    );
-                    fs::remove_file(&dst)?;
-                    mutated_any = true;
-                    prune_empty_parents(dst.parent(), &prune_stop_dir);
-                }
-            }
-            for rel in applied.added.iter().chain(applied.modified.iter()) {
-                let src = dest.join(rel);
-                let dst = self.root.join(rel);
-                if let Some(parent) = dst.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                copy_file_atomic_verified(&src, &dst, &wc_fp[rel])?;
-                mutated_any = true;
-            }
+            let (from, to) = (&dest, &self.root);
+            put_files(
+                from,
+                to,
+                &applied,
+                &wc_fp,
+                &prune_stop_dir,
+                &mut mutated_any,
+            )?;
             let (post_live_fp, post_live_idx, _) =
                 scan_fingerprints_incremental(&self.root, meta.scope.as_deref(), None, true, true)?;
             ensure!(
@@ -2093,7 +2080,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// Copy `src` over `dst` atomically, refusing to rename unless the copied bytes hash to
 /// `expected_sha256`; the source may change (or be swapped for a link) after it was fingerprinted.
-fn copy_file_atomic_verified(src: &Path, dst: &Path, expected_sha256: &str) -> Result<()> {
+fn copy_file_atomic_verified(mut src: File, dst: &Path, expected_sha256: &str) -> Result<()> {
     let parent = dst.parent().context("atomic copy target has no parent")?;
     let name = dst
         .file_name()
@@ -2101,11 +2088,11 @@ fn copy_file_atomic_verified(src: &Path, dst: &Path, expected_sha256: &str) -> R
         .to_string_lossy();
     let (tmp, mut writer) = create_unique_temp_file(parent, name.as_ref())?;
     let res = (|| -> Result<()> {
-        let copied_sha256 = copy_hashing(&mut File::open(src)?, &mut writer)?;
+        let copied_sha256 = copy_hashing(&mut src, &mut writer)?;
         ensure!(
             copied_sha256 == expected_sha256,
-            "source changed after it was fingerprinted: {}",
-            src.display()
+            "the source of {} changed after it was fingerprinted",
+            dst.display()
         );
         writer.sync_data()?;
         drop(writer);
@@ -2116,6 +2103,41 @@ fn copy_file_atomic_verified(src: &Path, dst: &Path, expected_sha256: &str) -> R
         let _ = fs::remove_file(&tmp);
     }
     res
+}
+
+/// Make `to` differ from what it was by `diff`: files come from `from` and must have the content
+/// `sha256` says. Folders left empty go, up to `stop`. `mutated` tells whether anything changed.
+fn put_files(
+    from: &Path,
+    to: &Path,
+    diff: &FingerprintDiff,
+    sha256: &BTreeMap<String, String>,
+    stop: &Path,
+    mutated: &mut bool,
+) -> Result<()> {
+    // Removals first (plus empty parent dir cleanup) so Windows case-only renames and
+    // file<->directory replacements succeed cleanly without self-deletion or collision.
+    for rel in &diff.removed {
+        let dst = to.join(rel);
+        if let Ok(m) = fs::symlink_metadata(&dst) {
+            ensure!(
+                !is_link_or_reparse(&m) && m.is_file(),
+                "refusing to remove non-regular or linked file {rel:?}"
+            );
+            fs::remove_file(&dst)?;
+            *mutated = true;
+            prune_empty_parents(dst.parent(), stop);
+        }
+    }
+    for rel in diff.added.iter().chain(diff.modified.iter()) {
+        let dst = to.join(rel);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        copy_file_atomic_verified(File::open(from.join(rel))?, &dst, &sha256[rel])?;
+        *mutated = true;
+    }
+    Ok(())
 }
 
 /// Keeps `.nexteda/` out of Git from inside it, so the managed host writes nothing at the project
@@ -2882,7 +2904,7 @@ mod tests {
         fs::write(&dst, "original\n")?;
         let reviewed = hex_sha256(b"reviewed content\n");
 
-        assert!(copy_file_atomic_verified(&src, &dst, &reviewed).is_err());
+        assert!(copy_file_atomic_verified(File::open(&src)?, &dst, &reviewed).is_err());
         assert_eq!(fs::read_to_string(&dst)?, "original\n");
         let leftovers: Vec<_> = fs::read_dir(dir.path())?
             .filter_map(|e| e.ok())
@@ -2891,7 +2913,7 @@ mod tests {
         assert!(leftovers.is_empty(), "temp file left behind: {leftovers:?}");
 
         let actual = hex_sha256(b"swapped after review\n");
-        copy_file_atomic_verified(&src, &dst, &actual)?;
+        copy_file_atomic_verified(File::open(&src)?, &dst, &actual)?;
         assert_eq!(fs::read_to_string(&dst)?, "swapped after review\n");
         Ok(())
     }

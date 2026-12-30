@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 use std::ffi::OsStr;
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -96,4 +97,35 @@ impl Client {
         drop(self.stdin);
         self.child.wait().unwrap();
     }
+}
+
+/// Node on this computer, and its major version.
+pub fn node() -> Option<(String, u32)> {
+    let out = Command::new("node")
+        .args(["-p", "process.execPath + '|' + process.versions.node"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let (path, version) = text.trim().split_once('|')?;
+    Some((path.to_owned(), version.split('.').next()?.parse().ok()?))
+}
+
+/// Puts a plugin that is one script of `tests/fixtures` into `plugins`.
+pub fn node_plugin(plugins: &Path, id: &str, script: &str, permissions: Value) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(script);
+    let dir = plugins.join(id);
+    fs::create_dir_all(&dir).unwrap();
+    let entry = source.file_name().unwrap().to_str().unwrap().to_owned();
+    fs::copy(&source, dir.join(&entry)).unwrap();
+    let files = [entry];
+    let manifest = json!({
+        "schemaVersion": 1, "id": id, "name": id, "version": "0.0.0", "kind": "process",
+        "license": "MIT", "entry": files[0], "files": files,
+        "contentSha256": nexteda_host::compute_plugin_content_sha256(&dir, &files).unwrap(),
+        "permissions": permissions,
+        "signature": { "publisher": "test", "status": "unsigned" }
+    });
+    fs::write(dir.join("nexteda-plugin.json"), manifest.to_string()).unwrap();
 }

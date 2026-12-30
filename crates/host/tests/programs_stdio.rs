@@ -30,33 +30,16 @@ fn build() -> PathBuf {
     host.with_file_name("examples").join(probe)
 }
 
-fn node() -> Option<(String, u32)> {
-    let out = Command::new("node")
-        .args(["-p", "process.execPath + '|' + process.versions.node"])
-        .output()
-        .ok()?;
-    let text = String::from_utf8(out.stdout).ok()?;
-    let (path, version) = text.trim().split_once('|')?;
-    Some((path.to_owned(), version.split('.').next()?.parse().ok()?))
-}
-
 fn plugin(plugins: &Path) {
-    let dir = plugins.join("runs");
-    fs::create_dir_all(&dir).unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/program-plugin");
-    fs::copy(source.join("run.mjs"), dir.join("run.mjs")).unwrap();
-    let files = ["run.mjs".to_owned()];
-    let manifest = json!({
-        "schemaVersion": 1, "id": ID, "name": "起程序", "version": "0.0.0", "kind": "process",
-        "license": "MIT", "entry": "run.mjs", "files": files,
-        "contentSha256": nexteda_host::compute_plugin_content_sha256(&dir, &files).unwrap(),
-        "permissions": {
+    client::node_plugin(
+        plugins,
+        ID,
+        "program-plugin/run.mjs",
+        json!({
             "filesystem": "none", "output": "run-dir", "network": "none",
             "externalBinary": ["node"], "programs": { "tool": ["no-such-program-anywhere"] }
-        },
-        "signature": { "publisher": "test", "status": "unsigned" }
-    });
-    fs::write(dir.join("nexteda-plugin.json"), manifest.to_string()).unwrap();
+        }),
+    );
 }
 
 fn beats(file: &Path) -> u64 {
@@ -65,7 +48,7 @@ fn beats(file: &Path) -> u64 {
 
 #[test]
 fn a_plugin_has_a_program_run_that_the_user_pointed_at() {
-    let Some((node, major)) = node() else {
+    let Some((node, major)) = client::node() else {
         return eprintln!("skipped: no node");
     };
     let probe = build();

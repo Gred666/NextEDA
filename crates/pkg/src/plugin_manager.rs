@@ -114,6 +114,14 @@ fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
             false => "这个项目里的文件，和插件自己的文件夹",
         };
         (project, wont)
+    } else if m.permissions.filesystem == FilesystemScope::WorkcopyOnly {
+        if let Some(changes) = wont.iter_mut().find(|w| **w == "改你的文件") {
+            *changes = "改工程原件：转正要你点头";
+        }
+        (
+            "调用时点名的那份工作副本（它拿到的是一份拷贝），和插件自己的文件夹",
+            wont,
+        )
     } else {
         if alone {
             wont.insert(0, "看你的项目");
@@ -145,6 +153,9 @@ fn also(m: &PluginManifest) -> Vec<String> {
             sites.join("、")
         ));
     }
+    if m.permissions.filesystem == FilesystemScope::WorkcopyOnly {
+        more.push("改工程的工作副本：做成了才写回，出错就一点不改".to_owned());
+    }
     if !m.permissions.programs.is_empty() {
         more.push(format!(
             "运行你电脑上的 {}：它们能做什么，这个插件就能让它们做什么",
@@ -171,6 +182,7 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<String> {
     let before = sites(old);
     let more_sites = sites(new).into_iter().filter(|site| !before.contains(site));
     let project = |m: &PluginManifest| m.permissions.filesystem == FilesystemScope::ProjectReadonly;
+    let edits = |m: &PluginManifest| m.permissions.filesystem == FilesystemScope::WorkcopyOnly;
     let output = |m: &PluginManifest| m.permissions.output == OutputScope::RunDir;
     let data = |m: &PluginManifest| m.permissions.data == DataScope::PluginData;
     let code = |m: &PluginManifest| m.kind.runs();
@@ -183,6 +195,7 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<String> {
     [
         (code(new) && !code(old), "运行插件自带的程序"),
         (project(new) && !project(old), "读这个项目里的文件"),
+        (edits(new) && !edits(old), "读和改工程的工作副本"),
         (output(new) && !output(old), "在项目里保存结果文件"),
         (data(new) && !data(old), "跨项目保存插件自己的数据"),
         (
@@ -1078,6 +1091,13 @@ mod tests {
             also(&one)
         );
         assert_eq!(reads_and_wont(&one).1, ["运行没写明的程序"]);
+        // One that changes a work copy says so, and that the project stays the user's.
+        let edits = manifest(json!({ "filesystem": "workcopy-only", "network": "none" }));
+        assert!(also(&edits)[0].contains("改工程的工作副本"));
+        let (reads, wont) = reads_and_wont(&edits);
+        assert!(reads.contains("那份工作副本"), "{reads}");
+        assert_eq!(wont, ["联网", "改工程原件：转正要你点头", "运行别的程序"]);
+        assert_eq!(added(&plain, &edits), ["读和改工程的工作副本"]);
         let more = added(&plain, &one);
         assert!(
             more.contains(&"运行你电脑上的 ngspice（ngspice_con、ngspice）".to_owned()),

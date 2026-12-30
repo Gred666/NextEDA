@@ -6,7 +6,7 @@
 use crate::fs_util::{
     display_path, is_link_or_reparse, new_run_id, open_contained, plugin_runs_dir,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value};
 use std::fs;
 use std::io::Read;
@@ -15,6 +15,8 @@ use std::path::{Component, Path, PathBuf, Prefix};
 const CLAIM_SUFFIX: &str = ".claim";
 /// Not material: the host's records and repository and package internals.
 const NOT_HANDED: [&str; 3] = [".nexteda", ".git", "node_modules"];
+/// Where the copy of a work copy is, beside other copies. Short: Windows limits paths.
+const WORKCOPY: &str = "copy";
 const MAX_INPUT_FILES: usize = 4000;
 const MAX_INPUT_BYTES: u64 = 200 * 1024 * 1024;
 
@@ -58,6 +60,9 @@ pub struct Inputs {
     renames: Vec<(String, String)>,
     files: usize,
     bytes: u64,
+    /// For a plugin that changes work copies: whether it does, and the one this call is about.
+    changes: bool,
+    workcopy: Option<String>,
     /// Released after the copies are gone; see [`sweep_inputs`].
     claim: Claim,
 }
@@ -84,6 +89,30 @@ impl Inputs {
         also: &[PathBuf],
         dir: &Path,
     ) -> Result<Self> {
+        Self::made(arguments, project, runs, also, dir, false)
+    }
+
+    /// The same for a plugin that changes work copies: an argument that leads into one stands for
+    /// the whole of it, and one that leads anywhere else in the project is refused. What the plugin
+    /// changes is its copy; see [`Self::workcopy`].
+    pub fn stage_workcopy(
+        arguments: &mut Map<String, Value>,
+        project: &Path,
+        runs: &Path,
+        also: &[PathBuf],
+        dir: &Path,
+    ) -> Result<Self> {
+        Self::made(arguments, project, runs, also, dir, true)
+    }
+
+    fn made(
+        arguments: &mut Map<String, Value>,
+        project: &Path,
+        runs: &Path,
+        also: &[PathBuf],
+        dir: &Path,
+        changes: bool,
+    ) -> Result<Self> {
         let id = new_run_id()?;
         let claim = Claim::take(dir, &id)?;
         let dir = dir.join(&id);
@@ -94,6 +123,8 @@ impl Inputs {
             renames: Vec::new(),
             files: 0,
             bytes: 0,
+            changes,
+            workcopy: None,
             claim,
         };
         let project = project.canonicalize().context("resolve the project")?;
@@ -108,6 +139,40 @@ impl Inputs {
         #[cfg(any(test, feature = "test-hooks"))]
         saved_while_staged(&project);
         Ok(inputs)
+    }
+
+    /// The work copy this call is about, and the plugin's copy of it.
+    pub fn workcopy(&self) -> Option<(&str, PathBuf)> {
+        let id = self.workcopy.as_deref()?;
+        Some((id, self.dir.join(WORKCOPY)))
+    }
+
+    /// Where the plugin gets `rest` of the project, a path in a work copy.
+    fn in_workcopy(&mut self, text: &str, project: &Path, rest: &Path) -> Result<PathBuf> {
+        let parts: Vec<_> = rest.iter().collect();
+        let (id, inside) = match parts.as_slice() {
+            [records, folder, id, inside @ ..]
+                if records.eq_ignore_ascii_case(".nexteda")
+                    && *folder == "workcopy"
+                    && !id.as_encoded_bytes().starts_with(b".") =>
+            {
+                (id.to_string_lossy().into_owned(), inside)
+            }
+            _ => bail!(
+                "{text} 不在工作副本里：这个插件只改工作副本。先用 workspace_create_workcopy 建一份，再给它那份里面的路径"
+            ),
+        };
+        let copy = self.dir.join(WORKCOPY);
+        match &self.workcopy {
+            None => {
+                let whole = project.join(".nexteda").join("workcopy").join(&id);
+                fs::create_dir(&copy)?;
+                self.copy_into(&whole, &copy)?;
+                self.workcopy = Some(id);
+            }
+            Some(first) => ensure!(*first == id, "一次调用只能改一份工作副本：{first} 和 {id}"),
+        }
+        Ok(inside.iter().fold(copy, |path, part| path.join(part)))
     }
 
     fn visit(
@@ -158,6 +223,10 @@ impl Inputs {
             return Ok(None);
         } else if let Ok(rest) = real.strip_prefix(runs) {
             self.dir.join("runs").join(rest)
+        } else if let (Ok(rest), true) = (real.strip_prefix(project), self.changes) {
+            let target = self.in_workcopy(text, project, rest)?;
+            ensure!(target.exists(), "{text} 是链接，交不给插件");
+            return Ok(Some(display_path(&target)));
         } else if let Ok(rest) = real.strip_prefix(project) {
             if not_handed(rest) {
                 return Ok(None);
@@ -217,8 +286,12 @@ impl Inputs {
         self.bytes += copied;
         ensure!(
             self.files <= MAX_INPUT_FILES && self.bytes <= MAX_INPUT_BYTES,
-            "交给插件的文件太多（上限 {MAX_INPUT_FILES} 个、{} MB）。把参数指到需要的文件或子文件夹",
-            MAX_INPUT_BYTES / (1024 * 1024)
+            "交给插件的文件太多（上限 {MAX_INPUT_FILES} 个、{} MB）。{}",
+            MAX_INPUT_BYTES / (1024 * 1024),
+            match self.changes {
+                true => "工作副本是整份交的：用 scope 只拷需要的子文件夹，另建一份",
+                false => "把参数指到需要的文件或子文件夹",
+            }
         );
         Ok(())
     }

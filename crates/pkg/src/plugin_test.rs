@@ -419,7 +419,12 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
     let root = scratch.path().canonicalize()?;
     let root = PathBuf::from(display_path(&root));
     let (project, runs) = (root.join("project"), root.join("runs"));
-    let sample = project.join("hardware").join("bom.csv");
+    let edits = plugin.manifest.permissions.filesystem == FilesystemScope::WorkcopyOnly;
+    let material = match edits {
+        true => project.join(".nexteda").join("workcopy").join("test"),
+        false => project.clone(),
+    };
+    let sample = material.join("hardware").join("bom.csv");
     fs::create_dir_all(sample.parent().context("sample dir")?)?;
     fs::create_dir_all(&runs)?;
     fs::write(&sample, "Designator,Comment\nR1,10k\nC1,100nF\n")?;
@@ -558,15 +563,20 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
         .filter(|t| t.annotations["readOnlyHint"] == true)
         .collect();
     for tool in &read_only {
-        let mut arguments = sample_arguments(&tool.input_schema, &project, &sample);
+        let mut arguments = sample_arguments(&tool.input_schema, &material, &sample);
         // As the host does it: the module never sees the project, only copies of what is named.
         let _copies = match (&plugin.manifest, arguments.as_object_mut()) {
             (m, Some(arguments))
-                if m.kind == PluginKind::Wasm
-                    && m.permissions.filesystem == FilesystemScope::ProjectReadonly =>
+                if edits
+                    || m.kind == PluginKind::Wasm
+                        && m.permissions.filesystem == FilesystemScope::ProjectReadonly =>
             {
                 let dir = input_dir(&runs, &plugin_tool_slug(&m.id)?)?;
-                Some(Inputs::stage(arguments, &project, &runs, &[], &dir)?)
+                let stage = match edits {
+                    true => Inputs::stage_workcopy,
+                    false => Inputs::stage,
+                };
+                Some(stage(arguments, &project, &runs, &[], &dir)?)
             }
             _ => None,
         };
