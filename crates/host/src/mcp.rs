@@ -414,7 +414,7 @@ impl HostMcpServer {
                         },
                         "run": {
                             "type": "string",
-                            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host checks that the call succeeded, reported nothing against the conclusion and read every one of `files` as they are now. A script or command you ran yourself is source inference, not tool."
+                            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host checks that the call succeeded, reported nothing against the conclusion and read every one of `files` as they are now. A script or command you ran yourself is source inference, not tool, unless a plugin tool ran the script for you."
                         },
                         "supersedes": {
                             "type": "array",
@@ -422,7 +422,7 @@ impl HostMcpServer {
                             "description": "Only with source user or measurement: older conclusions the user sets aside with this one, by `recordId` (or `id` where only one has it) from workspace_list_evidence. They see each on the card. Otherwise leave it out: the same tool asked the same thing again after the design changed (or under the same `subject`), or an opinion or datasheet reading recorded again under the same `subject`, takes the place of its older result by itself.",
                             "items": { "type": "string" }
                         },
-                        "quotes": quotes_schema("The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host reads that page of the PDF itself and refuses words that are not on it. Copy a whole table row or sentence from datasheet_read_text. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import).")
+                        "quotes": quotes_schema("The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host reads that page of the PDF itself and refuses words that are not on it. Copy a whole table row or sentence from the text a tool read out of that PDF. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import).")
                     },
                     "additionalProperties": false
                 }),
@@ -467,7 +467,7 @@ impl HostMcpServer {
             ),
             tool_def(
                 "plugins_list",
-                "List verified plugins (pack, process and wasm) with manifest kind, contentSha256, permissions, and signature status.",
+                "List verified plugins (pack, process and wasm) with kind, contentSha256, permissions, and who vouches for each (`endorsement`: checked by the host, absent for what came with the program).",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
                 false,
@@ -502,7 +502,7 @@ impl HostMcpServer {
             )),
             human_confirmed(tool_def(
                 FETCH_TOOL,
-                "Download a part's datasheet PDF into the local cache, after the user confirms the address. Public https only. Answers from the cache without asking when the file (by sha256, or by the same url) is already there. Returns sha256 and datasheetDir for datasheet_check_selection, and path for the other datasheet tools.",
+                "Download a part's datasheet PDF into the local cache, after the user confirms the address. Public https only. Answers from the cache without asking when the file (by sha256, or by the same url) is already there. Returns sha256, the path of the PDF, and datasheetDir, the cache folder, for tools that look datasheets up by sha256.",
                 object!({
                     "type": "object",
                     "required": ["url", "purpose"],
@@ -596,7 +596,6 @@ impl HostMcpServer {
                             "files": p.manifest.files,
                             "contentSha256": p.manifest.content_sha256,
                             "permissions": p.manifest.permissions,
-                            "signature": p.manifest.signature,
                             "views": view_list(p),
                             "process": self.processes.status(&p.manifest.id),
                         })

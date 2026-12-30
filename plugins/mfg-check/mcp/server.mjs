@@ -26,7 +26,7 @@ const { dfmCheck, dfmSuggestedEvidence, formatDfmMarkdown } = await import('../l
 export const TOOLS = [
   {
     name: 'mfg_inspect_pack',
-    title: 'Inspect manufacturing pack (Gerber, Excellon, BOM, CPL)',
+    title: '查看生产文件',
     description:
       'Independently parse a Gerber ZIP or directory together with optional BOM CSV, CPL CSV, and PADS netlist without needing a native board snapshot. ' +
       'Reports layer inventory, outline closure and dimensions, drill summary, and table encodings; writes inspect.json into the host run directory.',
@@ -45,7 +45,7 @@ export const TOOLS = [
   },
   {
     name: 'mfg_cross_check',
-    title: 'Cross-check manufacturing files against native board snapshot',
+    title: '核对生产文件和板子',
     description:
       'Cross-check Gerber/Excellon/BOM/CPL manufacturing exports against a native board snapshot (MFG-001 through MFG-030). ' +
       'The nets are also rebuilt from the Gerber copper and the drill hits alone, so a short, an open net or too small a gap in the files themselves is reported. ' +
@@ -102,7 +102,7 @@ export const TOOLS = [
   },
   {
     name: 'mfg_pad_copper',
-    title: 'Measure the copper around a pad in the Gerber files',
+    title: '量焊盘连着的铜',
     description:
       'Measure how much copper a pad really has in the exported Gerber files: the copper joined to it on its own layer without passing a via, and the copper of the other layers beside it, within a radius. ' +
       'Use it for the heat-spreading area of a regulator tab or a power part, then read the thermal resistance for that area in the datasheet. It measures area only: narrow necks and thermal-relief spokes count as joined, and it says nothing about temperature.',
@@ -127,7 +127,7 @@ export const TOOLS = [
   },
   {
     name: 'mfg_draw_board',
-    title: 'Draw the board from the Gerber files',
+    title: '画出板子的样子',
     description:
       'Draw the board as SVG from the exported Gerber and drill files, the ones that get made. pcb.svg is the routed board in the layer colours of the editor, one group per layer; board-top.svg and board-bottom.svg show the finished bare board from each side, without parts. ' +
       'board.json lists the views, the layers, and every part with its side, position, box, pads and nets. The pictures are for the user; read board.json for facts. Run it after each export so the user sees the present board. ' +
@@ -153,7 +153,7 @@ export const TOOLS = [
   },
   {
     name: 'mfg_dfm_check',
-    title: 'Check Gerber and drill files against JLCPCB DFM limits',
+    title: '查可制造性：对照板厂的工艺限值',
     description:
       'Check exported Gerber and Excellon drill files offline against JLCPCB Rigid PCB manufacturing capabilities (DFM-001 through DFM-010: trace width, trace/pad spacing, drill/slot size, annular ring, hole-to-copper, hole-to-hole, copper-to-outline, silkscreen-to-pad, silkscreen width, solder mask bridge). ' +
       'Uses the bundled limits synced with nexteda.pack-stackup-jlcpcb (or an optional limitsPath override) and emits packId, packVersion, and limitsSha256 so pack upgrades flag stale results. ' +

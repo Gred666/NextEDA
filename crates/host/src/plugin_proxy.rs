@@ -1395,16 +1395,23 @@ fn output_tool(mut tool: Tool) -> Tool {
     crate::mcp::human_confirmed(tool)
 }
 
+/// MCP lets a tool give its title in two places; it is kept in the one that is pinned with the
+/// tool, so what people are shown is what they agreed to.
 fn descriptor(tool: &Tool) -> McpToolDescriptor {
+    let mut annotations = (tool.annotations.as_ref())
+        .and_then(|a| serde_json::to_value(a).ok())
+        .unwrap_or(Value::Null);
+    if let Some(title) = &tool.title {
+        if annotations.is_null() {
+            annotations = json!({});
+        }
+        annotations["title"] = json!(title);
+    }
     McpToolDescriptor {
         name: tool.name.to_string(),
         description: tool.description.as_deref().unwrap_or_default().to_owned(),
         input_schema: Value::Object((*tool.input_schema).clone()),
-        annotations: tool
-            .annotations
-            .as_ref()
-            .and_then(|a| serde_json::to_value(a).ok())
-            .unwrap_or(Value::Null),
+        annotations,
     }
 }
 
@@ -1503,6 +1510,23 @@ mod tests {
     use crate::plugins::{commit_tool_pin, load_plugins};
     use std::fs;
     use std::path::PathBuf;
+
+    /// The title is what people read about a call, so a new one has to be agreed to again.
+    #[test]
+    fn a_title_is_pinned_wherever_the_tool_wrote_it() {
+        let bare = Tool::new("solve", "Solve it.", JsonObject::new());
+        assert_eq!(descriptor(&bare).annotations, Value::Null);
+        let mut top = bare.clone();
+        top.title = Some("算散热".to_owned());
+        let mut inside = bare;
+        inside.annotations = Some(ToolAnnotations::with_title("算散热"));
+        for tool in [top, inside] {
+            let pinned = descriptor(&tool);
+            assert_eq!(pinned.annotations["title"], "算散热");
+            let shown = exposed_tool("acme__solve".to_owned(), &pinned);
+            assert_eq!(shown.annotations.unwrap().title.unwrap(), "算散热");
+        }
+    }
 
     #[test]
     fn an_answer_names_the_callers_files_not_the_copies() -> Result<()> {

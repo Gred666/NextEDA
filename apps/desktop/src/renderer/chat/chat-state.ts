@@ -25,6 +25,7 @@ export type AgentPart =
       type: "tool";
       callId: number;
       name: string;
+      title?: string;
       input: string;
       args?: Record<string, unknown>;
       blocked?: string;
@@ -514,6 +515,7 @@ function applyEvent(
             type: "tool",
             callId: event.callId,
             name: event.name,
+            ...(event.title ? { title: event.title } : {}),
             input: event.input,
             ...(event.args ? { args: event.args } : {}),
             ...(event.blocked ? { blocked: event.blocked } : {}),

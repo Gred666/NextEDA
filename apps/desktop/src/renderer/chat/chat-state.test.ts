@@ -368,7 +368,7 @@ describe("chatReducer", () => {
           name: "",
           version: "",
           kind: "process",
-          signature: "",
+          vouched: "",
           authorized,
         };
         return run([

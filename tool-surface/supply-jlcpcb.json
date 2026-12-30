@@ -7,7 +7,8 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": true,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "查库存和价格"
       },
       "inputSchema": {
         "additionalProperties": false,

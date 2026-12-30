@@ -227,6 +227,7 @@ impl JlcedaMcpServer {
         vec![
             tool_def(
                 "jlceda_probe",
+                "检查嘉立创EDA 装好没有",
                 "Probe installed official JLCEDA Pro CLI build, API compatibility status, and half-offline endpoint.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
@@ -234,6 +235,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_inspect_api_drift",
+                "核对嘉立创的接口有没有变",
                 "Compare static CLI `doc api` declarations against the reviewed v1 baseline without opening any project.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
@@ -241,6 +243,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_read_board",
+                "读嘉立创里的原理图和 PCB",
                 "Read schematic and PCB inventories (parts, wires, nets, placements, vias, pcbNets) from a host-isolated .eprj3 workcopy via official CLI. Pass geometry:true before a manufacturing or impedance check: instead of the inline snapshot it then writes two files and returns their paths and a summary. `snapshot` (board-snapshot.json) goes to mfg_cross_check and mfg_draw_board as boardSnapshot: the inventories plus layerCount, layers with their colours, boardOutline, every drilled hole, and each part's footprint, box and pads. `pcbGeometry` (pcb-geometry.json) goes to imp_check_board as pcbGeometry: traces, copper as last poured with its voids, vias, pads and keepouts, in millimetres. A non-empty `incomplete` lists what the files lack, such as pours without copper, negative plane layers or an open outline; checks that rely on it are not evidence. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, geometry:true needs outputDir.",
                 object!({
                     "type": "object",
@@ -258,6 +261,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_check_design",
+                "跑嘉立创的规则检查",
                 "Run the official JLCEDA ERC and DRC on a host-isolated .eprj3 workcopy; returns every finding and the layer stackup in `checks`. Findings do not fail the call: the board passes only when `checks.erc` is empty and `checks.drc.state` is \"passed\". Violation positions are in mil; `position: null` means the violation is about the whole board, for example rule \"Import Changes\": the PCB does not match the schematic yet. An empty ERC does not prove every pin is connected, because the default rules do not report unconnected pins.",
                 object!({
                     "type": "object",
@@ -273,6 +277,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_apply_changes",
+                "在嘉立创里改原理图",
                 "Apply validated schematic changes on a host-isolated .eprj3 workcopy via official CLI, enforce reopen readback, and return semantic diff + optional before/after visual renders. Under a NextEDA host pass render:true and the renders go into the host's run directory (paths in the result are relative to it); run standalone, pass renderDir instead.",
                 object!({
                     "type": "object",
@@ -291,6 +296,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_plan_schematic",
+                "排原理图怎么画",
                 "Work out a schematic drawing for jlceda_apply_schematic without writing anything: same arguments, checked against the page as it is now. Returns `drawable`, every problem at once (unknown or already connected pin, overlapping parts, a wire that would short two nets), and for each new part its body box and the position of every pin. Use it to learn a symbol's size and pins and to adjust positions until `drawable` is true. Coordinates are in 10 mil units, Y up, multiples of 5; an A4 page spans about x 0-1170, y 0-825 with the title block at the lower right. Rotation is counter-clockwise, then mirror flips left and right.",
                 schematic_schema(false),
                 true,
@@ -298,6 +304,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_apply_schematic",
+                "在嘉立创里画原理图",
                 "Draw on one schematic page of a host-isolated .eprj3 workcopy in one edit: place library parts by LCSC number at coordinates, put pins on nets, draw wires, mark unused pins no-connect, set part properties. Use it for any real schematic, after jlceda_search_parts for the LCSC numbers and jlceda_plan_schematic for the layout (coordinates are explained there). A pin is \"U1.3\" or \"U1.VDD\": a pin number wins over a name, and a name takes every pin with that name. `nets` gives each pin a short wire carrying the net name (as: label) or a power/ground symbol; pins with the same net name are connected wherever they are. `wires` draws visible wires through pins and [x, y] points, adding corners where needed. Net names have no spaces or lower-case letters. status verified: the copy was closed, reopened and read back with exactly the requested parts, nets, no-connects and properties, and nothing else changed. status failed or unsupported: nothing was written, correct the request and call again. status unknown_outcome: the copy may hold part of the drawing and `detail` lists the differences; do not call again on that copy. Check `openEnds` for unconnected pins and nets with a single pin, because the official check does not report them. The PCB is not updated. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
                 schematic_schema(true),
                 false,
@@ -305,6 +312,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_read_ratlines",
+                "看哪些线还没布",
                 "List the connections the netlist asks for and no copper makes yet on the PCB of a host-isolated .eprj3 workcopy. Use it while routing, to see what is left, and after routing: the board is fully connected only when `connections` is 0 and the PCB matches the schematic (jlceda_check_design reports \"Import Changes\" when it does not). `nets` counts them per net. `ratlines` gives the first 200 with both ends in mil and, when an end is a part's pad, its pin like \"U1.3\"; pass `net` for one net.",
                 object!({
                     "type": "object",
@@ -321,6 +329,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_apply_pcb",
+                "在嘉立创里摆放和布线",
                 "Lay out the PCB of a host-isolated .eprj3 workcopy in one edit, all or nothing. Fields, applied in this order: updateFromSchematic (bring in new parts and nets; they land outside the board, so place them in the same call), layerCount, remove, netClasses (track width and clearance rules), outline (replaces the present one), parts, keepouts, tracks, vias, pours. Everything is in mil, Y up, the same axes as `placements` of jlceda_read_board and the positions of jlceda_check_design; rotation is in degrees counter-clockwise. Layers are TOP, BOTTOM, IN1, IN2 and so on. Paths are [x, y] points joined by straight lines; areas close themselves. A net must already be in the netlist. Pours are refilled at the end. status verified: the copy was closed, reopened and read back with exactly this result and nothing else changed; that is not a passed board. Then look at `newViolations` (DRC violations this edit caused, with positions), `unrouted` (connections left) and `warnings`. With rollbackOnDrcRegression:true an edit that causes any new violation is taken back: status rolled_back, `newViolations` says what to fix, and the board is as it was. status failed or unsupported: nothing was changed, correct the request and call again. status unknown_outcome: the copy may hold part of the edit; do not call again on that copy. IDs for `remove.ids` are the `id` of each track, via, pour and keepout in pcb-geometry.json (jlceda_read_board with geometry:true) and `ids` in newViolations. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
                 layout_schema(),
                 false,
@@ -328,6 +337,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_export_manufacturing",
+                "导出生产文件",
                 "Export and verify PADS netlist (design.asc), JLCEDA netlist (board.enet, the input of schreview_run), BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. The schematic and the PCB must hold the same parts and connections. `printed` names components without a single pad that only the PCB has, such as a QR code: nothing to assemble, though the pick-and-place CSV lists them. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
                 object!({
                     "type": "object",
@@ -344,6 +354,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_export_schematic",
+                "导出原理图准备审查",
                 "Write everything the schematic review reads from a host-isolated .eprj3 workcopy into one folder: the netlist (board.enet), the BOM, the official schematic check (drc.json), pin types and no-connect marks (pins.json), what every wire, label, power symbol and port connects (wiring.json), and a drawing of each page with the place of every part (page-N.svg, geometry.json). Use it before schreview_run and pass the returned `outputDir` as its `exportDir`: without these files the review cannot see no-connect marks or names that lead nowhere, and shows no pictures. All pages are read; the PCB is not, so it need not match the schematic yet. `incomplete` lists parts that could not be matched between the pages and the netlist; the review misses their pins and place. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
                 object!({
                     "type": "object",
@@ -360,6 +371,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_export_3d",
+                "导出 3D 模型",
                 "Export a PCB 3D model (Wavefront OBJ + optional MTL) from a host-isolated .eprj3 workcopy via the official JLCEDA BETA API `PCB_ManufactureData.get3DFile` (with Component Model, Via, Silkscreen, and Wire In Signal Layer). Only `format: \"obj\"` is supported (STEP is rejected). Fails clearly when the project has no PCB, the board is empty, or the BETA API returns no usable geometry. Reports `elapsedMs`, `faceCount`, `materialCount`, and extracted `board.obj`/`board.mtl`. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
                 object!({
                     "type": "object",
@@ -377,6 +389,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_render_visuals",
+                "出图",
                 "Export rendered schematic SVG/PNG and optional PCB PDF from a host-isolated .eprj3 workcopy for Decision Card visual diff. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
                 object!({
                     "type": "object",
@@ -395,6 +408,7 @@ impl JlcedaMcpServer {
                 // The editor asks the online part catalog; the plugin itself has no network.
                 let mut tool = tool_def(
                     "jlceda_search_parts",
+                    "在嘉立创查料",
                     "Find parts in the JLCEDA system part library without opening any project. Ask in this order: an LCSC number (C6186) you were given or read back, a complete part number (AMS1117-3.3), and only then keywords, which find common parts poorly. Never ask for an LCSC number from memory: they are often wrong; ask for the part number and take the number from the result. One call takes about as long for one query as for ten, so ask for all the parts at once. A query may name the package the part must have, for example {query: \"SS34\", package: \"SMA\"}. `match` says how the parts fit: `lcsc` is the part with that number, `exact` are parts with exactly that part number (often from several makers), `similar` are other parts that only resemble the query and are no substitute for it, `none` means the library has nothing that fits. JLCPCB basic parts come first; `notListed` counts parts that fit but went over `limit`, `dropped` counts parts left out (community pseudo numbers, no LCSC number, another package), and `moreInLibrary` says the search was cut off. No stock or price. Read the chosen parts with jlceda_read_parts for pins, datasheet and package, and confirm them against the datasheet before placing them.",
                     object!({
                         "type": "object",
@@ -435,6 +449,7 @@ impl JlcedaMcpServer {
                 // As for the search: the editor asks the online catalog, the plugin has no network.
                 let mut tool = tool_def(
                     "jlceda_read_parts",
+                    "按编号读嘉立创元件库",
                     "Read parts from the JLCEDA system library by LCSC number, without opening any project: manufacturer, part number, package, value (resistance, capacitance) when the library gives one, datasheet link and every symbol pin. Writes library.json, which datasheet_check_selection takes as libraryPath: pass that file (under a host, its nexteda://run/ link from the result), never retype these values. Under a NextEDA host the file goes into the host's run directory (omit outputDir); run standalone, outputDir is required. A part the library does not have is reported with `error` and is left out of the file.",
                     object!({
                         "type": "object",
@@ -460,6 +475,7 @@ impl JlcedaMcpServer {
             },
             tool_def(
                 "jlceda_diff_snapshots",
+                "对比改前和改后",
                 "Compute deterministic semantic structural diff (parts, placements, schematic/PCB nets, vias) between two native JLCEDA readback snapshots.",
                 object!({
                     "type": "object",
@@ -1359,6 +1375,7 @@ fn layout_schema() -> JsonObject {
 
 fn tool_def(
     name: &'static str,
+    title: &'static str,
     description: &'static str,
     schema: JsonObject,
     read_only: bool,
@@ -1366,7 +1383,7 @@ fn tool_def(
 ) -> Tool {
     let mut tool = Tool::new(name, description, schema);
     tool.annotations = Some(
-        ToolAnnotations::new()
+        ToolAnnotations::with_title(title)
             .read_only(read_only)
             .destructive(destructive)
             .open_world(false),

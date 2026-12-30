@@ -151,7 +151,7 @@ export type ClientMessage =
   /** 授权一个插件的工具：宿主把它读到的工具描述给人看，人同意才放行（决策卡） */
   | { type: "plugin/authorize"; pluginId: string };
 
-/** 嘉立创专业版（官方插件 `nexteda.eda-jlceda` 的 `jlceda_probe` 结果）在界面上的状态 */
+/** 嘉立创专业版在界面上的状态 */
 export type EdaStatus =
   /** 还没检查：没有宿主连接 */
   | { state: "idle" }
@@ -186,7 +186,7 @@ export interface DiffImage {
 }
 
 /**
- * 转正决策卡上的「改了什么」：来自嘉立创改图工具（`jlceda_apply_changes`、`jlceda_apply_schematic`）的语义 Diff 和改前改后的渲染图。
+ * 转正决策卡上的「改了什么」：来自改图工具的语义 Diff 和改前改后的渲染图。
  * 没有的部分不留空，`notes` 里照实说为什么没有。
  */
 export interface DecisionDiff {
@@ -227,6 +227,8 @@ export type TurnEvent =
       kind: "tool";
       callId: number;
       name: string;
+      /** 工具给自己起的名字；插件的是插件写的，钉住工具时一起钉住 */
+      title?: string;
       /** 参数的 JSON 文本，太长会截断 */
       input: string;
       /** 参数没被截断时的对象，界面据此写一句话摘要 */
@@ -310,8 +312,8 @@ export interface BoardEvidence {
   reference: string;
   stale: boolean;
   staleReasons: string[];
-  /** 是哪个工具查的；宿主核过那次运行才有 */
-  by?: { plugin: string; version: string; tool: string; at: number };
+  /** 是哪个工具查的；宿主核过那次运行才有。`script` 是工具跑的助手自己写的脚本 */
+  by?: { plugin: string; version: string; tool: string; at: number; script?: true };
   /** 唯一的名字；`id` 只是给人看的序号，两个分支合到一起时会重 */
   key: string;
   /** 不写就是 `sound` */
@@ -352,9 +354,9 @@ export interface BoardPlugin {
   name: string;
   version: string;
   kind: string;
-  /** 清单签名状态，如 `unsigned-local` */
-  signature: string;
-  /** 独立进程插件的工具是否已经经人授权（只有 `kind` 为 `process` 的有）；没授权助手用不了它的工具 */
+  /** 谁给它作保：宿主核过签名写的那句，不是插件自己说的 */
+  vouched: string;
+  /** 插件的工具是否已经经人授权（知识包没有工具，不带这一项）；没授权助手用不了它的工具 */
   authorized?: boolean;
 }
 
@@ -427,7 +429,7 @@ export const EXPERIENCE_PLUGIN_ID = "nexteda.experience";
 
 export type SelectionStatus = "pass" | "unverified" | "fail";
 
-/** `datasheet_check_selection` 对一颗料的结论（`docs/器件选型.md`） */
+/** 选型核对对一颗料的结论（`docs/器件选型.md`） */
 export interface SelectionFact {
   role: string;
   /** 五关加「和别的料比过」，按插件给的顺序 */

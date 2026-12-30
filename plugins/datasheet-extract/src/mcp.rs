@@ -42,6 +42,7 @@ impl DatasheetMcpServer {
         vec![
             tool_def(
                 "datasheet_scan",
+                "扫一遍器件手册",
                 "Scan a local PDF datasheet (SHA-256 byte-bound, <=50 MiB, <=500 pages) to inspect per-page textLayer status (ok/none/garbled) and locate candidate sections (absMax/electrical/thermal/pinout/package). Writes scan.json into the host run directory.",
                 object!({
                     "type": "object",
@@ -55,6 +56,7 @@ impl DatasheetMcpServer {
             ),
             tool_def(
                 "datasheet_extract",
+                "从器件手册里抽参数",
                 "Dual-engine parameter table extraction (pdfplumber + hayro) on 1..=8 pages of a SHA-256 locked PDF datasheet. Marks evidenceSource='datasheet' ONLY on agreed clean text; marks any disagreement, missing glyph, garbled glyph, or scanned page as 'unverified' and crops 200 DPI PNGs into the host run directory.",
                 object!({
                     "type": "object",
@@ -76,6 +78,7 @@ impl DatasheetMcpServer {
             ),
             tool_def(
                 "datasheet_crop",
+                "截取手册里的图表",
                 "Render a full PDF page or page-space bboxPt [x0,y0,x1,y1] at 72..=300 DPI to PNG inside the host run directory using pure-Rust hayro, enforcing pixel caps before allocation.",
                 object!({
                     "type": "object",
@@ -97,6 +100,7 @@ impl DatasheetMcpServer {
             ),
             tool_def(
                 "datasheet_read_text",
+                "读器件手册",
                 "Read plain UTF-8 text and textLayer status for selected pages of a SHA-256 locked PDF datasheet (capped at 200 KiB per page). Returned prose is unverified context, not dual-checked table facts.",
                 object!({
                     "type": "object",
@@ -115,6 +119,7 @@ impl DatasheetMcpServer {
             ),
             tool_def(
                 "datasheet_check_selection",
+                "核对选型",
                 "Check one part-selection record (JSON) against the datasheets it cites. Five gates, each pass / unverified / fail with reasons: identity (against the library read), datasheet parameters (each number must stand under the right min/typ/max header of its table; a row no header accounts for is unverified), worst-case margins computed here, pinout, stock. Run it on every critical part before drawing, fix every fail, and report unverified as unverified. Record: {role, critical, part:{lcsc,manufacturer,mpn,package}, datasheet:<sha256>, reason, candidates:[{mpn,manufacturer,reason}] (the rejected ones too), inputs:{<name>:{value, unit (as printed), source:datasheet|requirement|design|assumption, kind:min|typ|max|absmax, page, quote:<text from that table row>, datasheet?:<another part's sha256>, note:<test conditions, or where a requirement/design value comes from>}}, checks:[{name, expr:<+ - * / () over input names>, atLeast|atMost:<expr>, absmax?:true only for stress limits, advisory?:true for a what-if on an assumed value (shown with its margin, never passes or fails)}], pins:[{number,name,page,quote}]}. datasheetDir: the one datasheet_fetch and datasheet_import return (their cache of PDFs named <sha256>.pdf); put every datasheet the record cites in it first. libraryPath: the library.json that jlceda_read_parts wrote for these LCSC numbers ({<lcsc>:{manufacturer,mpn,package,pins:[{pinNumber,pinName}]}}), passed as it is; supplyPath: JSON {<lcsc>:{stock,queriedAt:YYYY-MM-DD,source,lifecycle?}}, which is the supply.json a live stock_check wrote. Never write either from memory; leave out what you have not read.",
                 object!({
                     "type": "object",
@@ -392,10 +397,15 @@ fn read_json(path: &str) -> Result<Value> {
     serde_json::from_slice(&bytes).with_context(|| format!("{} is not JSON", path.display()))
 }
 
-fn tool_def(name: &'static str, description: &'static str, schema: JsonObject) -> Tool {
+fn tool_def(
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+    schema: JsonObject,
+) -> Tool {
     let mut tool = Tool::new(name, description, schema);
     tool.annotations = Some(
-        ToolAnnotations::new()
+        ToolAnnotations::with_title(title)
             .read_only(true)
             .destructive(false)
             .open_world(false),

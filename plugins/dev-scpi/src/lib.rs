@@ -410,13 +410,14 @@ pub fn call_tool(
 
 fn tools() -> Vec<Tool> {
     let tool = |name: &'static str,
+                title: &'static str,
                 description: &'static str,
                 schema,
                 read_only: bool,
                 destructive: bool| {
         let mut tool = Tool::new(name, description, schema);
         tool.annotations = Some(
-            ToolAnnotations::new()
+            ToolAnnotations::with_title(title)
                 .read_only(read_only)
                 .destructive(destructive)
                 .open_world(false),
@@ -426,6 +427,7 @@ fn tools() -> Vec<Tool> {
     vec![
         tool(
             "device_identify",
+            "认一认台面上的仪器",
             "Ask a bench instrument listed in workbench.json who it is (*IDN?), and list the quantities its profile offers and, on a supply or oscilloscope, each channel's current state. Changes nothing. Errors left in its queue by other software are reported in residualErrors.",
             object!({ "type": "object", "additionalProperties": false, "required": ["instrument"],
                       "properties": { "instrument": { "type": "string", "description": "Name in workbench.json" } } }),
@@ -434,6 +436,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "device_read",
+            "读仪器的数",
             "Read a quantity from a SCPI meter or supply several times. Returns the samples, mean, spread, whether they agree (stable), the unit and the raw exchange log. Meter quantities: dc_voltage_V, ac_voltage_V. Supply quantities: voltage_V, current_A (needs channel). Profiles are untried on real instruments (verificationStatus: simulated): say so when reporting a reading.",
             object!({ "type": "object", "additionalProperties": false, "required": ["instrument", "quantity"],
                       "properties": {
@@ -447,6 +450,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "device_capture",
+            "用示波器采一次波形",
             "Configure passive high-Z acquisition (timebase, vertical channel, edge trigger; AC/DC coupling only, never 50-ohm termination or signal output) on a SCPI oscilloscope, arm single-shot capture, and return: (1) peak-preserving min/max downsampled waveform, (2) raw CSV waveform file in the run directory with SHA-256, and (3) instrument auto-measurements plus full-trace summary statistics. Profiles are untried on real instruments (verificationStatus: simulated): say so when reporting a capture.",
             object!({
                 "type": "object",
@@ -477,6 +481,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "device_apply",
+            "改电源的输出",
             "Change a supply channel: action set, output_on (both need values voltage_V and current_A, and ovp_V / ocp_A when workbench.json limits them) or output_off (no values). The host checks the values against workbench.json and asks the person before anything is sent, except for output_off, which goes at once; the setpoints are read back. If anything does not match, a channel this session switched on is switched off; one that was already on is left as it is and reported.",
             object!({ "type": "object", "additionalProperties": false, "required": ["instrument", "channel", "action"],
                       "properties": {

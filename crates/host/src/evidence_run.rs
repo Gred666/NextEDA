@@ -31,6 +31,9 @@ pub struct EvidenceRun {
     pub plugin_version: String,
     pub plugin_content_sha256: String,
     pub tool: String,
+    /// The tool ran a script of the caller's: what it shows is as good as that script.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub script: bool,
     pub arguments_sha256: String,
     /// The same for two calls that ask the same tool the same question, on the project or on a
     /// work copy of it, about an export or about the same export made again.
@@ -83,7 +86,7 @@ pub(crate) fn cited_run(
     let Some(run) = cited else {
         ensure!(
             !must_hold,
-            "a \"pass\" with source \"tool\" must name the plugin call it came from: set `run` to the nexteda://run/... link in that call's result. {} If no plugin made this check, use source \"inference\" and verdict \"unverified\"; a script or command you ran yourself is inference too, since the host cannot see what it did.",
+            "a \"pass\" with source \"tool\" must name the plugin call it came from: set `run` to the nexteda://run/... link in that call's result. {} If no plugin made this check, use source \"inference\" and verdict \"unverified\"; a script or command you ran yourself is inference too, since the host cannot see what it did. A check you wrote counts when a plugin tool made for that runs it.",
             recent_runs(receipts)
         );
         return Ok(None);
@@ -165,6 +168,7 @@ pub(crate) fn cited_run(
         plugin_version: receipt.plugin.version,
         plugin_content_sha256: receipt.plugin.content_sha256,
         tool: receipt.tool,
+        script: receipt.script,
         arguments_sha256: receipt.arguments_sha256,
         outcome: receipt.outcome,
         ended_unix_ms: receipt.ended_unix_ms,

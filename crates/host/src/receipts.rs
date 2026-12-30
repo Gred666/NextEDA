@@ -69,6 +69,9 @@ pub struct Receipt {
     /// absent when the plugin does not say, and in receipts from before #591.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observes: Option<bool>,
+    /// The tool ran code from the arguments (`scriptTools`): the check is the caller's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub script: bool,
     /// What the host told the plugin about the workbench instrument it was to read (#296).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrument: Option<InstrumentCall>,
@@ -344,6 +347,7 @@ impl ReceiptBook {
                 tool: tool.to_owned(),
                 read_only,
                 observes: plugin.observes(tool),
+                script: plugin.script_tools.iter().any(|t| t == tool),
                 instrument: None,
                 arguments_sha256: canonical_sha256(&arguments)?,
                 arguments: small.then_some(arguments),

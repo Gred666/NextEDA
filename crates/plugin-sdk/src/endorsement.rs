@@ -44,7 +44,7 @@ pub struct Delegation {
     /// Short human-readable badge label displayed in cards and lists (e.g. `嘉立创官方`).
     pub badge: String,
     pub tier: EndorsementTier,
-    /// Allowed plugin id prefixes (e.g. `["jlceda.", "lcsc."]`), or `["*"]` when
+    /// Allowed plugin id prefixes (e.g. `["acme.", "acme-labs."]`), or `["*"]` when
     /// `countersign_only` is true.
     pub id_prefixes: Vec<String>,
     /// True for audit roles that countersign specific reviewed package digests across namespaces.

@@ -42,6 +42,7 @@ import type {
   UserBlock,
 } from "./models/types.js";
 import { vendorFamily } from "./models/vendors.js";
+import { oneLine } from "./pack-catalog.js";
 import { loadPinnedContract, type PinnedContractOptions } from "./pinned-contract.js";
 import { PolicyEngine, type SideEffectCategory } from "./policy.js";
 import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } from "./profiles.js";
@@ -91,6 +92,8 @@ import {
 } from "./tool-script.js";
 import { type LedgerEntry, type TurnEndReason, TurnLedger, turnEndingOf } from "./turn-ledger.js";
 
+const MAX_TOOL_TITLE_CHARS = 40;
+
 /** Which call a tool event is about, and who made it. */
 export interface ToolEventCall {
   role: string;
@@ -127,7 +130,12 @@ export type AgentEvent =
       from: { provider: string; model: string };
       to: { provider: string; model: string };
     }
-  | (ToolEventCall & { type: "tool_called"; args: Record<string, unknown> })
+  | (ToolEventCall & {
+      type: "tool_called";
+      args: Record<string, unknown>;
+      /** The tool's own title for people, on one line. */
+      title?: string;
+    })
   /** The call does not run; its `tool_ended` follows. */
   | (ToolEventCall & { type: "tool_blocked"; category?: SideEffectCategory; reason: string })
   /** One for every `tool_called`, as soon as the call is done; `text` is its result as the history gets it. */
@@ -1210,6 +1218,7 @@ export class LeadEngineerAgent {
       this.redactor(),
       this.onEvent,
       (of, onEvent) => this.routeToolCall(call, of, onEvent, allowedToolMap, disclosure, signal, script),
+      allowedToolMap.get(call.name),
       script,
     );
   }
@@ -2319,7 +2328,15 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
             }),
         });
       };
-      return announceCall(options.profile.name, call, redactor, options.onEvent, run, script);
+      return announceCall(
+        options.profile.name,
+        call,
+        redactor,
+        options.onEvent,
+        run,
+        allowedToolMap.get(call.name),
+        script,
+      );
     };
 
     const rawResults: ToolResultBlock[] = [];
@@ -2502,6 +2519,7 @@ async function announceCall(
   redactor: Redactor,
   onEvent: ((event: AgentEvent) => void) | undefined,
   run: (of: ToolEventCall, onEvent: (event: AgentEvent) => void) => Promise<ToolResultBlock>,
+  spec: ToolSpec | undefined,
   script?: InScript,
 ): Promise<ToolResultBlock> {
   const of: ToolEventCall = {
@@ -2515,7 +2533,8 @@ async function announceCall(
     onEvent?.(event.type === "tool_blocked" ? { ...event, reason: redactor.text(event.reason) } : event);
   };
   const args = redactor.args(call.arguments);
-  emit({ type: "tool_called", ...of, args });
+  const title = oneLine(spec?.annotations?.title ?? "", MAX_TOOL_TITLE_CHARS);
+  emit({ type: "tool_called", ...of, args, ...(title ? { title } : {}) });
   const started = performance.now();
   const ended = (result: ToolResultBlock) => {
     const text = result.blocks.flatMap((b) => (b.type === "text" ? [redactor.text(b.text)] : [])).join("\n");

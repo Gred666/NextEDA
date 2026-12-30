@@ -181,6 +181,10 @@ pub struct PluginManifest {
     /// host cannot tell them apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation_tools: Option<Vec<String>>,
+    /// The plugin's own tools that run code the caller hands over. The answer is then as good as
+    /// that code, whoever published the plugin, so people are shown who wrote the check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub script_tools: Vec<String>,
     /// The plugin's own tools after which there is no easy way back, such as making the files a
     /// board is produced from. Before such a call the assistant is reminded when nobody has
     /// reviewed the project as it stands; the call itself goes ahead.
@@ -359,6 +363,12 @@ impl PluginManifest {
             self.id
         );
         self.check_tool_names("reviewFirstTools", &self.review_first_tools)?;
+        ensure!(
+            self.script_tools.is_empty() || self.kind != PluginKind::Pack,
+            "plugin {}: a pack has no tools to list in scriptTools",
+            self.id
+        );
+        self.check_tool_names("scriptTools", &self.script_tools)?;
         self.validate_instruments()?;
         self.validate_views()
     }
@@ -662,6 +672,9 @@ mod tests {
         assert!(pack.validate().is_err());
         pack.observation_tools = None;
         pack.review_first_tools = vec!["export".into()];
+        assert!(pack.validate().is_err());
+        pack.review_first_tools.clear();
+        pack.script_tools = vec!["run".into()];
         assert!(pack.validate().is_err());
     }
 }

@@ -592,6 +592,7 @@ mod tests {
             },
             observation_tools: None,
             review_first_tools: Vec::new(),
+            script_tools: Vec::new(),
             output_tools: Vec::new(),
             views: Vec::new(),
             description: None,

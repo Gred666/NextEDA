@@ -20,11 +20,8 @@ fn main() -> Result<()> {
             let loaded = nexteda_host::load_plugins(&PathBuf::from(dir))?;
             for plugin in loaded {
                 println!(
-                    "{}\t{:?}\t{}\t{}",
-                    plugin.manifest.id,
-                    plugin.manifest.kind,
-                    plugin.manifest.version,
-                    plugin.manifest.signature.status
+                    "{}\t{:?}\t{}",
+                    plugin.manifest.id, plugin.manifest.kind, plugin.manifest.version
                 );
             }
             Ok(())
