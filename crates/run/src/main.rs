@@ -40,6 +40,7 @@ fn main() -> Result<()> {
     }
     let scope = first.context("usage: nexteda-run <scope>, in the call's run directory")?;
     let scope: ProgramScope = serde_json::from_str(&scope).context("nexteda-run <scope>")?;
+    nexteda_sandbox::keep_own_streams();
     tree::end_with_this_program(!scope.leaves_running.is_empty())?;
     let runs = Arc::new(Runs {
         scope,
