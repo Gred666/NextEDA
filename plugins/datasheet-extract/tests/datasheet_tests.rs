@@ -3,17 +3,25 @@ use nexteda_datasheet::engine::{
     AgreementState, DualPdf, ExtractOptions, TextCheckState, TextLayerState, compute_crop_geometry,
     evaluate_cell_agreement, normalize_for_compare,
 };
-use nexteda_datasheet::io::{load_pdf_bytes, validate_run_dir};
-use nexteda_datasheet::mcp::DatasheetMcpServer;
+use nexteda_datasheet::io::{LoadedPdf, load_pdf};
+use nexteda_datasheet::tools;
 use nexteda_plugin_sdk::EvidenceSource;
+use nexteda_plugin_sdk::server::Call;
 use serde_json::{Value, json};
-use sha2::Digest;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 const PNG_MAGIC: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+fn load(path: &Path) -> Result<LoadedPdf> {
+    load_pdf(&path.to_string_lossy(), None)
+}
+
+fn ask(tool: &str, arguments: Value, run_dir: Option<&Path>) -> Result<Value> {
+    let mut host = |method: &str, _: Value| panic!("asked the host for {method}");
+    let meta = json!({ "io.nexteda/runDir": run_dir });
+    tools::call(tool, arguments, &mut Call::new(meta, &mut host))
+}
 
 /// Minimal valid PDF 1.4 builder with exact byte-offset xref table.
 fn build_pdf(pages_streams: &[&str], to_unicode_cmap: Option<&str>) -> Vec<u8> {
@@ -182,7 +190,7 @@ fn assert_valid_png(path: &Path) {
 fn dual_engine_extracts_agreed_table_and_never_leaks_unread_pages() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let pdf_path = write_temp_pdf(tmp.path(), "sample.pdf", &sample_datasheet_pdf());
-    let loaded = load_pdf_bytes(&pdf_path, None)?;
+    let loaded = load(&pdf_path)?;
     let sha = loaded.sha256.clone();
 
     let scan_dir = tmp.path().join("run-scan");
@@ -245,7 +253,7 @@ fn dual_engine_extracts_agreed_table_and_never_leaks_unread_pages() -> Result<()
 fn dual_engine_conflict_marks_unverified_and_writes_png_crop() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let pdf_path = write_temp_pdf(tmp.path(), "sample.pdf", &sample_datasheet_pdf());
-    let loaded = load_pdf_bytes(&pdf_path, None)?;
+    let loaded = load(&pdf_path)?;
     let dual = DualPdf::open(loaded)?;
 
     let run_dir = tmp.path().join("run-conflict");
@@ -288,7 +296,7 @@ fn scanned_and_garbled_pages_are_marked_unverified_with_png_crops() -> Result<()
 
     // 1. Scanned / image-only PDF
     let scan_pdf = write_temp_pdf(tmp.path(), "scanned.pdf", &scanned_only_pdf());
-    let dual_scanned = DualPdf::open(load_pdf_bytes(&scan_pdf, None)?)?;
+    let dual_scanned = DualPdf::open(load(&scan_pdf)?)?;
     let run_scanned = tmp.path().join("run-scanned");
     fs::create_dir(&run_scanned)?;
     let rep_scanned = dual_scanned.extract(
@@ -311,7 +319,7 @@ fn scanned_and_garbled_pages_are_marked_unverified_with_png_crops() -> Result<()
 
     // 2. Garbled U+FFFD PDF
     let garbled_path = write_temp_pdf(tmp.path(), "garbled.pdf", &garbled_pdf());
-    let dual_garbled = DualPdf::open(load_pdf_bytes(&garbled_path, None)?)?;
+    let dual_garbled = DualPdf::open(load(&garbled_path)?)?;
     let run_garbled = tmp.path().join("run-garbled");
     fs::create_dir(&run_garbled)?;
     let rep_garbled = dual_garbled.extract(
@@ -341,39 +349,26 @@ fn sha256_mismatch_corrupt_pdf_run_dir_and_crop_caps_are_rejected() -> Result<()
     let pdf_path = write_temp_pdf(tmp.path(), "sample.pdf", &sample_datasheet_pdf());
 
     // SHA-256 mismatch
-    let err = load_pdf_bytes(&pdf_path, Some(&"0".repeat(64)))
+    let err = load_pdf(&pdf_path.to_string_lossy(), Some(&"0".repeat(64)))
         .err()
         .expect("wrong sha256 must fail");
     assert!(format!("{err:#}").contains("SHA-256 mismatch"));
 
     // Corrupt PDF
     let bad_pdf = write_temp_pdf(tmp.path(), "corrupt.pdf", b"%PDF-1.4\nnot valid pdf data\n");
-    let loaded_bad = load_pdf_bytes(&bad_pdf, None)?;
+    let loaded_bad = load(&bad_pdf)?;
     assert!(DualPdf::open(loaded_bad).is_err(), "corrupt PDF must fail");
 
-    // run-dir negative checks
-    assert!(validate_run_dir(None).is_err());
-    assert!(validate_run_dir(Some(&json!("relative/path"))).is_err());
-    let non_empty = tmp.path().join("non-empty");
-    fs::create_dir(&non_empty)?;
-    fs::write(non_empty.join("old.txt"), b"x")?;
-    assert!(validate_run_dir(Some(&json!(non_empty.to_string_lossy()))).is_err());
-    assert!(validate_run_dir(Some(&json!(pdf_path.to_string_lossy()))).is_err());
-
-    // Unknown outputDir parameter rejected by MCP dispatcher
-    let server = DatasheetMcpServer::new();
+    // A parameter that is not one, and a call with nowhere to write.
     let fresh_run = tmp.path().join("fresh");
     fs::create_dir(&fresh_run)?;
-    let res = server.dispatch_blocking(
-        "datasheet_scan",
-        json!({ "pdfPath": pdf_path.to_string_lossy(), "outputDir": "C:/evil" }),
-        Some(json!(fresh_run.to_string_lossy())),
-    );
-    assert!(res.is_err());
+    let elsewhere = json!({ "pdfPath": pdf_path, "outputDir": "C:/evil" });
+    assert!(ask("datasheet_scan", elsewhere, Some(&fresh_run)).is_err());
     assert!(
         fs::read_dir(&fresh_run)?.next().is_none(),
         "must write zero files on error"
     );
+    assert!(ask("datasheet_scan", json!({ "pdfPath": pdf_path }), None).is_err());
 
     // Crop DPI, bbox, and pixel cap checks (checked before allocation)
     assert!(compute_crop_geometry(612.0, 792.0, None, 0).is_err());
@@ -385,215 +380,52 @@ fn sha256_mismatch_corrupt_pdf_run_dir_and_crop_caps_are_rejected() -> Result<()
 }
 
 #[test]
-fn cross_process_mcp_stdio_round_trip_and_negative_guards() -> Result<()> {
+fn every_tool_answers_and_says_which_datasheet_it_read() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let pdf_path = write_temp_pdf(tmp.path(), "sample.pdf", &sample_datasheet_pdf());
-    let sha = load_pdf_bytes(&pdf_path, None)?.sha256;
-
-    let exe = env!("CARGO_BIN_EXE_nexteda-datasheet");
-    let mut child = Command::new(exe)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    fn call_rpc(
-        stdin: &mut std::process::ChildStdin,
-        stdout: &mut BufReader<std::process::ChildStdout>,
-        req: Value,
-    ) -> Result<Value> {
-        writeln!(stdin, "{}", serde_json::to_string(&req)?)?;
-        stdin.flush()?;
-        let mut line = String::new();
-        stdout.read_line(&mut line)?;
-        Ok(serde_json::from_str(&line)?)
-    }
-
-    let init = call_rpc(
-        &mut stdin,
-        &mut stdout,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {},
-                "clientInfo": { "name": "test-client", "version": "0.1.0" }
-            }
-        }),
-    )?;
-    assert!(init["result"]["serverInfo"]["name"] == "nexteda-datasheet");
-
-    writeln!(
-        stdin,
-        "{}",
-        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })
-    )?;
-    stdin.flush()?;
-
-    let list = call_rpc(
-        &mut stdin,
-        &mut stdout,
-        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
-    )?;
-    let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 5);
-    for t in tools {
-        assert_eq!(t["annotations"]["readOnlyHint"], true);
-        assert_eq!(t["annotations"]["destructiveHint"], false);
-        assert_eq!(t["annotations"]["openWorldHint"], false);
-    }
-
-    // 1. datasheet_scan with valid runDir
-    let run_scan = tmp.path().join("mcp-scan");
-    fs::create_dir(&run_scan)?;
-    let scan_resp = call_rpc(
-        &mut stdin,
-        &mut stdout,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "datasheet_scan",
-                "arguments": { "pdfPath": pdf_path.to_string_lossy() },
-                "_meta": { "io.nexteda/runDir": run_scan.to_string_lossy().replace('\\', "/") }
-            }
-        }),
-    )?;
-    assert_eq!(scan_resp["result"]["isError"], Value::Bool(false));
-    assert_eq!(scan_resp["result"]["structuredContent"]["sha256"], sha);
-    assert!(run_scan.join("scan.json").is_file());
+    let sha = load(&pdf_path)?.sha256;
+    let run = |name: &str| {
+        let dir = tmp.path().join(name);
+        fs::create_dir(&dir).unwrap();
+        dir
+    };
     // Each result says what a conclusion from it rests on (#357): this datasheet, by hash.
-    let depends = json!([format!("datasheet:{sha}")]);
-    assert_eq!(
-        scan_resp["result"]["structuredContent"]["evidence"],
-        json!([{ "reference": "sample.pdf", "dependsOn": depends }])
-    );
+    let evidence = |reference: &str| json!([{ "reference": reference, "dependsOn": [format!("datasheet:{sha}")] }]);
 
-    // 2. datasheet_crop with bboxPt
-    let run_crop = tmp.path().join("mcp-crop");
-    fs::create_dir(&run_crop)?;
-    let crop_resp = call_rpc(
-        &mut stdin,
-        &mut stdout,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {
-                "name": "datasheet_crop",
-                "arguments": {
-                    "pdfPath": pdf_path.to_string_lossy(),
-                    "expectedSha256": sha,
-                    "page": 1,
-                    "bboxPt": [40.0, 60.0, 470.0, 200.0],
-                    "dpi": 200
-                },
-                "_meta": { "io.nexteda/runDir": run_crop.to_string_lossy().replace('\\', "/") }
-            }
-        }),
-    )?;
-    assert_eq!(crop_resp["result"]["isError"], Value::Bool(false));
-    assert_eq!(
-        crop_resp["result"]["structuredContent"]["pathsRelativeToRunDir"],
-        true
-    );
-    assert_valid_png(&run_crop.join("crops/p1.png"));
-    assert_eq!(
-        crop_resp["result"]["structuredContent"]["evidence"],
-        json!([{ "reference": "sample.pdf p.1", "dependsOn": depends }])
-    );
+    let dir = run("scan");
+    let scan = ask("datasheet_scan", json!({ "pdfPath": pdf_path }), Some(&dir))?;
+    assert_eq!(scan["sha256"], sha);
+    assert_eq!(scan["evidence"], evidence("sample.pdf"));
+    assert!(dir.join("scan.json").is_file());
 
-    // 3. datasheet_read_text
-    let text_resp = call_rpc(
-        &mut stdin,
-        &mut stdout,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "tools/call",
-            "params": {
-                "name": "datasheet_read_text",
-                "arguments": {
-                    "pdfPath": pdf_path.to_string_lossy(),
-                    "expectedSha256": sha,
-                    "pages": [2]
-                }
-            }
-        }),
-    )?;
-    assert_eq!(text_resp["result"]["isError"], Value::Bool(false));
+    let dir = run("crop");
+    let crop = json!({
+        "pdfPath": pdf_path, "expectedSha256": sha.to_ascii_uppercase(), "page": 1,
+        "bboxPt": [40.0, 60.0, 470.0, 200.0], "dpi": 200
+    });
+    let crop = ask("datasheet_crop", crop, Some(&dir))?;
+    assert_eq!(crop["pathsRelativeToRunDir"], true);
+    assert_eq!(crop["evidence"], evidence("sample.pdf p.1"));
+    assert_valid_png(&dir.join("crops/p1.png"));
+
+    let text = json!({ "pdfPath": pdf_path, "expectedSha256": sha, "pages": [2] });
+    let text = ask("datasheet_read_text", text, None)?;
+    let page = &text["pages"][0];
+    assert_eq!(page["page"], 2);
     assert!(
-        text_resp["result"]["structuredContent"]["pages"][0]["text"]
+        page["text"]
             .as_str()
             .unwrap()
             .contains("Thermal Information")
     );
-    assert_eq!(
-        text_resp["result"]["structuredContent"]["evidence"],
-        json!([{ "reference": "sample.pdf p.2", "dependsOn": depends }])
-    );
+    assert_eq!(text["evidence"], evidence("sample.pdf p.2"));
 
-    // 3b. datasheet_extract names its pages and the same datasheet.
-    let run_extract = tmp.path().join("mcp-extract");
-    fs::create_dir(&run_extract)?;
-    let extract_resp = call_rpc(
-        &mut stdin,
-        &mut stdout,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 50,
-            "method": "tools/call",
-            "params": {
-                "name": "datasheet_extract",
-                "arguments": {
-                    "pdfPath": pdf_path.to_string_lossy(),
-                    "expectedSha256": sha,
-                    "pages": [1, 2]
-                },
-                "_meta": { "io.nexteda/runDir": run_extract.to_string_lossy().replace('\\', "/") }
-            }
-        }),
-    )?;
-    assert_eq!(
-        extract_resp["result"]["isError"],
-        Value::Bool(false),
-        "{extract_resp}"
-    );
-    assert_eq!(
-        extract_resp["result"]["structuredContent"]["evidence"],
-        json!([{ "reference": "sample.pdf p.1,2", "dependsOn": depends }])
-    );
-
-    // 4. Negative: missing runDir on datasheet_extract
-    let bad_resp = call_rpc(
-        &mut stdin,
-        &mut stdout,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 6,
-            "method": "tools/call",
-            "params": {
-                "name": "datasheet_extract",
-                "arguments": {
-                    "pdfPath": pdf_path.to_string_lossy(),
-                    "expectedSha256": sha,
-                    "pages": [1]
-                }
-            }
-        }),
-    )?;
-    assert_eq!(bad_resp["result"]["isError"], true);
-
-    drop(stdin);
-    let status = child.wait()?;
-    assert!(status.success());
+    let extract = json!({ "pdfPath": pdf_path, "expectedSha256": sha, "pages": [1, 2] });
+    let dir = run("extract");
+    let extracted = ask("datasheet_extract", extract.clone(), Some(&dir))?;
+    assert_eq!(extracted["evidence"], evidence("sample.pdf p.1,2"));
+    assert!(dir.join("extract.json").is_file());
+    assert!(ask("datasheet_extract", extract, None).is_err());
     Ok(())
 }
 
@@ -727,7 +559,7 @@ fn cropbox_pages_align_dual_engine_and_crop_coordinates() -> Result<()> {
     );
     let bytes = build_pdf_with_page_box(stream, "0 0 684 864", Some("36 36 648 828"), None);
     let pdf_path = write_temp_pdf(tmp.path(), "cropbox.pdf", &bytes);
-    let dual = DualPdf::open(load_pdf_bytes(&pdf_path, None)?)?;
+    let dual = DualPdf::open(load(&pdf_path)?)?;
 
     let scan_dir = tmp.path().join("run-scan");
     fs::create_dir(&scan_dir)?;
@@ -766,7 +598,7 @@ fn cropbox_pages_align_dual_engine_and_crop_coordinates() -> Result<()> {
     // Also verify /Rotate 90 with non-zero CropBox reports rotated visible dimensions (720x540).
     let rot_bytes = build_pdf_with_page_box(stream, "0 0 612 792", Some("36 36 576 756"), Some(90));
     let rot_path = write_temp_pdf(tmp.path(), "cropbox_rot90.pdf", &rot_bytes);
-    let rot_dual = DualPdf::open(load_pdf_bytes(&rot_path, None)?)?;
+    let rot_dual = DualPdf::open(load(&rot_path)?)?;
     let rot_scan_dir = tmp.path().join("run-rot-scan");
     fs::create_dir(&rot_scan_dir)?;
     let rot_scan = rot_dual.scan(&rot_scan_dir)?;
@@ -804,7 +636,7 @@ fn superscript_baseline_jitter_cells_do_not_panic_and_preserve_order() -> Result
         stream.push_str(&format!("BT /F1 7 Tf {x:.1} {y:.1} Td ({ch}) Tj ET\n"));
     }
     let pdf_path = write_temp_pdf(tmp.path(), "jitter.pdf", &build_pdf(&[&stream], None));
-    let dual = DualPdf::open(load_pdf_bytes(&pdf_path, None)?)?;
+    let dual = DualPdf::open(load(&pdf_path)?)?;
     let run_dir = tmp.path().join("run-jitter");
     fs::create_dir(&run_dir)?;
     let report = dual.extract(
@@ -845,7 +677,7 @@ fn scanned_vector_grid_and_path1_missed_cell_never_silently_drop() -> Result<()>
         "400 640 m 400 720 l S\n",
     );
     let pdf_path = write_temp_pdf(tmp.path(), "grid_only.pdf", &build_pdf(&[grid_only], None));
-    let dual = DualPdf::open(load_pdf_bytes(&pdf_path, None)?)?;
+    let dual = DualPdf::open(load(&pdf_path)?)?;
     let run_dir = tmp.path().join("run-grid-only");
     fs::create_dir(&run_dir)?;
     let report = dual.extract(
@@ -887,7 +719,7 @@ fn scanned_vector_grid_and_path1_missed_cell_never_silently_drop() -> Result<()>
         // Cell (row 1, col 1) intentionally has no Path 1 text.
     );
     let sparse_pdf = write_temp_pdf(tmp.path(), "sparse.pdf", &build_pdf(&[sparse_table], None));
-    let dual_sparse = DualPdf::open(load_pdf_bytes(&sparse_pdf, None)?)?;
+    let dual_sparse = DualPdf::open(load(&sparse_pdf)?)?;
     let run_sparse = tmp.path().join("run-sparse");
     fs::create_dir(&run_sparse)?;
     let rep_sparse = dual_sparse.extract_with_override(
@@ -947,7 +779,7 @@ fn oversize_page_discards_facts_writes_only_oversize_png_and_no_orphan_crops() -
         }
     }
     let pdf_path = write_temp_pdf(tmp.path(), "oversize.pdf", &build_pdf(&[&stream], None));
-    let dual = DualPdf::open(load_pdf_bytes(&pdf_path, None)?)?;
+    let dual = DualPdf::open(load(&pdf_path)?)?;
     let run_dir = tmp.path().join("run-oversize");
     fs::create_dir(&run_dir)?;
     let long_mismatch = "M".repeat(500);
@@ -984,99 +816,10 @@ fn oversize_page_discards_facts_writes_only_oversize_png_and_no_orphan_crops() -
 }
 
 #[test]
-fn junction_ancestor_symlink_parent_traversal_and_encrypted_pdf_are_rejected() -> Result<()> {
+fn an_encrypted_pdf_is_rejected() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let real_dir = tmp.path().join("real");
-    let empty_sub = real_dir.join("empty_sub");
-    fs::create_dir_all(&empty_sub)?;
-    let real_pdf = write_temp_pdf(&real_dir, "sample.pdf", &sample_datasheet_pdf());
-    let _ = &real_pdf;
-
-    // Create a real OS directory junction (Windows) or directory symlink (Unix)
-    let link_dir = tmp.path().join("link_dir");
-    #[cfg(windows)]
-    {
-        let status = Command::new("cmd")
-            .args([
-                "/C",
-                "mklink",
-                "/J",
-                &link_dir.to_string_lossy(),
-                &real_dir.to_string_lossy(),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        assert!(status.success(), "mklink /J should succeed on Windows");
-    }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&real_dir, &link_dir)?;
-    }
-
-    // 1. Direct junction as runDir rejected
-    let empty_target = tmp.path().join("empty_target");
-    fs::create_dir(&empty_target)?;
-    let link_run = tmp.path().join("link_run");
-    #[cfg(windows)]
-    {
-        let status = Command::new("cmd")
-            .args([
-                "/C",
-                "mklink",
-                "/J",
-                &link_run.to_string_lossy(),
-                &empty_target.to_string_lossy(),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        assert!(status.success());
-    }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&empty_target, &link_run)?;
-    }
-    let direct_run_res = validate_run_dir(Some(&json!(link_run.to_string_lossy())));
-    // 2. Empty plain subdir INSIDE an ancestor junction rejected
-    let nested_run_res =
-        validate_run_dir(Some(&json!(link_dir.join("empty_sub").to_string_lossy())));
-    // 3. Parent directory traversal `..` in runDir rejected
-    let dotdot_run = tmp.path().join("real").join("..").join("empty_target");
-    let dotdot_res = validate_run_dir(Some(&json!(dotdot_run.to_string_lossy())));
-    // 4. PDF reached through ancestor junction rejected
-    let nested_pdf_res = load_pdf_bytes(&link_dir.join("sample.pdf"), None);
-
-    // Clean up junctions/symlinks before asserting so tempdir drop always succeeds cleanly
-    #[cfg(windows)]
-    {
-        let _ = fs::remove_dir(&link_dir);
-        let _ = fs::remove_dir(&link_run);
-    }
-    #[cfg(unix)]
-    {
-        let _ = fs::remove_file(&link_dir);
-        let _ = fs::remove_file(&link_run);
-    }
-
-    assert!(direct_run_res.is_err(), "direct junction runDir must fail");
-    assert!(
-        nested_run_res.is_err(),
-        "ancestor junction runDir must fail"
-    );
-    assert!(dotdot_res.is_err(), "runDir with .. component must fail");
-    assert!(
-        nested_pdf_res.is_err(),
-        "PDF behind ancestor junction must fail"
-    );
-
-    // 5. Encrypted PDF rejected
-    let enc_pdf = write_temp_pdf(tmp.path(), "encrypted.pdf", &build_encrypted_pdf());
-    let loaded_enc = load_pdf_bytes(&enc_pdf, None)?;
-    assert!(
-        DualPdf::open(loaded_enc).is_err(),
-        "encrypted PDF must be rejected"
-    );
+    let pdf = write_temp_pdf(tmp.path(), "encrypted.pdf", &build_encrypted_pdf());
+    assert!(DualPdf::open(load(&pdf)?).is_err());
     Ok(())
 }
 
@@ -1084,30 +827,12 @@ fn junction_ancestor_symlink_parent_traversal_and_encrypted_pdf_are_rejected() -
 fn duplicate_page_overflow_zero_page_nan_and_edge_bbox_are_rejected() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let pdf_path = write_temp_pdf(tmp.path(), "sample.pdf", &sample_datasheet_pdf());
-    let sha = load_pdf_bytes(&pdf_path, None)?.sha256;
-    let server = DatasheetMcpServer::new();
+    let sha = load(&pdf_path)?.sha256;
 
-    // 9 duplicate pages rejected by MCP fail-fast BEFORE opening PDF, and independently by DualPdf::extract
+    // Nine entries, although all are the same page.
     let run1 = tmp.path().join("run-dup");
     fs::create_dir(&run1)?;
-    let dup_err = server
-        .dispatch_blocking(
-            "datasheet_extract",
-            json!({
-                "pdfPath": tmp.path().join("does-not-exist.pdf").to_string_lossy(),
-                "expectedSha256": sha,
-                "pages": [1, 1, 1, 1, 1, 1, 1, 1, 1]
-            }),
-            Some(json!(run1.to_string_lossy())),
-        )
-        .expect_err("9 duplicate pages must fail fast before opening PDF");
-    assert!(
-        format!("{dup_err:#}").contains("exceeding per-call limit"),
-        "expected pages limit error before PDF open, got {dup_err:#}"
-    );
-    assert!(fs::read_dir(&run1)?.next().is_none());
-
-    let dual = DualPdf::open(load_pdf_bytes(&pdf_path, Some(&sha))?)?;
+    let dual = DualPdf::open(load(&pdf_path)?)?;
     assert!(
         dual.extract(
             &run1,
@@ -1121,27 +846,14 @@ fn duplicate_page_overflow_zero_page_nan_and_edge_bbox_are_rejected() -> Result<
         "DualPdf::extract must independently reject >8 duplicate page entries"
     );
 
-    // Page 0 and empty pages rejected cleanly
-    let run2 = tmp.path().join("run-zero");
-    fs::create_dir(&run2)?;
-    assert!(
-        server
-            .dispatch_blocking(
-                "datasheet_extract",
-                json!({ "pdfPath": pdf_path.to_string_lossy(), "expectedSha256": sha, "pages": [0] }),
-                Some(json!(run2.to_string_lossy())),
-            )
-            .is_err()
-    );
-    assert!(
-        server
-            .dispatch_blocking(
-                "datasheet_extract",
-                json!({ "pdfPath": pdf_path.to_string_lossy(), "expectedSha256": sha, "pages": [] }),
-                Some(json!(run2.to_string_lossy())),
-            )
-            .is_err()
-    );
+    for pages in [json!([0]), json!([]), json!([1, 1, 1, 1, 1, 1, 1, 1, 1])] {
+        let asked = json!({ "pdfPath": pdf_path, "expectedSha256": sha, "pages": pages });
+        assert!(
+            ask("datasheet_extract", asked.clone(), Some(&run1)).is_err(),
+            "{asked}"
+        );
+    }
+    assert!(fs::read_dir(&run1)?.next().is_none());
 
     // NaN / Inf / negative off-page bbox rejected
     assert!(compute_crop_geometry(612.0, 792.0, Some([f64::NAN, 0.0, 10.0, 10.0]), 200).is_err());
@@ -1159,58 +871,6 @@ fn duplicate_page_overflow_zero_page_nan_and_edge_bbox_are_rejected() -> Result<
     assert!(
         reported_rect[2] > reported_rect[0],
         "reported bbox must retain positive width, got {reported_rect:?}"
-    );
-    Ok(())
-}
-
-#[test]
-fn cancelled_request_aborts_without_writing_run_files() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let pdf_path = write_temp_pdf(tmp.path(), "sample.pdf", &sample_datasheet_pdf());
-    let sha = load_pdf_bytes(&pdf_path, None)?.sha256;
-    let server = DatasheetMcpServer::new();
-
-    // 1. Pre-cancelled scan aborts before touching disk and writes zero files
-    let run_scan = tmp.path().join("run-cancel-scan");
-    fs::create_dir(&run_scan)?;
-    let err = server
-        .dispatch_blocking_with_cancel(
-            "datasheet_scan",
-            json!({ "pdfPath": tmp.path().join("never-opened.pdf").to_string_lossy() }),
-            Some(json!(run_scan.to_string_lossy())),
-            &|| true,
-        )
-        .expect_err("cancelled scan must fail");
-    assert!(format!("{err:#}").contains("cancelled"));
-    assert!(
-        fs::read_dir(&run_scan)?.next().is_none(),
-        "cancelled scan must write zero files"
-    );
-
-    // 2. Mid-flight cancellation during multi-page extract writes zero files
-    let dual = DualPdf::open(load_pdf_bytes(&pdf_path, Some(&sha))?)?;
-    let run_ext = tmp.path().join("run-cancel-ext");
-    fs::create_dir(&run_ext)?;
-    let checks = std::cell::Cell::new(0usize);
-    let err = dual
-        .extract_with_cancel(
-            &run_ext,
-            &ExtractOptions {
-                pages: vec![1, 2],
-                crop_on_disagree: true,
-                dpi: 150,
-            },
-            &|| {
-                let n = checks.get() + 1;
-                checks.set(n);
-                n >= 3
-            },
-        )
-        .expect_err("mid-flight cancelled extract must fail");
-    assert!(format!("{err:#}").contains("cancelled"));
-    assert!(
-        fs::read_dir(&run_ext)?.next().is_none(),
-        "mid-flight cancelled extract must leave zero files"
     );
     Ok(())
 }
@@ -1239,7 +899,7 @@ fn multi_row_conflict_uses_valid_single_pass_crops_and_respects_cap() -> Result<
         stream.push_str(&format!("BT /F1 9 Tf 230 {y:.1} Td ({r}.5V) Tj ET\n"));
     }
     let pdf_path = write_temp_pdf(tmp.path(), "many_rows.pdf", &build_pdf(&[&stream], None));
-    let dual = DualPdf::open(load_pdf_bytes(&pdf_path, None)?)?;
+    let dual = DualPdf::open(load(&pdf_path)?)?;
     let run_dir = tmp.path().join("run-many");
     fs::create_dir(&run_dir)?;
     let report = dual.extract_with_override(
@@ -1294,7 +954,7 @@ fn caption_just_above_the_table_does_not_leak_into_header_cells() -> Result<()> 
     );
     let tmp = tempfile::tempdir()?;
     let pdf_path = write_temp_pdf(tmp.path(), "caption.pdf", &build_pdf(&[page], None));
-    let dual = DualPdf::open(load_pdf_bytes(&pdf_path, None)?)?;
+    let dual = DualPdf::open(load(&pdf_path)?)?;
     let run = tmp.path().join("run");
     fs::create_dir(&run)?;
     let report = dual.extract(
@@ -1325,7 +985,7 @@ fn caption_just_above_the_table_does_not_leak_into_header_cells() -> Result<()> 
 }
 
 #[test]
-fn selection_check_reads_the_cited_page_from_the_sha_named_cache() -> Result<()> {
+fn selection_check_reads_the_cited_page_of_a_given_datasheet() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let pdf = build_pdf(
         &[concat!(
@@ -1336,10 +996,7 @@ fn selection_check_reads_the_cited_page_from_the_sha_named_cache() -> Result<()>
         )],
         None,
     );
-    let sha = sha2::Sha256::digest(&pdf)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let sha = nexteda_plugin_sdk::hex_sha256(&pdf);
     fs::write(dir.path().join(format!("{sha}.pdf")), &pdf)?;
     let record = dir.path().join("record.json");
     let write = |value: u32| {
@@ -1355,7 +1012,6 @@ fn selection_check_reads_the_cited_page_from_the_sha_named_cache() -> Result<()>
             .to_string(),
         )
     };
-    let server = DatasheetMcpServer::new();
     let args = json!({"recordPath": record, "datasheets": [dir.path().join(format!("{sha}.pdf"))]});
     let gate = |report: &Value, name: &str| {
         report["gates"]
@@ -1368,25 +1024,20 @@ fn selection_check_reads_the_cited_page_from_the_sha_named_cache() -> Result<()>
     };
 
     write(900)?;
-    let report = server.dispatch_blocking("datasheet_check_selection", args.clone(), None)?;
+    let report = ask("datasheet_check_selection", args.clone(), None)?;
     assert_eq!(gate(&report, "parameters"), "pass", "{report}");
     assert_eq!(gate(&report, "worstCase"), "pass", "{report}");
     assert_eq!(report["status"], "unverified");
 
     write(1100)?;
-    let report = server.dispatch_blocking("datasheet_check_selection", args.clone(), None)?;
+    let report = ask("datasheet_check_selection", args.clone(), None)?;
     assert_eq!(gate(&report, "parameters"), "fail", "{report}");
 
     // Another file under the same name is another datasheet, so the cited one is not there.
     let mut other = pdf.clone();
     other.extend_from_slice(b"\n%changed");
     fs::write(dir.path().join(format!("{sha}.pdf")), other)?;
-    let report = server.dispatch_blocking("datasheet_check_selection", args.clone(), None)?;
+    let report = ask("datasheet_check_selection", args.clone(), None)?;
     assert_eq!(gate(&report, "parameters"), "unverified", "{report}");
-
-    // Cancellation and a repeated call leave nothing behind.
-    let cancelled =
-        server.dispatch_blocking_with_cancel("datasheet_check_selection", args, None, &|| true);
-    assert!(cancelled.is_err());
     Ok(())
 }

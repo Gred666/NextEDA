@@ -1,5 +1,7 @@
 //! A plugin for the tests of how the host runs one. With `keep-running` in its folder it asks not
-//! to be stopped when idle; after the mode `linger` it takes a second to end.
+//! to be stopped when idle; after the mode `linger` it takes a second to end. `wait` and `pause`
+//! answer after a minute and half a second; `compute` and `block` hear nothing for a minute and three
+//! seconds.
 
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -10,6 +12,7 @@ use rmcp::service::{RequestContext, RoleServer, ServiceExt};
 use rmcp::{ErrorData as McpError, object};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// Set by the mode `linger`.
 static LINGER: AtomicBool = AtomicBool::new(false);
@@ -41,8 +44,14 @@ impl ServerHandler for Probe {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let arguments = request.arguments.unwrap_or_default();
-        if arguments.get("mode").and_then(Value::as_str) == Some("linger") {
-            LINGER.store(true, Ordering::Relaxed);
+        let minute = Duration::from_secs(60);
+        match arguments.get("mode").and_then(Value::as_str) {
+            Some("linger") => LINGER.store(true, Ordering::Relaxed),
+            Some("wait") => tokio::time::sleep(minute).await,
+            Some("pause") => tokio::time::sleep(Duration::from_millis(500)).await,
+            Some("compute") => std::thread::sleep(minute),
+            Some("block") => std::thread::sleep(Duration::from_secs(3)),
+            _ => {}
         }
         Ok(CallToolResult::success(vec![ContentBlock::text("done")]).into())
     }
@@ -54,6 +63,6 @@ async fn main() {
         let _ = service.waiting().await;
     }
     if LINGER.load(Ordering::Relaxed) {
-        std::thread::sleep(std::time::Duration::from_secs(1));
+        std::thread::sleep(Duration::from_secs(1));
     }
 }

@@ -1542,12 +1542,9 @@ dependencies = [
  "hayro-cmap",
  "nexteda-plugin-sdk",
  "pdfplumber",
- "rmcp",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tempfile",
- "tokio",
 ]
 
 [[package]]

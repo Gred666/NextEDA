@@ -221,12 +221,6 @@ pub struct Word {
 pub type Line = Vec<Word>;
 
 pub type Path2Override<'a> = &'a dyn Fn(usize, usize, usize, &str) -> Option<String>;
-pub type CancelCheck<'a> = &'a dyn Fn() -> bool;
-
-fn check_cancelled(is_cancelled: CancelCheck<'_>) -> Result<()> {
-    ensure!(!is_cancelled(), "request cancelled by client");
-    Ok(())
-}
 
 impl DualPdf {
     pub fn open(loaded: LoadedPdf) -> Result<Self> {
@@ -281,21 +275,12 @@ impl DualPdf {
 
     /// Scan all pages for text-layer health and target datasheet sections, writing `scan.json`.
     pub fn scan(&self, run_dir: &Path) -> Result<ScanReport> {
-        self.scan_with_cancel(run_dir, &|| false)
-    }
-
-    pub fn scan_with_cancel(
-        &self,
-        run_dir: &Path,
-        is_cancelled: CancelCheck<'_>,
-    ) -> Result<ScanReport> {
         let mut pages = Vec::with_capacity(self.page_count);
         let mut candidates = Vec::new();
         let interp_settings = InterpreterSettings::default();
         let interp_cache = InterpreterCache::new();
 
         for idx in 0..self.page_count {
-            check_cancelled(is_cancelled)?;
             let page_num = idx + 1;
             let p1 = self
                 .plumber
@@ -327,11 +312,9 @@ impl DualPdf {
                 image_count: p1.images().len().max(p2_glyphs.image_count),
             });
         }
-
-        check_cancelled(is_cancelled)?;
         let mut report = ScanReport {
             sha256: self.loaded.sha256.clone(),
-            bytes: self.loaded.byte_len,
+            bytes: self.loaded.bytes.len() as u64,
             page_count: self.page_count,
             parsers: Self::parsers(),
             pages,
@@ -346,14 +329,6 @@ impl DualPdf {
 
     /// Read plain UTF-8 text per requested page (capped at 200 KiB/page).
     pub fn read_text(&self, requested_pages: &[usize]) -> Result<ReadTextReport> {
-        self.read_text_with_cancel(requested_pages, &|| false)
-    }
-
-    pub fn read_text_with_cancel(
-        &self,
-        requested_pages: &[usize],
-        is_cancelled: CancelCheck<'_>,
-    ) -> Result<ReadTextReport> {
         let pages_list =
             normalize_requested_pages(requested_pages, self.page_count, MAX_PDF_PAGES)?;
         let interp_settings = InterpreterSettings::default();
@@ -361,7 +336,6 @@ impl DualPdf {
         let mut out_pages = Vec::with_capacity(pages_list.len());
 
         for page_num in &pages_list {
-            check_cancelled(is_cancelled)?;
             let idx = page_num - 1;
             let p1 = self
                 .plumber
@@ -399,8 +373,7 @@ impl DualPdf {
     /// The text of one page as lines of words, each with its horizontal centre in points, so that a
     /// table value can be read against the column headers above it. A page only the second parser
     /// can read has no positions (`NaN`).
-    pub fn read_lines(&self, page: usize, is_cancelled: CancelCheck<'_>) -> Result<Vec<Line>> {
-        check_cancelled(is_cancelled)?;
+    pub fn read_lines(&self, page: usize) -> Result<Vec<Line>> {
         normalize_requested_pages(&[page], self.page_count, 1)?;
         let parsed = self
             .plumber
@@ -423,7 +396,7 @@ impl DualPdf {
         if !lines.is_empty() {
             return Ok(lines);
         }
-        let text = self.read_text_with_cancel(&[page], is_cancelled)?;
+        let text = self.read_text(&[page])?;
         Ok(text
             .pages
             .iter()
@@ -447,18 +420,6 @@ impl DualPdf {
         bbox_pt: Option<[f64; 4]>,
         dpi: u32,
     ) -> Result<CropReport> {
-        self.crop_with_cancel(run_dir, page_num, bbox_pt, dpi, &|| false)
-    }
-
-    pub fn crop_with_cancel(
-        &self,
-        run_dir: &Path,
-        page_num: usize,
-        bbox_pt: Option<[f64; 4]>,
-        dpi: u32,
-        is_cancelled: CancelCheck<'_>,
-    ) -> Result<CropReport> {
-        check_cancelled(is_cancelled)?;
         ensure!(
             (1..=self.page_count).contains(&page_num),
             "page {page_num} out of bounds (1..={})",
@@ -469,15 +430,7 @@ impl DualPdf {
         let hayro_page = &self.hayro.pages()[idx];
         let rel = format!("crops/p{page_num}.png");
         let render_cache = RenderCache::new();
-        let rendered = render_crop_to_file(
-            hayro_page,
-            &render_cache,
-            bbox_pt,
-            dpi,
-            run_dir,
-            &rel,
-            is_cancelled,
-        )?;
+        let rendered = render_crop_to_file(hayro_page, &render_cache, bbox_pt, dpi, run_dir, &rel)?;
         Ok(CropReport {
             sha256: self.loaded.sha256.clone(),
             page: page_num,
@@ -492,27 +445,10 @@ impl DualPdf {
 
     /// Dual-engine table extraction & cross-verification on 1..=8 requested pages.
     pub fn extract(&self, run_dir: &Path, opts: &ExtractOptions) -> Result<ExtractReport> {
-        self.extract_with_cancel(run_dir, opts, &|| false)
-    }
-
-    pub fn extract_with_cancel(
-        &self,
-        run_dir: &Path,
-        opts: &ExtractOptions,
-        is_cancelled: CancelCheck<'_>,
-    ) -> Result<ExtractReport> {
-        check_cancelled(is_cancelled)?;
         validate_dpi(opts.dpi)?;
         let pages_list =
             normalize_requested_pages(&opts.pages, self.page_count, MAX_EXTRACT_PAGES)?;
-        self.extract_internal(
-            run_dir,
-            &pages_list,
-            opts.crop_on_disagree,
-            opts.dpi,
-            None,
-            is_cancelled,
-        )
+        self.extract_internal(run_dir, &pages_list, opts.crop_on_disagree, opts.dpi, None)
     }
 
     /// Internal hook allowing unit tests to inject Path 2 disagreement deterministically.
@@ -526,14 +462,7 @@ impl DualPdf {
     ) -> Result<ExtractReport> {
         validate_dpi(dpi)?;
         let normalized = normalize_requested_pages(pages_list, self.page_count, MAX_EXTRACT_PAGES)?;
-        self.extract_internal(
-            run_dir,
-            &normalized,
-            crop_on_disagree,
-            dpi,
-            path2_override,
-            &|| false,
-        )
+        self.extract_internal(run_dir, &normalized, crop_on_disagree, dpi, path2_override)
     }
 
     fn extract_internal(
@@ -543,7 +472,6 @@ impl DualPdf {
         crop_on_disagree: bool,
         dpi: u32,
         path2_override: Option<Path2Override<'_>>,
-        is_cancelled: CancelCheck<'_>,
     ) -> Result<ExtractReport> {
         let interp_settings = InterpreterSettings::default();
         let interp_cache = InterpreterCache::new();
@@ -559,7 +487,6 @@ impl DualPdf {
         let mut oversize_pages = 0usize;
 
         for &page_num in pages_list {
-            check_cancelled(is_cancelled)?;
             let idx = page_num - 1;
             let p1_page = self
                 .plumber
@@ -590,15 +517,8 @@ impl DualPdf {
                 oversize_pages += 1;
                 if crop_on_disagree {
                     let rel = format!("crops/p{page_num}_oversize.png");
-                    let rendered = render_crop_to_file(
-                        hayro_page,
-                        &render_cache,
-                        None,
-                        dpi,
-                        run_dir,
-                        &rel,
-                        is_cancelled,
-                    )?;
+                    let rendered =
+                        render_crop_to_file(hayro_page, &render_cache, None, dpi, run_dir, &rel)?;
                     files.push(rendered.rel_path);
                 }
                 page_summaries.push(PageSummary {
@@ -771,15 +691,8 @@ impl DualPdf {
                 oversize_pages += 1;
                 if crop_on_disagree {
                     let rel = format!("crops/p{page_num}_oversize.png");
-                    let rendered = render_crop_to_file(
-                        hayro_page,
-                        &render_cache,
-                        None,
-                        dpi,
-                        run_dir,
-                        &rel,
-                        is_cancelled,
-                    )?;
+                    let rendered =
+                        render_crop_to_file(hayro_page, &render_cache, None, dpi, run_dir, &rel)?;
                     files.push(rendered.rel_path);
                 }
                 page_summaries.push(PageSummary {
@@ -801,7 +714,6 @@ impl DualPdf {
                 dpi,
                 run_dir,
                 &mut files,
-                is_cancelled,
             )?;
 
             let page_agreed = page_facts
@@ -823,8 +735,6 @@ impl DualPdf {
             });
             all_facts.extend(page_facts);
         }
-
-        check_cancelled(is_cancelled)?;
         let unread_count = self.page_count.saturating_sub(pages_list.len());
         let unread_notice = format!(
             "Read {} of {} pages ({:?}); {} unread pages were not extracted and contain no facts.",
@@ -1269,9 +1179,7 @@ fn render_crop_to_file<'a>(
     dpi: u32,
     run_dir: &Path,
     rel_path: &str,
-    is_cancelled: CancelCheck<'_>,
 ) -> Result<RenderedCrop> {
-    check_cancelled(is_cancelled)?;
     let (page_w, page_h) = page.render_dimensions();
     let geom = compute_crop_geometry_raw(f64::from(page_w), f64::from(page_h), bbox_pt, dpi)?;
     let pixmap = render_page_pixmap(
@@ -1282,7 +1190,6 @@ fn render_crop_to_file<'a>(
         geom.height_px,
         dpi,
     )?;
-    check_cancelled(is_cancelled)?;
     let png_bytes = pixmap
         .into_png()
         .map_err(|e| anyhow!("encode PNG crop {rel_path}: {e}"))?;
@@ -1305,7 +1212,6 @@ fn render_pending_crops<'a>(
     dpi: u32,
     run_dir: &Path,
     files: &mut Vec<String>,
-    is_cancelled: CancelCheck<'_>,
 ) -> Result<()> {
     if pending.is_empty() {
         return Ok(());
@@ -1317,7 +1223,6 @@ fn render_pending_crops<'a>(
     if pending.len() >= 4
         && let Ok(full_geom) = compute_crop_geometry_raw(page_w, page_h, None, dpi)
     {
-        check_cancelled(is_cancelled)?;
         let full_pixmap = render_page_pixmap(
             page,
             cache,
@@ -1332,7 +1237,6 @@ fn render_pending_crops<'a>(
         let scale = f64::from(dpi) / 72.0;
 
         for (rel_path, bbox_pt) in pending {
-            check_cancelled(is_cancelled)?;
             let geom = compute_crop_geometry_raw(page_w, page_h, *bbox_pt, dpi)?;
             let x0 = ((geom.raw_rect[0] * scale).floor().max(0.0) as usize)
                 .min(full_w.saturating_sub(1));
@@ -1364,8 +1268,7 @@ fn render_pending_crops<'a>(
     }
 
     for (rel_path, bbox_pt) in pending {
-        let rendered =
-            render_crop_to_file(page, cache, *bbox_pt, dpi, run_dir, rel_path, is_cancelled)?;
+        let rendered = render_crop_to_file(page, cache, *bbox_pt, dpi, run_dir, rel_path)?;
         files.push(rendered.rel_path);
     }
     Ok(())

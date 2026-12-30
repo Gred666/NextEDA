@@ -39,8 +39,6 @@ test('a prose fact needs the sentence on that page; line breaks do not matter', 
 
 const pdf = path.join(tmp, 'doc.pdf');
 fs.writeFileSync(pdf, 'not really a PDF: the plugin is faked here');
-const hostBinary = path.join(tmp, 'nexteda-host');
-const binary = path.join(tmp, process.platform === 'win32' ? 'nexteda-datasheet.exe' : 'nexteda-datasheet');
 DATASHEETS.testdoc = { file: 'testdoc.pdf', env: 'TESTDOC', sha256: sha256File(pdf), url: 'https://example.invalid/doc.pdf' };
 const WANT = [{ key: 'testdoc', id: 'd', part: 'P', facts: [SPEC, { name: 'prose', page: 2, phrase: 'hello' }] }];
 
@@ -49,7 +47,6 @@ const fake = (env, reply) => {
   return {
     calls,
     env: name => env[name],
-    hostBinary,
     writeEvidence: name => name,
     startHost: async () => ({ project: tmp, host: { callPlugin: async (_, tool, args) => (calls.push({ tool, args }), reply(tool)) } }),
   };
@@ -57,20 +54,16 @@ const fake = (env, reply) => {
 const good = tool => ({ structuredContent: tool === 'datasheet_extract' ? { facts: ROW } : { pages: [{ page: 2, text: 'hello' }] } });
 const statuses = async ctx => (await checkDatasheets(ctx, WANT)).map(c => [c.id, c.status]);
 
-test('no PDF, a wrong PDF, no plugin binary, a plugin error', async () => {
-  fs.rmSync(binary, { force: true });
+test('no PDF, a wrong PDF, a plugin error', async () => {
   assert.deepEqual(await statuses(fake({}, good)), [['d', 'unverified'], ['d-text', 'unverified']]);
   assert.deepEqual(await statuses(fake({ TESTDOC: path.join(tmp, 'gone.pdf') }, good)), [['d', 'unverified'], ['d-text', 'unverified']]);
   const other = path.join(tmp, 'other.pdf');
   fs.writeFileSync(other, 'another revision');
   assert.deepEqual(await statuses(fake({ TESTDOC: other }, good)), [['d', 'fail'], ['d-text', 'fail']]);
-  assert.deepEqual(await statuses(fake({ TESTDOC: pdf }, good)), [['d', 'unverified'], ['d-text', 'unverified']]);
-  fs.writeFileSync(binary, '');
   assert.deepEqual(await statuses(fake({ TESTDOC: pdf }, () => ({ isError: true, content: [] }))), [['d', 'fail'], ['d-text', 'fail']]);
 });
 
 test('with the PDF: both tools are asked for the listed pages only, and no crops', async () => {
-  fs.writeFileSync(binary, '');
   const dir = path.join(tmp, 'sheets');
   fs.mkdirSync(dir, { recursive: true });
   fs.copyFileSync(pdf, path.join(dir, 'testdoc.pdf'));

@@ -1,11 +1,13 @@
 //! What evidence quotes from a datasheet, looked up in what the real datasheet plugin read
 //! (#452, `docs/证据链.md`).
 
+mod built_plugins;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 const ROW: &str = "Supply voltage VDD 1.08 3.3 3.6 V";
@@ -157,27 +159,16 @@ fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn plugins_dir(root: &Path) -> PathBuf {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/datasheet-extract");
-    let target = root.join("plugins/datasheet-extract");
-    fs::create_dir_all(&target).unwrap();
-    for name in ["nexteda-plugin.json", "README.md"] {
-        fs::copy(source.join(name), target.join(name)).unwrap();
-    }
-    root.join("plugins")
-}
-
-/// The host starts the plugin from its own directory; see `supply_stdio.rs`.
-fn build_the_plugin() {
+/// The host starts its helpers from its own directory; see `supply_stdio.rs`.
+fn build_the_helper() {
     let mut cargo = Command::new(env!("CARGO"));
     cargo
-        .args(["build", "--locked", "--workspace", "--bin"])
-        .arg("nexteda-datasheet")
+        .args(["build", "--locked", "--workspace", "--bin", "nexteda-wasm"])
         .current_dir(env!("CARGO_MANIFEST_DIR"));
     if !cfg!(debug_assertions) {
         cargo.arg("--release");
     }
-    assert!(cargo.status().unwrap().success(), "cannot build the plugin");
+    assert!(cargo.status().unwrap().success(), "cannot build the helper");
 }
 
 fn vdd(sheet: &str, page: u32, text: &str) -> Value {
@@ -188,14 +179,14 @@ fn vdd(sheet: &str, page: u32, text: &str) -> Value {
 
 #[test]
 fn a_datasheet_pass_quotes_what_the_page_says() {
-    build_the_plugin();
+    build_the_helper();
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     fs::create_dir_all(project.join("references")).unwrap();
     let part = pdf(&["Absolute maximum ratings", ROW, ""]);
     let sheet = sha256(&part);
     fs::write(project.join("references/part.pdf"), &part).unwrap();
-    let mut host = Client::start(&project, &plugins_dir(dir.path()));
+    let mut host = Client::start(&project, &built_plugins::dir());
 
     host.refused(vdd(&sheet, 2, ROW), "datasheet_import");
     let import = json!({ "path": "references/part.pdf" });
@@ -228,6 +219,16 @@ fn a_datasheet_pass_quotes_what_the_page_says() {
     let input = json!({ "path": format!("{sheet}.pdf"), "datasheet": true, "named": true, "sha256": sheet });
     assert_eq!(run["receipt"]["inputs"], json!([input]));
     assert!(run["result"].to_string().contains(ROW), "{run}");
+
+    // Files it makes come back as links.
+    let crop = json!({ "pdfPath": link, "expectedSha256": sheet, "page": 2, "dpi": 72 });
+    let crop = host.call("nexteda_datasheet_extract__datasheet_crop", crop);
+    assert_ne!(crop["isError"], true, "{crop}");
+    let mut made = crop["content"].as_array().unwrap().iter();
+    let made = made.find_map(|c| c["uri"].as_str().filter(|uri| uri.ends_with("/p2.png")));
+    let png = host.request("resources/read", json!({ "uri": made.expect("a picture") }));
+    let png = png["contents"][0]["blob"].as_str().unwrap();
+    assert!(png.starts_with("iVBORw0KGgo"), "{crop}");
 
     // Made up: the number, the page, a page that is not there, the file, half a number.
     host.refused(
@@ -278,7 +279,7 @@ fn a_datasheet_pass_quotes_what_the_page_says() {
 
 #[test]
 fn a_datasheet_need_not_be_in_the_project() {
-    build_the_plugin();
+    build_the_helper();
     let dir = tempfile::tempdir().unwrap();
     let (project, other) = (dir.path().join("project"), dir.path().join("other"));
     fs::create_dir_all(&other).unwrap();
@@ -287,7 +288,7 @@ fn a_datasheet_need_not_be_in_the_project() {
     let sheet = sha256(&part);
     fs::write(other.join("part.pdf"), &part).unwrap();
     // The cache is the user's, shared by their projects.
-    let plugins = plugins_dir(dir.path());
+    let plugins = built_plugins::dir();
     let mut host = Client::start(&other, &plugins);
     host.call("datasheet_import", json!({ "path": "part.pdf" }));
     host.close();

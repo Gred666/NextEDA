@@ -42,10 +42,6 @@ export async function selectionChecks(ctx) {
   const records = RECORDS.map(key => ({ key, record: ctx.readFixtureJson(`fixtures/selections/${key}.json`) }));
   const shared = { expected: '五关逐项写过 / 未验证 / 不过；已知缺口以外没有不过', source: 'docs/器件选型.md', evidence: [] };
   const head = ({ key, record }) => ({ id: `c1-selection-${key}`, title: `${record.part.mpn}（${record.part.lcsc}）选型记录过五关` });
-  const binary = path.join(path.dirname(ctx.hostBinary), process.platform === 'win32' ? 'nexteda-datasheet.exe' : 'nexteda-datasheet');
-  if (!fs.existsSync(binary)) {
-    return records.map(r => ({ ...head(r), ...shared, actual: '没有运行', status: 'unverified', reason: '缺抽取插件的构建产物：cargo build --locked -p nexteda-datasheet -p nexteda-host' }));
-  }
   const seed = {
     'selections/library.json': ctx.fixturePath('fixtures/library-readback.json'),
     'selections/supply.json': ctx.fixturePath('fixtures/supply.json'),

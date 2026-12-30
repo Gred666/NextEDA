@@ -34,8 +34,9 @@ use nexteda_plugin_sdk::{
     PACKS_META_KEY, PROJECT_ROOT_META_KEY,
 };
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ContentBlock, ElicitResult, ElicitationAction,
-    JsonObject, MetaObject, RequestMetaObject, Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResult, ClientRequest, ContentBlock, ElicitResult,
+    ElicitationAction, JsonObject, MetaObject, PingRequest, RequestMetaObject, Tool,
+    ToolAnnotations,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -45,7 +46,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OwnedMutexGuard};
 
 /// A forwarded call that has not returned by then is abandoned and its plugin stopped, since it
 /// may be stuck in an unknown state; the next call restarts it. The first call of a new JLCEDA
@@ -54,10 +55,13 @@ pub const DEFAULT_PLUGIN_CALL_TIMEOUT: Duration = Duration::from_secs(600);
 /// A hosted process plugin with no in-flight calls is stopped after being idle for this long and
 /// returns to `idle` (transparently restarted on the next call). `0` disables idle shutdown.
 pub const DEFAULT_PLUGIN_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
-/// A plugin that crashed or timed out is restarted this many times, on the next call.
+/// A plugin that ended or timed out is started again on the next call. One that does not start is
+/// tried again this many times.
 const MAX_RESTARTS: u32 = 1;
 /// Calls and pin checks wait this long for plugins that are still starting.
 const STARTUP_WAIT: Duration = Duration::from_secs(15);
+/// How soon a plugin that is free answers a ping.
+const PING_WAIT: Duration = Duration::from_secs(2);
 
 /// Runtime lifecycle knobs for hosted `process` plugins.
 #[derive(Debug, Clone, Copy)]
@@ -257,6 +261,23 @@ struct Hosted {
     /// Held while a process of this plugin is starting or being stopped for idleness, so that two
     /// never overlap: the old one may still hold an instrument's port.
     turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Hosted {
+    /// Takes the process out if nobody else is using it and it keeps nothing between calls. The
+    /// turn that comes with it holds off the next one.
+    fn take_unused(&mut self, own_calls: usize) -> Option<(Arc<Running>, OwnedMutexGuard<()>)> {
+        let State::Running(r) = &self.state else {
+            return None;
+        };
+        let (r, in_flight) = (r.clone(), r.in_flight.load(Ordering::Acquire));
+        if r.keep_running || r.process.exit_status().is_some() || in_flight > own_calls {
+            return None;
+        }
+        let turn = self.turn.clone().try_lock_owned().ok()?;
+        self.state = State::Idle;
+        Some((r, turn))
+    }
 }
 
 /// The hosted tool a `<plugin_slug>__<tool>` name stands for, with what its manifest says about it.
@@ -466,6 +487,7 @@ impl ProcessPlugins {
                 {
                     if let State::Running(running) = &state {
                         h.tools = Some(running.tools.clone());
+                        h.restarts = 0;
                     }
                     h.state = state;
                     None
@@ -620,21 +642,10 @@ impl ProcessPlugins {
         {
             let mut hosted = self.lock();
             for h in hosted.values_mut() {
-                let should_reap = matches!(
-                    &h.state,
-                    State::Running(r)
-                        if !r.keep_running
-                            && r.process.exit_status().is_none()
-                            && r.in_flight.load(Ordering::Acquire) == 0
-                            && r.idle_elapsed() >= timeout
-                );
-                if should_reap
-                    && let Ok(turn) = h.turn.clone().try_lock_owned()
-                    && let State::Running(r) = std::mem::replace(&mut h.state, State::Idle)
+                if matches!(&h.state, State::Running(r) if r.idle_elapsed() >= timeout)
+                    && let Some(stopping) = h.take_unused(0)
                 {
-                    // Clean idle shutdown is not a failure; restore full crash-restart budget.
-                    h.restarts = 0;
-                    stale.push((r, turn));
+                    stale.push(stopping);
                 }
             }
         }
@@ -1113,6 +1124,7 @@ impl ProcessPlugins {
             running.process.shutdown().await;
         }
         let Some(outcome) = outcome else {
+            self.replace_if_deaf(id, running);
             return Err(Unanswered {
                 outcome: Outcome::Cancelled,
                 error: anyhow!("the call was cancelled"),
@@ -1150,6 +1162,41 @@ impl ProcessPlugins {
         }
     }
 
+    /// The plugin was told that its call is cancelled. One that does one thing at a time does not
+    /// hear it and would keep the next call waiting, so it has to answer a ping. Calls that come
+    /// meanwhile wait as for a start.
+    fn replace_if_deaf(&self, id: &str, running: &Arc<Running>) {
+        let notify = Arc::new(Notify::new());
+        let taken = self.lock().get_mut(id).and_then(|h| {
+            if !matches!(&h.state, State::Running(r) if Arc::ptr_eq(r, running)) {
+                return None;
+            }
+            let taken = h.take_unused(1)?;
+            h.state = State::Starting(notify.clone());
+            Some(taken)
+        });
+        let Some((running, turn)) = taken else {
+            return;
+        };
+        let (this, id) = (self.clone(), id.to_owned());
+        tokio::spawn(async move {
+            let ping = ClientRequest::PingRequest(PingRequest::default());
+            let answer = running.process.peer().send_request(ping);
+            if tokio::time::timeout(PING_WAIT, answer).await.is_ok() {
+                let waiting =
+                    |h: &Hosted| matches!(&h.state, State::Starting(n) if Arc::ptr_eq(n, &notify));
+                if let Some(h) = this.lock().get_mut(&id).filter(|h| waiting(h)) {
+                    h.state = State::Running(running);
+                    notify.notify_waiters();
+                    return;
+                }
+            }
+            running.process.shutdown().await;
+            drop(turn);
+            this.boot(&id, notify).await;
+        });
+    }
+
     fn mark_failed(&self, id: &str, running: &Arc<Running>, reason: String) {
         if let Some(hosted) = self.lock().get_mut(id)
             && matches!(&hosted.state, State::Running(r) if Arc::ptr_eq(r, running))
@@ -1158,7 +1205,7 @@ impl ProcessPlugins {
         }
     }
 
-    /// Acquire a live lease on plugin `id`, booting it lazily on first use (or restarting once if
+    /// Acquire a live lease on plugin `id`, booting it lazily on first use (or restarting it if
     /// it crashed or was stopped after a timeout). Concurrent callers share a single startup; the
     /// boot runs on a detached task so cancelling one caller never strands the plugin in `Starting`.
     async fn ensure_running(&self, id: &str) -> Result<ActiveCall> {
@@ -1578,6 +1625,16 @@ mod tests {
     }
 
     async fn ask(plugins: &ProcessPlugins, rig: &Rig, pins: &Path, mode: &str) -> Result<()> {
+        ask_until(plugins, rig, pins, mode, std::future::pending()).await
+    }
+
+    async fn ask_until(
+        plugins: &ProcessPlugins,
+        rig: &Rig,
+        pins: &Path,
+        mode: &str,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<()> {
         plugins
             .call(
                 &plugins.target("test_probe__probe").unwrap(),
@@ -1589,10 +1646,54 @@ mod tests {
                 None,
                 pins,
                 &rig.dir.path().join("project/runs"),
-                std::future::pending(),
+                cancelled,
             )
             .await
             .map(|_| ())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancelled_call_does_not_keep_the_next_one_waiting() {
+        let rig = probe().await;
+        let pins = rig.dir.path().join("project/mcp-pins.json");
+        let running = |plugins: &ProcessPlugins| match &plugins.lock()[ID].state {
+            State::Running(running) => running.clone(),
+            _ => panic!("not running"),
+        };
+        let plugins = reopened(&rig, "data", &pins);
+        ask(&plugins, &rig, &pins, "plain").await.unwrap();
+        let first = running(&plugins);
+        for (mode, hears) in [("wait", true), ("compute", false)] {
+            let cancelled = tokio::time::sleep(IDLE);
+            let refused = ask_until(&plugins, &rig, &pins, mode, cancelled).await;
+            assert!(refused.unwrap_err().to_string().contains("cancelled"));
+            let began = Instant::now();
+            ask(&plugins, &rig, &pins, "plain").await.unwrap();
+            assert!(began.elapsed() < Duration::from_secs(20), "{mode}");
+            assert_eq!(Arc::ptr_eq(&running(&plugins), &first), hears, "{mode}");
+            assert_eq!(first.process.exit_status().is_none(), hears, "{mode}");
+        }
+
+        // Nobody else's call ends with it.
+        let (refused, other) = tokio::join!(
+            ask_until(&plugins, &rig, &pins, "block", tokio::time::sleep(IDLE)),
+            ask(&plugins, &rig, &pins, "pause"),
+        );
+        refused.unwrap_err();
+        other.unwrap();
+        plugins.shutdown_all().await;
+
+        // Nor what a plugin keeps between calls.
+        fs::write(rig.dir.path().join("plugins/probe/keep-running"), "").unwrap();
+        let plugins = reopened(&rig, "data", &pins);
+        ask(&plugins, &rig, &pins, "plain").await.unwrap();
+        let first = running(&plugins);
+        let cancelled = tokio::time::sleep(IDLE);
+        let refused = ask_until(&plugins, &rig, &pins, "block", cancelled).await;
+        refused.unwrap_err();
+        ask(&plugins, &rig, &pins, "plain").await.unwrap();
+        assert!(Arc::ptr_eq(&running(&plugins), &first));
+        plugins.shutdown_all().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

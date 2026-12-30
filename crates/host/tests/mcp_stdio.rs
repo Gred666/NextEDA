@@ -1482,7 +1482,7 @@ fn tool_names(client: &mut McpClient) -> Result<Vec<String>> {
 
 /// The host starts a Node plugin without its own secrets, lists and forwards its tools only
 /// once the human pinned what the host itself read, hands each call a fresh run directory
-/// (ignoring the client's), links the files back, and restarts a crashed plugin once.
+/// (ignoring the client's), links the files back, and restarts a crashed plugin.
 #[test]
 fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
     let Some((node, major)) = node_with_permission() else {
@@ -1616,14 +1616,14 @@ fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
         .context("text")?;
     assert!(text.contains("--permission"), "{text}");
 
-    // A crash fails the call at once; the next call restarts the plugin, once.
+    // A crash fails the call at once; the next call restarts the plugin, however many inputs crash it.
     let crashed = client.call_tool("test_probe__crash", json!({}))?;
     assert_eq!(crashed["isError"], true, "{crashed}");
     let again = client.call_tool("test_probe__probe", json!({}))?;
     assert_ne!(again["isError"], true, "{again}");
     client.call_tool("test_probe__crash", json!({}))?;
-    let gone = client.call_tool("test_probe__probe", json!({}))?;
-    assert_eq!(gone["isError"], true, "{gone}");
+    let again = client.call_tool("test_probe__probe", json!({}))?;
+    assert_ne!(again["isError"], true, "{again}");
 
     client.shutdown()?;
 

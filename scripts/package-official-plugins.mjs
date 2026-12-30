@@ -25,6 +25,7 @@ import { buildPlugins } from "./build-plugins.mjs";
 
 export const PORTABLE_OFFICIAL_PLUGINS = Object.freeze([
   "bringup",
+  "datasheet-extract",
   "impedance-check",
   "mfg-check",
   "pack-jlceda-basics",
@@ -43,7 +44,6 @@ export const PORTABLE_OFFICIAL_PLUGINS = Object.freeze([
  * Listed explicitly so unexpected changes in `plugins/` are caught by unit tests.
  */
 export const HOST_PAIRED_NATIVE_PLUGINS = Object.freeze([
-  "datasheet-extract",
   "dev-scpi",
   "dev-ut61eplus",
   "eda-jlceda",
