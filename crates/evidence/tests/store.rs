@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tempfile::TempDir;
 
 /// One user's computer.
@@ -387,6 +388,34 @@ fn the_project_is_the_one_most_of_its_records_name() {
     fs::remove_file(project.path().join("project.json")).unwrap();
     let read = computer.store(project.path()).read().unwrap();
     assert_eq!(says(&read), BTreeSet::from(["a".into(), "b".into()]));
+}
+
+/// Readers hold no lock.
+#[test]
+fn a_record_being_written_is_no_broken_one() {
+    let (computer, project) = (Computer::new(), TempDir::new().unwrap());
+    let writer = computer.store(project.path());
+    // Long enough that writing it takes a moment.
+    let long = "x".repeat(1 << 20);
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                let reader = computer.store(project.path());
+                while !done.load(Ordering::Relaxed) {
+                    let read = reader.read().unwrap();
+                    assert!(read.alarms.is_empty(), "{:?}", read.alarms);
+                }
+            });
+        }
+        for _ in 0..40 {
+            add(&writer, &long);
+        }
+        done.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(writer.read().unwrap().records.len(), 40);
+    // Nothing is left behind but the records and the project's own file.
+    assert_eq!(fs::read_dir(project.path()).unwrap().count(), 41);
 }
 
 #[test]

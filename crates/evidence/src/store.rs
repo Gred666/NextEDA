@@ -265,7 +265,19 @@ fn told(by_reason: BTreeMap<String, Vec<&str>>) -> Vec<String> {
         .collect()
 }
 
+/// Whoever reads at the same time finds the whole record or none.
 fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let part = path.with_extension("part");
+    write_in_place(&part, bytes)?;
+    if fs::rename(&part, path).is_ok() {
+        return Ok(());
+    }
+    // Where the user data directory is redirected no rename works (`docs/PITFALLS/host.md`).
+    let _ = fs::remove_file(&part);
+    write_in_place(path, bytes)
+}
+
+fn write_in_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(bytes)
         .and_then(|()| file.sync_data())
