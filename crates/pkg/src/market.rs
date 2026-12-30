@@ -1,8 +1,8 @@
-//! A plugin market (#449) is one file, `marketplace.json`, in a folder or on a plain website: no server of its own. Each entry pins the version, the permissions and the
-//! content digest, so a source that changes after it was listed is refused. The file carries a
-//! number that only goes up, and the last good copy of each market is kept: an older file cannot
-//! be passed off as current, and what a market listed can still be seen when it cannot be
-//! reached.
+//! A plugin market (#449) is one file, `marketplace.json`, in a folder or on a plain website: no
+//! server of its own. Each entry pins the version, the permissions and the content digest, so a
+//! source that changes after it was listed is refused. The file carries a number that only goes up,
+//! and the last good copy of each market is kept: an older file cannot be passed off as current,
+//! and what a market listed can still be seen when it cannot be reached.
 //!
 //! It may also be signed (#579). A market seen signed once is never taken unsigned again, and
 //! nothing is installed from a copy whose signature no longer holds. NextEDA's own market is there

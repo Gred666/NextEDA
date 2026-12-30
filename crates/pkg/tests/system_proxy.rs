@@ -123,14 +123,15 @@ fn what_a_plugin_asks_for_goes_through_the_proxy_and_needs_the_sites_certificate
     let (port, seen) = proxy();
     let address = format!("http://someone:p%40ss@127.0.0.1:{port}");
     for want in [
-        r#"{"url":"https://example.com/stock?part=C1"}"#,
-        r#"{"url":"https://example.com/v1/find","method":"POST","body":"{\"part\":\"C1\"}"}"#,
+        r#"{"url":"https://example.com/stock?part=not-for-the-proxy"}"#,
+        r#"{"url":"https://example.com/v1/find","method":"POST","body":"{\"part\":\"not-for-the-proxy\"}"}"#,
     ] {
         let told = plugin_asks(want, &address);
         assert!(told.contains("连不上") && !told.contains("ss@"), "{told}");
         let heard = seen.lock().unwrap().pop().expect(&told);
         only_a_tunnel(&heard, "example.com:443");
-        assert!(!String::from_utf8_lossy(&heard).contains("C1"));
+        // Long, for a short one turns up by chance in the random bytes of a TLS greeting.
+        assert!(!String::from_utf8_lossy(&heard).contains("not-for-the-proxy"));
     }
     // A site it did not declare is refused before the proxy hears of it.
     let told = plugin_asks(r#"{"url":"https://other.example/"}"#, &address);
