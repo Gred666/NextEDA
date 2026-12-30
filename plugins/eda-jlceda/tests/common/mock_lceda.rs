@@ -199,7 +199,8 @@ fn main() {
         }
         ["service"] => {
             let began = std::time::Instant::now();
-            while began.elapsed().as_secs() < 60 && !here("stop").exists() {
+            // The host's test takes minutes on a slow computer.
+            while began.elapsed().as_secs() < 600 && !here("stop").exists() {
                 append("beats", "");
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
