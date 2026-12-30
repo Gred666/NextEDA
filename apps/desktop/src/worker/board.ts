@@ -107,6 +107,14 @@ export const parseEvidence = (raw: Record<string, unknown>): BoardEvidence[] =>
       evidence.signer = { keyId: str(signer.keyId) };
       if (str(signer.name)) evidence.signer.name = str(signer.name);
     }
+    const run = record(e.run);
+    if (run)
+      evidence.by = {
+        plugin: str(run.plugin),
+        version: str(run.pluginVersion),
+        tool: str(run.tool),
+        at: num(run.endedUnixMs),
+      };
     if (str(e.archived)) evidence.archived = str(e.archived);
     if (e.sourceUnverified === true) evidence.sourceUnverified = true;
     if (e.fromEarlierDesign === true) evidence.fromEarlierDesign = true;
@@ -136,6 +144,7 @@ const parseRequirements = (raw: Record<string, unknown>): BoardRequirement[] =>
     evidenceIds: Array.isArray(r.evidenceIds)
       ? r.evidenceIds.filter((n): n is number => typeof n === "number")
       : [],
+    ...(r.disputed === true ? { disputed: true } : {}),
   }));
 
 /** 最多带 `max` 条：先留还算数的，再留最近作废的，顺序不变 */

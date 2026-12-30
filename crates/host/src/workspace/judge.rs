@@ -4,7 +4,6 @@
 use super::*;
 use crate::chain::Integrity;
 use crate::evidence_deps::{Docs, check_objects, files_spoken_for, is_label};
-use crate::evidence_run::files_behind;
 use crate::receipts::{Outcome, PROJECT, Receipt, ReceiptInput};
 use crate::runs::{RunUri, parse_run_uri};
 use nexteda_plugin_sdk::EvidenceSource::{
@@ -37,7 +36,7 @@ impl Judge<'_, '_> {
             views.push(self.view(conclusion, &digest, &calls));
         }
         self.set_aside_discarded(&mut views)?;
-        set_aside_superseded(&mut views);
+        set_aside_answered(&mut views);
         Ok(EvidenceList {
             evidence: views,
             requirements: Vec::new(),
@@ -178,47 +177,162 @@ fn name_of(record: &EvidenceRecord) -> String {
     }
 }
 
-/// Whoever takes a place must be good for it: a claim, or a check on a work copy the project does
-/// not hold, hides nothing.
-fn set_aside_superseded(views: &mut [EvidenceView]) {
-    let mut by: HashMap<String, u64> = HashMap::new();
-    for view in views.iter() {
-        let applies =
-            view.integrity.problem().is_none() && (view.record.workcopy.is_none() || !view.stale);
-        for replaced in view.record.supersedes.iter().filter(|_| applies) {
-            by.insert(replaced.clone(), view.record.id);
+/// Every conclusion says which tool, reviewer or person it is from, and none outranks another: where
+/// they disagree both stand. Only two things set one aside: the same source looking again, and a
+/// person who names it.
+fn set_aside_answered(views: &mut [EvidenceView]) {
+    // A claim, or a check on a work copy the project does not hold, hides nothing.
+    let applies = |view: &EvidenceView| {
+        view.integrity.problem().is_none() && (view.record.workcopy.is_none() || !view.stale)
+    };
+    let mut by_name: HashMap<String, u64> = HashMap::new();
+    let mut alike: HashMap<Alike<'_>, Vec<usize>> = HashMap::new();
+    for (at, view) in views.iter().enumerate() {
+        let record = &view.record;
+        if view.integrity.problem().is_some() {
+            continue;
+        }
+        for named in record.supersedes.iter().filter(|_| applies(view)) {
+            by_name.insert(named.clone(), record.id);
+        }
+        for key in Alike::of(record) {
+            alike.entry(key).or_default().push(at);
         }
     }
-    if by.is_empty() {
-        return;
-    }
-    for view in views.iter_mut() {
-        if let Some(id) = by.get(&name_of(&view.record)) {
-            let reason = format!("#{id} took its place");
-            view.stale = true;
-            view.stale_reasons.insert(0, reason.clone());
-            view.archived = Some(reason);
+    let mut reasons: BTreeMap<usize, String> = BTreeMap::new();
+    for group in alike.values() {
+        for &old in group {
+            let looked_again = |&&new: &&usize| {
+                new != old && applies(&views[new]) && again(&views[old], &views[new], new > old)
+            };
+            // The newest is the likeliest to cover it.
+            if let Some(&new) = group.iter().rev().find(looked_again) {
+                let id = views[new].record.id;
+                reasons.insert(old, format!("#{id} is the same check made later"));
+            }
         }
+    }
+    for (at, view) in views.iter().enumerate() {
+        if let Some(id) = by_name.get(&name_of(&view.record)) {
+            reasons.insert(at, format!("#{id} took its place"));
+        }
+    }
+    for (at, reason) in reasons {
+        let view = &mut views[at];
+        view.stale = true;
+        view.stale_reasons.insert(0, reason.clone());
+        view.archived = Some(reason);
     }
 }
 
-/// Check that `new` may take the place of the conclusions named, and return their names. Nothing
-/// is hidden behind something weaker: that would let one unfounded note make a failure vanish.
-pub(super) fn may_supersede(
+/// What two conclusions share when one may be the other's check made again; [`again`] decides.
+#[derive(PartialEq, Eq, Hash)]
+enum Alike<'a> {
+    Check(&'a str),
+    Subject(&'a str),
+    Review,
+}
+
+impl<'a> Alike<'a> {
+    fn of(record: &'a EvidenceRecord) -> Vec<Self> {
+        if record.review.is_some() {
+            return vec![Self::Review];
+        }
+        let check = record.run.as_ref().and_then(|run| run.check.as_deref());
+        let subject = Self::Subject(record.subject.trim());
+        check
+            .map(Self::Check)
+            .into_iter()
+            .chain([subject])
+            .collect()
+    }
+}
+
+/// Whether `new` is what the source of `old` says now about all that `old` is about.
+fn again(old: &EvidenceView, new: &EvidenceView, recorded_later: bool) -> bool {
+    let (was, now) = (&old.record, &new.record);
+    if new.stale && !old.stale {
+        // A change was taken back: the older one is about the design as it is.
+        return false;
+    }
+    if was.review.is_some() || now.review.is_some() {
+        // Reviewers differ: finding nothing takes back no finding until what was reviewed changed,
+        // and a review answers only for the files and parts it names.
+        let finished = |r: &Review| r.outcome != ReviewOutcome::Incomplete;
+        let mut files = was.bound_files.iter();
+        let mut objects = was.bound_objects.iter();
+        let changed = files.any(|(f, seen)| now.bound_files.get(f) != Some(seen))
+            || objects.any(|(k, seen)| now.bound_objects.get(k) != Some(seen));
+        return recorded_later
+            && changed
+            && was.review.is_some()
+            && now.review.as_ref().is_some_and(finished)
+            && (was.bound_files.keys()).all(|f| now.bound_files.contains_key(f))
+            && was.depends_on.iter().all(|k| now.depends_on.contains(k));
+    }
+    let same_subject = was.subject.trim() == now.subject.trim();
+    let same_check = match (&was.run, &now.run) {
+        (Some(a), Some(b)) => {
+            // Conclusions of one run stand side by side.
+            if (&a.plugin, &a.tool) != (&b.plugin, &b.tool) || a.ended_unix_ms >= b.ended_unix_ms {
+                return false;
+            }
+            // The same tool says the same of the same files, so under another name it is about
+            // something else it said.
+            let saw_the_same = a.read_sha256 == b.read_sha256
+                && a.plugin_content_sha256 == b.plugin_content_sha256;
+            // Other arguments are another question, say with looser limits. A tool that was given
+            // no file was given the design itself in them.
+            a.check.is_some() && a.check == b.check && (same_subject || !saw_the_same)
+                || a.read_no_project_file && b.read_no_project_file && same_subject
+        }
+        (Some(_), None) => false,
+        (None, _) => recorded_later && same_subject && covers_files(was, now),
+    };
+    let opinion = |r: &EvidenceRecord| matches!(r.source, Inference | Unverified);
+    // A run that could not tell takes nothing back; the assistant may take back its own opinion.
+    let definite = |r: &EvidenceRecord| matches!(r.verdict.as_str(), "pass" | "fail");
+    let same_source = if opinion(was) {
+        opinion(now)
+    } else {
+        was.source == now.source && (definite(now) || !definite(was))
+    };
+    same_source && same_check && covers_objects(was, now)
+}
+
+fn covers_files(old: &EvidenceRecord, new: &EvidenceRecord) -> bool {
+    // Without files it is about the whole project.
+    let mut files = old.bound_files.keys();
+    new.bound_files.is_empty()
+        || !old.bound_files.is_empty() && files.all(|f| new.bound_files.contains_key(f))
+}
+
+fn covers_objects(old: &EvidenceRecord, new: &EvidenceRecord) -> bool {
+    // With labels it is about those parts only, without them about all the tool looked at.
+    let narrowed = new.depends_on.iter().any(|k| is_label(k));
+    let mut rests_on = old.depends_on.iter();
+    rests_on.all(|k| !narrowed && is_label(k) || new.depends_on.contains(k))
+        && (!narrowed || old.depends_on.iter().any(|k| is_label(k)))
+}
+
+/// The names of the conclusions a person sets aside with their own word.
+pub(super) fn set_aside_by_person(
     named: &[String],
-    new: &EvidenceRecord,
+    source: EvidenceSource,
     all: &Recorded,
-    receipts: &Receipts,
 ) -> Result<Vec<String>> {
+    ensure!(
+        attest::needs_person(source),
+        "only the user sets a conclusion aside by naming it in `supersedes`, and sees it on a card. The same check made again takes the place of the older result by itself: make it with the same arguments (`steps` in workspace_recheck_plan), or record it under the same `subject`"
+    );
     let mut names = BTreeSet::new();
     for name in named {
         let old = find(name.trim(), all)?;
-        let id = old.record.id;
         ensure!(
             old.integrity.problem().is_none(),
-            "supersedes #{id}: that one does not count here, so there is nothing to replace"
+            "supersedes #{}: that one does not count here, so there is nothing to replace",
+            old.record.id
         );
-        may_replace(&old.record, new, receipts).with_context(|| format!("supersedes #{id}"))?;
         names.insert(name_of(&old.record));
     }
     Ok(names.into_iter().collect())
@@ -249,85 +363,6 @@ fn find<'a>(name: &str, all: &'a Recorded) -> Result<&'a Conclusion> {
         "supersedes {name:?}: more than one conclusion has that number; give the `recordId`"
     );
     Ok(first)
-}
-
-fn may_replace(old: &EvidenceRecord, new: &EvidenceRecord, receipts: &Receipts) -> Result<()> {
-    // The person sees on the card what they replace.
-    if attest::needs_person(new.source) {
-        return Ok(());
-    }
-    let same_tool = || match (&old.run, &new.run) {
-        (Some(old), Some(new)) => (&old.plugin, &old.tool) == (&new.plugin, &new.tool),
-        (old, new) => old.is_none() && new.is_some(),
-    };
-    let strong_enough = match (old.source, new.source) {
-        (Inference | Unverified, _) => true,
-        (Tool, Tool) => same_tool(),
-        (Datasheet, Datasheet) => true,
-        _ => false,
-    };
-    ensure!(
-        strong_enough,
-        "a conclusion with source {} is replaced only by {}",
-        serde_json::json!(old.source),
-        match old.source {
-            Tool => "one from a new run of the same tool, or by the user's own word",
-            Datasheet => "one with source \"datasheet\", or by the user's own word",
-            Measurement | User => "a new measurement or the user's own word",
-            Inference | Unverified => "a sounder one",
-        }
-    );
-    if old.review.is_some() {
-        // A review without findings is recorded as "unverified": it is no proof of anything.
-        let done = |r: &Review| r.outcome != ReviewOutcome::Incomplete;
-        ensure!(
-            new.review.as_ref().is_some_and(done),
-            "an independent review is replaced only by another, finished one"
-        );
-    } else {
-        let definite = |r: &EvidenceRecord| matches!(r.verdict.as_str(), "pass" | "fail");
-        ensure!(
-            definite(new) || !definite(old),
-            "{:?} says less than the {:?} it would replace",
-            new.verdict,
-            old.verdict
-        );
-    }
-    // Without files it is about the whole project.
-    ensure!(
-        new.bound_files.is_empty()
-            || !old.bound_files.is_empty()
-                && old
-                    .bound_files
-                    .keys()
-                    .all(|f| new.bound_files.contains_key(f)),
-        "it is about files the new conclusion does not name in `files`"
-    );
-    if let (Some(before), Some(now)) = (&old.run, &new.run) {
-        let before = files_behind(receipts, &before.uri).unwrap_or_default();
-        let now = files_behind(receipts, &now.uri).unwrap_or_default();
-        ensure!(
-            before.is_subset(&now),
-            "that run was given files the new one was not"
-        );
-        ensure!(
-            !before.is_empty() || !old.bound_files.is_empty() || old.subject == new.subject,
-            "neither names a file, so nothing shows that they are about the same thing; use the same `subject`"
-        );
-    }
-    let narrowed = new.depends_on.iter().any(|k| is_label(k));
-    let missing = old
-        .depends_on
-        .iter()
-        .find(|k| (narrowed || !is_label(k)) && !new.depends_on.contains(k));
-    if let Some(key) = missing {
-        bail!("it rests on {key}, which the new conclusion does not name in `dependsOn`");
-    }
-    ensure!(
-        !narrowed || old.depends_on.iter().any(|k| is_label(k)),
-        "it is about everything the tool looked at, the new conclusion only about the objects it names"
-    );
-    Ok(())
 }
 
 /// The host's records of plugin calls, each read at most once per listing.
@@ -456,6 +491,20 @@ pub(super) fn to_do(views: &[EvidenceView]) -> impl Iterator<Item = &EvidenceVie
     views.iter().filter(|v| v.stale && v.archived.is_none())
 }
 
+/// Who says so.
+fn whose(record: &EvidenceRecord) -> (&'static str, &str, &str) {
+    let review = record.review.as_ref();
+    match (review, &record.run, record.source) {
+        (Some(review), ..) => ("review", &review.role, &review.model),
+        (None, Some(run), _) => ("tool", &run.plugin, &run.tool),
+        (None, None, Tool) => ("tool", "", &record.reference),
+        (None, None, Datasheet) => ("datasheet", "", ""),
+        (None, None, Measurement) => ("measurement", "", ""),
+        (None, None, User) => ("user", "", ""),
+        (None, None, Inference | Unverified) => ("assistant", "", ""),
+    }
+}
+
 /// One numbered requirement of `project.md` and what speaks for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -464,6 +513,10 @@ pub struct Requirement {
     /// Its first line.
     pub title: String,
     pub state: RequirementState,
+    /// One source says it is not met and another that it is. The host takes no side; it counts as
+    /// not met until they agree, or the user decides.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disputed: bool,
     /// The conclusions that name it, without those set aside.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence_ids: Vec<u64>,
@@ -515,7 +568,14 @@ pub(super) fn requirements(docs: &mut Docs<'_>, views: &[EvidenceView]) -> Vec<R
             } else {
                 RequirementState::Outdated
             };
+            let holds = |v: &&&EvidenceView| !v.stale;
+            let disputed = state == RequirementState::Failed
+                && about.iter().filter(holds).filter(|v| passes(v)).any(|yes| {
+                    let mut no = about.iter().filter(holds).filter(|v| fails(v));
+                    no.any(|no| whose(&no.record) != whose(&yes.record))
+                });
             Requirement {
+                disputed,
                 number,
                 title: paragraph.map(|p| p.title).unwrap_or_default(),
                 state,

@@ -5,7 +5,7 @@
 //! is recorded without a run too, and shown as not checked.
 
 use crate::evidence_deps::{files_spoken_for, is_label};
-use crate::receipts::{Outcome, REMOVED, Receipt, ReceiptInput, Receipts};
+use crate::receipts::{Outcome, PROJECT, REMOVED, Receipt, ReceiptInput, Receipts};
 use crate::runs::{RunUri, index_run, is_valid_run_id, locate, parse_run_uri};
 use crate::workspace::{EvidenceInput, hash_file_streaming};
 use anyhow::{Context, Result, bail, ensure};
@@ -32,6 +32,13 @@ pub struct EvidenceRun {
     pub plugin_content_sha256: String,
     pub tool: String,
     pub arguments_sha256: String,
+    /// The same for two calls that ask the same tool the same question, on the project or on a
+    /// work copy of it, about an export or about the same export made again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
+    /// Of the project files behind it, with their content: the same for two runs that saw the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_sha256: Option<String>,
     pub outcome: Outcome,
     pub ended_unix_ms: u64,
     /// Bound files the tool was not given, itself or through the runs whose files it read.
@@ -120,6 +127,7 @@ pub(crate) fn cited_run(
     );
     let given = |path: &String| reads.iter().any(|r| r.files.contains_key(path));
     let read_no_project_file = reads.iter().all(|r| r.files.is_empty());
+    let read_sha256 = saw(&reads)?;
     let files_not_read: Vec<String> = bound.keys().filter(|p| !given(p)).cloned().collect();
     if must_hold {
         origin?;
@@ -147,6 +155,8 @@ pub(crate) fn cited_run(
         }
     }
     Ok(Some(EvidenceRun {
+        check: question(receipts, &receipt)?,
+        read_sha256: Some(read_sha256),
         uri,
         receipt_sha256,
         read_no_project_file,
@@ -159,6 +169,87 @@ pub(crate) fn cited_run(
         outcome: receipt.outcome,
         ended_unix_ms: receipt.ended_unix_ms,
     }))
+}
+
+fn saw(reads: &[Reads]) -> Result<String> {
+    let mut files = BTreeSet::new();
+    for read in reads {
+        for (path, inputs) in &read.files {
+            files.extend(
+                inputs
+                    .iter()
+                    .map(|i| (path, i.content_read(read.read_only))),
+            );
+        }
+    }
+    nexteda_plugin_sdk::canonical_sha256(&serde_json::json!(files))
+}
+
+/// See [`EvidenceRun::check`]. `None` when the arguments were too large to keep.
+pub(crate) fn question(receipts: &Receipts, receipt: &Receipt) -> Result<Option<String>> {
+    let mut asked = BTreeSet::from([receipt.run.clone()]);
+    question_of(receipts, receipt, &mut asked)
+}
+
+fn question_of(
+    receipts: &Receipts,
+    receipt: &Receipt,
+    asked: &mut BTreeSet<String>,
+) -> Result<Option<String>> {
+    let Some(mut arguments) = receipt.arguments.clone() else {
+        return Ok(None);
+    };
+    without_places(receipts, &mut arguments, asked)?;
+    let question = serde_json::json!([receipt.plugin.id, receipt.tool, arguments]);
+    nexteda_plugin_sdk::canonical_sha256(&question).map(Some)
+}
+
+/// Leaves of a path what it names, not which work copy or earlier run it is in.
+fn without_places(
+    receipts: &Receipts,
+    value: &mut serde_json::Value,
+    asked: &mut BTreeSet<String>,
+) -> Result<()> {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => {
+            if let Ok(run) = parse_run_uri(text) {
+                // Two boards export under one file name, so what made the file belongs to it. A run
+                // nobody has a record of is like no other.
+                let made_by = match receipts.load(&run)? {
+                    Some(earlier) if asked.insert(earlier.receipt.run.clone()) => {
+                        let made_by = question_of(receipts, &earlier.receipt, asked)?;
+                        asked.remove(&earlier.receipt.run);
+                        made_by
+                    }
+                    _ => None,
+                };
+                if let Some(made_by) = made_by {
+                    // An export puts its files into a folder of a new name each time.
+                    let file = run.segments.last().map_or("", String::as_str);
+                    *text = format!("{made_by}/{file}");
+                }
+                return Ok(());
+            }
+            let path = text.replace('\\', "/");
+            let path = path.strip_prefix(&format!("{PROJECT}/")).unwrap_or(&path);
+            let copy = path.strip_prefix(".nexteda/workcopy/");
+            let path = copy.map_or(path, |rest| rest.split_once('/').map_or("", |(_, f)| f));
+            *text = path.to_owned();
+        }
+        Value::Array(items) => {
+            for item in items {
+                without_places(receipts, item, asked)?;
+            }
+        }
+        Value::Object(fields) => {
+            for field in fields.values_mut() {
+                without_places(receipts, field, asked)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 pub(crate) fn outputs_unchanged(runs_root: &Path, run: &RunUri, receipt: &Receipt) -> Result<()> {
@@ -295,23 +386,6 @@ fn from_run(
         files_read(receipts, &earlier, visited, out)?;
     }
     counts
-}
-
-/// The project files a run was asked about, itself or through the runs whose files it read.
-/// `None` when the host has no record of the run any more.
-pub(crate) fn files_behind(receipts: &Receipts, uri: &str) -> Option<BTreeSet<String>> {
-    let run = parse_run_uri(uri).ok()?;
-    let receipt = receipts.load(&run).ok()??.receipt;
-    let mut reads = Vec::new();
-    let mut visited = BTreeSet::from([run.index_uri()]);
-    // What can still be told is told: here it only makes the comparison stricter.
-    let _ = files_read(receipts, &receipt, &mut visited, &mut reads);
-    Some(
-        reads
-            .into_iter()
-            .flat_map(|r| r.files.into_keys())
-            .collect(),
-    )
 }
 
 impl Reads {

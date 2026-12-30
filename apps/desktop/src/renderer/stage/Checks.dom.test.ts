@@ -62,7 +62,7 @@ describe("检查页：结论", () => {
     expect(host.textContent).not.toContain("旧的那条");
     act(() => button(host, "已经代替或作废的 1 条")?.click());
     expect(host.textContent).toContain("旧的那条");
-    expect(host.textContent).toContain("第 1 条代替了它");
+    expect(host.textContent).toContain("你定了以第 1 条为准");
   });
 
   it("依据点开才看，一次只开一条；没有可看的就没有按钮", () => {
@@ -103,10 +103,12 @@ describe("检查页：结论", () => {
       requirements: [
         { number: "R-1", title: "输入 5V", state: "passed", evidenceIds: [2, 4] },
         { number: "R-2", title: "能过 EMC", state: "unchecked", evidenceIds: [] },
+        { number: "R-3", title: "纹波", state: "failed", evidenceIds: [5, 6], disputed: true },
       ],
     });
-    expect(host.textContent).toContain("1 条满足，1 条还没查清");
+    expect(host.textContent).toContain("1 条满足，1 条不满足，1 条还没查清");
     expect(host.textContent).toContain("R-1 输入 5V满足（第 2、4 条）");
     expect(host.textContent).toContain("R-2 能过 EMC还没有人查过");
+    expect(host.textContent).toContain("R-3 纹波不满足，有分歧，也有检查说满足（第 5、6 条）");
   });
 });

@@ -174,6 +174,11 @@ pub struct PluginManifest {
     /// host cannot tell them apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation_tools: Option<Vec<String>>,
+    /// The plugin's own tools after which there is no easy way back, such as making the files a
+    /// board is produced from. Before such a call the assistant is reminded when nobody has
+    /// reviewed the project as it stands; the call itself goes ahead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_first_tools: Vec<String>,
     /// The plugin's own tools that change a circuit (an output, a relay, a reset). The host
     /// checks them against the workbench limits and asks the person before each call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -321,6 +326,12 @@ impl PluginManifest {
             );
             self.check_tool_names("observationTools", tools)?;
         }
+        ensure!(
+            self.review_first_tools.is_empty() || self.kind != PluginKind::Pack,
+            "plugin {}: a pack has no tools to list in reviewFirstTools",
+            self.id
+        );
+        self.check_tool_names("reviewFirstTools", &self.review_first_tools)?;
         self.validate_instruments()?;
         self.validate_views()
     }
@@ -621,6 +632,9 @@ mod tests {
         pack.permissions.output = OutputScope::None;
         pack.validate().unwrap();
         pack.observation_tools = Some(Vec::new());
+        assert!(pack.validate().is_err());
+        pack.observation_tools = None;
+        pack.review_first_tools = vec!["export".into()];
         assert!(pack.validate().is_err());
     }
 }

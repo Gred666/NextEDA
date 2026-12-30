@@ -35,7 +35,15 @@ export const SOURCE_LABEL: Record<string, string> = {
   unverified: "还没有人核过",
 };
 
-export const sourceLabel = (source: string) => SOURCE_LABEL[source] ?? source;
+const two = (n: number) => String(n).padStart(2, "0");
+
+/** 谁说的：工具写明哪个插件的哪个工具、哪个版本、什么时候 */
+export function sourceLabel(e: Pick<BoardEvidence, "source" | "by">): string {
+  if (!e.by) return SOURCE_LABEL[e.source] ?? e.source;
+  const at = new Date(e.by.at);
+  const when = `${at.getMonth() + 1}-${at.getDate()} ${two(at.getHours())}:${two(at.getMinutes())}`;
+  return `${e.by.plugin} ${e.by.version} 的 ${e.by.tool} 查的，${when}`;
+}
 
 export const verdictLabel = (verdict: string) =>
   ({ pass: "通过", fail: "没通过", insufficient: "资料不够，下不了结论", unverified: "还没核" })[verdict] ??
@@ -72,7 +80,8 @@ const REASONS: readonly Phrase[] = [
     (copy) => `在工作副本 ${copy} 上查的，工程里现在不是那份内容`,
   ],
   [/^work copy (\S+) was discarded$/, (copy) => `工作副本 ${copy} 已经扔掉`],
-  [/^#(\d+) took its place$/, (id) => `第 ${id} 条代替了它`],
+  [/^#(\d+) took its place$/, (id) => `你定了以第 ${id} 条为准`],
+  [/^#(\d+) is the same check made later$/, (id) => `第 ${id} 条是后来重做的同一项检查`],
   [/^(\S+) removed$/, (file) => `删了 ${file}`],
   [/^cannot compare (\S+?): .+$/, (key) => `读不出 ${key}，没法比`],
   [

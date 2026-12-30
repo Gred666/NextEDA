@@ -25,7 +25,7 @@ import { TitleBar } from "./shell/TitleBar";
 import { Stage } from "./stage/Stage";
 
 const REDO =
-  "把过期的检查重做一遍：看 workspace_recheck_plan 的 steps，按顺序做；重新导出后先再列一次结论，还有效的不用再查。新结论用 supersedes 代替旧的。";
+  "把过期的检查重做一遍：看 workspace_recheck_plan 的 steps，按顺序做；重新导出后先再列一次结论，还有效的不用再查。参数照 steps 里的写，记了新结论，旧的会自己收起来。";
 
 export function App() {
   const chat = useAgentChat();

@@ -421,15 +421,15 @@ test("检查页：用户手改了证据绑定的文件，核对后标黄失效",
   await expect(checks(page)).toContainText("2 条还没查清");
   await tool(
     page,
-    `工具 workspace_record_evidence {"subject":"上拉电阻重新核对","verdict":"fail","source":"inference","reference":"calc-2","files":["hardware/board1/board.txt"],"dependsOn":["req:R-1"],"supersedes":["#1"]}`,
+    `工具 workspace_record_evidence {"subject":"上拉电阻核对","verdict":"fail","source":"inference","reference":"calc-2","files":["hardware/board1/board.txt"],"dependsOn":["req:R-1"]}`,
   );
   await expect(checks(page)).toContainText("1 条不满足，1 条还没查清");
-  await expect(checks(page)).not.toContainText("上拉电阻核对");
+  await expect(checks(page)).not.toContainText("calc-1");
   await expect(stage(page)).toContainText("1 条检查记录 · 需求 1 条不满足，1 条还没查清");
   await checks(page).getByRole("button", { name: "第 2 条的依据" }).click();
   await expect(checks(page)).toContainText("关系到：需求 R-1");
   await checks(page).getByRole("button", { name: "看已经代替或作废的 1 条" }).click();
-  await expect(checks(page)).toContainText("第 2 条代替了它");
+  await expect(checks(page)).toContainText("第 2 条是后来重做的同一项检查");
   await shot(page, "checks-requirements");
 
   // 需求改了，结论就过期；点「重做」是给助手发一句话

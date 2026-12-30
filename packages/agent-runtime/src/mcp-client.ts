@@ -10,6 +10,8 @@ import type { ToolSpec } from "./models/types.js";
 
 /** Tool `_meta` key with which `nexteda-host` says it asks the human itself (MCP elicitation). */
 export const HUMAN_CONFIRMATION_META_KEY = "io.nexteda/humanConfirmation";
+/** Tool `_meta` key with which `nexteda-host` marks calls that should rest on a review of the project. */
+export const REVIEW_FIRST_META_KEY = "io.nexteda/reviewFirst";
 /** Elicitation `_meta` key naming the host tool being confirmed. */
 export const CONFIRMED_TOOL_META_KEY = "io.nexteda/tool";
 /** `_meta` key with the structured fields of a confirmation card, when the host sends them. */
@@ -117,6 +119,11 @@ export interface HostMcpGateway {
    * approval card from the runtime would ask the same question twice.
    */
   hostConfirmsCall?(name: string): boolean;
+  /**
+   * True when there is no easy way back from the call, so an independent review of the project as it
+   * stands should be on record first. The host says it of its own tools, a plugin of its own.
+   */
+  wantsReviewFirst?(name: string): boolean;
   listResources(): Promise<HostResourceRef[]>;
   readResource(uri: string): Promise<string>;
   /** Like `readResource`, but also returns binary (blob) contents and the MIME type. */
@@ -133,6 +140,7 @@ export class StdioMcpClient implements HostMcpGateway {
   private readonly answersConfirmations: boolean;
   private readonly confirmationTimeoutMs: number;
   private readonly hostConfirmedTools = new Set<string>();
+  private readonly reviewFirstTools = new Set<string>();
 
   private constructor(client: Client, transport: StdioClientTransport, options: StdioMcpClientOptions) {
     this.client = client;
@@ -248,6 +256,11 @@ export class StdioMcpClient implements HostMcpGateway {
       } else {
         this.hostConfirmedTools.delete(tool.name);
       }
+      if (tool._meta?.[REVIEW_FIRST_META_KEY] === true) {
+        this.reviewFirstTools.add(tool.name);
+      } else {
+        this.reviewFirstTools.delete(tool.name);
+      }
       return {
         name: tool.name,
         description: tool.description ?? "",
@@ -255,6 +268,10 @@ export class StdioMcpClient implements HostMcpGateway {
         ...(annotations && Object.keys(annotations).length > 0 ? { annotations } : {}),
       };
     });
+  }
+
+  wantsReviewFirst(name: string): boolean {
+    return this.reviewFirstTools.has(name);
   }
 
   hostConfirmsCall(name: string): boolean {

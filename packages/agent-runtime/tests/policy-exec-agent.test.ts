@@ -138,20 +138,21 @@ describe("PolicyEngine and local project command execution", () => {
       },
     });
 
-    const eda = await policy.authorizeToolCall("jlceda_apply_changes", "apply schematic edits", 3);
-    expect(eda.approved).toBe(true);
+    const promote = await policy.authorizeToolCall("workspace_promote_workcopy", "write the board back", 3);
+    expect(promote.approved).toBe(true);
     expect(cards[0]?.category).toBe("native_eda_write");
     expect(cards[0]?.approvalEpoch).toBe(3);
 
-    await policy.authorizeToolCall("jlceda_apply_schematic", "draw the schematic", 3);
-    expect(cards[1]?.category).toBe("native_eda_write");
+    // A plugin's tool goes by what it says of itself, whoever made it; its name says nothing.
+    const apply = "nexteda_eda_jlceda__jlceda_apply_changes";
+    expect((await policy.authorizeToolCall(apply, "edit a work copy", 3)).approved).toBe(true);
+    expect(cards).toHaveLength(1);
+    await policy.authorizeToolCall("acme_fab__order", "order", 3, { destructiveHint: true });
+    expect(cards[1]?.category).toBe("destructive_file_op");
 
-    await policy.authorizeToolCall("jlceda_apply_pcb", "lay out the board", 3);
-    expect(cards[2]?.category).toBe("native_eda_write");
-
-    const pay = await policy.authorizeToolCall("place_fab_order", "submit JLCPCB order", 3);
+    const pay = await policy.authorizeCommand("jlcpcb-order checkout --pay", "submit JLCPCB order", 3);
     expect(pay.approved).toBe(false);
-    expect(cards[3]?.category).toBe("account_order_payment");
+    expect(cards[2]?.category).toBe("account_order_payment");
   });
 });
 
@@ -514,6 +515,7 @@ describe("Host-confirmed tools", () => {
           return { isError: false, text: "{}" };
         },
         hostConfirmsCall: (name) => name === "workspace_promote_workcopy",
+        wantsReviewFirst: (name) => name === "workspace_promote_workcopy",
         listResources: async () => [],
         readResource: async () => "",
         close: async () => {},
