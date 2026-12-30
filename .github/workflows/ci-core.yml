@@ -17,7 +17,8 @@ jobs:
   check:
     name: core (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # On Windows the tests take 14 to 15 minutes.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -227,7 +228,7 @@ jobs:
           pnpm -C packages/agent-runtime build
       # The runner drives the real host and built-in native plugins over MCP, so the binaries have to exist.
       - name: Build the host, package helper, and native simulation plugin
-        run: cargo build --locked -p nexteda-host -p nexteda-pkg -p nexteda-wasm -p nexteda-sim-ngspice
+        run: cargo build --locked -p nexteda-host -p nexteda-pkg -p nexteda-wasm -p nexteda-run -p nexteda-sim-ngspice
       # Otherwise the first test case that needs them does it, against its own time limit.
       - name: Put the plugins together
         run: node scripts/build-plugins.mjs

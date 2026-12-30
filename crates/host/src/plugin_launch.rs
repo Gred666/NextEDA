@@ -16,7 +16,7 @@
 //! The working directory is always the plugin directory.
 //!
 //! `--permission` blocks the network only from Node 25. No Node plugin may use the network itself
-//! (pages from sites it names are fetched for it, `plugin_web`), so none starts on an older Node
+//! (pages from sites it names are fetched for it, `plugin_asks`), so none starts on an older Node
 //! unless the development switch
 //! `NEXTEDA_ALLOW_NODE_NETWORK=1` is set, and then the host warns about it.
 
@@ -52,7 +52,7 @@ pub struct LaunchSpec {
     /// Something the user should know about this launch, e.g. that its Node cannot keep it
     /// off the network and the development switch let it start anyway.
     pub warning: Option<String>,
-    /// Web sites whose pages are fetched for it (`plugin_web`); it has no network itself.
+    /// Web sites whose pages are fetched for it (`plugin_asks`); it has no network itself.
     pub sites: Vec<String>,
     /// What `program` starts the plugin in; to be kept until the plugin has ended.
     #[cfg(windows)]
@@ -278,6 +278,12 @@ fn own_executable(entry: &str, ctx: &LaunchContext) -> Option<PathBuf> {
         ctx.host_dir
             .join(format!("{entry}{}", std::env::consts::EXE_SUFFIX))
     })
+}
+
+/// A program of ours that starts something for plugins: next to the host and nowhere else.
+pub(crate) fn helper_program(name: &str, ctx: &LaunchContext) -> Result<PathBuf> {
+    let program = own_executable(name, ctx).filter(|p| p.is_file());
+    program.with_context(|| format!("{name} is missing next to the host"))
 }
 
 /// What tells one build of a plugin from another. The content hash does not cover an executable
@@ -512,14 +518,7 @@ fn launch_wasm(
 ) -> Result<LaunchSpec> {
     let permissions = &plugin.manifest.permissions;
     let slug = plugin_tool_slug(&plugin.manifest.id)?;
-    let program = own_executable("nexteda-wasm", ctx)
-        .filter(|p| p.is_file())
-        .with_context(|| {
-            format!(
-                "plugin {} needs nexteda-wasm next to the host",
-                plugin.manifest.id
-            )
-        })?;
+    let program = helper_program("nexteda-wasm", ctx)?;
     let mut folders = Vec::new();
     // Never the project itself: a call's files are copied in (`sandbox`).
     if permissions.filesystem == FilesystemScope::ProjectReadonly {

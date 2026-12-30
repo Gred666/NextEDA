@@ -9,8 +9,10 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub mod ask;
 pub mod endorsement;
 pub mod instrument;
+pub mod programs;
 pub mod quote;
 pub mod server;
 pub mod site_auth;
@@ -143,6 +145,9 @@ pub struct PluginPermissions {
     pub site_auth: Option<site_auth::SiteAuth>,
     #[serde(default)]
     pub external_binary: Vec<String>,
+    /// Programs on the user's computer that the host runs for it when it asks (see [`programs`]).
+    #[serde(default, skip_serializing_if = "programs::Programs::is_empty")]
+    pub programs: programs::Programs,
     /// Bench instruments the plugin opens: `tcp`, `hid:10c4:ea80`, `serial:COM5` …. Shown to the
     /// person and written to the audit log; a process plugin has no sandbox that enforces it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -237,6 +242,15 @@ impl PluginManifest {
         submit.or_else(|| Some(("siteAuth", p.site_auth.as_ref()?.problem()?)))
     }
 
+    /// What is wrong with `permissions.programs`, for the plugin's author.
+    pub fn programs_problem(&self) -> Option<&'static str> {
+        let p = &self.permissions;
+        if p.programs.is_empty() || p.output == OutputScope::RunDir {
+            return programs::programs_problem(&p.programs);
+        }
+        Some("要起程序的插件写 \"output\": \"run-dir\"：程序在这次调用的运行目录里跑")
+    }
+
     /// Enforce structural and least-privilege invariants before loading any plugin.
     pub fn validate(&self) -> Result<()> {
         ensure!(
@@ -302,6 +316,12 @@ impl PluginManifest {
                     self.id
                 );
                 ensure!(
+                    self.permissions.programs.is_empty(),
+                    "{:?} plugin {} cannot run programs",
+                    self.kind,
+                    self.id
+                );
+                ensure!(
                     self.permissions.external_binary.is_empty(),
                     "{:?} plugin {} cannot request external binaries",
                     self.kind,
@@ -326,6 +346,9 @@ impl PluginManifest {
                         "wasm plugin {} cannot request filesystem=workcopy-only",
                         self.id
                     );
+                }
+                if let Some(why) = self.programs_problem() {
+                    anyhow::bail!("plugin {} permissions.programs: {why}", self.id);
                 }
                 if self.permissions.data == DataScope::PluginData {
                     ensure!(

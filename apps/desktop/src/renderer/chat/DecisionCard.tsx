@@ -69,6 +69,10 @@ const KNOWN_ACTIONS: Record<string, { title: string; lead: string; approve?: str
     title: "授权插件的工具",
     lead: "同意后助手才能使用这个插件的工具。技术细节里是插件声明的全部工具说明，请确认你认可它们。",
   },
+  plugins_set_program: {
+    title: "插件要用的程序在哪",
+    lead: "程序以你的身份运行，你能做的它都能做。技术细节里是它的完整路径，确定是你装的那个再同意。",
+  },
 };
 
 /**

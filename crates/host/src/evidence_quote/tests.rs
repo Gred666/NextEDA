@@ -3,7 +3,7 @@ use crate::receipts::{CallEnd, ReceiptBook};
 use crate::runs::{new_run_id, resolve_links, run_index_uri};
 use nexteda_evidence::{Identity, Notary};
 use nexteda_plugin_sdk::PluginManifest;
-use nexteda_plugin_sdk::web::WebRequest;
+use nexteda_plugin_sdk::web::HTTP_METHOD;
 use rmcp::model::CallToolResult;
 use serde_json::json;
 use std::fs;
@@ -58,7 +58,7 @@ impl Lab {
         &self,
         arguments: Value,
         answer: CallToolResult,
-        change: impl FnOnce(&mut PluginManifest, &mut Vec<WebRequest>),
+        change: impl FnOnce(&mut PluginManifest, &mut Vec<Value>),
     ) -> String {
         let mut plugin: PluginManifest = serde_json::from_value(json!({
             "schemaVersion": 1, "id": "someone.reads", "name": "n", "version": "1.0.0",
@@ -76,7 +76,7 @@ impl Lab {
         let book = ReceiptBook::new(&self.root, self.receipts.clone());
         let open = book.open(uri.clone(), &plugin, "read", true, Some(asked), &links);
         let mut open = open.unwrap();
-        open.set_web_requests(web);
+        open.set_done(HTTP_METHOD, web);
         let end = CallEnd::Answered {
             result: &answer,
             files: None,
@@ -284,7 +284,7 @@ fn an_answer_that_may_not_be_the_datasheets_words_shows_nothing() -> Result<()> 
             let answer = CallToolResult::structured(page(1, ROW));
             lab.call(json!({ "file": link }), answer, |_, web| {
                 let page = json!({ "url": "https://example.com/", "sent": true, "durationMs": 1 });
-                web.push(serde_json::from_value(page).unwrap());
+                web.push(page);
             });
         }),
     ];

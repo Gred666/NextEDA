@@ -9,15 +9,17 @@
 
 use crate::credentials::site_login;
 use crate::kept_runs::KeptRuns;
+use crate::plugin_asks::{AskCall, PluginAsks};
 use crate::plugin_launch::{
-    LaunchContext, PackMount, build_id, collect_pack_mounts, launch_spec, plugin_data_dir,
+    LaunchContext, PackMount, build_id, collect_pack_mounts, helper_program, launch_spec,
+    plugin_data_dir,
 };
 use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginConfirmHandler, PluginProcess, plugin_env};
-use crate::plugin_web::PluginWeb;
 use crate::plugins::{
     LoadedPlugin, McpToolDescriptor, has_pin, namespace_plugin_tool, plan_tool_pin,
     plugin_tool_slug,
 };
+use crate::programs;
 use crate::receipts::{CallEnd, Outcome, ReceiptBook};
 use crate::runs::{
     ResolvedLink, RunDir, RunIndex, allocate_run_dir, attach_run_artifacts, new_run_id,
@@ -28,7 +30,7 @@ use crate::seen_tools::SeenTools;
 use crate::workspace::display_path;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
-use nexteda_plugin_sdk::web::{NETWORK_META_KEY, WebScope};
+use nexteda_plugin_sdk::web::WebScope;
 use nexteda_plugin_sdk::{
     DATA_DIR_META_KEY, DataScope, FilesystemScope, KEEP_RUNNING_CAPABILITY, OutputScope,
     PACKS_META_KEY, PROJECT_ROOT_META_KEY,
@@ -101,8 +103,8 @@ struct Witness {
 
 struct Running {
     process: PluginProcess,
-    /// Set for a plugin that may use some web sites.
-    web: Option<Arc<PluginWeb>>,
+    /// What it may ask the host to do during a call.
+    asks: Vec<Arc<PluginAsks>>,
     /// Active confirmation callback during a client tool call (for `permissions.confirm = true`).
     confirm_slot: Arc<Mutex<Option<PluginConfirmHandler>>>,
     /// How long questions to a person have been open; that time is not the plugin's.
@@ -545,14 +547,21 @@ impl ProcessPlugins {
                         as std::pin::Pin<Box<dyn Future<Output = ElicitResult> + Send>>
                 }) as PluginConfirmHandler
             });
-        let web = match spec.sites.as_slice() {
-            [] => None,
-            sites => Some(Arc::new(PluginWeb::new(&WebScope {
-                sites: sites.to_vec(),
+        let mut asks = Vec::new();
+        if !spec.sites.is_empty() {
+            asks.push(Arc::new(PluginAsks::web(&WebScope {
+                sites: spec.sites.clone(),
                 submit: plugin.manifest.permissions.submit.clone(),
                 login: site_login(plugin),
-            })?)),
-        };
+            })?));
+        }
+        if !plugin.manifest.permissions.programs.is_empty() {
+            let (manifest, launch) = (plugin.manifest.clone(), launch.clone());
+            asks.push(Arc::new(PluginAsks::programs(
+                helper_program("nexteda-run", &launch)?,
+                move || programs::scope(&manifest, &launch),
+            )));
+        }
         let process = PluginProcess::start_asking(
             id,
             &spec.program,
@@ -561,7 +570,7 @@ impl ProcessPlugins {
             &env,
             HANDSHAKE_TIMEOUT,
             confirm_handler,
-            web.clone(),
+            asks.clone(),
             #[cfg(windows)]
             spec.container,
         )
@@ -583,7 +592,7 @@ impl ProcessPlugins {
         });
         Ok(Running {
             process,
-            web,
+            asks,
             confirm_slot,
             asking,
             confirm_gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -661,6 +670,11 @@ impl ProcessPlugins {
             while tasks.join_next().await.is_some() {}
         }
         count
+    }
+
+    /// Where what the user set for all their projects is kept.
+    pub(crate) fn data_dir(&self) -> Option<PathBuf> {
+        self.launch.as_ref()?.data_dir.clone()
     }
 
     pub(crate) fn is_hosted(&self, id: &str) -> bool {
@@ -947,9 +961,12 @@ impl ProcessPlugins {
             meta.0
                 .insert(PACKS_META_KEY.to_owned(), Value::Object(packs));
         }
-        let web = running.web.as_ref().map(PluginWeb::open).transpose()?;
-        if let Some(web) = &web {
-            meta.0.insert(NETWORK_META_KEY.to_owned(), web.meta());
+        let run_dir = run.as_ref().map(|run| run.path.as_path());
+        let asking = (running.asks.iter())
+            .map(|asks| asks.open(run_dir))
+            .collect::<Result<Vec<AskCall>>>()?;
+        for (key, value) in asking.iter().map(AskCall::meta) {
+            meta.0.insert(key.to_owned(), value);
         }
         if !meta.0.is_empty() {
             params.meta = Some(RequestMetaObject(meta));
@@ -1017,13 +1034,15 @@ impl ProcessPlugins {
             .await;
         drop(_confirm_guard);
         drop(_confirm_gate);
-        let requests = match web {
-            Some(web) => web.finish().await,
-            None => Vec::new(),
-        };
+        let mut done = Vec::new();
+        for asking in asking {
+            done.push(asking.finish().await);
+        }
         blocking(move || {
             let open = open.map(|(book, mut open)| {
-                open.set_web_requests(requests);
+                for (method, entries) in done {
+                    open.set_done(method, entries);
+                }
                 (book, open)
             });
             let mut result = match answer {

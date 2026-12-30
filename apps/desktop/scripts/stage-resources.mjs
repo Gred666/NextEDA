@@ -3,7 +3,7 @@
 // Zero third-party dependencies (Node built-ins only).
 //
 // Stages into `<out>` (mapped to `resources/` via electron-builder extraResources):
-//   - `nexteda-host[.exe]`, and `nexteda-cred`, `nexteda-pkg` and `nexteda-wasm`, which it starts from the same directory
+//   - `nexteda-host[.exe]` and the programs it starts from the same directory (`HOST_PROGRAMS`)
 //     (verified non-empty and via `--version`)
 //   - Official Node 26 LTS `node.exe` (verified via pinned SHA-256, OpenJS Authenticode signature,
 //     and `--permission` network-denial probe)
@@ -29,6 +29,9 @@ import {
   sha256File,
 } from "../../../scripts/plugin-files.mjs";
 import { collectThirdParty, renderPackages } from "./third-party.mjs";
+
+/** The host and what it starts: keys, installing and the network, WebAssembly plugins, other programs. */
+export const HOST_PROGRAMS = ["nexteda-host", "nexteda-cred", "nexteda-pkg", "nexteda-wasm", "nexteda-run"];
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(HERE, "..", "..", "..");
@@ -448,17 +451,12 @@ export async function stageResources(opts) {
   fs.mkdirSync(outDir, { recursive: true });
 
   // 1. Stage nexteda-host and the helpers it starts (must be non-empty regular files) and verify --version.
-  const hostName = `nexteda-host${exeSuffix}`;
-  const hostDest = path.join(outDir, hostName);
-  for (const [name, what] of [
-    [hostName, "host"],
-    [`nexteda-cred${exeSuffix}`, "credential helper"],
-    [`nexteda-pkg${exeSuffix}`, "package helper"],
-    [`nexteda-wasm${exeSuffix}`, "WebAssembly runtime"],
-  ]) {
+  const hostDest = path.join(outDir, `nexteda-host${exeSuffix}`);
+  for (const program of HOST_PROGRAMS) {
+    const name = `${program}${exeSuffix}`;
     const src = path.join(targetDir, name);
     if (!lstatOrNull(src)) {
-      throw new Error(`missing ${what} binary: ${src}`);
+      throw new Error(`missing ${program}: ${src}`);
     }
     const dest = path.join(outDir, name);
     copyRegularFile(src, dest, { requireNonEmpty: true });
@@ -701,10 +699,7 @@ export async function stageResources(opts) {
       : collectThirdParty({
           repoRoot,
           bins: [
-            "nexteda-host",
-            "nexteda-cred",
-            "nexteda-pkg",
-            "nexteda-wasm",
+            ...HOST_PROGRAMS,
             ...[...bareExecutables].map((b) => b.slice(0, b.length - exeSuffix.length)),
           ],
         }));
@@ -719,7 +714,7 @@ export async function stageResources(opts) {
 
   return {
     outDir,
-    hostBinary: hostName,
+    hostBinary: path.basename(hostDest),
     nodeSha256: nodeVerify.sha256,
     bareExecutables: [...bareExecutables].sort(),
     stagedPlugins: stagedPlugins.map(({ noticeText: _n, licenseRel: _l, ...rest }) => rest),

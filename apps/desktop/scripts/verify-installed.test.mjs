@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { HOST_PROGRAMS } from "./stage-resources.mjs";
 import { parseArgs, verifyInstalled } from "./verify-installed.mjs";
 
 function writeFile(filePath, content) {
@@ -14,16 +15,11 @@ function makeFakeInstall({ includeNgspice = false, extraPlugins = [] } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "nexteda-verify-test-"));
   const installDir = path.join(base, "install");
   const resourcesDir = path.join(installDir, "resources");
-  const hostName = process.platform === "win32" ? "nexteda-host.exe" : "nexteda-host";
-  const credName = process.platform === "win32" ? "nexteda-cred.exe" : "nexteda-cred";
-  const pkgName = process.platform === "win32" ? "nexteda-pkg.exe" : "nexteda-pkg";
-  const wasmName = process.platform === "win32" ? "nexteda-wasm.exe" : "nexteda-wasm";
   const nodeName = process.platform === "win32" ? "node.exe" : "node";
 
-  writeFile(path.join(resourcesDir, hostName), "fake-host-binary");
-  writeFile(path.join(resourcesDir, credName), "fake-cred-binary");
-  writeFile(path.join(resourcesDir, pkgName), "fake-pkg-binary");
-  writeFile(path.join(resourcesDir, wasmName), "fake-wasm-binary");
+  for (const name of HOST_PROGRAMS) {
+    writeFile(path.join(resourcesDir, process.platform === "win32" ? `${name}.exe` : name), `fake ${name}`);
+  }
   writeFile(path.join(resourcesDir, nodeName), "fake-node-binary");
   writeFile(path.join(resourcesDir, "THIRD-PARTY-NOTICES.txt"), "Notices\n");
 
@@ -296,9 +292,8 @@ test("verifyInstalled rejects missing or empty required installed assets", async
       /missing required installed asset \(ngspice_con\.exe\)/,
     );
 
-    // Without the credential helper the online plugins find no key; without the package helper
-    // nothing can be installed; without the runtime no WebAssembly plugin starts
-    for (const helper of ["nexteda-cred", "nexteda-pkg", "nexteda-wasm"]) {
+    // Without one of them something plugins count on is missing, though the host starts.
+    for (const helper of HOST_PROGRAMS) {
       const exe = path.join(box.resourcesDir, process.platform === "win32" ? `${helper}.exe` : helper);
       fs.renameSync(exe, `${exe}.away`);
       await assert.rejects(

@@ -13,8 +13,9 @@ use crate::site_login::{self, Entered};
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use nexteda_plugin_sdk::ask::{Ask, AskLine};
 use nexteda_plugin_sdk::hex_sha256;
-use nexteda_plugin_sdk::web::{WebAsk, WebLine, WebRequest, WebScope, WebWant};
+use nexteda_plugin_sdk::web::{WebRequest, WebScope, WebWant};
 use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue, LOCATION};
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
@@ -152,16 +153,23 @@ impl<W: AsyncWrite + Unpin + Send + 'static> Web<W> {
         // Dropped, and with it every request still under way, when the input closes.
         let mut running = JoinSet::new();
         while let Some(line) = lines.next_line().await? {
-            let ask: WebAsk = serde_json::from_str(&line)?;
-            let slot = slots.clone().acquire_owned().await?;
-            let this = self.clone();
+            let Ask { id, want } = serde_json::from_str(&line)?;
+            let (this, slots) = (self.clone(), slots.clone());
             running.spawn(async move {
-                let line = match this.answer(&ask.want).await {
-                    Ok(page) => WebLine::Page { id: ask.id, page },
-                    Err(why) => WebLine::Refused { id: ask.id, why },
+                let _slot = slots.acquire().await;
+                // Told, not left out: the plugin would think that it was sent along.
+                let want = serde_json::from_value(want).map_err(|e| {
+                    format!("参数是 {{ call, url }}，提交时再加 method、body、contentType：{e}")
+                });
+                let answer = match want {
+                    Ok(want) => this.answer(&want).await,
+                    Err(why) => Err(why),
+                };
+                let line = match answer {
+                    Ok(answer) => AskLine::Answer { id, answer },
+                    Err(why) => AskLine::Refused { id, why },
                 };
                 this.tell(&line).await;
-                drop(slot);
             });
             while running.try_join_next().is_some() {}
         }
@@ -169,7 +177,7 @@ impl<W: AsyncWrite + Unpin + Send + 'static> Web<W> {
     }
 
     /// Nobody is left to tell when this fails: the host has gone.
-    async fn tell(&self, line: &WebLine) {
+    async fn tell(&self, line: &AskLine) {
         let mut text = serde_json::to_vec(line).unwrap_or_default();
         text.push(b'\n');
         let mut out = self.out.lock().await;
@@ -204,7 +212,10 @@ impl<W: AsyncWrite + Unpin + Send + 'static> Web<W> {
                     Err(why) => why.clone(),
                 }),
             };
-            let told = |request| WebLine::Request { n, request };
+            let told = |request| AskLine::Entry {
+                n,
+                entry: json!(request),
+            };
             self.tell(&told(request.clone())).await;
             let Ready {
                 url,

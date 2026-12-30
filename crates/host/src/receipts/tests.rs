@@ -105,6 +105,7 @@ pub(crate) fn manifest() -> PluginManifest {
             submit: Vec::new(),
             site_auth: None,
             external_binary: vec![],
+            programs: Default::default(),
             devices: Vec::new(),
         },
         signature: PluginSignature {

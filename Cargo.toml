@@ -7,6 +7,7 @@ members = [
     "crates/sandbox",
     "crates/host",
     "crates/pkg",
+    "crates/run",
     "crates/wasm",
     "plugins/eda-jlceda",
     "plugins/datasheet-extract",

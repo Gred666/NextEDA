@@ -84,6 +84,15 @@ fn sites(m: &PluginManifest) -> Vec<String> {
     allowed_sites(&m.permissions.network).unwrap_or_default()
 }
 
+/// The programs it may have run, each with the commands it goes by when they are others.
+fn programs(m: &PluginManifest) -> Vec<String> {
+    let entry = |(name, commands): (&String, &Vec<String>)| match commands.as_slice() {
+        [one] if one == name => name.clone(),
+        _ => format!("{name}（{}）", commands.join("、")),
+    };
+    m.permissions.programs.iter().map(entry).collect()
+}
+
 /// What the plugin can read, and what it cannot do, in the words of the card. The rules for user
 /// plugins (no network of their own, no credentials, no write access) are what make these true.
 fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
@@ -91,7 +100,12 @@ fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
         true => "联网",
         false => "连别的网站",
     };
-    let mut wont = vec![network, "改你的文件", "运行别的程序"];
+    let alone = m.permissions.programs.is_empty();
+    // What a program it may run reads, sends and changes is not up to us.
+    let mut wont = match alone {
+        true => vec![network, "改你的文件", "运行别的程序"],
+        false => vec!["运行没写明的程序"],
+    };
     if m.permissions.filesystem == FilesystemScope::ProjectReadonly {
         // On Windows, and as WebAssembly, it gets copies of what a call names (`sandbox`), elsewhere
         // the whole project.
@@ -101,7 +115,9 @@ fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
         };
         (project, wont)
     } else {
-        wont.insert(0, "看你的项目");
+        if alone {
+            wont.insert(0, "看你的项目");
+        }
         ("插件自己的文件夹", wont)
     }
 }
@@ -129,6 +145,12 @@ fn also(m: &PluginManifest) -> Vec<String> {
             sites.join("、")
         ));
     }
+    if !m.permissions.programs.is_empty() {
+        more.push(format!(
+            "运行你电脑上的 {}：它们能做什么，这个插件就能让它们做什么",
+            programs(m).join("、")
+        ));
+    }
     if m.permissions.data == DataScope::PluginData {
         more.push("在你电脑上它自己的文件夹里存东西，别的项目里也能用".to_owned());
     }
@@ -152,6 +174,8 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<String> {
     let output = |m: &PluginManifest| m.permissions.output == OutputScope::RunDir;
     let data = |m: &PluginManifest| m.permissions.data == DataScope::PluginData;
     let code = |m: &PluginManifest| m.kind.runs();
+    let ran = programs(old);
+    let more_programs = programs(new).into_iter().filter(|p| !ran.contains(p));
     let submits = |m: &PluginManifest| m.permissions.submit.clone();
     let more_submits = submits(new)
         .into_iter()
@@ -187,6 +211,7 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<String> {
     .filter(|(more, _)| *more)
     .map(|(_, words)| words.to_owned())
     .chain(more_sites.map(|site| format!("联网查 {site}")))
+    .chain(more_programs.map(|p| format!("运行你电脑上的 {p}")))
     .chain(more_submits.map(|to| format!("提交内容：{to}")))
     .collect()
 }
@@ -1033,5 +1058,34 @@ mod tests {
             ["用你在那个网站的密钥", "提交内容：POST /v1/find"]
         );
         assert!(added(&keyed, &one).is_empty());
+
+        // What a program does is not up to us, so the card promises nothing about it.
+        let runs = |programs: Value| {
+            manifest(
+                json!({ "filesystem": "none", "network": "none", "output": "run-dir",
+                "programs": programs }),
+            )
+        };
+        let spice = json!({ "ngspice": ["ngspice_con", "ngspice"] });
+        let (one, two) = (runs(spice.clone()), {
+            let mut both = spice;
+            both["git"] = json!(["git"]);
+            runs(both)
+        });
+        assert!(
+            also(&one)[0].contains("运行你电脑上的 ngspice（ngspice_con、ngspice）"),
+            "{:?}",
+            also(&one)
+        );
+        assert_eq!(reads_and_wont(&one).1, ["运行没写明的程序"]);
+        let more = added(&plain, &one);
+        assert!(
+            more.contains(&"运行你电脑上的 ngspice（ngspice_con、ngspice）".to_owned()),
+            "{more:?}"
+        );
+        assert_eq!(added(&one, &two), ["运行你电脑上的 git"]);
+        let other = runs(json!({ "ngspice": ["sh"] }));
+        assert_eq!(added(&one, &other), ["运行你电脑上的 ngspice（sh）"]);
+        assert!(added(&two, &one).is_empty());
     }
 }

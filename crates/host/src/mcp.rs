@@ -9,6 +9,7 @@ use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::confirm::{self, HumanConfirmer, Refusal};
 use crate::datasheets::{self, DatasheetCache};
 use crate::evidence_quote::{self, Found};
+use crate::programs;
 
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{Contain, LaunchContext};
@@ -56,6 +57,7 @@ const RECLAIM_TOOL: &str = "workspace_reclaim_from_user";
 const SIGNER_TOOL: &str = "workspace_confirm_signer";
 const PINS_TOOL: &str = "plugins_verify_tool_pins";
 const FETCH_TOOL: &str = "datasheet_fetch";
+const PROGRAM_TOOL: &str = "plugins_set_program";
 /// Tool `_meta` key telling clients the host asks the human itself, so a client-side
 /// approval card for the same call would be a second prompt for one decision.
 pub const HUMAN_CONFIRMATION_META_KEY: &str = "io.nexteda/humanConfirmation";
@@ -501,6 +503,22 @@ impl HostMcpServer {
                 true,
             )),
             human_confirmed(tool_def(
+                PROGRAM_TOOL,
+                "Tell the host where on this computer a program is that a plugin runs (`permissions.programs` in plugins_list), after the user confirms it. Only needed when a plugin reports that a program was not found, or to use another one than the first on PATH. Leave out `path` to go back to looking for it.",
+                object!({
+                    "type": "object",
+                    "required": ["pluginId", "program"],
+                    "properties": {
+                        "pluginId": { "type": "string" },
+                        "program": { "type": "string", "description": "Its name in permissions.programs." },
+                        "path": { "type": "string", "description": "Absolute path of the program file, outside the project." }
+                    },
+                    "additionalProperties": false
+                }),
+                false,
+                true,
+            )),
+            human_confirmed(tool_def(
                 FETCH_TOOL,
                 "Download a part's datasheet PDF into the local cache, after the user confirms the address. Public https only. Answers from the cache without asking when the file (by sha256, or by the same url) is already there. Returns its sha256 and a `link` to pass to any plugin tool that takes the path of a file.",
                 object!({
@@ -874,6 +892,75 @@ impl HostMcpServer {
                 Err(err) => tool_error(format!("{err:#}")),
             },
         )
+    }
+
+    async fn call_set_program(
+        &self,
+        request: CallToolRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let args = Value::Object(request.arguments.clone().unwrap_or_default());
+        let parsed = (|| {
+            let (id, program) = (
+                required_str(&args, "pluginId")?,
+                required_str(&args, "program")?,
+            );
+            let loaded = self.plugins.get();
+            let plugin = loaded.plugins.iter().find(|p| p.manifest.id == id);
+            let manifest = &plugin
+                .with_context(|| format!("unknown plugin {id}"))?
+                .manifest;
+            let path = optional_str(&args, "path")?
+                .map(|path| programs::check_choice(manifest, program, path, &self.project_root))
+                .transpose()?;
+            let data_dir = self.processes.data_dir().context("no user data folder")?;
+            Ok::<_, anyhow::Error>((manifest.clone(), program.to_owned(), path, data_dir))
+        })();
+        let (manifest, program, path, data_dir) = match parsed {
+            Ok(parsed) => parsed,
+            Err(err) => return Ok(tool_error(format!("{err:#}"))),
+        };
+        let place = path.as_ref().map(|path| path.display().to_string());
+        let id = manifest.id;
+        let confirmed = Confirmed {
+            tool: PROGRAM_TOOL,
+            audit_action: "set_program",
+            audit_target: format!("{id} {program} {}", place.as_deref().unwrap_or("-")),
+            include_docs: None,
+            refusal_note: None,
+        };
+        let name = confirm::escape_for_prompt(&manifest.name);
+        let message = match &place {
+            Some(place) => format!(
+                "NextEDA 宿主请求确认：插件「{name}」要用 {program} 时，运行这个程序。\n程序：{}\n它以你的身份运行，能做你能做的事。确定这是你装的那个再同意。",
+                // Escaping doubles a backslash, and a person has to know the path again.
+                confirm::escape_for_prompt(&match cfg!(windows) {
+                    true => place.replace('\\', "/"),
+                    false => place.clone(),
+                })
+            ),
+            None => format!(
+                "NextEDA 宿主请求确认：忘掉你给插件「{name}」指的 {program}，以后由 NextEDA 自己找。"
+            ),
+        };
+        let digest = confirmed.audit_target.clone();
+        self.run_confirmed(
+            confirmed,
+            request,
+            ctx,
+            move |_| {
+                Ok(Preflight::Ask(confirm::ConfirmationPrompt {
+                    digest,
+                    message,
+                    card: None,
+                }))
+            },
+            move |_, _, _| {
+                programs::choose(&data_dir, &id, &program, path.as_deref())?;
+                Ok(json!({ "pluginId": id, "program": program, "path": place }))
+            },
+        )
+        .await
     }
 
     /// Promote only after the human approved this exact change set (see `confirm`).
@@ -1406,6 +1493,7 @@ impl ServerHandler for HostMcpServer {
                 SIGNER_TOOL => return this.call_confirm_signer(request, context).await,
                 PINS_TOOL => return this.call_verify_pins(request, context).await,
                 FETCH_TOOL => return this.call_fetch(request, context).await,
+                PROGRAM_TOOL => return this.call_set_program(request, context).await,
                 _ => {}
             }
             let args = Value::Object(request.arguments.clone().unwrap_or_default());

@@ -382,6 +382,9 @@ fn broken_rule(
         }
         Ok(_) => {}
     }
+    if let Some(fix) = m.programs_problem() {
+        return Some(("programs", "要起的程序写得不对", fix));
+    }
     if p.filesystem == FilesystemScope::WorkcopyOnly {
         return Some((
             "filesystem",
