@@ -117,6 +117,11 @@ cargo test --locked -p nexteda-evidence
 cargo test --locked -p nexteda-host --lib conclusions
 cargo test --locked -p nexteda-host --lib evidence_run
 cargo test --locked -p nexteda-host --test attest_stdio colleague
+# 哪些还有效、代替、需求对照、重做步骤；交付包签名和收的人核对（要有 python3，没有就跳过那一半）：
+cargo test --locked -p nexteda-host --lib judge
+cargo test --locked -p nexteda-host --lib bundle
+# 检查页：宿主的原话翻成人话，并且宿主现在还这么说；真窗口接真宿主：
+pnpm -C apps/desktop exec vitest run src/renderer/board src/renderer/stage src/worker/board.test.ts
 # 进程插件的环境清理、工作目录、进程树回收（宿主拉起进程插件；PATH 上要有 node，没有就跳过）：
 cargo test --locked -p nexteda-host --lib plugin_process
 # 进程插件入口解析与 Node --permission 授权（PATH 上要有 node 22.13+，没有就跳过）：

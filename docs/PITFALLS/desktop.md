@@ -333,3 +333,9 @@ Claude Sonnet 5.6 起，思考块之前的 `system`、`tools`、消息变过就�
 Worker 比页面活得久。刷新后的窗口只靠 `hello.running.replay` 摆回在跑的一轮，所以 `AgentSession` 里凡是改变这一轮画面的消息都走 `sendInTurn`，直接 `send` 的刷新后就没了。只在窗口本地改状态的操作（比如答决定卡）也要记一条。`agent-session.test.ts`「窗口重载时一轮还在跑」直接比刷新前后两份状态，新加消息时往里添一步。
 
 守它的测试：`apps/desktop/src/worker/agent-session.test.ts` 的 `并行的工具、子助手、整理、说明：步骤、耗时和调用编号都一样，之后的结果接得上`、`开着的卡、答过的卡、宿主撤回的卡：在这一轮里各出现一次，右边的图一样`
+
+## 界面翻译宿主的原话，测试要去宿主代码里找这句话（2026-12-30，#588）
+
+界面按想象中的字段名和句子写，自己造的数据全过，接上真宿主一条都对不上：原来的检查页读 `signerTrust`、`openDefeaters`，宿主给的是 `integrity`、`requirements`；`staleReason` 只认两句，别的英文直接露给用户。例子要照宿主的原话写，并且让测试去读那份 Rust 源码，宿主改了说法就失败；字段靠真窗口接真宿主的用例守。
+
+守它的测试：`apps/desktop/src/renderer/board/labels.test.ts` 的 `宿主说「%s」：翻成人话，而且宿主现在还是这么说`；`apps/desktop/e2e/host.spec.ts` 的 `检查页：用户手改了证据绑定的文件，核对后标黄失效`
