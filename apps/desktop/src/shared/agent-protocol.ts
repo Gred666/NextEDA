@@ -125,6 +125,20 @@ export interface RolesReport {
 /** 对话里说过的一句话；`fold` 是更早的部分从给模型的历史里整理走的地方（和运行时的同名类型一致） */
 export type TranscriptEntry = { role: "user" | "assistant"; text: string } | { role: "fold" };
 
+/** 在跑的一轮的一条消息，重载的窗口按顺序过一遍。`decision/answered` 是这张卡在原来的窗口里答过了 */
+export type TurnReplay =
+  | Extract<ServerMessage, { type: "turn/event" | "turn/signal" | "decision/request" | "decision/closed" }>
+  | { type: "decision/answered"; id: string; approved: boolean };
+
+export interface RunningTurn {
+  turnId: string;
+  /** 用户这一轮说的话 */
+  input: string;
+  /** 点过停止，还没停下来 */
+  stopping: boolean;
+  replay: TurnReplay[];
+}
+
 /** 渲染进程 → Worker。渲染进程不可信，Worker 逐项核对（main/guard.ts 的 parseClientMessage） */
 export type ClientMessage =
   | { type: "turn/start"; turnId: string; input: string }
@@ -271,56 +285,6 @@ export type TurnSignal =
 
 export type TurnOutcome = "done" | "aborted" | "failed";
 
-/** Ed25519 签名信任等级（Evidence DAG，#588） */
-export type SignerTrust =
-  | "verifiedLocal"
-  | "verifiedTrustedPeer"
-  | "verifiedExternalKey"
-  | "legacyBeforeMarks"
-  | "tampered";
-
-/** 证据原文引用（来自数据手册缓存核验） */
-export interface BoardEvidenceQuote {
-  datasheet: string;
-  page: number;
-  text: string;
-  url?: string;
-}
-
-/** 独立评审结论 */
-export interface BoardEvidenceReview {
-  role: string;
-  model: string;
-  independent: boolean;
-  outcome: string;
-}
-
-/** 证据依赖的插件原始文件是否完整 */
-export interface BoardEvidenceOriginals {
-  state: string;
-  missing: string[];
-  changed: string[];
-  note?: string;
-}
-
-/** 需求追踪矩阵（RTM）的一行（`workspace_requirements_matrix`） */
-export interface BoardRequirementRow {
-  requirementId: string;
-  status: "verified" | "defeated" | "stale" | "unverified";
-  activePassCount: number;
-  openDefeaterCount: number;
-  staleSupportCount: number;
-}
-
-/** 拓扑重检计划的一步（`workspace_recheck_plan.steps`） */
-export interface BoardRecheckStep {
-  depth: number;
-  pluginId: string;
-  tool: string;
-  staleInputs: string[];
-  affectedClaims: string[];
-}
-
 /** 看板：宿主报上来的工程状态（`workspace_status`）、证据（`workspace_list_evidence`）、插件（`plugins_list`） */
 export interface BoardStatus {
   /** `readonly` 或 `managed` */
@@ -330,19 +294,12 @@ export interface BoardStatus {
   approvalEpoch: number;
   docsPresent: string[];
   fileCount: number;
-  /** 绑定的文件改了而失效的证据条数 */
+  /** 绑定的文件改了而失效的证据条数，不算已经代替、作废的 */
   staleEvidenceCount: number;
-  /** 当前存在未解决反驳边的活动证据条数（#588） */
-  openDefeatersCount?: number;
-  /** 尚未被活动通过结论覆盖的需求数（#588） */
-  unverifiedRequirementsCount?: number;
-  /** 未通过 SHA-256 或 Ed25519 签名校验的 DAG 节点数（#588） */
-  tamperedNodesCount?: number;
-  /** Evidence DAG 索引中的总节点数（#588） */
-  dagNodeCount?: number;
-  /** 证据日志或 DAG 校验发现的问题 */
-  logProblems?: string[];
 }
+
+/** 宿主能不能担保这条记录：`unconfirmed`、`otherKey`、`newer`、`altered` 都不算数 */
+export type BoardIntegrity = "sound" | "beforeMarks" | "unconfirmed" | "otherKey" | "newer" | "altered";
 
 export interface BoardEvidence {
   id: number;
@@ -353,36 +310,37 @@ export interface BoardEvidence {
   reference: string;
   stale: boolean;
   staleReasons: string[];
-  /** Content-Addressed Evidence DAG 节点 ID（SHA-256） */
-  nodeId?: string;
-  /** Ed25519 签名信任等级 */
-  signerTrust?: SignerTrust;
-  /** 记录完整性：sound、beforeMarks、otherKey、newer、altered */
-  integrity?: string;
-  /** 已被更新的已验证结论替代或豁免，默认折叠不计入失效 */
-  superseded?: boolean;
-  /** 记在已放弃的工作副本上，不计入主线失效 */
-  discardedWorkcopy?: boolean;
-  /** 当前指向该结论的未解决反驳节点 ID */
-  openDefeaters?: string[];
-  /** 依赖的工程对象，如 req:R-1、decision:D-2、slice:<file>:<selector> */
-  dependsOn?: string[];
-  /** 源文件已改但所依赖切分/对象未变（Early Cutoff 保持有效的文件路径） */
-  filesChangedObjectsUnchanged?: string[];
-  /** 实测仪器名称 */
-  instrument?: string;
-  /** 实测读数 */
-  reading?: string;
-  /** 人工确认渠道 */
-  confirmedVia?: string;
-  /** 宿主核验过的器件手册原页摘录 */
-  quotes?: BoardEvidenceQuote[];
-  /** 独立评审信息 */
-  review?: BoardEvidenceReview;
-  /** 插件原始输出文件是否仍在 */
-  originals?: BoardEvidenceOriginals;
-  /** 声称来源是工具或手册，但宿主未见到对应记录 */
+  /** 唯一的名字；`id` 只是给人看的序号，两个分支合到一起时会重 */
+  key: string;
+  /** 不写就是 `sound` */
+  integrity?: BoardIntegrity;
+  /** 不是本机签的时，是哪把密钥；`name` 是用户确认过的叫法 */
+  signer?: { keyId: string; name?: string };
+  /** 被新的代替了，或者所在的工作副本扔掉了：原因，宿主的原话 */
+  archived?: string;
+  /** 说是工具或手册，但宿主没见过那次运行或那句原文 */
   sourceUnverified?: boolean;
+  /** 实测是在改版之前的样机上量的 */
+  fromEarlierDesign?: boolean;
+  /** 设计改过，但重新导出的内容没变，所以还有效 */
+  madeAgain?: boolean;
+  /** 涉及哪些需求、取舍、器件，如 `req:R-1` */
+  dependsOn?: string[];
+  instrument?: string;
+  reading?: string;
+  /** 宿主在手册那一页上核对过的原文 */
+  quotes?: { page: number; text: string }[];
+  review?: { independent: boolean; outcome: string; model: string };
+  /** 插件当时留下的文件不在了或被改过：宿主的中文说明 */
+  originalsNote?: string;
+}
+
+/** `project.md` 里一条编号的需求，和谁说它满足没有 */
+export interface BoardRequirement {
+  number: string;
+  title: string;
+  state: "failed" | "passed" | "outdated" | "open" | "unchecked" | "ambiguous";
+  evidenceIds: number[];
 }
 
 export interface BoardPlugin {
@@ -402,12 +360,9 @@ export interface BoardSnapshot {
   status: BoardStatus;
   evidence: BoardEvidence[];
   plugins: BoardPlugin[];
-  /** 证据日志或 DAG 信封的异常提示（来自状态或证据清单） */
-  logProblems?: string[];
-  /** 实时需求追踪矩阵（RTM，仅支持 DAG 的宿主提供） */
-  requirements?: BoardRequirementRow[];
-  /** 失效后的拓扑重检顺序（仅存在失效结论且宿主支持时提供） */
-  recheckSteps?: BoardRecheckStep[];
+  requirements: BoardRequirement[];
+  /** 证据文件里对不上的地方，宿主的原话 */
+  logProblems: string[];
 }
 
 /** 界面手里的看板数据：最近一份，连续取不到时带 `error` */
@@ -459,8 +414,12 @@ export interface ExperienceRecord {
 
 /** 查到的记录（没有就是空的），或没查成的原因 */
 export type ExperienceAnswer =
-  | { records: ExperienceRecord[]; error?: undefined }
-  | { records?: undefined; error: string };
+  | { records: ExperienceRecord[]; error?: undefined; unauthorized?: undefined }
+  /** `unauthorized`：经验库插件还没有经人授权，授权后能查 */
+  | { records?: undefined; error: string; unauthorized?: true };
+
+/** 经验库插件（`plugins/experience-library`） */
+export const EXPERIENCE_PLUGIN_ID = "nexteda.experience";
 
 export type SelectionStatus = "pass" | "unverified" | "fail";
 
@@ -474,7 +433,16 @@ export interface SelectionFact {
 /** 导出交付包的结果（Worker 调宿主 `workspace_export_bundle` 后发出） */
 export type ExportStatus =
   | { state: "running"; path: string }
-  | { state: "done"; path: string; fileCount: number; totalBytes: number }
+  | {
+      state: "done";
+      path: string;
+      fileCount: number;
+      totalBytes: number;
+      /** 给这个包签名的密钥编号，要用别的途径告诉收的人 */
+      keyId?: string;
+      /** 包里提到本机文件夹的文件 */
+      namesLocalFolders?: string[];
+    }
   | { state: "failed"; path: string; message: string };
 
 /** 主进程 → Worker（utilityProcess 的父端口）：只有主进程能发，渲染进程碰不到 */
@@ -482,13 +450,17 @@ export type WorkerControl = { type: "export-bundle"; outputPath: string };
 
 /** Worker → 渲染进程 */
 export type ServerMessage =
-  /** 端口接通时发一次：Worker 手里已有的对话（有项目目录时来自 .nexteda/sessions），重启后靠它恢复界面 */
+  /**
+   * 端口接通时发一次：Worker 手里已有的对话（有项目目录时来自 .nexteda/sessions），重启和重载后靠它恢复界面。
+   * 收到它之前窗口不知道有没有在跑的一轮，不接新的话。有一轮在跑时 `transcript` 不含这一轮，它在 `running` 里
+   */
   | {
       type: "hello";
       transcript: readonly TranscriptEntry[];
       usage?: SessionUsage;
       context?: ContextUsage;
       unfinished?: UnfinishedTurn;
+      running?: RunningTurn;
     }
   | ({ type: "decision/request" } & DecisionRequest)
   /** 决策已经没有意义（这一轮停了、Worker 重启）：卡片标成失效 */
@@ -514,7 +486,8 @@ export type ServerMessage =
   | ({ type: "roles" } & RolesReport)
   /** 导出交付包进行到哪了 */
   | { type: "export"; status: ExportStatus }
-  | { type: "turn/event"; turnId: string; event: TurnEvent }
+  /** `at` 只在 `running.replay` 里有：这条当时发出的时间（毫秒时间戳），步骤耗时照它算 */
+  | { type: "turn/event"; turnId: string; event: TurnEvent; at?: number }
   | { type: "turn/signal"; turnId: string; signal: TurnSignal }
   | {
       type: "turn/end";

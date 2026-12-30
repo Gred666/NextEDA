@@ -103,6 +103,8 @@ export interface ListedEvidence {
   subject: string;
   stale: boolean;
   staleReasons?: string[];
+  /** Set by the host when another conclusion took its place or its work copy was discarded. */
+  archived?: string;
   boundFiles?: Record<string, string>;
   dependsOn?: string[];
   review?: { independent?: boolean; outcome?: ReviewOutcome };
@@ -140,7 +142,10 @@ function supersedes(later: ListedEvidence, earlier: ListedEvidence): boolean {
  * the files the step is about to write or remove, when the step says which.
  */
 export function reviewGap(evidence: ListedEvidence[], changed: string[]): ReviewGap | undefined {
-  const reviews = evidence.filter((e) => e.review?.independent === true).sort((a, b) => a.id - b.id);
+  // The host lets only another finished review, or the person, take the place of a review.
+  const reviews = evidence
+    .filter((e) => e.review?.independent === true && !e.archived)
+    .sort((a, b) => a.id - b.id);
   const good = reviews.filter((r) => !r.stale && r.review?.outcome === "no_issues");
   const open = reviews.filter(
     (r) =>

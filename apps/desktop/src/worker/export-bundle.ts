@@ -31,11 +31,16 @@ export async function exportBundle(
       return;
     }
     const report = result.structuredContent ?? {};
+    const named = Array.isArray(report.namesLocalFolders)
+      ? report.namesLocalFolders.filter((n): n is string => typeof n === "string")
+      : [];
     publish({
       state: "done",
       path: typeof report.outputPath === "string" ? report.outputPath : outputPath,
       fileCount: num(report.fileCount),
       totalBytes: num(report.totalBytes),
+      ...(typeof report.keyId === "string" ? { keyId: report.keyId } : {}),
+      ...(named.length > 0 ? { namesLocalFolders: named } : {}),
     });
   } catch (err) {
     publish({ state: "failed", path: outputPath, message: err instanceof Error ? err.message : String(err) });

@@ -3,15 +3,11 @@
 // `workspace_status`——宿主没有文件监听，用户在 EDA 里手改、外部脚本改文件宿主不会推送，要靠核对发现（docs/桌面端.md「看板推送」）。
 import type {
   BoardEvidence,
-  BoardEvidenceOriginals,
-  BoardEvidenceQuote,
-  BoardEvidenceReview,
+  BoardIntegrity,
   BoardPlugin,
-  BoardRecheckStep,
-  BoardRequirementRow,
+  BoardRequirement,
   BoardSnapshot,
   BoardStatus,
-  SignerTrust,
 } from "../shared/agent-protocol";
 
 export const STATE_RESOURCE_URI = "nexteda://workspace/state";
@@ -44,67 +40,11 @@ export interface BoardOptions {
 }
 
 const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : fallback);
-const optStr = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined);
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-const optNum = (v: unknown): number | undefined =>
-  typeof v === "number" && Number.isFinite(v) ? v : undefined;
 const strings = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
 const records = (v: unknown): Record<string, unknown>[] =>
   Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => typeof x === "object" && x !== null) : [];
-const rec = (v: unknown): Record<string, unknown> | undefined =>
-  typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
-
-const SIGNER_TRUST = new Set<SignerTrust>([
-  "verifiedLocal",
-  "verifiedTrustedPeer",
-  "verifiedExternalKey",
-  "legacyBeforeMarks",
-  "tampered",
-]);
-
-const RTM_STATUS = new Set<BoardRequirementRow["status"]>(["verified", "defeated", "stale", "unverified"]);
-
-function parseSignerTrust(v: unknown): SignerTrust | undefined {
-  return typeof v === "string" && SIGNER_TRUST.has(v as SignerTrust) ? (v as SignerTrust) : undefined;
-}
-
-function parseQuotes(v: unknown): BoardEvidenceQuote[] | undefined {
-  const list = records(v)
-    .map((q): BoardEvidenceQuote | undefined => {
-      const text = str(q.text);
-      const datasheet = str(q.datasheet);
-      const page = optNum(q.page);
-      if (!text || page === undefined) return undefined;
-      const url = optStr(q.url);
-      return url ? { datasheet, page, text, url } : { datasheet, page, text };
-    })
-    .filter((q): q is BoardEvidenceQuote => q !== undefined);
-  return list.length > 0 ? list : undefined;
-}
-
-function parseReview(v: unknown): BoardEvidenceReview | undefined {
-  const r = rec(v);
-  if (!r) return undefined;
-  const role = str(r.role);
-  const outcome = str(r.outcome);
-  if (!role && !outcome) return undefined;
-  return { role, model: str(r.model), independent: r.independent === true, outcome };
-}
-
-function parseOriginals(v: unknown): BoardEvidenceOriginals | undefined {
-  const o = rec(v);
-  if (!o) return undefined;
-  const state = optStr(o.state);
-  if (!state) return undefined;
-  const note = optStr(o.note);
-  return {
-    state,
-    missing: strings(o.missing),
-    changed: strings(o.changed),
-    ...(note ? { note } : {}),
-  };
-}
 
 function payload(result: {
   text: string;
@@ -116,11 +56,6 @@ function payload(result: {
 }
 
 function parseStatus(raw: Record<string, unknown>): BoardStatus {
-  const openDefeatersCount = optNum(raw.openDefeatersCount);
-  const unverifiedRequirementsCount = optNum(raw.unverifiedRequirementsCount);
-  const tamperedNodesCount = optNum(raw.tamperedNodesCount);
-  const dagNodeCount = optNum(raw.dagNodeCount);
-  const logProblems = strings(raw.logProblems);
   return {
     mode: str(raw.mode),
     handoverMode: str(raw.handoverMode),
@@ -128,87 +63,88 @@ function parseStatus(raw: Record<string, unknown>): BoardStatus {
     docsPresent: strings(raw.docsPresent),
     fileCount: num(raw.fileCount),
     staleEvidenceCount: num(raw.staleEvidenceCount),
-    ...(openDefeatersCount !== undefined && openDefeatersCount > 0 ? { openDefeatersCount } : {}),
-    ...(unverifiedRequirementsCount !== undefined && unverifiedRequirementsCount > 0
-      ? { unverifiedRequirementsCount }
-      : {}),
-    ...(tamperedNodesCount !== undefined && tamperedNodesCount > 0 ? { tamperedNodesCount } : {}),
-    ...(dagNodeCount !== undefined ? { dagNodeCount } : {}),
-    ...(logProblems.length > 0 ? { logProblems } : {}),
   };
 }
 
-const parseEvidence = (raw: Record<string, unknown>): BoardEvidence[] =>
-  records(raw.evidence).map((e) => {
-    const nodeId = optStr(e.nodeId);
-    const signerTrust = parseSignerTrust(e.signerTrust);
-    const integrity = optStr(e.integrity);
-    const openDefeaters = strings(e.openDefeaters);
-    const dependsOn = strings(e.dependsOn);
-    const filesChangedObjectsUnchanged = strings(e.filesChangedObjectsUnchanged);
-    const instrument = optStr(e.instrument);
-    const reading = optStr(e.reading);
-    const confirmedVia = optStr(e.confirmedVia);
-    const quotes = parseQuotes(e.quotes);
-    const review = parseReview(e.review);
-    const originals = parseOriginals(e.originals);
-    return {
-      id: num(e.id),
+const record = (v: unknown): Record<string, unknown> | undefined => records([v])[0];
+
+const INTEGRITY: readonly BoardIntegrity[] = [
+  "sound",
+  "beforeMarks",
+  "unconfirmed",
+  "otherKey",
+  "newer",
+  "altered",
+];
+const REQUIREMENT_STATES: readonly BoardRequirement["state"][] = [
+  "failed",
+  "passed",
+  "outdated",
+  "open",
+  "unchecked",
+  "ambiguous",
+];
+
+export const parseEvidence = (raw: Record<string, unknown>): BoardEvidence[] =>
+  records(raw.evidence).map((e, at) => {
+    const id = num(e.id);
+    const signer = record(e.signer);
+    const review = record(e.review);
+    const evidence: BoardEvidence = {
+      id,
+      key: str(e.recordId) || `log:${id}:${at}`,
       subject: str(e.subject),
       verdict: str(e.verdict),
       source: str(e.source),
       reference: str(e.reference),
       stale: e.stale === true,
       staleReasons: strings(e.staleReasons),
-      ...(nodeId ? { nodeId } : {}),
-      ...(signerTrust ? { signerTrust } : {}),
-      ...(integrity ? { integrity } : {}),
-      ...(e.superseded === true ? { superseded: true } : {}),
-      ...(e.discardedWorkcopy === true ? { discardedWorkcopy: true } : {}),
-      ...(openDefeaters.length > 0 ? { openDefeaters } : {}),
-      ...(dependsOn.length > 0 ? { dependsOn } : {}),
-      ...(filesChangedObjectsUnchanged.length > 0 ? { filesChangedObjectsUnchanged } : {}),
-      ...(instrument ? { instrument } : {}),
-      ...(reading ? { reading } : {}),
-      ...(confirmedVia ? { confirmedVia } : {}),
-      ...(quotes ? { quotes } : {}),
-      ...(review ? { review } : {}),
-      ...(originals ? { originals } : {}),
-      ...(e.sourceUnverified === true ? { sourceUnverified: true } : {}),
     };
+    // 宿主不写就是没问题；写了认不出的，不能当成没问题
+    if (e.integrity !== undefined)
+      evidence.integrity = INTEGRITY.find((known) => known === e.integrity) ?? "newer";
+    if (signer) {
+      evidence.signer = { keyId: str(signer.keyId) };
+      if (str(signer.name)) evidence.signer.name = str(signer.name);
+    }
+    if (str(e.archived)) evidence.archived = str(e.archived);
+    if (e.sourceUnverified === true) evidence.sourceUnverified = true;
+    if (e.fromEarlierDesign === true) evidence.fromEarlierDesign = true;
+    if (strings(e.madeAgainBy).length > 0) evidence.madeAgain = true;
+    if (strings(e.dependsOn).length > 0) evidence.dependsOn = strings(e.dependsOn);
+    if (str(e.instrument)) evidence.instrument = str(e.instrument);
+    if (str(e.reading)) evidence.reading = str(e.reading);
+    const quotes = records(e.quotes).map((q) => ({ page: num(q.page), text: str(q.text) }));
+    if (quotes.length > 0) evidence.quotes = quotes;
+    if (review)
+      evidence.review = {
+        independent: review.independent === true,
+        outcome: str(review.outcome),
+        model: str(review.model),
+      };
+    const note = str(record(e.originals)?.note);
+    if (note) evidence.originalsNote = note;
+    return evidence;
   });
 
-function parseRequirements(raw: Record<string, unknown>): BoardRequirementRow[] {
-  return records(raw.requirements)
-    .map((r): BoardRequirementRow | undefined => {
-      const requirementId = optStr(r.requirementId);
-      const status = str(r.status);
-      if (!requirementId || !RTM_STATUS.has(status as BoardRequirementRow["status"])) return undefined;
-      return {
-        requirementId,
-        status: status as BoardRequirementRow["status"],
-        activePassCount: num(r.activePassCount),
-        openDefeaterCount: num(r.openDefeaterCount),
-        staleSupportCount: num(r.staleSupportCount),
-      };
-    })
-    .filter((r): r is BoardRequirementRow => r !== undefined);
-}
+const parseRequirements = (raw: Record<string, unknown>): BoardRequirement[] =>
+  records(raw.requirements).map((r) => ({
+    number: str(r.number),
+    title: str(r.title),
+    // 认不出的状态不能读成满足
+    state: REQUIREMENT_STATES.find((known) => known === r.state) ?? "open",
+    evidenceIds: Array.isArray(r.evidenceIds)
+      ? r.evidenceIds.filter((n): n is number => typeof n === "number")
+      : [],
+  }));
 
-function parseRecheckSteps(raw: Record<string, unknown>): BoardRecheckStep[] {
-  return records(raw.steps)
-    .map((s): BoardRecheckStep | undefined => {
-      const tool = optStr(s.tool);
-      if (!tool) return undefined;
-      return {
-        depth: num(s.depth),
-        pluginId: str(s.pluginId),
-        tool,
-        staleInputs: strings(s.staleInputs),
-        affectedClaims: strings(s.affectedClaims),
-      };
-    })
-    .filter((s): s is BoardRecheckStep => s !== undefined);
+/** 最多带 `max` 条：先留还算数的，再留最近作废的，顺序不变 */
+export function newest(evidence: BoardEvidence[], max: number): BoardEvidence[] {
+  const current = evidence.filter((e) => !e.archived).slice(-max);
+  const room = max - current.length;
+  const archived = room > 0 ? evidence.filter((e) => e.archived).slice(-room) : [];
+  const kept = new Set([...current, ...archived]);
+  return evidence.filter((e) => kept.has(e));
 }
 
 /** 宿主给插件工具加的前缀：插件 id 里的 `.`、`-` 换成 `_`（`nexteda.eda-jlceda` → `nexteda_eda_jlceda__…`） */
@@ -343,17 +279,13 @@ export class BoardFeed {
       this.lastCallMs = this.now() - started;
       if (statusResult.isError) throw new Error(statusResult.text);
       const raw = payload(statusResult);
-      // 状态没变就不再取证据：用户手改文件或 DAG 计数变化都会改变 key，核对代价仍只有这一次状态调用
+      // 状态没变就不再取证据：用户手改文件会让摘要或失效证据数变化，核对的代价就只是这一次状态调用
       const key = JSON.stringify([
         raw.projectDigest,
         raw.handoverMode,
         raw.approvalEpoch,
         raw.staleEvidenceCount,
         raw.fileCount,
-        raw.openDefeatersCount,
-        raw.unverifiedRequirementsCount,
-        raw.tamperedNodesCount,
-        raw.dagNodeCount,
         raw.logProblems,
       ]);
       const force = this.forceNext;
@@ -362,28 +294,20 @@ export class BoardFeed {
         this.failures = 0;
         return;
       }
-      const status = parseStatus(raw);
-      const dagCapable = status.dagNodeCount !== undefined;
-      const [evidenceResult, requirements, recheckSteps] = await Promise.all([
-        this.host.callTool("workspace_list_evidence", {}),
-        dagCapable ? this.loadRequirements() : Promise.resolve(undefined),
-        dagCapable && status.staleEvidenceCount > 0 ? this.loadRecheckSteps() : Promise.resolve(undefined),
-      ]);
+      const evidenceResult = await this.host.callTool("workspace_list_evidence", {});
       if (evidenceResult.isError) throw new Error(evidenceResult.text);
       if (!this.plugins?.length) this.plugins = await this.loadPlugins();
-      const evRaw = payload(evidenceResult);
-      const evidence = parseEvidence(evRaw).slice(-this.maxEvidence);
-      const logProblems = [...new Set([...(status.logProblems ?? []), ...strings(evRaw.logProblems)])];
-      const snapshot: BoardSnapshot = {
-        at: this.now(),
-        status,
-        evidence,
-        plugins: this.plugins,
-        ...(logProblems.length > 0 ? { logProblems } : {}),
-        ...(requirements && requirements.length > 0 ? { requirements } : {}),
-        ...(recheckSteps && recheckSteps.length > 0 ? { recheckSteps } : {}),
+      const listed = payload(evidenceResult);
+      const message: BoardMessage = {
+        snapshot: {
+          at: this.now(),
+          status: parseStatus(raw),
+          evidence: newest(parseEvidence(listed), this.maxEvidence),
+          plugins: this.plugins,
+          requirements: parseRequirements(listed),
+          logProblems: strings(listed.logProblems),
+        },
       };
-      const message: BoardMessage = { snapshot };
       this.lastKey = key;
       this.failures = 0;
       this.reportedError = false;
@@ -400,26 +324,6 @@ export class BoardFeed {
         this.last = message;
         this.publish(message);
       }
-    }
-  }
-
-  private async loadRequirements(): Promise<BoardRequirementRow[] | undefined> {
-    try {
-      const result = await this.host.callTool("workspace_requirements_matrix", {});
-      if (result.isError) return undefined;
-      return parseRequirements(payload(result));
-    } catch {
-      return undefined;
-    }
-  }
-
-  private async loadRecheckSteps(): Promise<BoardRecheckStep[] | undefined> {
-    try {
-      const result = await this.host.callTool("workspace_recheck_plan", {});
-      if (result.isError) return undefined;
-      return parseRecheckSteps(payload(result));
-    } catch {
-      return undefined;
     }
   }
 

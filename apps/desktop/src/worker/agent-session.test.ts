@@ -1,8 +1,8 @@
 import type { AgentEvent, TurnSummary } from "@nexteda/agent-runtime";
-import { describe, expect, it } from "vitest";
-import { chatReducer, initialChatState } from "../renderer/chat/chat-state";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type ChatAction, type ChatState, chatReducer, initialChatState } from "../renderer/chat/chat-state";
 import { summarizeTool } from "../renderer/chat/tool-summary";
-import type { ServerMessage } from "../shared/agent-protocol";
+import type { ServerMessage, TranscriptEntry } from "../shared/agent-protocol";
 import {
   AgentSession,
   MAX_TOOL_TEXT_CHARS,
@@ -410,18 +410,28 @@ describe("AgentSession", () => {
     ).toEqual({ mark: "fail", text: "上一轮的运行记录读不出来。" });
   });
 
-  it("一轮正在跑时不说上一轮：那条记录还没写完", () => {
-    const session = new AgentSession(
-      () => ({
-        runTurn: () => new Promise(() => {}),
-        transcript: () => [],
-        lastTurn: () => last("application_closed", false),
-      }),
-      () => {},
-      (t) => t,
-    );
-    session.handle(start("t1"));
-    expect(session.hello()).toStrictEqual({ type: "hello", transcript: [] });
+  it("一轮正在跑时不把它说成没做完：那条记录还没写完；开跑前没做完的那一轮照旧说", () => {
+    const running = (before: TurnSummary | undefined) => {
+      let lastTurn = before;
+      const session = new AgentSession(
+        () => ({
+          runTurn: () => {
+            // 账本开跑就记下这一轮，还没有结尾
+            lastTurn = last("application_closed", false);
+            return new Promise(() => {});
+          },
+          transcript: () => [],
+          lastTurn: () => lastTurn,
+        }),
+        () => {},
+        (t) => t,
+      );
+      session.handle(start("t1"));
+      const hello = session.hello();
+      return hello.type === "hello" ? hello.unfinished : undefined;
+    };
+    expect(running(undefined)).toBeUndefined();
+    expect(running(last("stopped_by_user", true))).toEqual({ mark: "off", text: "上一轮被你停止了。" });
   });
 
   it("运行记录写不进去：这一轮里说一句", () => {
@@ -635,5 +645,220 @@ describe("用量和运行时信号（#238）", () => {
       (t) => t,
     );
     expect(session.hello()).toStrictEqual({ type: "hello", transcript: [], context });
+  });
+});
+
+describe("窗口重载时一轮还在跑", () => {
+  const end = () => new Promise((r) => setTimeout(r, 0));
+  const hello = (session: AgentSession) => {
+    const m = session.hello();
+    if (m.type !== "hello") throw new Error("not hello");
+    // 过一遍结构化克隆：端口上传过去的就是这样，之后 Worker 再记什么不影响它
+    return structuredClone(m);
+  };
+  const asHello = (session: AgentSession): ChatAction => ({ type: "server", messages: [hello(session)] });
+  const ready: ChatAction = { type: "worker", state: { phase: "ready", host: { state: "none" } } };
+
+  /** 一个真会话接两个窗口：`live` 从头看着，`reload()` 是此刻重新打开的 */
+  function world() {
+    const said: TranscriptEntry[] = [
+      { role: "user", text: "旧问" },
+      { role: "assistant", text: "旧答" },
+    ];
+    let emit: (e: AgentEvent) => void = () => {};
+    let finish: () => void = () => {};
+    let running = false;
+    const session = new AgentSession(
+      (onEvent) => {
+        emit = onEvent;
+        return {
+          runTurn: (text, _images, { signal }) => {
+            running = true;
+            // 运行时开跑就把这句话记进「说过的话」
+            said.push({ role: "user", text });
+            return new Promise((resolve, reject) => {
+              finish = () => {
+                running = false;
+                resolve(undefined);
+              };
+              signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+            });
+          },
+          transcript: () => said,
+          // 账本的最后一轮：开跑之后就是在跑的这一轮，还没有结尾
+          lastTurn: () => ({
+            turnId: "a",
+            startedAt: "2026-01-01T00:00:00.000Z",
+            said: "",
+            images: 0,
+            reason: running ? "application_closed" : "completed",
+            answered: true,
+          }),
+        };
+      },
+      (m) => {
+        live = chatReducer(live, { type: "server", messages: [m], at: Date.now() });
+      },
+      (t) => t.replaceAll("sk-secret", "[已隐藏]"),
+    );
+    let live = chatReducer(chatReducer(initialChatState, ready), asHello(session));
+    return {
+      session,
+      emit: (e: AgentEvent) => {
+        vi.advanceTimersByTime(700);
+        emit(e);
+      },
+      finish: () => finish(),
+      say(text: string) {
+        said.push({ role: "assistant", text });
+      },
+      send(input = "画一块板") {
+        live = chatReducer(live, { type: "send", turnId: "t1", text: input });
+        session.handle({ type: "turn/start", turnId: "t1", input });
+      },
+      act(action: ChatAction & { type: "decide" | "cancel" }) {
+        live = chatReducer(live, action);
+        session.handle(
+          action.type === "cancel"
+            ? { type: "turn/cancel", turnId: "t1" }
+            : { type: "decision/answer", id: action.id, approved: action.approved },
+        );
+      },
+      live: () => live,
+      reload: () => {
+        const state = [ready, asHello(session)].reduce(chatReducer, initialChatState);
+        return session
+          .pendingDecisions()
+          .reduce((s, m) => chatReducer(s, { type: "server", messages: [m] }), state);
+      },
+    };
+  }
+
+  /** 对话里看得见的部分。恢复出来的旧轮和进行中看到的编号不同，不比 */
+  const shown = (s: ChatState) => ({
+    items: s.items.map(({ id: _, ...item }) => item),
+    figure: s.figure,
+    activeTurnId: s.activeTurnId,
+    cancelling: s.cancelling,
+  });
+
+  beforeEach(() => vi.useFakeTimers({ toFake: ["Date"] }));
+  afterEach(() => vi.useRealTimers());
+
+  const text = (t: string) => ({ type: "text_delta", role: "lead", text: t }) as const;
+  const signal = {
+    type: "context_compacted",
+    role: "lead",
+    beforeTokens: 9,
+    afterTokens: 3,
+    foldedMessages: 2,
+  } as const;
+
+  it("还没开口、想着、说到一半：重载后和重载前一样", () => {
+    const w = world();
+    w.send();
+    expect(shown(w.reload())).toEqual(shown(w.live()));
+    w.emit({ type: "thinking_delta", role: "lead", text: "想" });
+    w.emit({ type: "thinking_delta", role: "lead", text: "一想" });
+    expect(shown(w.reload())).toEqual(shown(w.live()));
+    w.emit(text("先读"));
+    w.emit(text("一下"));
+    expect(shown(w.reload())).toEqual(shown(w.live()));
+    expect(w.reload().items.at(-1)).toMatchObject({ parts: [{ type: "text", text: "先读一下" }] });
+    // 记下的条数跟步数走，不跟吐了多少字走：一次思考、一段正文
+    expect(hello(w.session).running?.replay).toHaveLength(2);
+  });
+
+  it("并行的工具、子助手、整理、说明：步骤、耗时和调用编号都一样，之后的结果接得上", () => {
+    const w = world();
+    w.send();
+    w.emit(text("先读"));
+    w.say("先读");
+    w.emit(called("c-delegate", "delegate_subagent", { agent: "reader" }));
+    w.emit(called("c-a", "workspace_read_file", { path: "a.sch" }, { subagentRunId: "run-1" }));
+    w.emit(called("c-b", "workspace_read_file", { path: "b.sch" }));
+    w.emit(ended("c-b", "B"));
+    w.emit({ type: "step_limit_reached", role: "reader", steps: 3 });
+    w.emit(text("读到"));
+    w.emit(signal);
+    const reloaded = w.reload();
+    expect(shown(reloaded)).toEqual(shown(w.live()));
+    const steps = reloaded.items.at(-1);
+    if (steps?.kind !== "agent") throw new Error("no agent entry");
+    const b = steps.parts.find((p) => p.type === "tool" && p.callId === 2);
+    expect(b?.type === "tool" && (b.endedAt ?? 0) - (b.startedAt ?? 0)).toBe(700);
+    // 重载之后 Worker 照旧发，重载过的窗口照旧收
+    w.emit(ended("c-a", "A", false, { subagentRunId: "run-1" }));
+    w.emit(called("c-c", "workspace_status", {}, { subagentRunId: "run-1" }));
+    expect(shown(w.reload())).toEqual(shown(w.live()));
+    expect(w.reload().items.at(-1)).toMatchObject({
+      parts: expect.arrayContaining([expect.objectContaining({ callId: 3, helper: 1 })]),
+    });
+  });
+
+  it("用户的话照样抹掉密钥；在跑的一轮不算进对话记录，也不说它没做完", () => {
+    const w = world();
+    w.send("密钥是 sk-secret");
+    w.say("好的");
+    const m = hello(w.session);
+    expect(m.transcript).toEqual([
+      { role: "user", text: "旧问" },
+      { role: "assistant", text: "旧答" },
+    ]);
+    expect(m.unfinished).toBeUndefined();
+    expect(m.running).toMatchObject({ turnId: "t1", input: "密钥是 [已隐藏]", stopping: false });
+  });
+
+  it("开着的卡、答过的卡、宿主撤回的卡：在这一轮里各出现一次，右边的图一样", () => {
+    const w = world();
+    w.send();
+    const diff = {
+      applies: 1,
+      unchanged: false,
+      sections: [],
+      notes: [],
+      before: { name: "a.svg", mime: "image/svg+xml" as const, data: "QQ==" },
+    };
+    const card = { category: "native_eda_write" as const, action: "promote", summary: "写回" };
+    w.emit(called("c-1", "promote"));
+    void w.session.requestDecision({ ...card, diff });
+    expect(shown(w.reload())).toEqual(shown(w.live()));
+    w.act({ type: "decide", id: "d1", approved: true });
+    w.emit(ended("c-1", "写好了"));
+    expect(shown(w.reload())).toEqual(shown(w.live()));
+    const withdrawn = new AbortController();
+    void w.session.requestDecision(card, { signal: withdrawn.signal });
+    withdrawn.abort();
+    void w.session.requestDecision(card);
+    const reloaded = w.reload();
+    expect(shown(reloaded)).toEqual(shown(w.live()));
+    expect(reloaded.figure).toMatchObject({ id: "d1", state: "approved" });
+  });
+
+  it("点过停止还没停下：重载后仍是正在停", () => {
+    const w = world();
+    w.send();
+    w.emit(called("c-1", "exec_project_command"));
+    void w.session.requestDecision({
+      category: "destructive_file_op",
+      action: "rm",
+      summary: "删",
+    });
+    w.act({ type: "cancel" });
+    expect(hello(w.session).running?.stopping).toBe(true);
+    expect(shown(w.reload())).toEqual(shown(w.live()));
+    expect(w.reload().cancelling).toBe(true);
+  });
+
+  it("这一轮结束后：hello 不再带它，下一轮从头记", async () => {
+    const w = world();
+    w.send();
+    w.emit(text("好"));
+    w.finish();
+    await end();
+    expect(hello(w.session).running).toBeUndefined();
+    expect(hello(w.session).transcript).toHaveLength(3);
+    w.send("再来");
+    expect(hello(w.session).running).toMatchObject({ input: "再来", replay: [] });
   });
 });

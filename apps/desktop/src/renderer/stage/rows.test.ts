@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BoardEvidence, CheckRun } from "../../shared/agent-protocol";
-import { bomRows, checkRows, hasEvidenceDetail, isActiveEvidence, worstMark } from "./rows";
+import { bomRows, checkRows, requirementSummary, worstMark } from "./rows";
 
 const run = (over: Partial<CheckRun>): CheckRun => ({
   id: "drc",
@@ -29,39 +29,31 @@ describe("检查清单", () => {
     expect(drc(run({ outdated: true }))?.result).toContain("要重跑");
   });
 
-  it("页签上的记号：有问题优先，其次旧了；已替代或已放弃工作副本的历史记录不拖累当前状态", () => {
+  it("页签上的记号：有问题优先，其次旧了", () => {
     const stale = { stale: true, verdict: "pass" } as BoardEvidence;
     const fail = { stale: false, verdict: "fail" } as BoardEvidence;
-    const supersededFail = { stale: false, verdict: "fail", superseded: true } as BoardEvidence;
-    const discardedStale = { stale: true, verdict: "pass", discardedWorkcopy: true } as BoardEvidence;
-    const defeated = { stale: false, verdict: "pass", openDefeaters: ["n1"] } as BoardEvidence;
-    expect(worstMark([], [])).toBeNull();
-    expect(worstMark([stale], [])).toBe("none");
-    expect(worstMark([stale], [run({ outcome: "issues" })])).toBe("fail");
-    expect(worstMark([fail], [])).toBe("fail");
-    expect(worstMark([], [run({ outcome: "issues", outdated: true })])).toBe("none");
-    expect(worstMark([supersededFail, discardedStale], [])).toBeNull();
-    expect(worstMark([defeated], [])).toBe("fail");
-    expect(worstMark([], [], { tamperedNodesCount: 1 })).toBe("fail");
-    expect(worstMark([], [], { logProblems: ["corrupt"] })).toBe("fail");
-    expect(
-      worstMark([], [], {
-        requirements: [
-          {
-            requirementId: "R-1",
-            status: "defeated",
-            activePassCount: 1,
-            openDefeaterCount: 1,
-            staleSupportCount: 0,
-          },
-        ],
-      }),
-    ).toBe("fail");
-    expect(isActiveEvidence(supersededFail)).toBe(false);
-    expect(isActiveEvidence(discardedStale)).toBe(false);
-    expect(isActiveEvidence(fail)).toBe(true);
-    expect(hasEvidenceDetail(fail)).toBe(false);
-    expect(hasEvidenceDetail({ ...fail, signerTrust: "verifiedLocal" })).toBe(true);
+    const board = (...evidence: BoardEvidence[]) => ({ evidence, requirements: [], logProblems: [] });
+    expect(worstMark(null, [])).toBeNull();
+    expect(worstMark(board(stale), [])).toBe("none");
+    expect(worstMark(board(stale), [run({ outcome: "issues" })])).toBe("fail");
+    expect(worstMark(board(stale, fail), [])).toBe("fail");
+    expect(worstMark(board(), [run({ outcome: "issues", outdated: true })])).toBe("none");
+    // 已经代替、作废的不算现在的状态
+    expect(worstMark(board({ ...stale, archived: "#2 took its place" }), [])).toBeNull();
+    const requirement = { number: "R-1", title: "", evidenceIds: [], state: "failed" as const };
+    expect(worstMark({ ...board(), requirements: [requirement] }, [])).toBe("fail");
+    expect(worstMark({ ...board(), requirements: [{ ...requirement, state: "open" }] }, [])).toBeNull();
+    const changed = "line 1 not counted: not written by NextEDA, or changed since";
+    expect(worstMark({ ...board(), logProblems: [changed] }, [])).toBe("fail");
+    const newer = "line 1 not counted: written by a newer NextEDA; update NextEDA to use it";
+    expect(worstMark({ ...board(), logProblems: [newer] }, [])).toBeNull();
+  });
+
+  it("需求一行说清几条满足、几条不满足、几条还没查清", () => {
+    const of = (...states: ("passed" | "failed" | "outdated" | "unchecked")[]) =>
+      requirementSummary(states.map((state) => ({ number: "", title: "", state, evidenceIds: [] })));
+    expect(of("passed", "failed", "outdated", "unchecked")).toBe("1 条满足，1 条不满足，2 条还没查清");
+    expect(of("passed", "passed")).toBe("2 条满足");
   });
 });
 

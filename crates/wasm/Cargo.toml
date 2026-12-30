@@ -1,0 +1,14 @@
+[package]
+name = "nexteda-wasm"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+getrandom.workspace = true
+wasmi = { version = "2.0", default-features = false, features = ["std", "validate", "simd", "auto-dispatch"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+wat = "1"

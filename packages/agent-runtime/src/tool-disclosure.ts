@@ -78,12 +78,10 @@ const DEFERRED_HOST_TOOLS: ReadonlySet<string> = new Set([
   "workspace_reclaim_from_user",
   "workspace_export_bundle",
   "workspace_audit_log",
+  "workspace_confirm_signer",
   "plugins_verify_tool_pins",
   "datasheet_fetch",
   "datasheet_import",
-  "experience_query",
-  "experience_write",
-  "experience_mark_applied",
 ]);
 
 export interface ProgressiveToolsOptions {

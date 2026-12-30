@@ -2,137 +2,111 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BoardEvidence, BoardRecheckStep } from "../../shared/agent-protocol";
+import type { BoardEvidence, BoardSnapshot } from "../../shared/agent-protocol";
 import { Checks } from "./Checks";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
 afterEach(() => {
   document.body.innerHTML = "";
 });
 
-const evidence: BoardEvidence[] = [
-  {
-    id: 1,
-    subject: "U1 电源电压核对",
-    verdict: "pass",
-    source: "datasheet",
-    reference: "ds-u1",
-    stale: false,
-    staleReasons: [],
-    nodeId: "abcdef1234567890".repeat(4),
-    signerTrust: "verifiedLocal",
-    dependsOn: ["req:R-1", "slice:board.epro:gerber:F.Cu"],
-    filesChangedObjectsUnchanged: ["board.epro"],
-    quotes: [{ datasheet: "112233445566", page: 7, text: "Supply voltage: 3.0V to 3.6V" }],
-    review: { role: "reviewer", model: "claude", independent: true, outcome: "no_issues" },
-    originals: { state: "missing", missing: ["runs/r1/out.json"], changed: [] },
-  },
-  {
-    id: 2,
-    subject: "板载 3V3 纹波实测",
-    verdict: "pass",
-    source: "measurement",
-    reference: "bench-1",
-    stale: false,
-    staleReasons: [],
-    signerTrust: "verifiedTrustedPeer",
-    instrument: "Rigol DS1054Z",
-    reading: "24 mVpp",
-    confirmedVia: "desktop",
-  },
-  {
-    id: 3,
-    subject: "已被替代的旧结论",
-    verdict: "fail",
-    source: "tool",
-    reference: "old",
-    stale: true,
-    staleReasons: ["bound file modified: board.epro"],
-    superseded: true,
-  },
-];
+const e = (over: Partial<BoardEvidence>): BoardEvidence => ({
+  id: 1,
+  key: "k1",
+  subject: "供电核对",
+  verdict: "pass",
+  source: "tool",
+  reference: "",
+  stale: false,
+  staleReasons: [],
+  ...over,
+});
+const mount = (board: Partial<BoardSnapshot>, onRedo?: () => void) => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const all = { evidence: [], requirements: [], logProblems: [], ...board };
+  act(() => createRoot(host).render(createElement(Checks, { board: all, runs: [], onRedo })));
+  return host;
+};
+const button = (host: HTMLElement, text: string) =>
+  [...host.querySelectorAll("button")].find((b) => (b.ariaLabel ?? b.textContent ?? "").includes(text));
 
-describe("检查页交互（溯源详情与历史折叠）", () => {
-  it("点击展开按钮原地显示签名信任、手册摘录、评审与缺失原始文件，一次只展开一条；可切换显示已替代历史", () => {
-    const host = document.body.appendChild(document.createElement("div"));
-    act(() => createRoot(host).render(createElement(Checks, { evidence, runs: [] })));
-
-    expect(host.textContent).not.toContain("Supply voltage: 3.0V to 3.6V");
-    expect(host.textContent).not.toContain("已被替代的旧结论");
-
-    const toggle1 = host.querySelector<HTMLButtonElement>('button[aria-label="第 1 条溯源详情"]');
-    const toggle2 = host.querySelector<HTMLButtonElement>('button[aria-label="第 2 条溯源详情"]');
-    expect(toggle1).not.toBeNull();
-    expect(toggle2).not.toBeNull();
-
-    // 展开第一条
-    act(() => toggle1?.click());
-    expect(toggle1?.getAttribute("aria-expanded")).toBe("true");
-    expect(host.textContent).toContain("本机 Ed25519 签名验证");
-    expect(host.textContent).toContain("abcdef123456");
-    expect(host.textContent).toContain("Supply voltage: 3.0V to 3.6V");
-    expect(host.textContent).toContain("独立评审（reviewer / claude）：未发现问题");
-    expect(host.textContent).toContain("runs/r1/out.json");
-    expect(host.textContent).toContain("req:R-1");
-    expect(host.textContent).toContain("早期截断：源文件 board.epro 已改动，但所依赖切分未变");
-
-    // 展开第二条自动收起第一条
-    act(() => toggle2?.click());
-    expect(toggle1?.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle2?.getAttribute("aria-expanded")).toBe("true");
-    expect(host.textContent).not.toContain("Supply voltage: 3.0V to 3.6V");
-    expect(host.textContent).toContain("可信协作者 Ed25519 签名");
-    expect(host.textContent).toContain("Rigol DS1054Z · 24 mVpp");
-
-    // 显示已替代历史
-    const archiveBtn = [...host.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("显示已替代历史"),
-    );
-    expect(archiveBtn).not.toBeUndefined();
-    act(() => archiveBtn?.click());
-    expect(host.textContent).toContain("已被替代的旧结论");
-    expect(host.textContent).toContain("已替代");
+describe("检查页：结论", () => {
+  it("没确认的签名写明不算数和怎么办，顶上不再重复说一遍", () => {
+    const why = "recorded on another computer, and nobody here has confirmed whose it is (x)";
+    const host = mount({
+      evidence: [
+        e({ integrity: "unconfirmed", stale: true, staleReasons: [why], signer: { keyId: "ab12-cd34" } }),
+      ],
+      logProblems: [`not counted: 0a1b: ${why}`],
+    });
+    expect(host.textContent).toContain("先不算数。密钥编号 ab12-cd34");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent?.match(/还没确认是谁/g)).toHaveLength(1);
   });
 
-  it("点击按序重检按钮按拓扑顺序派发重检指令，离线或忙碌时禁用", () => {
-    const steps: BoardRecheckStep[] = [
-      {
-        depth: 0,
-        pluginId: "nexteda.eda-jlceda",
-        tool: "jlceda_export_production",
-        staleInputs: ["hardware/board.eprj3"],
-        affectedClaims: ["c1"],
-      },
-      {
-        depth: 1,
-        pluginId: "nexteda.mfg-check",
-        tool: "mfg_cross_check",
-        staleInputs: ["derived:gerber"],
-        affectedClaims: ["c1"],
-      },
-    ];
-    const onRecheck = vi.fn();
-    const host = document.body.appendChild(document.createElement("div"));
-    const root = createRoot(host);
-    act(() =>
-      root.render(
-        createElement(Checks, { evidence, runs: [], recheckSteps: steps, onRecheck, recheckDisabled: false }),
-      ),
-    );
-    const btn = [...host.querySelectorAll("button")].find((b) => b.textContent === "按序重检");
-    expect(btn).not.toBeUndefined();
-    expect(btn?.disabled).toBe(false);
-    act(() => btn?.click());
-    expect(onRecheck).toHaveBeenCalledTimes(1);
-    expect(onRecheck.mock.calls[0]?.[0]).toContain("1. jlceda_export_production");
-    expect(onRecheck.mock.calls[0]?.[0]).toContain("2. mfg_cross_check");
+  it("记录被动过才告警；更新的版本写的只说明一句", () => {
+    const altered = mount({ logProblems: ["line 2 not counted: not written by NextEDA, or changed since"] });
+    expect(altered.querySelector('[role="alert"]')?.textContent).toContain("旧记录第 2 行不算数");
+    const newer = mount({ logProblems: ["line 2 not counted: written by a newer NextEDA; update it"] });
+    expect(newer.querySelector('[role="alert"]')).toBeNull();
+    expect(newer.textContent).toContain("升级后才能用");
+  });
 
-    act(() =>
-      root.render(
-        createElement(Checks, { evidence, runs: [], recheckSteps: steps, onRecheck, recheckDisabled: true }),
-      ),
-    );
-    expect(btn?.disabled).toBe(true);
+  it("已经代替、作废的先收着，点开才看，写明为什么", () => {
+    const host = mount({
+      evidence: [
+        e({}),
+        e({ key: "k0", id: 0, subject: "旧的那条", archived: "#1 took its place", stale: true }),
+      ],
+    });
+    expect(host.textContent).not.toContain("旧的那条");
+    act(() => button(host, "已经代替或作废的 1 条")?.click());
+    expect(host.textContent).toContain("旧的那条");
+    expect(host.textContent).toContain("第 1 条代替了它");
+  });
+
+  it("依据点开才看，一次只开一条；没有可看的就没有按钮", () => {
+    const host = mount({
+      evidence: [
+        e({ key: "a", id: 1, quotes: [{ page: 7, text: "3.0V to 3.6V" }], dependsOn: ["req:R-1"] }),
+        // 两台电脑可以各有一条 1 号：点一条不能连着开另一条
+        e({ key: "b", id: 1, instrument: "DS1054Z", reading: "24 mVpp" }),
+        e({ key: "c", id: 3 }),
+      ],
+    });
+    const toggles = [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")];
+    expect(toggles).toHaveLength(2);
+    expect(host.textContent).not.toContain("3.0V");
+    act(() => toggles[0]?.click());
+    expect(host.textContent).toContain("手册第 7 页原文：3.0V to 3.6V");
+    expect(host.textContent).toContain("关系到：需求 R-1");
+    expect(host.textContent).not.toContain("DS1054Z");
+    act(() => toggles[1]?.click());
+    expect(host.textContent).toContain("实测：DS1054Z，24 mVpp");
+    expect(host.textContent).not.toContain("3.0V");
+  });
+
+  it("有过期的才给「重做」；助手没空时不给；只有作废的过期了也不给", () => {
+    const onRedo = vi.fn();
+    const stale = e({ stale: true, staleReasons: ["bound file modified: a.txt"] });
+    const host = mount({ evidence: [stale] }, onRedo);
+    act(() => button(host, "重做过期的检查")?.click());
+    expect(onRedo).toHaveBeenCalledTimes(1);
+    expect(button(mount({ evidence: [stale] }), "重做")).toBeUndefined();
+    expect(button(mount({ evidence: [e({})] }, onRedo), "重做")).toBeUndefined();
+    const old = { ...stale, archived: "work copy r was discarded" };
+    expect(button(mount({ evidence: [old] }, onRedo), "重做")).toBeUndefined();
+  });
+
+  it("需求写状态和是哪几条结论说的", () => {
+    const host = mount({
+      requirements: [
+        { number: "R-1", title: "输入 5V", state: "passed", evidenceIds: [2, 4] },
+        { number: "R-2", title: "能过 EMC", state: "unchecked", evidenceIds: [] },
+      ],
+    });
+    expect(host.textContent).toContain("1 条满足，1 条还没查清");
+    expect(host.textContent).toContain("R-1 输入 5V满足（第 2、4 条）");
+    expect(host.textContent).toContain("R-2 能过 EMC还没有人查过");
   });
 });

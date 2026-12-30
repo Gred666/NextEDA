@@ -54,8 +54,26 @@ fn process_status(host: &Path, plugins: &Path, project: &Path) -> Value {
         json!({ "protocolVersion": "2025-06-18", "capabilities": {},
                 "clientInfo": { "name": "test", "version": "0" } }),
     );
+    let initial = request(
+        2,
+        "tools/call",
+        json!({ "name": "plugins_list", "arguments": {} }),
+    );
+    let initial_listed: Value =
+        serde_json::from_str(initial["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let plugin_id = initial_listed["plugins"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(initial_listed["plugins"][0]["process"]["state"], "idle");
+    // Trigger lazy startup by requesting the host's observed tools for pinning.
+    let _ = request(
+        3,
+        "tools/call",
+        json!({ "name": "plugins_verify_tool_pins", "arguments": { "pluginId": plugin_id } }),
+    );
     let deadline = Instant::now() + Duration::from_secs(30);
-    let mut id = 1;
+    let mut id = 3;
     let status = loop {
         id += 1;
         let reply = request(

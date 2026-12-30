@@ -327,11 +327,6 @@ button.find:focus-visible {
   color: var(--color-insufficient);
 }
 
-.danger {
-  display: block;
-  color: var(--color-fail);
-}
-
 /* 签名或日志篡改告警：使用静态状态容器色，不与沉金混用（design/设计.md 3.2） */
 .integrityAlert {
   display: grid;
@@ -385,12 +380,6 @@ button.find:focus-visible {
   white-space: nowrap;
 }
 
-.sectionActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .recheckAction {
   min-height: 26px;
   padding: 0 10px;
@@ -409,12 +398,7 @@ button.find:focus-visible {
     color var(--motion-effects);
 }
 
-.recheckAction:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.recheckAction:hover:not(:disabled) {
+.recheckAction:hover {
   background: var(--color-surface-container-low);
 }
 
@@ -426,6 +410,7 @@ button.find:focus-visible {
 }
 
 .textToggle {
+  margin: 0 6px;
   min-height: 24px;
   padding: 0 6px;
   border: 0;
@@ -481,10 +466,6 @@ button.find:focus-visible {
   transform: rotate(90deg);
 }
 
-.archivedItem {
-  opacity: 0.68;
-}
-
 .evidenceDetail {
   margin: 0 12px 8px 38px;
   padding: 4px 0 4px 12px;
@@ -497,60 +478,6 @@ button.find:focus-visible {
 
 .detailLine {
   margin: 0 0 4px;
-}
-
-.detailLabel {
-  margin: 6px 0 4px;
-  font-weight: 600;
-  color: var(--color-on-surface);
-}
-
-.monoId {
-  margin-left: 6px;
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  color: var(--color-on-surface-muted);
-}
-
-.quotes {
-  margin-top: 4px;
-}
-
-.quote {
-  display: flex;
-  flex-direction: column;
-  margin: 0 0 6px;
-  padding: 6px 8px;
-  border-radius: var(--radius-xs);
-  background: var(--color-surface-container-low);
-  color: var(--color-on-surface);
-}
-
-.recheckList {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.recheckStep {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: start;
-  gap: 10px;
-  padding: 8px 12px;
-  overflow-wrap: anywhere;
-}
-
-.recheckStep > span > span {
-  display: block;
-}
-
-.stepIndex {
-  font-size: var(--text-sm);
-  line-height: var(--text-sm-line);
-  font-weight: 600;
-  color: var(--color-on-surface-muted);
-  white-space: nowrap;
 }
 
 .bom {

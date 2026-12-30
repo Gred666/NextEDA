@@ -25,6 +25,7 @@ function fakeHost() {
         staleReasons: [],
       },
     ] as unknown[],
+    listed: {} as Record<string, unknown>,
     plugins: [
       {
         id: "p1",
@@ -53,7 +54,7 @@ function fakeHost() {
           : { isError: false, text: "", structuredContent: { ...world.status } };
       }
       if (name === "workspace_list_evidence")
-        return { isError: false, text: JSON.stringify({ evidence: world.evidence }) };
+        return { isError: false, text: JSON.stringify({ evidence: world.evidence, ...world.listed }) };
       if (name === "plugins_list")
         return { isError: false, text: JSON.stringify({ plugins: world.plugins }) };
       return { isError: true, text: "unknown" };
@@ -96,6 +97,7 @@ describe("BoardFeed", () => {
       evidence: [
         {
           id: 1,
+          key: "log:1:0",
           subject: "上拉电阻",
           verdict: "pass",
           source: "tool",
@@ -105,6 +107,8 @@ describe("BoardFeed", () => {
         },
       ],
       plugins: [{ id: "p1", name: "插件一", version: "0.1.0", kind: "process", signature: "unsigned-local" }],
+      requirements: [],
+      logProblems: [],
     });
   });
 
@@ -302,6 +306,7 @@ describe("BoardFeed", () => {
     expect(out[0]?.snapshot?.status).toMatchObject({ fileCount: 0, docsPresent: [] });
     expect(out[0]?.snapshot?.evidence[0]).toEqual({
       id: 0,
+      key: "log:0:0",
       subject: "",
       verdict: "",
       source: "",
@@ -309,6 +314,98 @@ describe("BoardFeed", () => {
       stale: false,
       staleReasons: [],
     });
+  });
+
+  it("宿主写全了的一条：签名、归档、需求、手册原文、复核、原始文件都带过来；认不出的不当成没问题", async () => {
+    const { feed, world, out } = make();
+    const base = { verdict: "pass", source: "tool", reference: "r", stale: false, staleReasons: [] };
+    world.evidence = [
+      {
+        ...base,
+        id: 1,
+        recordId: "aa11",
+        subject: "供电",
+        integrity: "unconfirmed",
+        signer: { keyId: "ab12-cd34", publicKey: "k", name: "" },
+        dependsOn: ["req:R-1"],
+        madeAgainBy: ["cc"],
+        quotes: [{ datasheet: "ds", page: 7, text: "3.0V to 3.6V" }],
+        review: { role: "reviewer", model: "m", independent: true, outcome: "no_issues" },
+        originals: { state: "missing", missing: ["f"], note: "当时的文件不在了" },
+        instrument: "DS1054Z",
+        reading: "24 mVpp",
+        sourceUnverified: true,
+        fromEarlierDesign: true,
+      },
+      // 两台电脑各记了一条 1 号
+      {
+        ...base,
+        id: 1,
+        recordId: "bb22",
+        subject: "供电",
+        integrity: "从没见过的",
+        archived: "#3 took its place",
+      },
+      { ...base, id: 1, subject: "旧记录" },
+      { ...base, id: 1, subject: "旧记录" },
+    ];
+    world.listed = {
+      requirements: [
+        { number: "R-1", title: "输入 5V", state: "passed", evidenceIds: [1] },
+        { number: "R-2", title: "尺寸", state: "以后才有的", evidenceIds: "x" },
+      ],
+      logProblems: ["line 1 not counted: x"],
+    };
+    await feed.start();
+    feed.stop();
+    const snapshot = out[0]?.snapshot;
+    expect(snapshot?.evidence[0]).toEqual({
+      ...base,
+      id: 1,
+      key: "aa11",
+      subject: "供电",
+      integrity: "unconfirmed",
+      signer: { keyId: "ab12-cd34" },
+      dependsOn: ["req:R-1"],
+      madeAgain: true,
+      quotes: [{ page: 7, text: "3.0V to 3.6V" }],
+      review: { independent: true, outcome: "no_issues", model: "m" },
+      originalsNote: "当时的文件不在了",
+      instrument: "DS1054Z",
+      reading: "24 mVpp",
+      sourceUnverified: true,
+      fromEarlierDesign: true,
+    });
+    expect(snapshot?.evidence[1]).toMatchObject({ integrity: "newer", archived: "#3 took its place" });
+    expect(new Set(snapshot?.evidence.map((e) => e.key)).size).toBe(4);
+    expect(snapshot?.requirements).toEqual([
+      { number: "R-1", title: "输入 5V", state: "passed", evidenceIds: [1] },
+      { number: "R-2", title: "尺寸", state: "open", evidenceIds: [] },
+    ]);
+    expect(snapshot?.logProblems).toEqual(["line 1 not counted: x"]);
+  });
+
+  it("记录出了对不上的地方：状态别的没变也重取", async () => {
+    const { feed, world, out } = make();
+    await feed.start();
+    world.status = { ...world.status, logProblems: ["x"] } as typeof world.status;
+    world.listed = { logProblems: ["x"] };
+    await feed.refresh();
+    feed.stop();
+    expect(out.at(-1)?.snapshot?.logProblems).toEqual(["x"]);
+  });
+
+  it("条数不够放时先去掉已经代替、作废的，再去掉旧的", async () => {
+    const { feed, world, out } = make({ maxEvidence: 3 });
+    world.evidence = [1, 2, 3, 4, 5].map((id) => ({
+      id,
+      recordId: `r${id}`,
+      subject: "",
+      ...(id === 1 || id >= 4 ? { archived: "#9 took its place" } : {}),
+    }));
+    await feed.start();
+    feed.stop();
+    expect(out[0]?.snapshot?.evidence.map((e) => e.id)).toEqual([2, 3, 5]);
   });
 
   it("证据最多带 maxEvidence 条，留最新的", async () => {
@@ -354,162 +451,5 @@ describe("BoardFeed", () => {
     await feed.start();
     feed.stop();
     expect(feed.latest()).toBe(out[0]);
-  });
-
-  it("支持 Evidence DAG 的宿主：解析签名/溯源字段，并行加载需求覆盖矩阵与拓扑重检步骤，异常时优雅降级", async () => {
-    const calls: string[] = [];
-    let failRtm = false;
-    const dagHost: BoardHost = {
-      async callTool(name) {
-        calls.push(name);
-        if (name === "workspace_status") {
-          return {
-            isError: false,
-            text: "",
-            structuredContent: {
-              mode: "managed",
-              handoverMode: "host_controlled",
-              approvalEpoch: 2,
-              docsPresent: ["project.md"],
-              fileCount: 4,
-              projectDigest: "dag-1",
-              staleEvidenceCount: 1,
-              openDefeatersCount: 1,
-              unverifiedRequirementsCount: 1,
-              tamperedNodesCount: 1,
-              dagNodeCount: 5,
-              logProblems: ["DAG node abc failed signature"],
-            },
-          };
-        }
-        if (name === "workspace_list_evidence") {
-          return {
-            isError: false,
-            text: "",
-            structuredContent: {
-              evidence: [
-                {
-                  id: 1,
-                  subject: "U1 供电电压",
-                  verdict: "pass",
-                  source: "datasheet",
-                  reference: "ds-1",
-                  stale: true,
-                  staleReasons: ["requirement R-1 changed: text modified"],
-                  nodeId: "a".repeat(64),
-                  signerTrust: "verifiedLocal",
-                  integrity: "sound",
-                  dependsOn: ["req:R-1"],
-                  openDefeaters: ["b".repeat(64)],
-                  quotes: [{ datasheet: "c".repeat(64), page: 4, text: "VCC = 3.3V ± 5%" }],
-                  review: { role: "reviewer", model: "claude", independent: true, outcome: "no_issues" },
-                  originals: { state: "missing", missing: ["runs/r1/out.json"], changed: [] },
-                },
-                {
-                  id: 2,
-                  subject: "旧版检查",
-                  verdict: "fail",
-                  source: "tool",
-                  reference: "old",
-                  stale: false,
-                  staleReasons: [],
-                  superseded: true,
-                },
-              ],
-              logProblems: ["DAG node abc failed signature", "line 3 corrupted"],
-            },
-          };
-        }
-        if (name === "workspace_requirements_matrix") {
-          if (failRtm) return { isError: true, text: "unknown tool" };
-          return {
-            isError: false,
-            text: "",
-            structuredContent: {
-              requirements: [
-                {
-                  requirementId: "R-1",
-                  status: "defeated",
-                  activePassCount: 1,
-                  openDefeaterCount: 1,
-                  staleSupportCount: 0,
-                },
-                {
-                  requirementId: "R-2",
-                  status: "verified",
-                  activePassCount: 2,
-                  openDefeaterCount: 0,
-                  staleSupportCount: 0,
-                },
-              ],
-            },
-          };
-        }
-        if (name === "workspace_recheck_plan") {
-          return {
-            isError: false,
-            text: "",
-            structuredContent: {
-              steps: [
-                {
-                  depth: 0,
-                  pluginId: "nexteda.eda-jlceda",
-                  tool: "jlceda_check_design",
-                  staleInputs: ["hardware/sch.epro"],
-                  affectedClaims: ["a".repeat(64)],
-                },
-              ],
-            },
-          };
-        }
-        if (name === "plugins_list") return { isError: false, text: JSON.stringify({ plugins: [] }) };
-        return { isError: true, text: "unknown" };
-      },
-    };
-    const out: BoardMessage[] = [];
-    const feed = new BoardFeed(dagHost, (m) => out.push(m), { now: () => clock });
-    await feed.start();
-    const snap = out[0]?.snapshot;
-    expect(snap?.status).toMatchObject({
-      openDefeatersCount: 1,
-      unverifiedRequirementsCount: 1,
-      tamperedNodesCount: 1,
-      dagNodeCount: 5,
-    });
-    expect(snap?.logProblems).toEqual(["DAG node abc failed signature", "line 3 corrupted"]);
-    expect(snap?.evidence[0]).toMatchObject({
-      nodeId: "a".repeat(64),
-      signerTrust: "verifiedLocal",
-      openDefeaters: ["b".repeat(64)],
-      dependsOn: ["req:R-1"],
-      quotes: [{ datasheet: "c".repeat(64), page: 4, text: "VCC = 3.3V ± 5%" }],
-      review: { role: "reviewer", model: "claude", independent: true, outcome: "no_issues" },
-      originals: { state: "missing", missing: ["runs/r1/out.json"], changed: [] },
-    });
-    expect(snap?.evidence[1]?.superseded).toBe(true);
-    expect(snap?.requirements?.map((r) => [r.requirementId, r.status])).toEqual([
-      ["R-1", "defeated"],
-      ["R-2", "verified"],
-    ]);
-    expect(snap?.recheckSteps).toEqual([
-      {
-        depth: 0,
-        pluginId: "nexteda.eda-jlceda",
-        tool: "jlceda_check_design",
-        staleInputs: ["hardware/sch.epro"],
-        affectedClaims: ["a".repeat(64)],
-      },
-    ]);
-
-    // 即使 workspace_requirements_matrix 返回错误，也不影响主快照推送
-    failRtm = true;
-    feed.notifyUpdated();
-    await feed.refresh();
-    feed.stop();
-    expect(out).toHaveLength(2);
-    expect(out[1]?.error).toBeUndefined();
-    expect(out[1]?.snapshot?.requirements).toBeUndefined();
-    expect(calls).toContain("workspace_requirements_matrix");
-    expect(calls).toContain("workspace_recheck_plan");
   });
 });

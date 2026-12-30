@@ -89,8 +89,14 @@ function ExportLine({ status }: { status: ExportStatus }) {
     <p className={styles.exportLine} role="status">
       <Mark kind={status.state === "done" ? "pass" : status.state === "failed" ? "fail" : "progress"} />
       {status.state === "running" && `正在导出交付包到 ${status.path}…`}
-      {status.state === "done" &&
-        `交付包已导出：${status.path}（${status.fileCount} 个文件，${mb(status.totalBytes)}）`}
+      {status.state === "done" && (
+        <span>
+          {`交付包已导出：${status.path}（${status.fileCount} 个文件，${mb(status.totalBytes)}）`}
+          {status.keyId && `。密钥编号 ${status.keyId}，打电话或当面告诉收的人，对方才能确认是你给的`}
+          {status.namesLocalFolders &&
+            `。有 ${status.namesLocalFolders.length} 个文件提到你电脑上的文件夹，给外人之前先看看：${status.namesLocalFolders.slice(0, 3).join("、")}`}
+        </span>
+      )}
       {status.state === "failed" && (
         <span>
           导出交付包没有成功：{explainProblem(status.message).text}

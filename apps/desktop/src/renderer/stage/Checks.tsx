@@ -1,20 +1,11 @@
 import { useState } from "react";
-import type {
-  BoardEvidence,
-  BoardRecheckStep,
-  BoardRequirementRow,
-  BoardStatus,
-  CheckRun,
-} from "../../shared/agent-protocol";
+import type { BoardEvidence, BoardSnapshot, CheckRun } from "../../shared/agent-protocol";
 import {
-  buildRecheckPrompt,
   evidenceMark,
-  integrityWarning,
-  originalsWarning,
+  logProblem,
+  objectLabel,
+  requirementState,
   reviewLabel,
-  rtmMark,
-  rtmStatusLabel,
-  signerTrustLabel,
   sourceLabel,
   staleReason,
   verdictLabel,
@@ -24,104 +15,70 @@ import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
 import { useSheetFocus } from "../sheet/focus";
 import { splitRefs } from "../sheet/refs";
-import { checkRows, hasEvidenceDetail, isActiveEvidence } from "./rows";
+import { checkRows, current, requirementSummary } from "./rows";
 import styles from "./Stage.module.css";
 
-/** 检查页右边的清单：篡改告警、需求覆盖（RTM）、记下的结论（支持展开溯源详情和点选器件）、建议重检顺序和检查记录 */
+type Listed = Pick<BoardSnapshot, "evidence" | "requirements" | "logProblems">;
+const NOTHING: Listed = { evidence: [], requirements: [], logProblems: [] };
+
+/** 检查页右边的清单：记录有没有被动过、每条需求满足没有、记下的结论（点一条，图上标出对应器件）、各项检查跑过没有 */
 export function Checks({
-  evidence,
+  board,
   runs,
-  status,
-  logProblems,
-  requirements,
-  recheckSteps,
-  onRecheck,
-  recheckDisabled,
+  onRedo,
 }: {
-  evidence: BoardEvidence[];
+  board: Listed | null;
   runs: CheckRun[];
-  status?: BoardStatus;
-  logProblems?: readonly string[];
-  requirements?: readonly BoardRequirementRow[];
-  recheckSteps?: readonly BoardRecheckStep[];
-  onRecheck?: (prompt: string) => void;
-  recheckDisabled?: boolean;
+  onRedo?: (() => void) | undefined;
 }) {
-  const known = useSheetFocus((s) => s.refs);
-  const drawn = useSheetFocus((s) => s.drawn);
-  const focus = useSheetFocus((s) => s.focus);
-  const show = useSheetFocus((s) => s.show);
-  // 几条结论可能说的是同一个器件：只有点过的那条算按下
-  const [chosen, setChosen] = useState<number | null>(null);
-  // 原地展开查看溯源/签名/手册/实测详情，一次只开一条（design/设计.md 12.14）
-  const [expanded, setExpanded] = useState<number | null>(null);
+  const { evidence, requirements, logProblems } = board ?? NOTHING;
   const [showArchived, setShowArchived] = useState(false);
-
-  const tampered = status?.tamperedNodesCount ?? 0;
-  const problems = logProblems ?? status?.logProblems ?? [];
-  const hasIntegrityAlert = tampered > 0 || problems.length > 0;
-
-  const active = evidence.filter(isActiveEvidence);
-  const archived = evidence.filter((e) => !isActiveEvidence(e));
-  const visibleEvidence = showArchived ? [...active, ...archived] : active;
-
-  const rtmSummary =
-    requirements && requirements.length > 0
-      ? [
-          `已验证 ${requirements.filter((r) => r.status === "verified").length}/${requirements.length}`,
-          requirements.some((r) => r.status === "defeated") &&
-            `${requirements.filter((r) => r.status === "defeated").length} 项存在反驳`,
-          requirements.some((r) => r.status === "stale") &&
-            `${requirements.filter((r) => r.status === "stale").length} 项已失效`,
-        ]
-          .filter(Boolean)
-          .join(" · ")
-      : null;
-
+  const active = current(evidence);
+  const archived = evidence.filter((e) => e.archived);
+  // 没确认是谁签的，每条结论上已经写了要怎么办
+  const problems = [...new Set(logProblems)].map(logProblem).filter((p) => !p.unconfirmed);
+  const bad = problems.filter((p) => p.bad);
+  const other = problems.filter((p) => !p.bad);
   return (
     <div className={styles.finds}>
-      {hasIntegrityAlert && (
+      {bad.length > 0 && (
         <div className={styles.integrityAlert} role="alert">
           <Mark kind="fail" />
           <div>
-            <p className={styles.subject}>发现证据签名或日志异常</p>
-            {tampered > 0 && (
-              <p className={styles.alertLine}>
-                有 {tampered} 个证据节点未通过 SHA-256 或 Ed25519 签名校验，相关结论不可信。
-              </p>
-            )}
-            {problems.map((problem) => (
-              <p key={problem} className={styles.alertLine}>
-                {problem}
+            <p className={styles.subject}>检查记录被动过，下面的结论要重新核</p>
+            {bad.map((p) => (
+              <p key={p.text} className={styles.alertLine}>
+                {p.text}
               </p>
             ))}
           </div>
         </div>
       )}
+      {other.map((p) => (
+        <p key={p.text} className={styles.sectionNote}>
+          {p.text}
+        </p>
+      ))}
 
-      {requirements && requirements.length > 0 && (
-        <section className={styles.section} aria-labelledby="rtm-title">
+      {requirements.length > 0 && (
+        <section className={styles.section} aria-labelledby="requirements-title">
           <div className={styles.sectionHead}>
-            <h2 id="rtm-title">需求覆盖</h2>
-            {rtmSummary && <span className={styles.sectionSummary}>{rtmSummary}</span>}
+            <h2 id="requirements-title">需求</h2>
+            <span className={styles.sectionSummary}>{requirementSummary(requirements)}</span>
           </div>
           <ul>
-            {requirements.map((row) => {
-              const counts = [
-                row.activePassCount > 0 && `${row.activePassCount} 条通过`,
-                row.staleSupportCount > 0 && `${row.staleSupportCount} 条失效`,
-              ]
-                .filter(Boolean)
-                .join(" · ");
+            {requirements.map((r) => {
+              const { mark, text } = requirementState(r.state);
               return (
-                <li key={row.requirementId} className={styles.find}>
-                  <Mark kind={rtmMark(row.status)} />
+                <li key={r.number} className={styles.find}>
+                  <Mark kind={mark} />
                   <span>
-                    <span className={styles.subject}>[{row.requirementId}]</span>
-                    <span className={row.status === "defeated" ? styles.danger : styles.meta}>
-                      {rtmStatusLabel(row.status)}
-                      {counts ? ` · ${counts}` : ""}
-                      {row.openDefeaterCount > 0 ? ` · ${row.openDefeaterCount} 条反驳` : ""}
+                    <span className={styles.subject}>
+                      {r.number} {r.title}
+                    </span>
+                    <span className={styles.meta}>
+                      {text}
+                      {r.evidenceIds.length > 0 && `（第 ${r.evidenceIds.join("、")} 条）`}
                     </span>
                   </span>
                 </li>
@@ -135,139 +92,26 @@ export function Checks({
         <section className={styles.section} aria-labelledby="findings-title">
           <div className={styles.sectionHead}>
             <h2 id="findings-title">结论</h2>
-            {archived.length > 0 && (
+            {onRedo && active.some((e) => e.stale) && (
+              <button type="button" className={styles.recheckAction} onClick={onRedo}>
+                重做过期的检查
+              </button>
+            )}
+          </div>
+          <Findings evidence={active} />
+          {archived.length > 0 && (
+            <>
               <button
                 type="button"
                 className={styles.textToggle}
                 aria-expanded={showArchived}
-                onClick={() => setShowArchived((v) => !v)}
+                onClick={() => setShowArchived(!showArchived)}
               >
-                {showArchived ? "隐藏已替代历史" : `显示已替代历史（${archived.length}）`}
+                {showArchived ? "收起" : "看"}已经代替或作废的 {archived.length} 条
               </button>
-            )}
-          </div>
-          {visibleEvidence.length === 0 ? (
-            <p className={styles.sectionNote}>当前没有活动结论，其余均为已替代或已放弃工作副本的历史记录。</p>
-          ) : (
-            <ul>
-              {visibleEvidence.map((e) => {
-                const refs = [
-                  ...new Set(
-                    splitRefs(e.subject, known).flatMap((p) => (typeof p === "string" ? [] : [p.ref])),
-                  ),
-                ];
-                // 只能标出现在这张图上有的；另一面才有的照实说
-                const shown = refs.filter((r) => drawn.some((d) => d.ref === r));
-                const picked = e.id === chosen && shown.join() === focus.join();
-                const canExpand = hasEvidenceDetail(e);
-                const open = expanded === e.id;
-                const isArchived = !isActiveEvidence(e);
-                const body = (
-                  <>
-                    <Mark kind={evidenceMark(e)} />
-                    <span>
-                      <span className={styles.subject}>{e.subject}</span>
-                      <span className={styles.meta}>
-                        {verdictLabel(e.verdict)} · {sourceLabel(e.source)}
-                        {e.superseded ? " · 已替代" : e.discardedWorkcopy ? " · 已放弃工作副本" : ""}
-                      </span>
-                      {e.reference && <span className={styles.meta}>依据：{e.reference}</span>}
-                      {refs.length > shown.length && (
-                        <span className={styles.meta}>
-                          现在这张图上没有 {refs.filter((r) => !shown.includes(r)).join("、")}
-                        </span>
-                      )}
-                      {(e.openDefeaters?.length ?? 0) > 0 && (
-                        <span className={styles.danger}>
-                          存在 {e.openDefeaters?.length} 条未解决反驳，需复核或豁免
-                        </span>
-                      )}
-                      {(e.integrity === "altered" || e.signerTrust === "tampered") && (
-                        <span className={styles.danger}>签名或内容校验未通过，不可信</span>
-                      )}
-                      {e.stale && (
-                        <span className={styles.stale}>
-                          已失效：{e.staleReasons.map(staleReason).join("；") || "绑定的文件变了"}
-                        </span>
-                      )}
-                    </span>
-                  </>
-                );
-                return (
-                  <li key={e.id} className={isArchived ? styles.archivedItem : undefined}>
-                    <div className={styles.findRow}>
-                      {shown.length > 0 ? (
-                        <button
-                          type="button"
-                          className={styles.find}
-                          aria-pressed={picked}
-                          onClick={() => {
-                            setChosen(picked ? null : e.id);
-                            show(picked ? [] : shown, true);
-                          }}
-                        >
-                          {body}
-                        </button>
-                      ) : (
-                        <div className={styles.find}>{body}</div>
-                      )}
-                      {canExpand && (
-                        <button
-                          type="button"
-                          className={styles.detailToggle}
-                          aria-expanded={open}
-                          aria-label={`第 ${e.id} 条溯源详情`}
-                          title="溯源详情"
-                          onClick={() => setExpanded(open ? null : e.id)}
-                        >
-                          <Icon glyph={chevronRight} size={16} decorative />
-                        </button>
-                      )}
-                    </div>
-                    {open && <EvidenceDetail item={e} />}
-                  </li>
-                );
-              })}
-            </ul>
+              {showArchived && <Findings evidence={archived} />}
+            </>
           )}
-        </section>
-      )}
-
-      {recheckSteps && recheckSteps.length > 0 && (
-        <section className={styles.section} aria-labelledby="recheck-title">
-          <div className={styles.sectionHead}>
-            <h2 id="recheck-title">建议重检顺序</h2>
-            <span className={styles.sectionActions}>
-              <span className={styles.sectionSummary}>共 {recheckSteps.length} 步</span>
-              {onRecheck && (
-                <button
-                  type="button"
-                  className={styles.recheckAction}
-                  disabled={recheckDisabled}
-                  title={
-                    recheckDisabled ? "助手未就绪或正在回复，暂时不能发起重检" : "让助手按依赖顺序重新检查"
-                  }
-                  onClick={() => onRecheck(buildRecheckPrompt(recheckSteps))}
-                >
-                  按序重检
-                </button>
-              )}
-            </span>
-          </div>
-          <ol className={styles.recheckList}>
-            {recheckSteps.map((step) => (
-              <li key={`${step.depth}-${step.pluginId}-${step.tool}`} className={styles.recheckStep}>
-                <span className={styles.stepIndex}>第 {step.depth + 1} 步</span>
-                <span>
-                  <span className={styles.subject}>{step.tool}</span>
-                  {step.staleInputs.length > 0 && (
-                    <span className={styles.meta}>变更输入：{step.staleInputs.join("、")}</span>
-                  )}
-                  <span className={styles.meta}>影响 {step.affectedClaims.length} 条结论</span>
-                </span>
-              </li>
-            ))}
-          </ol>
         </section>
       )}
 
@@ -290,62 +134,118 @@ export function Checks({
   );
 }
 
-function EvidenceDetail({ item }: { item: BoardEvidence }) {
-  const integrityNote = integrityWarning(item.integrity);
-  const origNote = originalsWarning(item.originals);
+function Findings({ evidence }: { evidence: BoardEvidence[] }) {
+  const known = useSheetFocus((s) => s.refs);
+  const drawn = useSheetFocus((s) => s.drawn);
+  const focus = useSheetFocus((s) => s.focus);
+  const show = useSheetFocus((s) => s.show);
+  // 几条结论可能说的是同一个器件：只有点过的那条算按下
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
   return (
-    <div className={styles.evidenceDetail}>
-      {item.signerTrust && (
-        <p className={item.signerTrust === "tampered" ? styles.danger : styles.detailLine}>
-          签名：{signerTrustLabel(item.signerTrust)}
-          {item.nodeId && <code className={styles.monoId}>{item.nodeId.slice(0, 12)}</code>}
-        </p>
-      )}
-      {!item.signerTrust && item.nodeId && (
-        <p className={styles.detailLine}>
-          节点：<code className={styles.monoId}>{item.nodeId.slice(0, 12)}</code>
-        </p>
-      )}
-      {integrityNote && (
-        <p className={item.integrity === "altered" ? styles.danger : styles.stale}>{integrityNote}</p>
-      )}
-      {item.sourceUnverified && (
-        <p className={styles.stale}>宿主未见到对应的插件调用或手册原页记录，不能按已验证处理。</p>
-      )}
-      {origNote && <p className={styles.stale}>{origNote}</p>}
-      {item.openDefeaters && item.openDefeaters.length > 0 && (
-        <p className={styles.danger}>
-          反驳节点：{item.openDefeaters.map((id) => id.slice(0, 12)).join("、")}
-        </p>
-      )}
-      {(item.instrument || item.reading) && (
-        <p className={styles.detailLine}>
-          实测：{[item.instrument, item.reading].filter(Boolean).join(" · ")}
-        </p>
-      )}
-      {item.confirmedVia && <p className={styles.detailLine}>人工确认渠道：{item.confirmedVia}</p>}
-      {item.review && <p className={styles.detailLine}>{reviewLabel(item.review)}</p>}
-      {item.dependsOn && item.dependsOn.length > 0 && (
-        <p className={styles.detailLine}>依赖对象：{item.dependsOn.join("、")}</p>
-      )}
-      {item.filesChangedObjectsUnchanged && item.filesChangedObjectsUnchanged.length > 0 && (
-        <p className={styles.detailLine}>
-          早期截断：源文件 {item.filesChangedObjectsUnchanged.join("、")} 已改动，但所依赖切分未变
-        </p>
-      )}
-      {item.quotes && item.quotes.length > 0 && (
-        <div className={styles.quotes}>
-          <p className={styles.detailLabel}>器件手册原文核验</p>
-          {item.quotes.map((q) => (
-            <blockquote key={`${q.datasheet}-${q.page}-${q.text.slice(0, 24)}`} className={styles.quote}>
-              <span className={styles.meta}>
-                第 {q.page} 页{q.datasheet ? ` · ${q.datasheet.slice(0, 12)}` : ""}
-              </span>
-              <span>{q.text}</span>
-            </blockquote>
-          ))}
-        </div>
-      )}
-    </div>
+    <ul>
+      {evidence.map((e) => {
+        const refs = [
+          ...new Set(splitRefs(e.subject, known).flatMap((p) => (typeof p === "string" ? [] : [p.ref]))),
+        ];
+        // 只能标出现在这张图上有的；另一面才有的照实说
+        const shown = refs.filter((r) => drawn.some((d) => d.ref === r));
+        const picked = e.key === chosen && shown.join() === focus.join();
+        const body = <Finding e={e} missing={refs.filter((r) => !shown.includes(r))} />;
+        const details = detailsOf(e);
+        return (
+          <li key={e.key}>
+            <div className={styles.findRow}>
+              {shown.length > 0 ? (
+                <button
+                  type="button"
+                  className={styles.find}
+                  aria-pressed={picked}
+                  onClick={() => {
+                    setChosen(picked ? null : e.key);
+                    show(picked ? [] : shown, true);
+                  }}
+                >
+                  {body}
+                </button>
+              ) : (
+                <div className={styles.find}>{body}</div>
+              )}
+              {details.length > 0 && (
+                <button
+                  type="button"
+                  className={styles.detailToggle}
+                  aria-expanded={open === e.key}
+                  aria-label={`第 ${e.id} 条的依据`}
+                  title="依据"
+                  onClick={() => setOpen(open === e.key ? null : e.key)}
+                >
+                  <Icon glyph={chevronRight} size={16} decorative />
+                </button>
+              )}
+            </div>
+            {open === e.key && (
+              <div className={styles.evidenceDetail}>
+                {details.map((line) => (
+                  <p key={line} className={styles.detailLine}>
+                    {line}
+                  </p>
+                ))}
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
+}
+
+function Finding({ e, missing }: { e: BoardEvidence; missing: string[] }) {
+  return (
+    <>
+      <Mark kind={evidenceMark(e)} />
+      <span>
+        <span className={styles.subject}>{e.subject}</span>
+        <span className={styles.meta}>
+          第 {e.id} 条 · {verdictLabel(e.verdict)} · {sourceLabel(e.source)}
+        </span>
+        {e.reference && <span className={styles.meta}>依据：{e.reference}</span>}
+        {missing.length > 0 && <span className={styles.meta}>现在这张图上没有 {missing.join("、")}</span>}
+        {e.sourceUnverified && !e.stale && (
+          <span className={styles.stale}>没有对应的检查记录，不能当成核过</span>
+        )}
+        {e.integrity === "unconfirmed" && e.signer && (
+          <span className={styles.stale}>
+            先不算数。密钥编号 {e.signer.keyId}，和对方核对过，再让助手确认这个签名
+          </span>
+        )}
+        {e.fromEarlierDesign && !e.stale && (
+          <span className={styles.stale}>是在改版之前的样机上量的，现在的设计要重新量</span>
+        )}
+        {e.archived ? (
+          <span className={styles.stale}>{staleReason(e.archived)}</span>
+        ) : (
+          e.stale && (
+            <span className={styles.stale}>
+              已失效：{e.staleReasons.map(staleReason).join("；") || "绑定的文件变了"}
+            </span>
+          )
+        )}
+      </span>
+    </>
+  );
+}
+
+/** 点开才看的：谁签的、量了多少、手册原文、谁复核过 */
+function detailsOf(e: BoardEvidence): string[] {
+  return [
+    ...(e.dependsOn ? [`关系到：${e.dependsOn.map(objectLabel).join("、")}`] : []),
+    ...(e.instrument || e.reading ? [`实测：${[e.instrument, e.reading].filter(Boolean).join("，")}`] : []),
+    ...(e.quotes ?? []).map((q) => `手册第 ${q.page} 页原文：${q.text}`),
+    ...(e.review ? [reviewLabel(e.review)] : []),
+    ...(e.madeAgain ? ["设计改过，但重新导出的内容和当时查的一样，所以还有效"] : []),
+    ...(e.signer?.name ? [`${e.signer.name} 签的（密钥编号 ${e.signer.keyId}）`] : []),
+    ...(e.integrity === "beforeMarks" ? ["是旧版记的，没有签名，看不出有没有改过"] : []),
+    ...(e.originalsNote ? [e.originalsNote] : []),
+  ];
 }

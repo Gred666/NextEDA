@@ -1,13 +1,9 @@
 // 宿主给的英文值翻成人话（项目菜单和检查页用）。纯函数，好单测。
 import type {
   BoardEvidence,
-  BoardEvidenceOriginals,
-  BoardEvidenceReview,
-  BoardRecheckStep,
-  BoardRequirementRow,
+  BoardRequirement,
   BoardStatus,
   HostStatus,
-  SignerTrust,
   WorkerState,
 } from "../../shared/agent-protocol";
 
@@ -55,117 +51,109 @@ export function handoverLabel(status: Pick<BoardStatus, "mode" | "handoverMode">
 export const modeLabel = (mode: string) =>
   mode === "readonly" ? "只读" : mode === "managed" ? "受管（改动先在工作副本里做）" : mode || "未知";
 
-/** 宿主给的失效原因是英文一句话，如 `bound file modified: hardware/b/board.txt` */
+type Phrase = readonly [pattern: RegExp, say: (...groups: string[]) => string];
+
+const NOUN: Record<string, string> = { requirement: "需求", decision: "取舍" };
+
+/** 宿主给的原因是英文一句话（`crates/host/src/evidence_deps.rs`、`workspace/judge.rs`、`chain.rs`） */
+const REASONS: readonly Phrase[] = [
+  [/^bound file modified: (.+)$/, (file) => `改了 ${file}`],
+  [/^bound file removed: (.+)$/, (file) => `删了 ${file}`],
+  [/^(requirement|decision) \[(.+?)\] changed in .+$/, (kind, n) => `${NOUN[kind ?? ""]} ${n} 改了`],
+  [/^(requirement|decision) \[(.+?)\] removed from .+$/, (kind, n) => `${NOUN[kind ?? ""]} ${n} 删了`],
+  [
+    /^(requirement|decision) \[(.+?)\] now appears more than once in (.+)$/,
+    (kind, n, file) => `${file} 里有不止一条 ${n}，分不清说的是哪条${NOUN[kind ?? ""]}`,
+  ],
+  [/^datasheet (\w+) is no longer in the project$/, () => "手册换过或删了"],
+  [/^project fingerprints changed since recording$/, () => "工程改过，它没写明只看哪些文件"],
+  [
+    /^checked on work copy (\S+); the project does not hold that content$/,
+    (copy) => `在工作副本 ${copy} 上查的，工程里现在不是那份内容`,
+  ],
+  [/^work copy (\S+) was discarded$/, (copy) => `工作副本 ${copy} 已经扔掉`],
+  [/^#(\d+) took its place$/, (id) => `第 ${id} 条代替了它`],
+  [/^(\S+) removed$/, (file) => `删了 ${file}`],
+  [/^cannot compare (\S+?): .+$/, (key) => `读不出 ${key}，没法比`],
+  [
+    /^recorded on another computer, and nobody here has confirmed whose it is/,
+    () => "别的电脑签的，还没确认是谁",
+  ],
+  [/^recorded with another key/, () => "用别的密钥记的，这台电脑核不了"],
+  [/^written by a newer NextEDA/, () => "由更新的 NextEDA 写的，升级后才能用"],
+  [/^not written by NextEDA, or changed since/, () => "不是 NextEDA 写的，或者写完又被改过"],
+];
+
+/** 认不出的照原样给，不能吞掉 */
 export function staleReason(reason: string): string {
-  const bound = /^bound file (modified|removed|added|changed): (.+)$/.exec(reason);
-  if (bound) {
-    const verb = { modified: "改了", removed: "删了", added: "新增了", changed: "变了" }[bound[1] as string];
-    return `${verb} ${bound[2]}`;
+  for (const [pattern, say] of REASONS) {
+    const found = pattern.exec(reason);
+    if (found) return say(...found.slice(1));
   }
-  const artifact = /^artifact (changed|missing): (.+)$/.exec(reason);
-  if (artifact) {
-    return `${artifact[1] === "missing" ? "产物缺失" : "产物变了"} ${artifact[2]}`;
-  }
-  const sliceSource = /^slice source changed; re-export needed: (.+)$/.exec(reason);
-  if (sliceSource) return `源文件已改，需重新切分导出 ${sliceSource[1]}`;
-  const sliceRemoved = /^slice removed: (.+)$/.exec(reason);
-  if (sliceRemoved) return `切分项已移除 ${sliceRemoved[1]}`;
-  const slice = /^slice changed: (.+)$/.exec(reason);
-  if (slice) return `切分内容变了 ${slice[1]}`;
-  const req = /^requirement (.+?) changed(?::.*)?$/.exec(reason);
-  if (req) return `需求 ${req[1]} 的内容改了`;
-  const dec = /^decision (.+?) changed(?::.*)?$/.exec(reason);
-  if (dec) return `决策 ${dec[1]} 的内容改了`;
-  if (/^tampered\b/i.test(reason)) return "签名或内容校验失败";
   return reason;
+}
+
+/** 证据文件里对不上的地方：`bad` 是有人动过，其余只是这台电脑核不了 */
+export function logProblem(problem: string): { bad: boolean; unconfirmed: boolean; text: string } {
+  const found = /^(?:lines? (.+?) )?not counted: (?:([0-9a-f, ]+?(?: and \d+ more)?): )?(.+)$/.exec(problem);
+  if (found) {
+    const [, lines, records, why = ""] = found;
+    const all = (list: string, unit: string) => {
+      const [named = "", more] = list.split(/ and (\d+) more$/);
+      return `${named.replaceAll(", ", "、")}${unit}${more ? `和另外 ${more}${unit}` : ""}`;
+    };
+    const which = lines
+      ? `旧记录第 ${all(lines, " 行")}`
+      : records
+        ? `记录 ${all(records, " 条")}`
+        : "有的记录";
+    return {
+      bad: why.startsWith("not written by NextEDA"),
+      unconfirmed: why.startsWith("recorded on another computer"),
+      text: `${which}不算数：${staleReason(why)}`,
+    };
+  }
+  return { bad: true, unconfirmed: false, text: `证据记录对不上：${problem}` };
 }
 
 export type EvidenceMark = "pass" | "fail" | "none";
 
-/**
- * 证据的状态记号：
- * - 篡改/签名异常或存在未解决反驳：一律标红 ▲，绝不标绿；
- * - 已失效：一律虚线圈 ◌，不能再读成当前有效；
- * - 明确没通过（fail）：标红 ▲，即使未附工具运行记录也不能掩盖失败；
- * - 来源未经宿主核验的 pass：降级为虚线圈 ◌，不能读成已验证通过。
- */
+/** 只有现在还有效、宿主核过的「通过」才画成通过；失效的、没人核过的一律画成虚线圈 */
 export function evidenceMark(
-  e: Pick<
-    BoardEvidence,
-    "verdict" | "stale" | "integrity" | "signerTrust" | "openDefeaters" | "sourceUnverified"
-  >,
+  e: Pick<BoardEvidence, "verdict" | "stale" | "integrity" | "sourceUnverified">,
 ): EvidenceMark {
-  if (e.integrity === "altered" || e.signerTrust === "tampered") return "fail";
-  if ((e.openDefeaters?.length ?? 0) > 0) return "fail";
-  if (e.stale) return "none";
+  if (e.integrity === "altered") return "fail";
+  const counts = e.integrity === undefined || e.integrity === "sound" || e.integrity === "beforeMarks";
+  if (e.stale || !counts) return "none";
   if (e.verdict === "fail") return "fail";
-  if (e.sourceUnverified) return "none";
-  return e.verdict === "pass" ? "pass" : "none";
+  return e.verdict === "pass" && !e.sourceUnverified ? "pass" : "none";
 }
 
-/** Ed25519 签名信任等级的人话 */
-export const SIGNER_TRUST_LABEL: Record<SignerTrust, string> = {
-  verifiedLocal: "本机 Ed25519 签名验证",
-  verifiedTrustedPeer: "可信协作者 Ed25519 签名",
-  verifiedExternalKey: "其他设备 Ed25519 签名（未固定信任）",
-  legacyBeforeMarks: "历史旧记录（无签名）",
-  tampered: "签名或内容异常，不可信",
+const REQUIREMENT: Record<BoardRequirement["state"], { mark: EvidenceMark; text: string }> = {
+  passed: { mark: "pass", text: "满足" },
+  failed: { mark: "fail", text: "不满足" },
+  outdated: { mark: "none", text: "查过，但结论都过期了" },
+  open: { mark: "none", text: "看过，还下不了结论" },
+  unchecked: { mark: "none", text: "还没有人查过" },
+  ambiguous: { mark: "none", text: "文档里这个编号不止一条，分不清" },
 };
+export const requirementState = (state: BoardRequirement["state"]) => REQUIREMENT[state];
 
-export const signerTrustLabel = (trust: SignerTrust): string => SIGNER_TRUST_LABEL[trust];
-
-/** 完整性非 sound 时的提示 */
-export function integrityWarning(integrity: string | undefined): string | null {
-  if (!integrity || integrity === "sound") return null;
-  return (
-    {
-      altered: "记录可能被外部改动或伪造，不可信",
-      beforeMarks: "旧版本记录（签名启用前），无法核对是否被改过",
-      otherKey: "由其他设备签名，本机尚未核对",
-      newer: "由更新版本的 NextEDA 写入",
-    }[integrity] ?? `记录完整性异常（${integrity}）`
-  );
+/** `req:R-1` → `需求 R-1`；工具自己起的名字（`part:R5`）只留后半 */
+export function objectLabel(key: string): string {
+  const [kind = "", ...rest] = key.split(":");
+  const name = rest.join(":");
+  if (!name) return key;
+  if (kind === "datasheet") return `手册 ${name.slice(0, 8)}`;
+  const noun: Record<string, string> = { req: "需求 ", decision: "取舍 ", unit: "样机测点 " };
+  return `${noun[kind] ?? ""}${name}`;
 }
 
-/** 需求追踪矩阵（RTM）的状态与记号 */
-export const rtmStatusLabel = (status: BoardRequirementRow["status"]): string =>
-  ({ verified: "已验证", defeated: "存在反驳", stale: "已失效", unverified: "待验证" })[status];
-
-export const rtmMark = (status: BoardRequirementRow["status"]): EvidenceMark =>
-  status === "verified" ? "pass" : status === "defeated" ? "fail" : "none";
-
-/** 独立评审结论的人话 */
-export function reviewLabel(review: BoardEvidenceReview): string {
+export function reviewLabel(review: NonNullable<BoardEvidence["review"]>): string {
   const outcome =
-    {
-      no_issues: "未发现问题",
-      issues_found: "发现问题",
-      incomplete: "评审未完成",
-    }[review.outcome] ?? review.outcome;
-  const prefix = review.independent ? "独立评审" : "评审";
-  const who = [review.role, review.model].filter(Boolean).join(" / ");
-  return who ? `${prefix}（${who}）：${outcome}` : `${prefix}：${outcome}`;
-}
-
-/** 原始插件输出文件缺失或改动时的提示 */
-export function originalsWarning(originals: BoardEvidenceOriginals | undefined): string | null {
-  if (!originals || originals.state === "kept") return null;
-  if (originals.note) return originals.note;
-  const parts: string[] = [];
-  if (originals.missing.length > 0) parts.push(`原始文件已缺失：${originals.missing.join("、")}`);
-  if (originals.changed.length > 0) parts.push(`原始文件已改动：${originals.changed.join("、")}`);
-  return parts.join("；") || "原始文件状态异常";
-}
-
-/** 按 DAG 拓扑重检顺序拼出给助手的一键重检指令 */
-export function buildRecheckPrompt(steps: readonly BoardRecheckStep[]): string {
-  const ordered = steps
-    .map((step, idx) => {
-      const inputs = step.staleInputs.length > 0 ? `（变更输入：${step.staleInputs.join("、")}）` : "";
-      return `${idx + 1}. ${step.tool}${inputs}`;
-    })
-    .join("；");
-  return `请按以下拓扑依赖顺序重新执行失效检查，并在完成后用 workspace_record_evidence 记录新结论（通过 supersedes 替代旧的失效结论）：${ordered}。`;
+    { no_issues: "没发现问题", issues_found: "发现了问题", incomplete: "没看完" }[review.outcome] ??
+    review.outcome;
+  return `${review.independent ? "另一个助手独立复核" : "复核"}${review.model ? `（${review.model}）` : ""}：${outcome}`;
 }
 
 /** 清单里的签名状态：不把 `unsigned` 之类的英文原样给人看 */
