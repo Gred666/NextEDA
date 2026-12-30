@@ -417,7 +417,7 @@ impl HostMcpServer {
                         "supersedes": {
                             "type": "array",
                             "maxItems": 50,
-                            "description": "Only with source user or measurement: older conclusions the user sets aside with this one, by `recordId` (or `id` where only one has it) from workspace_list_evidence. They see each on the card. Otherwise leave it out: the same tool asked the same thing again, or an opinion or datasheet reading recorded again under the same `subject`, takes the place of its older result by itself.",
+                            "description": "Only with source user or measurement: older conclusions the user sets aside with this one, by `recordId` (or `id` where only one has it) from workspace_list_evidence. They see each on the card. Otherwise leave it out: the same tool asked the same thing again after the design changed (or under the same `subject`), or an opinion or datasheet reading recorded again under the same `subject`, takes the place of its older result by itself.",
                             "items": { "type": "string" }
                         },
                         "quotes": quotes_schema("The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host reads that page of the PDF itself and refuses words that are not on it. Copy a whole table row or sentence from datasheet_read_text. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import).")
