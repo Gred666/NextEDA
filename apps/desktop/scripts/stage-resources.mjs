@@ -3,12 +3,14 @@
 // Zero third-party dependencies (Node built-ins only).
 //
 // Stages into `<out>` (mapped to `resources/` via electron-builder extraResources):
-//   - `nexteda-host[.exe]` and `nexteda-cred[.exe]`, which it starts from the same directory
+//   - `nexteda-host[.exe]`, and `nexteda-cred[.exe]` and `nexteda-pkg[.exe]`, which it starts from the same directory
 //     (verified non-empty and via `--version`)
 //   - Official Node 26 LTS `node.exe` (verified via pinned SHA-256, OpenJS Authenticode signature,
 //     and `--permission` network-denial probe)
 //   - Auto-discovered bare-name `process` plugin executables from `<target-dir>` (e.g. `nexteda-eda-jlceda.exe`)
 //   - Whitelist-staged `plugins/<dir>/` (strictly `nexteda-plugin.json` + `manifest.files`, no symlinks/`..`)
+//   - Optional signed `seed-cache/` (`--seed-cache`, from `scripts/package-official-plugins.mjs`): the plugins in it
+//     are left out of `plugins/` and installed on first start like ones from a market
 //   - Optional minimal batch `ngspice-47` runtime under `ngspice/` (preserving `COPYING`, excluding CC-BY-SA manual)
 //   - Generated `THIRD-PARTY-NOTICES.txt`, including the npm packages bundled into the app and the Rust
 //     crates compiled into the staged executables (`third-party.mjs`)
@@ -16,6 +18,7 @@
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -28,7 +31,6 @@ const NODE_META = JSON.parse(fs.readFileSync(path.join(HERE, "node-runtime.json"
 const NGSPICE_META = JSON.parse(fs.readFileSync(path.join(HERE, "ngspice-runtime.json"), "utf8"));
 const BARE_ENTRY_RE = /^[A-Za-z0-9_-]+$/;
 const NODE_SCRIPT_EXTS = [".mjs", ".cjs", ".js"];
-const PYTHON_SCRIPT_EXTS = [".py"];
 const EXE_SUFFIX = process.platform === "win32" ? ".exe" : "";
 const SUBPROCESS_TIMEOUT_MS = 30_000;
 const HASH_CHUNK_BYTES = 256 * 1024;
@@ -40,9 +42,7 @@ const KNOWN_CLI_FLAGS = new Set([
   "--node-binary",
   "--ngspice-dir",
   "--with-ngspice",
-  "--lean",
-  "--with-seed-cache",
-  "--seed-cache-dir",
+  "--seed-cache",
   "--skip-signature-check",
   "--skip-net-probe",
   "--skip-third-party",
@@ -347,70 +347,8 @@ export function parseHostPluginsOutput(stdout) {
   return ids;
 }
 
-export function stageSeedCache(seedCacheSrcDir, outSeedDir) {
-  const rootStat = fs.lstatSync(seedCacheSrcDir);
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-    throw new Error(`seed-cache source dir must be a real directory: ${seedCacheSrcDir}`);
-  }
-  const indexSrc = path.join(seedCacheSrcDir, "marketplace.json");
-  const indexStat = lstatOrNull(indexSrc);
-  if (!indexStat || indexStat.isSymbolicLink() || !indexStat.isFile()) {
-    throw new Error(`seed-cache missing regular marketplace.json: ${indexSrc}`);
-  }
-  const index = JSON.parse(fs.readFileSync(indexSrc, "utf8"));
-  if (!Array.isArray(index.plugins) || index.plugins.length === 0) {
-    throw new Error(`seed-cache marketplace.json must list at least one plugin entry: ${indexSrc}`);
-  }
-
-  fs.mkdirSync(outSeedDir, { recursive: true });
-  copyRegularFile(indexSrc, path.join(outSeedDir, "marketplace.json"), { requireNonEmpty: true });
-
-  const rootsSrc = path.join(seedCacheSrcDir, "trust-roots.json");
-  const rootsStat = lstatOrNull(rootsSrc);
-  if (rootsStat) {
-    if (rootsStat.isSymbolicLink() || !rootsStat.isFile()) {
-      throw new Error(`seed-cache trust-roots.json must be a regular file: ${rootsSrc}`);
-    }
-    copyRegularFile(rootsSrc, path.join(outSeedDir, "trust-roots.json"), { requireNonEmpty: true });
-  }
-
-  const staged = [];
-  const seenIds = new Set();
-  for (const entry of index.plugins) {
-    if (!entry || typeof entry.id !== "string" || typeof entry.source !== "string") {
-      throw new Error("seed-cache marketplace.json contains an entry missing id or source");
-    }
-    if (seenIds.has(entry.id)) {
-      throw new Error(`duplicate seed-cache plugin id: ${entry.id}`);
-    }
-    seenIds.add(entry.id);
-    if (/^[a-z]+:\/\//i.test(entry.source)) {
-      throw new Error(
-        `seed-cache entry ${entry.id} must use a local relative archive path, not URL: ${entry.source}`,
-      );
-    }
-    const safeSrc = resolveSafePluginFile(seedCacheSrcDir, entry.source);
-    const actualSha = sha256File(safeSrc);
-    if (typeof entry.archiveSha256 === "string" && entry.archiveSha256 !== actualSha) {
-      throw new Error(
-        `seed-cache archiveSha256 mismatch for ${entry.id}: expected ${entry.archiveSha256}, got ${actualSha}`,
-      );
-    }
-    copyRegularFile(safeSrc, path.join(outSeedDir, ...entry.source.split("/")), { requireNonEmpty: true });
-    staged.push({
-      id: entry.id,
-      version: entry.version ?? "0.0.0",
-      source: entry.source,
-      archiveSha256: actualSha,
-    });
-  }
-  return staged;
-}
-
 export function buildThirdPartyNotices({
   stagedPlugins,
-  seedCacheEntries = [],
-  lean = false,
   nodeMeta,
   ngspiceMeta,
   withNgspice,
@@ -448,31 +386,17 @@ export function buildThirdPartyNotices({
   }
 
   lines.push("Built-in Staged Plugins", "-----------------------");
-  if (lean && stagedPlugins.length === 0) {
-    lines.push(
-      "- None (lean unbundled installer; plugins install on demand from signed registry or seed-cache)",
-    );
-  }
   for (const p of stagedPlugins) {
+    const where = p.seeded ? `resources/seed-cache/packages/${p.id}.zip,` : `resources/plugins/${p.dir}/`;
     lines.push(`- ${p.id} v${p.version} (${p.kind}) — License: ${p.license}`);
     if (p.licenseRel) {
-      lines.push(`  License File: resources/plugins/${p.dir}/${p.licenseRel}`);
+      lines.push(`  License File: ${where}${p.seeded ? " " : ""}${p.licenseRel}`);
     }
     if (p.noticeText) {
       lines.push("  NOTICE:");
       for (const nl of p.noticeText.replace(/\r/g, "").trim().split("\n")) {
         lines.push(`    ${nl}`);
       }
-    }
-  }
-  if (seedCacheEntries.length > 0) {
-    lines.push(
-      "",
-      "Offline Seed-Cache Packages (resources/seed-cache/)",
-      "---------------------------------------------------",
-    );
-    for (const s of seedCacheEntries) {
-      lines.push(`- ${s.id} v${s.version} (${s.source}, SHA-256: ${s.archiveSha256})`);
     }
   }
   lines.push("");
@@ -490,10 +414,75 @@ export function buildThirdPartyNotices({
   return `${lines.join("\n")}\n`;
 }
 
+/**
+ * Copy a seed cache as `package-official-plugins.mjs` writes it, and return `id -> version` of what it
+ * holds. Whether the signatures hold is for the staged `nexteda-pkg` to say (`checkSeedCache`).
+ */
+export function stageSeedCache(srcDir, destDir) {
+  const packagesDir = path.join(srcDir, "packages");
+  for (const dir of [srcDir, packagesDir]) {
+    const st = lstatOrNull(dir);
+    if (!st?.isDirectory()) {
+      throw new Error(`seed cache must be a real directory: ${dir}`);
+    }
+  }
+  copyRegularFile(path.join(srcDir, "trust-roots.json"), path.join(destDir, "trust-roots.json"), {
+    requireNonEmpty: true,
+  });
+  const seeded = new Map();
+  const names = fs.readdirSync(packagesDir).sort();
+  for (const name of names) {
+    const stem = name.replace(/\.endorsement\.json$|\.zip$/, "");
+    const pair = [`${stem}.zip`, `${stem}.endorsement.json`];
+    if (!pair.includes(name) || !pair.every((n) => names.includes(n))) {
+      throw new Error(`seed cache: ${name} is not one of a package and its endorsement`);
+    }
+    copyRegularFile(path.join(packagesDir, name), path.join(destDir, "packages", name), {
+      requireNonEmpty: true,
+    });
+    if (name.endsWith(".zip")) continue;
+    const { claim } = JSON.parse(fs.readFileSync(path.join(packagesDir, name), "utf8"));
+    if (typeof claim?.id !== "string" || typeof claim.version !== "string" || claim.id !== stem) {
+      throw new Error(`seed cache: ${name} does not endorse ${stem}`);
+    }
+    seeded.set(claim.id, claim.version);
+  }
+  if (seeded.size === 0) {
+    throw new Error(`seed cache holds no packages: ${packagesDir}`);
+  }
+  return seeded;
+}
+
+/** The staged program must install every seeded package, going by the root key built into it. */
+function checkSeedCache(outDir, exeSuffix, seeded) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nexteda-seed-check-"));
+  try {
+    const run = spawnSync(
+      path.join(outDir, `nexteda-pkg${exeSuffix}`),
+      ["plugin", "seed", path.join(outDir, "seed-cache"), "--plugins", path.join(outDir, "plugins")],
+      {
+        encoding: "utf8",
+        timeout: SUBPROCESS_TIMEOUT_MS,
+        env: { ...process.env, NEXTEDA_DATA_DIR: dataDir },
+      },
+    );
+    if (run.error || run.status !== 0) {
+      const detail = run.error?.message || run.stderr?.trim() || run.stdout?.trim() || "unknown error";
+      throw new Error(`the staged program does not take this seed cache (${run.status}): ${detail}`);
+    }
+    const installed = JSON.parse(run.stdout).installed.map((p) => p.id);
+    const missing = [...seeded.keys()].filter((id) => !installed.includes(id));
+    if (missing.length > 0) {
+      throw new Error(`the staged program did not install ${missing.join(", ")} from the seed cache`);
+    }
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+}
+
 export async function stageResources(opts) {
   const repoRoot = path.resolve(opts.repoRoot ?? DEFAULT_REPO_ROOT);
-  const lean = Boolean(opts.lean);
-  const pluginsSrcRoot = lean ? null : path.resolve(opts.pluginsDir ?? path.join(repoRoot, "plugins"));
+  const pluginsSrcRoot = path.resolve(opts.pluginsDir ?? path.join(repoRoot, "plugins"));
   const targetDir = path.resolve(opts.targetDir);
   const outDir = path.resolve(opts.outDir);
   const exeSuffix = opts.exeSuffix ?? EXE_SUFFIX;
@@ -507,7 +496,7 @@ export async function stageResources(opts) {
     repoRoot,
     targetDir,
     pluginsSrcRoot,
-    opts.withSeedCache ? opts.seedCacheDir : null,
+    opts.seedCache,
     opts.withNgspice ? opts.ngspiceDir : null,
     opts.nodeBinary,
     nodeCacheDir,
@@ -517,12 +506,13 @@ export async function stageResources(opts) {
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 
-  // 1. Stage nexteda-host and nexteda-cred (must be non-empty regular files) and verify --version.
+  // 1. Stage nexteda-host, nexteda-cred, and nexteda-pkg (must be non-empty regular files) and verify --version.
   const hostName = `nexteda-host${exeSuffix}`;
   const hostDest = path.join(outDir, hostName);
   for (const [name, what] of [
     [hostName, "host"],
     [`nexteda-cred${exeSuffix}`, "credential helper"],
+    [`nexteda-pkg${exeSuffix}`, "package helper"],
   ]) {
     const src = path.join(targetDir, name);
     if (!lstatOrNull(src)) {
@@ -576,175 +566,153 @@ export async function stageResources(opts) {
   const nodeDest = path.join(outDir, opts.nodeFilename ?? nodeMeta.filename);
   copyRegularFile(nodeSrcPath, nodeDest, { requireNonEmpty: true });
 
-  // 3. Whitelist-stage plugins/ (unless --lean unbundled mode) and optional offline seed-cache/.
+  // 3. Whitelist-stage plugins/ and auto-discover bare-name process plugin executables.
+  const pluginsSrcStat = fs.lstatSync(pluginsSrcRoot);
+  if (pluginsSrcStat.isSymbolicLink() || !pluginsSrcStat.isDirectory()) {
+    throw new Error(`plugins source dir must be a real directory: ${pluginsSrcRoot}`);
+  }
+  const pluginsOutRoot = path.join(outDir, "plugins");
+  fs.mkdirSync(pluginsOutRoot, { recursive: true });
+
+  const pluginDirs = fs
+    .readdirSync(pluginsSrcRoot, { withFileTypes: true })
+    .filter((e) => !e.isSymbolicLink() && e.isDirectory())
+    .map((e) => e.name)
+    .sort();
+
+  const seeded = opts.seedCache
+    ? stageSeedCache(path.resolve(opts.seedCache), path.join(outDir, "seed-cache"))
+    : new Map();
   const stagedPlugins = [];
   const bareExecutables = new Set();
-  const pluginsOutRoot = path.join(outDir, "plugins");
+  const seenIds = new Set();
+  const seenSlugs = new Map();
 
-  if (!lean) {
-    const pluginsSrcStat = fs.lstatSync(pluginsSrcRoot);
-    if (pluginsSrcStat.isSymbolicLink() || !pluginsSrcStat.isDirectory()) {
-      throw new Error(`plugins source dir must be a real directory: ${pluginsSrcRoot}`);
+  for (const dirName of pluginDirs) {
+    const srcPluginDir = path.join(pluginsSrcRoot, dirName);
+    const manifestSrc = path.join(srcPluginDir, "nexteda-plugin.json");
+    const manifestStat = lstatOrNull(manifestSrc);
+    if (!manifestStat) continue;
+    if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+      throw new Error(`symlink or non-file manifest rejected: ${manifestSrc}`);
     }
-    fs.mkdirSync(pluginsOutRoot, { recursive: true });
+    const manifest = JSON.parse(fs.readFileSync(manifestSrc, "utf8"));
+    if (!manifest.id || !Array.isArray(manifest.files) || typeof manifest.contentSha256 !== "string") {
+      throw new Error(`invalid plugin manifest at ${manifestSrc}`);
+    }
+    if (manifest.kind === "wasm") {
+      throw new Error(`plugin ${manifest.id} uses reserved kind="wasm", unsupported in NextEDA v2`);
+    }
+    if (seenIds.has(manifest.id)) {
+      throw new Error(`duplicate plugin id: ${manifest.id}`);
+    }
+    seenIds.add(manifest.id);
+    const slug = pluginToolSlug(manifest.id);
+    if (seenSlugs.has(slug)) {
+      throw new Error(
+        `tool namespace slug collision: ${manifest.id} and ${seenSlugs.get(slug)} both map to "${slug}"`,
+      );
+    }
+    seenSlugs.set(slug, manifest.id);
 
-    const pluginDirs = fs
-      .readdirSync(pluginsSrcRoot, { withFileTypes: true })
-      .filter((e) => !e.isSymbolicLink() && e.isDirectory())
-      .map((e) => e.name)
-      .sort();
+    const uniqueFiles = [...new Set(manifest.files)];
 
-    const seenIds = new Set();
-    const seenSlugs = new Map();
+    // Verify source integrity BEFORE copying.
+    const actualSrcSha = computePluginContentSha256(srcPluginDir, uniqueFiles);
+    if (actualSrcSha !== manifest.contentSha256) {
+      throw new Error(
+        `plugin ${manifest.id} contentSha256 mismatch before staging: manifest=${manifest.contentSha256} actual=${actualSrcSha}`,
+      );
+    }
 
-    for (const dirName of pluginDirs) {
-      const srcPluginDir = path.join(pluginsSrcRoot, dirName);
-      const manifestSrc = path.join(srcPluginDir, "nexteda-plugin.json");
-      const manifestStat = lstatOrNull(manifestSrc);
-      if (!manifestStat) continue;
-      if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
-        throw new Error(`symlink or non-file manifest rejected: ${manifestSrc}`);
-      }
-      const manifest = JSON.parse(fs.readFileSync(manifestSrc, "utf8"));
-      if (!manifest.id || !Array.isArray(manifest.files) || typeof manifest.contentSha256 !== "string") {
-        throw new Error(`invalid plugin manifest at ${manifestSrc}`);
-      }
-      if (seenIds.has(manifest.id)) {
-        throw new Error(`duplicate plugin id: ${manifest.id}`);
-      }
-      seenIds.add(manifest.id);
-      const slug = pluginToolSlug(manifest.id);
-      if (seenSlugs.has(slug)) {
-        throw new Error(
-          `tool namespace slug collision: ${manifest.id} and ${seenSlugs.get(slug)} both map to "${slug}"`,
-        );
-      }
-      seenSlugs.set(slug, manifest.id);
-
-      const uniqueFiles = [...new Set(manifest.files)];
-
-      // Verify source integrity BEFORE copying.
-      const actualSrcSha = computePluginContentSha256(srcPluginDir, uniqueFiles);
-      if (actualSrcSha !== manifest.contentSha256) {
-        throw new Error(
-          `plugin ${manifest.id} contentSha256 mismatch before staging: manifest=${manifest.contentSha256} actual=${actualSrcSha}`,
-        );
-      }
-
-      const destPluginDir = path.join(pluginsOutRoot, dirName);
+    const isSeeded = seeded.has(manifest.id);
+    if (isSeeded && seeded.get(manifest.id) !== manifest.version) {
+      throw new Error(
+        `seed cache has ${manifest.id} ${seeded.get(manifest.id)}, the source is ${manifest.version}: package it again`,
+      );
+    }
+    const destPluginDir = path.join(pluginsOutRoot, dirName);
+    if (!isSeeded) {
       fs.mkdirSync(destPluginDir, { recursive: true });
       copyRegularFile(manifestSrc, path.join(destPluginDir, "nexteda-plugin.json"));
+    }
 
-      let noticeText = null;
-      let licenseRel = null;
-      for (const rel of uniqueFiles) {
-        const safeSrc = resolveSafePluginFile(srcPluginDir, rel);
-        const destFile = path.join(destPluginDir, ...rel.split("/"));
-        copyRegularFile(safeSrc, destFile);
-        if (rel === "NOTICE" || rel === "NOTICE.txt") {
-          noticeText = fs.readFileSync(safeSrc, "utf8");
-        } else if (rel === "LICENSE" || rel === "LICENSE.txt") {
-          licenseRel = rel;
+    let noticeText = null;
+    let licenseRel = null;
+    for (const rel of uniqueFiles) {
+      const safeSrc = resolveSafePluginFile(srcPluginDir, rel);
+      if (!isSeeded) copyRegularFile(safeSrc, path.join(destPluginDir, ...rel.split("/")));
+      if (rel === "NOTICE" || rel === "NOTICE.txt") {
+        noticeText = fs.readFileSync(safeSrc, "utf8");
+      } else if (rel === "LICENSE" || rel === "LICENSE.txt") {
+        licenseRel = rel;
+      }
+    }
+
+    // Re-verify staged copy integrity.
+    if (!isSeeded && computePluginContentSha256(destPluginDir, uniqueFiles) !== manifest.contentSha256) {
+      throw new Error(`plugin ${manifest.id} contentSha256 mismatch after staging`);
+    }
+
+    // Validate process plugin entry & auto-discover bare-name native executables.
+    if (manifest.kind === "process") {
+      if (typeof manifest.entry !== "string" || !manifest.entry.length) {
+        throw new Error(`process plugin ${manifest.id} has no entry`);
+      }
+      if (BARE_ENTRY_RE.test(manifest.entry)) {
+        if (isSeeded) {
+          throw new Error(`${manifest.id} runs a program beside the host and cannot be seeded`);
         }
-      }
-
-      // Re-verify staged copy integrity.
-      const stagedSha = computePluginContentSha256(destPluginDir, uniqueFiles);
-      if (stagedSha !== manifest.contentSha256) {
-        throw new Error(`plugin ${manifest.id} contentSha256 mismatch after staging`);
-      }
-
-      // Validate wasm & process plugin entries (Node, Python, WASM, or bare native executables).
-      if (manifest.kind === "wasm") {
-        if (typeof manifest.entry !== "string" || !manifest.entry.endsWith(".wasm")) {
+        const binName = `${manifest.entry}${exeSuffix}`;
+        const binSrc = path.join(targetDir, binName);
+        if (!lstatOrNull(binSrc)) {
+          throw new Error(`missing bare-name process plugin executable for ${manifest.id}: ${binSrc}`);
+        }
+        if (bareExecutables.has(binName)) {
+          throw new Error(`duplicate bare-name process plugin executable claimed: ${binName}`);
+        }
+        copyRegularFile(binSrc, path.join(outDir, binName), { requireNonEmpty: true });
+        bareExecutables.add(binName);
+      } else {
+        if (!NODE_SCRIPT_EXTS.some((ext) => manifest.entry.endsWith(ext))) {
           throw new Error(
-            `wasm plugin ${manifest.id} entry ${JSON.stringify(manifest.entry)} must end with .wasm`,
+            `process plugin ${manifest.id} entry ${JSON.stringify(manifest.entry)} is neither a bare executable nor a Node script`,
           );
         }
         if (!uniqueFiles.includes(manifest.entry)) {
           throw new Error(
-            `wasm plugin ${manifest.id} entry ${JSON.stringify(manifest.entry)} is not listed in manifest.files`,
+            `process plugin ${manifest.id} entry ${JSON.stringify(manifest.entry)} is not listed in manifest.files`,
           );
         }
-        const perms = manifest.permissions ?? {};
-        if (
-          perms.filesystem !== "none" ||
-          (perms.output && perms.output !== "none") ||
-          perms.network !== "none"
-        ) {
+        const extBins = manifest.permissions?.externalBinary;
+        if (!Array.isArray(extBins) || !extBins.includes("node")) {
           throw new Error(
-            `wasm plugin ${manifest.id} must declare pure-compute permissions (filesystem/output/network = none)`,
-          );
-        }
-      } else if (manifest.kind === "process") {
-        if (typeof manifest.entry !== "string" || !manifest.entry.length) {
-          throw new Error(`process plugin ${manifest.id} has no entry`);
-        }
-        if (BARE_ENTRY_RE.test(manifest.entry)) {
-          const binName = `${manifest.entry}${exeSuffix}`;
-          const binSrc = path.join(targetDir, binName);
-          if (!lstatOrNull(binSrc)) {
-            throw new Error(`missing bare-name process plugin executable for ${manifest.id}: ${binSrc}`);
-          }
-          if (bareExecutables.has(binName)) {
-            throw new Error(`duplicate bare-name process plugin executable claimed: ${binName}`);
-          }
-          copyRegularFile(binSrc, path.join(outDir, binName), { requireNonEmpty: true });
-          bareExecutables.add(binName);
-        } else if (NODE_SCRIPT_EXTS.some((ext) => manifest.entry.endsWith(ext))) {
-          if (!uniqueFiles.includes(manifest.entry)) {
-            throw new Error(
-              `process plugin ${manifest.id} entry ${JSON.stringify(manifest.entry)} is not listed in manifest.files`,
-            );
-          }
-          const extBins = manifest.permissions?.externalBinary;
-          if (!Array.isArray(extBins) || !extBins.includes("node")) {
-            throw new Error(
-              `process plugin ${manifest.id} runs a Node script without declaring externalBinary "node"`,
-            );
-          }
-        } else if (PYTHON_SCRIPT_EXTS.some((ext) => manifest.entry.endsWith(ext))) {
-          if (!uniqueFiles.includes(manifest.entry)) {
-            throw new Error(
-              `process plugin ${manifest.id} entry ${JSON.stringify(manifest.entry)} is not listed in manifest.files`,
-            );
-          }
-          const extBins = manifest.permissions?.externalBinary;
-          if (!Array.isArray(extBins) || (!extBins.includes("python") && !extBins.includes("python3"))) {
-            throw new Error(
-              `process plugin ${manifest.id} runs a Python script without declaring externalBinary "python"`,
-            );
-          }
-        } else {
-          throw new Error(
-            `process plugin ${manifest.id} entry ${JSON.stringify(manifest.entry)} is neither a bare executable nor a supported Node/Python script`,
+            `process plugin ${manifest.id} runs a Node script without declaring externalBinary "node"`,
           );
         }
       }
-
-      stagedPlugins.push({
-        dir: dirName,
-        id: manifest.id,
-        version: manifest.version,
-        kind: manifest.kind,
-        license: manifest.license,
-        fileCount: uniqueFiles.length,
-        licenseRel,
-        noticeText,
-      });
     }
 
-    if (stagedPlugins.length === 0) {
-      throw new Error(`no valid plugins found in ${pluginsSrcRoot}`);
-    }
+    stagedPlugins.push({
+      dir: dirName,
+      id: manifest.id,
+      version: manifest.version,
+      kind: manifest.kind,
+      license: manifest.license,
+      fileCount: uniqueFiles.length,
+      licenseRel,
+      noticeText,
+      seeded: isSeeded,
+    });
   }
 
-  let seedCacheEntries = [];
-  if (opts.withSeedCache) {
-    if (!opts.seedCacheDir) {
-      throw new Error("--with-seed-cache requires --seed-cache-dir <dir>");
-    }
-    seedCacheEntries = stageSeedCache(path.resolve(opts.seedCacheDir), path.join(outDir, "seed-cache"));
+  if (stagedPlugins.length === 0) {
+    throw new Error(`no valid plugins found in ${pluginsSrcRoot}`);
+  }
+  // Its licence and notice come from the source, so there has to be one.
+  const unknown = [...seeded.keys()].filter((id) => !seenIds.has(id));
+  if (unknown.length > 0) {
+    throw new Error(`seed cache has plugins that are not in ${pluginsSrcRoot}: ${unknown.join(", ")}`);
   }
 
   // 4. Optional minimal ngspice-47 batch runtime staging.
@@ -760,8 +728,8 @@ export async function stageResources(opts) {
     );
   }
 
-  // 5. Hard build gate: run staged nexteda-host plugins <out>/plugins (when non-lean).
-  if (!lean && !opts.skipHostCheck) {
+  // 5. Hard build gate: run staged nexteda-host plugins <out>/plugins.
+  if (!opts.skipHostCheck) {
     const check = spawnSync(hostDest, ["plugins", pluginsOutRoot], {
       encoding: "utf8",
       timeout: SUBPROCESS_TIMEOUT_MS,
@@ -771,16 +739,18 @@ export async function stageResources(opts) {
       throw new Error(`staged host plugin verification failed (${check.status}): ${detail}`);
     }
     const reportedIds = parseHostPluginsOutput(check.stdout);
-    for (const p of stagedPlugins) {
+    const builtIn = stagedPlugins.filter((p) => !p.seeded);
+    for (const p of builtIn) {
       if (!reportedIds.has(p.id)) {
         throw new Error(`staged host plugins output missing expected plugin id: ${p.id}`);
       }
     }
-    if (reportedIds.size !== stagedPlugins.length) {
+    if (reportedIds.size !== builtIn.length) {
       throw new Error(
-        `staged host plugins count mismatch: host reported ${reportedIds.size}, staged ${stagedPlugins.length}`,
+        `staged host plugins count mismatch: host reported ${reportedIds.size}, staged ${builtIn.length}`,
       );
     }
+    if (seeded.size > 0) checkSeedCache(outDir, exeSuffix, seeded);
   }
 
   // 6. Generate THIRD-PARTY-NOTICES.txt: our plugins, the runtimes, and the npm packages and Rust crates
@@ -794,13 +764,12 @@ export async function stageResources(opts) {
           bins: [
             "nexteda-host",
             "nexteda-cred",
+            "nexteda-pkg",
             ...[...bareExecutables].map((b) => b.slice(0, b.length - exeSuffix.length)),
           ],
         }));
   const notices = buildThirdPartyNotices({
     stagedPlugins,
-    seedCacheEntries,
-    lean,
     nodeMeta,
     ngspiceMeta,
     withNgspice: Boolean(opts.withNgspice),
@@ -810,12 +779,10 @@ export async function stageResources(opts) {
 
   return {
     outDir,
-    lean,
     hostBinary: hostName,
     nodeSha256: nodeVerify.sha256,
     bareExecutables: [...bareExecutables].sort(),
     stagedPlugins: stagedPlugins.map(({ noticeText: _n, licenseRel: _l, ...rest }) => rest),
-    seedCacheCount: seedCacheEntries.length,
     ngspiceFileCount: ngspiceFiles.length,
     thirdPartyCounts: thirdParty ? { npm: thirdParty.npm.length, rust: thirdParty.rust.length } : null,
   };
@@ -831,8 +798,6 @@ function requireArgValue(argv, index, flag) {
 
 export function parseCliArgs(argv) {
   const opts = {
-    lean: false,
-    withSeedCache: false,
     withNgspice: false,
     skipSignatureCheck: false,
     skipNetProbe: false,
@@ -859,12 +824,10 @@ export function parseCliArgs(argv) {
     } else if (a === "--ngspice-dir") {
       opts.ngspiceDir = requireArgValue(argv, i, a);
       i++;
-    } else if (a === "--seed-cache-dir") {
-      opts.seedCacheDir = requireArgValue(argv, i, a);
+    } else if (a === "--seed-cache") {
+      opts.seedCache = requireArgValue(argv, i, a);
       i++;
-    } else if (a === "--lean") opts.lean = true;
-    else if (a === "--with-seed-cache") opts.withSeedCache = true;
-    else if (a === "--with-ngspice") opts.withNgspice = true;
+    } else if (a === "--with-ngspice") opts.withNgspice = true;
     else if (a === "--skip-signature-check") opts.skipSignatureCheck = true;
     else if (a === "--skip-net-probe") opts.skipNetProbe = true;
     else if (a === "--skip-host-check") opts.skipHostCheck = true;

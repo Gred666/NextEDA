@@ -11,7 +11,7 @@ import { useSheetFocus } from "../sheet/focus";
 import { pointingLine, pointingName, withSupplierParts } from "../sheet/pointing";
 import { Explained, Technical } from "../Technical";
 import styles from "./Chat.module.css";
-import { type AgentPart, type ChatItem, type ChatState, canSend } from "./chat-state";
+import { type AgentPart, type ChatItem, type ChatState, canSend, shownPhase } from "./chat-state";
 import { cardText, DecisionCard } from "./DecisionCard";
 import { Markdown } from "./Markdown";
 import { Signal } from "./Signal";
@@ -152,7 +152,7 @@ function useComposerMove(dock: RefObject<HTMLDivElement | null>, home: boolean) 
 
 /** 助手进程的状态。就绪时只给读屏（界面上没有要说的），有事时写在输入框左下角 */
 function WorkerStatus({ state, keyMissing }: { state: ChatState; keyMissing: boolean }) {
-  const phase = state.worker.phase;
+  const phase = shownPhase(state);
   // 助手进程起来了，但没有密钥就回答不了：状态要说实话，不能写「就绪」
   const blocked = phase === "ready" && keyMissing;
   const text = blocked

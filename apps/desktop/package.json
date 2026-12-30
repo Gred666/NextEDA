@@ -11,7 +11,6 @@
     "build": "electron-vite build",
     "dist": "electron-vite build && electron-builder --win nsis --x64 --publish never",
     "stage:win": "node scripts/stage-resources.mjs --target-dir ../../target/release --out .stage/resources",
-    "stage:win:lean": "node scripts/stage-resources.mjs --target-dir ../../target/release --out .stage/resources --lean",
     "dist:win": "pnpm run stage:win && electron-vite build && electron-builder --win nsis --x64 --publish never",
     "verify:stage": "node --test scripts/stage-resources.test.mjs scripts/third-party.test.mjs scripts/verify-installed.test.mjs",
     "lint": "biome check .",

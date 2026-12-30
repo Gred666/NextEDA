@@ -77,6 +77,28 @@ describe("经验库和没归类的确认", () => {
     const body = list?.items.flatMap((i) => [i.text, ...i.sub]) ?? [];
     const shown = [header + list?.lead, ...body, list?.note];
     expect(shown).toEqual(record.split("\n").map((l) => l.trim()));
+
+    // 插件确认转发格式（nexteda_experience__experience_write）同样逐行保留且起对标题
+    const pluginWrapped = [
+      "NextEDA 宿主转达插件确认请求：插件 本机经验库（nexteda.experience）工具 nexteda_experience__experience_write 请求你确认以下操作。",
+      "以下文字由插件提供，未经宿主核实，请仔细核对后再决定是否同意：",
+      "    | 写入本机经验库。以后所有项目的选型都会参考，请逐条核对是不是事实。",
+      "    | 1. 器件 Sensirion SHT40-AD1B-R2，封装 DFN-4，购买编号 C2909890 → 等级：手册核对过",
+      "    |    适用条件：3.3 V 供电，I²C",
+      "    | 同意后会重新核对，与上面不一致就不执行。",
+      "只有点击同意后插件才会继续执行；宿主只向插件返回同意或拒绝，不收集其他输入。",
+    ].join("\n");
+    expect(card(pluginWrapped, "nexteda_experience__experience_write")).toMatchObject({
+      title: "记进经验库",
+      approve: "记进去",
+    });
+    const pList = experienceList("nexteda_experience__experience_write", pluginWrapped);
+    expect(pList?.items).toHaveLength(1);
+    expect(pList?.items[0]?.sub).toEqual(["适用条件：3.3 V 供电，I²C"]);
+    expect(pList?.note).toBe("同意后会重新核对，与上面不一致就不执行。");
+    // 宿主多说了一句：不能挑着显示，按原文给人看
+    const more = pluginWrapped.replace("\n只有点击同意后", "\n（后面还有内容没有显示）\n只有点击同意后");
+    expect(experienceList("nexteda_experience__experience_write", more)).toBeUndefined();
   });
 
   it("作废记录和删除偏好各有说法，不说成删除文件", () => {

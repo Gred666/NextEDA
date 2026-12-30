@@ -135,6 +135,8 @@ fn install(root: &Path, ids: &[&str]) {
                 installed_at_ms: 0,
                 market: None,
                 withdrawals: Default::default(),
+                endorsement: None,
+                seeded: false,
                 source: Source::Folder {
                     location: "D:/插件".into(),
                 },
@@ -145,6 +147,7 @@ fn install(root: &Path, ids: &[&str]) {
     let state = StateFile {
         version: 1,
         plugins,
+        ..Default::default()
     };
     let path = root.join("数据 data/plugins/state.json");
     fs::write(path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
@@ -278,8 +281,15 @@ fn what_a_user_plugin_may_not_be() {
         m["files"] = json!(["main.mjs"]);
         m["permissions"] = json!({ "filesystem": "project-readonly", "network": "none", "externalBinary": ["node"] });
     };
+    let py_script = |m: &mut Value| {
+        m["kind"] = json!("process");
+        m["entry"] = json!("main.py");
+        m["files"] = json!(["main.py"]);
+        m["permissions"] = json!({ "filesystem": "project-readonly", "network": "none", "externalBinary": ["python"] });
+    };
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("main.mjs"), "").unwrap();
+    fs::write(dir.join("main.py"), "").unwrap();
     let check = |edit: &dyn Fn(&mut Value)| {
         let mut m = manifest("liwei.check", "检查");
         edit(&mut m);
@@ -288,12 +298,13 @@ fn what_a_user_plugin_may_not_be() {
     };
     assert_eq!(check(&|_| {}), Ok(()));
     assert_eq!(check(&script), Ok(()));
+    assert_eq!(check(&py_script), Ok(()));
     let refused = |edit: &dyn Fn(&mut Value), word: &str| {
         let message = check(edit).expect_err(word);
         assert!(message.contains(word), "{word}: {message}");
     };
     for id in ["nexteda.x", "nexteda", "nexteda-x"] {
-        refused(&|m| m["id"] = json!(id), "留给自带插件");
+        refused(&|m| m["id"] = json!(id), "留给 NextEDA");
     }
     refused(&|m| m["id"] = json!("a..b"), "id 只能用");
     for publisher in ["official", " Official ", "NextEDA", "官方"] {
@@ -341,7 +352,14 @@ fn what_a_user_plugin_may_not_be() {
         }
     };
     refused(&process("entry", json!("nexteda-eda-jlceda")), "只收 Node");
-    refused(&process("entry", json!("main.py")), "只收 Node");
+    refused(&process("entry", json!("main.sh")), "只收 Node");
+    refused(
+        &|m| {
+            py_script(m);
+            m["permissions"]["externalBinary"] = json!(["node"]);
+        },
+        "只能声明 python",
+    );
     refused(&process("entry", json!("other.mjs")), "没有列在 files");
     refused(
         &process("externalBinary", json!(["node", "python"])),
@@ -418,6 +436,18 @@ fn a_user_script_plugin_starts_and_a_broken_script_does_not_affect_it() {
     install(root, &["a.probe", "b.crash"]);
 
     let mut host = Host::start_with_node(root, &node);
+    // Process plugins stay idle at startup until first use.
+    let initial = host.call("plugins_list", json!({})).unwrap();
+    let initial_states: Vec<Value> = initial["structuredContent"]["plugins"].as_array().unwrap()
+        [1..]
+        .iter()
+        .map(|p| p["process"]["state"].clone())
+        .collect();
+    assert_eq!(initial_states, [json!("idle"), json!("idle")]);
+    // Trigger lazy startup on both plugins.
+    for id in ["a.probe", "b.crash"] {
+        let _ = host.call("plugins_verify_tool_pins", json!({ "pluginId": id }));
+    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let states = loop {
         let listed = host.call("plugins_list", json!({})).unwrap();

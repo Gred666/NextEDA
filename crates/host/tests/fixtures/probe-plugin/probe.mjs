@@ -36,6 +36,8 @@ const tools = {
     return {};
   },
   crash: () => process.exit(3),
+  // Answers after `ms`.
+  slow: ({ ms }) => new Promise((done) => setTimeout(done, ms, probe())),
   // Never answers. Leaves `started` in its run directory, and `cancelled` once the call is cancelled.
   hang: (_args, meta, id) => {
     const dir = meta?.['io.nexteda/runDir'] ?? null;
@@ -72,6 +74,7 @@ rl.on('line', (line) => {
       try {
         const out = tools[msg.params.name](msg.params.arguments ?? {}, msg.params._meta, msg.id);
         if (out === HANG) return;
+        if (out instanceof Promise) return void out.then((late) => reply({ content: [], structuredContent: late }));
         return reply({ content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out });
       } catch (e) {
         return reply({ content: [{ type: 'text', text: String(e.code || e.message) }], isError: true });

@@ -57,8 +57,9 @@ import { locateHost } from "./host-locate";
 import { readNotices } from "./notices";
 import { dropOverrides } from "./overrides";
 import { ProjectStore } from "./project-store";
-import { type SecretCrypto, SettingsStore } from "./settings-store";
+import { SettingsStore } from "./settings-store";
 import { parseSettingsUpdate } from "./settings-validate";
+import { systemCrypto } from "./system-crypto";
 import { applyTheme, titleBarOverlay, windowBackground } from "./theme";
 import { workerLaunch } from "./worker-config";
 import { type AgentClient, WorkerSupervisor } from "./worker-supervisor";
@@ -73,22 +74,7 @@ const WORKER_PATH = join(__dirname, "agent-worker.js");
 const WORKER_READY_TIMEOUT_MS = 15_000;
 const fromOwnPage = ownPage(PAGE_PATH, DEV_URL);
 
-// 密钥用系统的加密保存（Windows 是 DPAPI），异步接口：同步的那三个在 Electron 46 移除。Linux 上后端是明文（basic_text）
-// 等于没有保护，当作不能加密，设置页拒绝收密钥（docs/桌面端.md「设置与密钥」）
-const secretCrypto: SecretCrypto = {
-  async unavailableReason() {
-    if (!(await safeStorage.isAsyncEncryptionAvailable())) return "系统没有可用的密钥存储";
-    if (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text") {
-      return "没有检测到密码管理器（gnome-libsecret 或 kwallet），加密形同明文";
-    }
-    return undefined;
-  },
-  encrypt: (plain) => safeStorage.encryptStringAsync(plain),
-  async decrypt(cipher) {
-    const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(cipher);
-    return { plain: result, reEncrypt: shouldReEncrypt };
-  },
-};
+const secretCrypto = systemCrypto(safeStorage, process.platform);
 let settingsStore: SettingsStore | undefined;
 let projectStore: ProjectStore | undefined;
 let currentProject: ProjectView = { dir: null, trusted: false };

@@ -1,20 +1,21 @@
 //! Portable delivery ZIP bundle export for non-Git handoff to factories or users.
+//!
+//! All workspace containment, readonly/handover checks, symlink validation, and manifest/evidence
+//! assembly run in `nexteda-host`; the final streaming DEFLATE ZIP packing is delegated to the
+//! sibling `nexteda-pkg pack-zip` binary so `nexteda-host` carries zero `zip`/`flate2` code (#595).
 
+use crate::pkg_helper::{clean_stderr, pkg_exe};
 use crate::workspace::{
-    EvidenceList, PROJECT_DOCS, WorkspaceSession, create_unique_temp_file, display_path,
-    is_link_or_reparse, is_zero, path_is_within, validate_no_symlink_components,
+    EvidenceList, PROJECT_DOCS, WorkspaceSession, display_path, is_link_or_reparse, is_zero,
+    path_is_within, validate_no_symlink_components,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs;
+use std::io::Write;
 use std::path::Path;
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipWriter};
-
-const STREAM_BUF_BYTES: usize = 64 * 1024;
+use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -208,77 +209,112 @@ pub fn export_bundle(
     let mut manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
     manifest_bytes.push(b'\n');
     let manifest_sha256 = nexteda_plugin_sdk::hex_sha256(&manifest_bytes);
+    let manifest_json =
+        String::from_utf8(manifest_bytes).context("encode bundle manifest UTF-8")?;
 
-    let (tmp_path, tmp_file) = create_unique_temp_file(&canonical_parent, &file_name)?;
-    let write_res = (|| -> Result<u64> {
-        let mut zip = ZipWriter::new(tmp_file);
-        let zip_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-
-        let mut total_bytes: u64 = 0;
-        let mut buf = [0u8; STREAM_BUF_BYTES];
-        let project = selected
-            .iter()
-            .map(|(rel, sha)| (rel, session.root().join(rel), sha));
-        let behind = originals
-            .iter()
-            .map(|(name, (path, sha))| (name, path.clone(), sha));
-        for (rel, src, expected_sha) in project.chain(behind) {
-            if selected.contains_key(rel) {
-                validate_no_symlink_components(session.root(), rel)?;
-            }
-            let meta = fs::symlink_metadata(&src)
-                .with_context(|| format!("stat bundle source file {rel}"))?;
-            ensure!(
-                !is_link_or_reparse(&meta) && meta.is_file(),
-                "bundle source file is not a regular file: {rel}"
-            );
-            zip.start_file(rel, zip_opts)?;
-            let mut reader = File::open(&src)?;
-            let mut hasher = Sha256::new();
-            loop {
-                let n = reader.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&buf[..n]);
-                zip.write_all(&buf[..n])?;
-                total_bytes += n as u64;
-            }
-            let live_sha = format!("{:x}", hasher.finalize());
-            ensure!(
-                &live_sha == expected_sha,
-                "bundle source file changed during export: {rel}"
-            );
+    let mut entries = Vec::with_capacity(selected.len() + originals.len());
+    let project = selected
+        .iter()
+        .map(|(rel, sha)| (rel, session.root().join(rel), sha));
+    let behind = originals
+        .iter()
+        .map(|(name, (path, sha))| (name, path.clone(), sha));
+    for (rel, src, expected_sha) in project.chain(behind) {
+        if selected.contains_key(rel) {
+            validate_no_symlink_components(session.root(), rel)?;
         }
-
-        zip.start_file("MANIFEST.json", zip_opts)?;
-        zip.write_all(&manifest_bytes)?;
-        total_bytes += manifest_bytes.len() as u64;
-
-        let file = zip.finish()?;
-        file.sync_data()?;
-        drop(file);
-        fs::rename(&tmp_path, &final_path)?;
-        Ok(total_bytes)
-    })();
-
-    match write_res {
-        Ok(total_bytes) => Ok(BundleReport {
-            output_path: display_path(&final_path),
-            file_count: selected.len() + originals.len(),
-            original_files: originals.len(),
-            originals_not_included: originals_not_included.into_iter().collect(),
-            total_bytes,
-            manifest_sha256,
-            evidence_count: manifest.evidence.evidence.len(),
-            evidence_not_counted: (manifest.evidence.evidence.iter())
-                .filter(|e| e.integrity.problem().is_some())
-                .count(),
-            log_problems: manifest.evidence.log_problems,
-        }),
-        Err(err) => {
-            let _ = fs::remove_file(&tmp_path);
-            Err(err)
-        }
+        let meta =
+            fs::symlink_metadata(&src).with_context(|| format!("stat bundle source file {rel}"))?;
+        ensure!(
+            !is_link_or_reparse(&meta) && meta.is_file(),
+            "bundle source file is not a regular file: {rel}"
+        );
+        entries.push(ZipPackEntry {
+            archive_path: rel.clone(),
+            source_path: src.to_string_lossy().into_owned(),
+            expected_sha256: expected_sha.clone(),
+        });
     }
+
+    let total_bytes = run_pkg_pack_zip(&ZipPackRequest {
+        output_path: final_path.to_string_lossy().into_owned(),
+        manifest_json,
+        entries,
+    })?;
+
+    Ok(BundleReport {
+        output_path: display_path(&final_path),
+        file_count: selected.len() + originals.len(),
+        original_files: originals.len(),
+        originals_not_included: originals_not_included.into_iter().collect(),
+        total_bytes,
+        manifest_sha256,
+        evidence_count: manifest.evidence.evidence.len(),
+        evidence_not_counted: (manifest.evidence.evidence.iter())
+            .filter(|e| e.integrity.problem().is_some())
+            .count(),
+        log_problems: manifest.evidence.log_problems,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ZipPackEntry {
+    archive_path: String,
+    source_path: String,
+    expected_sha256: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ZipPackRequest {
+    output_path: String,
+    manifest_json: String,
+    entries: Vec<ZipPackEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ZipPackResponse {
+    total_bytes: u64,
+}
+
+fn run_pkg_pack_zip(req: &ZipPackRequest) -> Result<u64> {
+    let exe = pkg_exe()?;
+    let payload = serde_json::to_vec(req)?;
+    let mut cmd = Command::new(&exe);
+    cmd.arg("pack-zip")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("start package helper {}", exe.display()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(&payload)
+            .context("send pack-zip request to nexteda-pkg")?;
+    }
+    let output = child
+        .wait_with_output()
+        .context("wait for nexteda-pkg pack-zip")?;
+    if !output.status.success() {
+        let why = clean_stderr(&output.stderr);
+        if why.is_empty() {
+            bail!("package helper ended with {}", output.status);
+        }
+        bail!("{why}");
+    }
+    let resp: ZipPackResponse =
+        serde_json::from_slice(&output.stdout).context("parse nexteda-pkg pack-zip response")?;
+    Ok(resp.total_bytes)
 }
