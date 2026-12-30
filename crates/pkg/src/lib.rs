@@ -13,9 +13,10 @@ pub mod plugin_install;
 pub mod plugin_manager;
 pub mod plugin_test;
 pub mod seed_cache;
+pub mod site_login;
 mod system_proxy;
 pub mod trust;
 pub(crate) mod vendors;
-pub mod web_get;
+pub mod web_call;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

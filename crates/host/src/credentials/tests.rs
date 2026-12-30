@@ -29,6 +29,52 @@ fn only_the_known_plugin_and_executable_get_the_key() {
     assert!(ours(id, entry, &[JLCPCB_OPENAPI, JLCPCB_OPENAPI]).is_err());
 }
 
+/// Any plugin's, whoever wrote it: what counts is the one site, and where the plugin came from.
+#[test]
+fn a_login_is_for_the_site_and_the_source_of_the_plugin() {
+    let plugin = |id: &str, auth: Value, origin: &str| {
+        let mut manifest = manifest(id, "main.mjs", &[]);
+        manifest.permissions.network = "allowlist:api.example.com".into();
+        manifest.permissions.site_auth = serde_json::from_value(auth).unwrap();
+        LoadedPlugin {
+            dir: "x".into(),
+            manifest,
+            endorsement: None,
+            origin: Some(origin.into()),
+        }
+    };
+    let header = json!({ "ask": ["appId", "secret"],
+        "headers": { "X-Id": "{appId}", "X-Secret": "{secret}" } });
+    assert_eq!(
+        site_login(&plugin("li.stock", Value::Null, "folder:/a")),
+        None
+    );
+    let of = |id: &str, auth: &Value, origin: &str| {
+        site_login(&plugin(id, auth.clone(), origin)).unwrap()
+    };
+    let market = "market:https://m.example/marketplace.json";
+    let login = of("li.stock", &header, market);
+    assert_eq!(login.site, "api.example.com");
+    let said = what_for(&login);
+    for part in [
+        "li.stock",
+        "你在 https://api.example.com 的 appId、secret",
+        "插件来自 https://m.example/marketplace.json",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    // Another author's plugin under the same id, or another use of it, is another purpose.
+    let query = json!({ "ask": ["key"], "query": { "apiKey": "{key}" } });
+    let purposes = std::collections::BTreeSet::from([
+        login.purpose(),
+        of("li.stock", &header, "folder:/a").purpose(),
+        of("li.stock", &query, "folder:/a").purpose(),
+        of("li.other", &header, "folder:/a").purpose(),
+        of("nexteda.x", &header, "folder:/a").purpose(),
+    ]);
+    assert_eq!(purposes.len(), 5);
+}
+
 /// Only the program in the host's own directory will do, and it runs there, for the host's data
 /// directory.
 #[test]

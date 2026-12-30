@@ -10,7 +10,7 @@
 
 use crate::plugin_web::PluginWeb;
 use anyhow::{Context, Result, bail};
-use nexteda_plugin_sdk::web::HTTP_GET_METHOD;
+use nexteda_plugin_sdk::web::HTTP_METHOD;
 use rmcp::ClientHandler;
 use rmcp::model::{
     ClientCapabilities, ClientConfig, CustomRequest, CustomResult, ElicitRequestParams,
@@ -147,7 +147,7 @@ impl ClientHandler for PluginClient {
             caps.elicitation = Some(ElicitationCapability::default());
         }
         if self.web.is_some() {
-            caps.experimental = Some([(HTTP_GET_METHOD.to_owned(), Default::default())].into());
+            caps.experimental = Some([(HTTP_METHOD.to_owned(), Default::default())].into());
         }
         let config = ClientConfig::new(caps, Implementation::new("nexteda-host", crate::VERSION));
         if self.confirm.is_some() || self.web.is_some() {
@@ -180,7 +180,7 @@ impl ClientHandler for PluginClient {
         context: RequestContext<RoleClient>,
     ) -> std::result::Result<CustomResult, rmcp::ErrorData> {
         let web = match &self.web {
-            Some(web) if request.method == HTTP_GET_METHOD => web,
+            Some(web) if request.method == HTTP_METHOD => web,
             _ => {
                 return Err(rmcp::ErrorData::new(
                     ErrorCode::METHOD_NOT_FOUND,

@@ -237,6 +237,9 @@ jobs:
         run: cargo test --locked -p nexteda-host --test mcp_stdio cannot_get_out -- --nocapture
       - name: A page from the web for an installed plugin (needs the network)
         run: cargo test --locked -p nexteda-host --test mcp_stdio gets_a_page_from_the_web -- --ignored
+      - name: The same with the user's key (needs the network and the credential store)
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p nexteda-host --test mcp_stdio with_its_users_key -- --ignored
       - name: Everyday tools under guard-exec (needs the network)
         if: runner.os == 'Windows'
         run: cargo test --locked -p nexteda-host --test guard -- --ignored

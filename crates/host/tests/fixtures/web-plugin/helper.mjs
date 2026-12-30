@@ -1,11 +1,11 @@
-// Stands in for `nexteda-pkg web-get`, which reaches no server on this computer.
+// Stands in for `nexteda-pkg web-call`, which reaches no server on this computer.
 import { writeSync } from 'node:fs';
 import readline from 'node:readline';
 
 const say = (line) => writeSync(1, `${JSON.stringify(line)}\n`);
 let n = 0;
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
-  const { id, url } = JSON.parse(line);
+  const { id, want: { url } } = JSON.parse(line);
   const request = { url, sent: true, durationMs: 0, error: 'not answered' };
   const step = n++;
   say({ request: { n: step, request } });

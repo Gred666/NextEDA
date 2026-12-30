@@ -79,6 +79,7 @@ impl McpClient {
             let mut cargo = Command::new(env!("CARGO"));
             cargo
                 .args(["build", "--locked", "--workspace", "--bin", "nexteda-pkg"])
+                .args(["--bin", "nexteda-cred"])
                 .current_dir(env!("CARGO_MANIFEST_DIR"));
             if !cfg!(debug_assertions) {
                 cargo.arg("--release");
@@ -2892,6 +2893,16 @@ fn plugin_manager_binds_the_approval_to_what_the_modern_card_showed() -> Result<
 /// Install a plugin that may use `site`, let it ask for `urls` in one call, and return what it got
 /// and the requests on the call's receipt. On Windows it runs in a container.
 fn pages_for_an_installed_plugin(site: &str, urls: &[&str]) -> Result<Option<(Value, Vec<Value>)>> {
+    pages_with_a_key(site, urls, None)
+}
+
+/// The same, for a plugin whose site wants its user's key. `key` is entered before the call and
+/// removed after it; empty for none.
+fn pages_with_a_key(
+    site: &str,
+    urls: &[&str],
+    key: Option<&str>,
+) -> Result<Option<(Value, Vec<Value>)>> {
     let Some((node, major)) = node_with_permission() else {
         eprintln!("skipped: needs node 22.13+ on PATH");
         return Ok(None);
@@ -2906,7 +2917,7 @@ fn pages_for_an_installed_plugin(site: &str, urls: &[&str]) -> Result<Option<(Va
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/web-plugin/web.mjs"),
         source.join("web.mjs"),
     )?;
-    let manifest = json!({
+    let mut manifest = json!({
         "schemaVersion": 1, "id": "test.probe", "name": "web", "description": "取网页",
         "version": "1.0.0", "kind": "process", "license": "MIT", "entry": "web.mjs",
         "files": ["web.mjs"],
@@ -2914,6 +2925,10 @@ fn pages_for_an_installed_plugin(site: &str, urls: &[&str]) -> Result<Option<(Va
                          "externalBinary": ["node"] },
         "signature": { "publisher": "test", "status": "unsigned" }
     });
+    if key.is_some() {
+        manifest["permissions"]["siteAuth"] =
+            json!({ "ask": ["key"], "headers": { "X-API-Key": "{key}" } });
+    }
     fs::write(source.join("nexteda-plugin.json"), manifest.to_string())?;
     let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
     manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
@@ -2923,13 +2938,25 @@ fn pages_for_an_installed_plugin(site: &str, urls: &[&str]) -> Result<Option<(Va
     let asked = &manager.server_requests.last().context("prompt")?["params"];
     let text = asked["message"].as_str().context("message")?;
     assert!(text.contains(&format!("还会：联网，只查 {site}")), "{text}");
-    assert_eq!(asked["_meta"]["io.nexteda/card"]["sites"], json!([site]));
+    let card = &asked["_meta"]["io.nexteda/card"];
+    assert_eq!(card["sites"], json!([site]));
+    assert_eq!(card["usesKey"], key.is_some());
+    assert_eq!(
+        text.contains(&format!("你在 {site} 的密钥")),
+        key.is_some(),
+        "{text}"
+    );
     manager.shutdown()?;
 
     let mut envs = node_env(&node, major);
     envs.push(("NEXTEDA_DATA_DIR", data.to_str().context("data dir")?));
     let mut client = McpClient::spawn_with_env(&project, builtins.path(), false, None, &[], &envs)?;
     approve_probe(&mut client)?;
+    let entered = key.filter(|key| !key.is_empty());
+    if let Some(key) = entered {
+        let (ok, said) = credentials(&data, "set", key)?;
+        assert!(ok && said.contains(site) && !said.contains(key), "{said}");
+    }
     let call = client.request(
         "tools/call",
         json!({
@@ -2937,7 +2964,13 @@ fn pages_for_an_installed_plugin(site: &str, urls: &[&str]) -> Result<Option<(Va
             "arguments": { "urls": urls },
             "_meta": { "io.nexteda/network": { "call": "the client's own" } }
         }),
-    )?;
+    );
+    // Before anything can fail, or the key stays behind.
+    if entered.is_some() {
+        let (ok, said) = credentials(&data, "remove", "")?;
+        assert!(ok && said.contains("删掉了"), "{said}");
+    }
+    let call = call?;
     let text = call["result"]["content"][0]["text"]
         .as_str()
         .with_context(|| call.to_string())?;
@@ -2947,6 +2980,53 @@ fn pages_for_an_installed_plugin(site: &str, urls: &[&str]) -> Result<Option<(Va
     let requests = requests.context("webRequests")?.clone();
     client.shutdown()?;
     Ok(Some((pages, requests)))
+}
+
+/// `nexteda-host credentials <action> test.probe`.
+fn credentials(data: &Path, action: &str, input: &str) -> Result<(bool, String)> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+        .args(["credentials", action, "test.probe"])
+        .env("NEXTEDA_DATA_DIR", data)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    writeln!(child.stdin.take().context("stdin")?, "{input}")?;
+    let out = child.wait_with_output()?;
+    let said = [out.stdout, out.stderr].concat();
+    Ok((
+        out.status.success(),
+        String::from_utf8_lossy(&said).into_owned(),
+    ))
+}
+
+/// Nobody has entered a key, or this computer has no store for one: the plugin is told, and the
+/// site is not asked without it.
+#[test]
+fn mcp_stdio_a_plugin_whose_user_entered_no_key_asks_for_nothing() -> Result<()> {
+    let urls = ["https://parts.invalid/C1"];
+    let Some((pages, requests)) = pages_with_a_key("parts.invalid", &urls, Some(""))? else {
+        return Ok(());
+    };
+    let error = pages[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains("密钥"), "{pages}");
+    assert_eq!((requests.len(), &requests[0]["sent"]), (1, &json!(false)));
+    Ok(())
+}
+
+/// From the system credential store into a request to a real site. `web_call`'s own tests show what
+/// the site gets and what comes back; this shows that the programs find each other and the key.
+#[test]
+#[ignore = "needs the network and touches the system credential store"]
+fn mcp_stdio_an_installed_plugin_gets_a_page_with_its_users_key() -> Result<()> {
+    let urls = ["https://example.com/"];
+    let asked = pages_with_a_key("example.com", &urls, Some("made-up-key-123"))?;
+    let (pages, requests) = asked.context("node")?;
+    assert_eq!(pages[0]["status"], 200, "{pages}");
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let told = format!("{pages} {requests:?}");
+    assert!(!told.contains("made-up-key"), "{told}");
+    Ok(())
 }
 
 /// What was requested for a plugin, and what was refused, is in the call's receipt. The plugin gets

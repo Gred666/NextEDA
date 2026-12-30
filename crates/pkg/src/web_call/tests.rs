@@ -3,7 +3,7 @@
 
 use super::*;
 use std::collections::BTreeMap;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::AtomicUsize;
 use tokio::io::DuplexStream;
@@ -35,7 +35,11 @@ fn local(domains: &[&str], names: &[(&'static str, &[&str])]) -> Rig {
         .map(|(name, ips)| (*name, ips.iter().map(|ip| ip.parse().unwrap()).collect()))
         .collect();
     Rig {
-        domains: domains.iter().map(|d| (*d).to_owned()).collect(),
+        scope: WebScope {
+            sites: domains.iter().map(|d| (*d).to_owned()).collect(),
+            ..Default::default()
+        },
+        login: None,
         limits: Limits {
             acl: Acl::new()
                 .deny_local_network()
@@ -49,7 +53,8 @@ fn local(domains: &[&str], names: &[(&'static str, &[&str])]) -> Rig {
 }
 
 struct Rig {
-    domains: Vec<String>,
+    scope: WebScope,
+    login: Option<Login>,
     limits: Limits,
 }
 
@@ -58,14 +63,30 @@ impl Rig {
     fn call(self) -> Call {
         let (input, there) = tokio::io::duplex(64 * 1024);
         let (out, lines) = tokio::io::duplex(64 * 1024);
-        let get = WebGet::new(self.domains, self.limits, out).unwrap();
+        let web = Web::new(self.scope, self.login, self.limits, out).unwrap();
         Call {
             input,
             lines: BufReader::new(lines).lines(),
-            served: tokio::spawn(get.serve(BufReader::new(there))),
+            served: tokio::spawn(web.serve(BufReader::new(there))),
             requests: BTreeMap::new(),
             asked: 0,
         }
+    }
+
+    /// Its user has a key at the site, which wants it as `place` says.
+    fn with_key(mut self, place: &str, key: Result<&'static str, &'static str>) -> Self {
+        let auth: Value = serde_json::from_str(place).unwrap();
+        self.login = Some(Login::new(Box::new(move || {
+            let key = key.map_err(str::to_owned)?;
+            let auth = serde_json::from_value(auth.clone()).unwrap();
+            Ok(Entered::new(auth, [("key".into(), key.into())].into()))
+        })));
+        self
+    }
+
+    fn submitting(mut self, submit: &[&str]) -> Self {
+        self.scope.submit = submit.iter().map(|s| (*s).to_owned()).collect();
+        self
     }
 
     /// The control: no address is refused.
@@ -78,6 +99,8 @@ impl Rig {
 struct Server {
     port: u16,
     hits: Arc<AtomicUsize>,
+    /// The first line and headers of each request, an empty line and what came with it.
+    heads: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Server {
@@ -93,22 +116,38 @@ impl Server {
         let port = listener.local_addr().unwrap().port();
         let hits = Arc::new(AtomicUsize::new(0));
         let (seen, answer) = (hits.clone(), Arc::new(answer));
+        let heads = Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let kept = heads.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 seen.fetch_add(1, Ordering::SeqCst);
-                let answer = answer.clone();
+                let (answer, kept) = (answer.clone(), kept.clone());
                 std::thread::spawn(move || {
-                    let mut lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+                    let mut from = std::io::BufReader::new(stream.try_clone().unwrap());
+                    let mut lines = from.by_ref().lines();
                     let Some(Ok(request)) = lines.next() else {
                         return;
                     };
-                    while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+                    let mut head = request.clone();
+                    let mut length = 0;
+                    for line in lines.map_while(|l| l.ok().filter(|l| !l.is_empty())) {
+                        if let Some(n) = line.to_lowercase().strip_prefix("content-length: ") {
+                            length = n.parse().unwrap();
+                        }
+                        head.push('\n');
+                        head.push_str(&line);
+                    }
+                    let mut body = vec![0; length];
+                    from.read_exact(&mut body).unwrap();
+                    head.push_str("\n\n");
+                    head.push_str(&String::from_utf8(body).unwrap());
+                    kept.lock().unwrap().push(head);
                     answer(request.split(' ').nth(1).unwrap(), &mut stream);
                 });
             }
         });
-        Self { port, hits }
+        Self { port, hits, heads }
     }
 
     fn hits(&self) -> usize {
@@ -139,9 +178,9 @@ struct Call {
 }
 
 impl Call {
-    async fn ask(&mut self, url: &str) -> u64 {
+    async fn ask(&mut self, want: Value) -> u64 {
         self.asked += 1;
-        let ask = json!({ "id": self.asked, "url": url });
+        let ask = json!({ "id": self.asked, "want": want });
         let line = format!("{ask}\n");
         self.input.write_all(line.as_bytes()).await.unwrap();
         self.asked
@@ -161,8 +200,12 @@ impl Call {
 
     /// One page, and the requests it took.
     async fn get(&mut self, url: &str) -> (Result<Value, String>, Vec<WebRequest>) {
+        self.want(json!({ "url": url })).await
+    }
+
+    async fn want(&mut self, want: Value) -> (Result<Value, String>, Vec<WebRequest>) {
         self.requests.clear();
-        let id = self.ask(url).await;
+        let id = self.ask(want).await;
         let (answered, page) = self.answer().await;
         assert_eq!(answered, id);
         (page, self.requests.values().cloned().collect())
@@ -171,8 +214,11 @@ impl Call {
 
 #[test]
 fn only_plain_https_addresses_of_the_named_sites_pass() {
-    let sites = vec!["api.example.com".into()];
-    let http = WebGet::new(sites, Limits::default(), tokio::io::sink()).unwrap();
+    let scope = WebScope {
+        sites: vec!["api.example.com".into()],
+        ..Default::default()
+    };
+    let http = Web::new(scope, None, Limits::default(), tokio::io::sink()).unwrap();
     for good in [
         "https://api.example.com/v1?q=C1",
         "https://API.example.com",
@@ -379,7 +425,7 @@ async fn when_the_call_is_over_so_is_what_is_under_way() {
     let url = format!("http://parts.example:{}/", server.port);
     // One more than run side by side.
     for _ in 0..=MAX_PARALLEL {
-        call.ask(&url).await;
+        call.ask(json!({ "url": url })).await;
     }
     while server.hits() < MAX_PARALLEL {
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -416,4 +462,174 @@ async fn one_call_cannot_send_without_end() {
     );
     drop(call.input);
     call.served.await.unwrap().unwrap();
+}
+
+const HEADER: &str = r#"{"ask":["key"],"headers":{"X-API-Key":"{key}"}}"#;
+const QUERY: &str = r#"{"ask":["key"],"query":{"apiKey":"{key}"}}"#;
+
+#[tokio::test]
+async fn the_users_key_reaches_the_site_and_nobody_else() {
+    // A site that repeats all it was sent, the way error pages do.
+    let server = Server::start("127.0.0.1", |path, s| {
+        let body = format!("no such page: {path} ab+/cd== {{\"key\":\"ab+\\/cd==\"}}");
+        let head = format!(
+            "Content-Type: text/ab+/cd==\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        reply(s, "404 Not Found", &head, body.as_bytes());
+    });
+    let names: [(&str, &[&str]); 1] = [("parts.example", &["127.0.0.1"])];
+    let url = format!("http://parts.example:{}/v1?q=C1", server.port);
+    for (place, sent_as) in [
+        (HEADER, "x-api-key: ab+/cd=="),
+        (QUERY, "GET /v1?q=C1&apiKey=ab%2B%2Fcd%3D%3D HTTP/1.1"),
+    ] {
+        let rig = local(&["parts.example"], &names).with_key(place, Ok("ab+/cd=="));
+        let (answer, sent) = rig.call().get(&url).await;
+        let head = server.heads.lock().unwrap().pop().unwrap();
+        assert!(head.contains(sent_as), "{head}");
+        let answer = answer.unwrap();
+        let told = format!("{answer} {sent:?}");
+        assert!(!told.contains("cd==") && !told.contains("cd%3D"), "{told}");
+        assert!(told.contains("[key removed]"), "{told}");
+        // Neither the address in the answer nor the one on record says there was a key.
+        assert_eq!((&answer["url"], &sent[0].url), (&json!(url), &url));
+        let body = answer["body"].as_str().unwrap();
+        assert_eq!(sent[0].sha256, Some(hex_sha256(body.as_bytes())));
+    }
+    // The control: without a key none is sent.
+    local(&["parts.example"], &names)
+        .call()
+        .get(&url)
+        .await
+        .0
+        .unwrap();
+    let head = server.heads.lock().unwrap().pop().unwrap();
+    assert!(!head.to_lowercase().contains("key"), "{head}");
+}
+
+#[tokio::test]
+async fn a_request_with_a_key_does_not_follow_the_site_elsewhere() {
+    let server = Server::start("127.0.0.1", |path, s| match path.starts_with("/page") {
+        true => ok(s, b"page"),
+        false => reply(s, "302 Found", "Location: /page\r\n", b""),
+    });
+    let names: [(&str, &[&str]); 1] = [("parts.example", &["127.0.0.1"])];
+    let url = format!("http://parts.example:{}/", server.port);
+    let rig = local(&["parts.example"], &names).with_key(HEADER, Ok("k-12345678"));
+    let (answer, sent) = rig.call().get(&url).await;
+    assert!(answer.unwrap_err().contains("不跟过去"));
+    assert_eq!((server.hits(), sent.len()), (1, 1));
+    let (answer, _) = local(&["parts.example"], &names).call().get(&url).await;
+    assert_eq!(answer.unwrap()["body"], "page");
+}
+
+#[tokio::test]
+async fn without_the_key_the_site_is_not_asked_and_the_reason_is_given() {
+    let server = Server::start("127.0.0.1", |_, s| ok(s, b"hello"));
+    let names: [(&str, &[&str]); 1] = [("parts.example", &["127.0.0.1"])];
+    let url = format!("http://parts.example:{}/", server.port);
+    let rig = local(&["parts.example"], &names).with_key(QUERY, Err("还没有录入"));
+    let mut http = rig.call();
+    let (answer, sent) = http.get(&url).await;
+    assert_eq!(answer.unwrap_err(), "还没有录入");
+    // On record like any other refusal.
+    assert_eq!((server.hits(), sent.len(), sent[0].sent), (0, 1, false));
+    assert_eq!(sent[0].error.as_deref(), Some("还没有录入"));
+    // An address the plugin may not use is refused for that, with a key or without.
+    let (answer, _) = http.get("http://other.example/").await;
+    assert!(answer.unwrap_err().contains("other.example"));
+}
+
+#[tokio::test]
+async fn a_failed_connection_does_not_quote_the_key() {
+    // Hangs up without an answer. A port nobody listens on takes Windows two seconds to refuse.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || listener.incoming().for_each(drop));
+    let names: [(&str, &[&str]); 1] = [("parts.example", &["127.0.0.1"])];
+    let rig = local(&["parts.example"], &names).with_key(QUERY, Ok("ab+/cd=="));
+    let url = format!("http://parts.example:{port}/?q=1");
+    let (answer, sent) = rig.call().get(&url).await;
+    let told = format!("{answer:?} {sent:?}");
+    assert!(told.contains("连不上") && !told.contains("cd"), "{told}");
+}
+
+#[tokio::test]
+async fn something_is_sent_only_to_an_address_the_manifest_writes_out() {
+    let server = Server::start("127.0.0.1", |_, s| ok(s, b"taken"));
+    let names: [(&str, &[&str]); 1] = [("parts.example", &["127.0.0.1"])];
+    let base = format!("http://parts.example:{}", server.port);
+    let mut call = local(&["parts.example"], &names)
+        .submitting(&["POST /v1/find"])
+        .call();
+    let body = r#"{"codes":["C1"]}"#;
+    let post =
+        |path: &str| json!({ "url": format!("{base}{path}"), "method": "POST", "body": body });
+
+    let (answer, sent) = call.want(post("/v1/find?n=1")).await;
+    assert_eq!(answer.unwrap()["body"], "taken");
+    let head = server.heads.lock().unwrap().pop().unwrap();
+    assert!(head.starts_with("POST /v1/find?n=1 HTTP/1.1"), "{head}");
+    assert!(
+        head.to_lowercase()
+            .contains("content-type: application/json"),
+        "{head}"
+    );
+    assert!(head.ends_with(body), "{head}");
+    // What went along is on record by its size and hash.
+    assert_eq!(sent[0].method.as_deref(), Some("POST"));
+    assert_eq!(sent[0].sent_bytes, Some(body.len() as u64));
+    assert_eq!(sent[0].sent_sha256, Some(hex_sha256(body.as_bytes())));
+
+    let with = |key: &str, value: Value| {
+        let mut want = post("/v1/find");
+        want[key] = value;
+        want
+    };
+    let form = with("contentType", json!("application/x-www-form-urlencoded"));
+    call.want(form).await.0.unwrap();
+    let head = server.heads.lock().unwrap().pop().unwrap();
+    assert!(head.contains("x-www-form-urlencoded"), "{head}");
+
+    let hits = server.hits();
+    for (bad, why) in [
+        (post("/v1/order"), "POST /v1/order 不能提交"),
+        (post("/v1/find/"), "不能提交"),
+        (post("/v1/%66ind"), "不能提交"),
+        (with("method", json!("PUT")), "PUT /v1/find 不能提交"),
+        (with("method", json!("post")), "不能提交"),
+        (with("method", json!("GET")), "不带 body"),
+        (with("contentType", json!("a\r\nHost: b")), "contentType"),
+        (
+            with("body", json!("a".repeat(MAX_SENT_BYTES + 1))),
+            "最多提交 256 KB",
+        ),
+    ] {
+        let (answer, sent) = call.want(bad.clone()).await;
+        let error = answer.unwrap_err();
+        assert!(error.contains(why), "{error}");
+        assert!(!sent[0].sent);
+    }
+    let mut none = local(&["parts.example"], &names).call();
+    let (answer, _) = none.want(post("/v1/find")).await;
+    assert!(answer.unwrap_err().contains("没有声明提交地址"));
+    assert_eq!(server.hits(), hits);
+}
+
+#[tokio::test]
+async fn what_was_sent_is_not_sent_on() {
+    let server = Server::start("127.0.0.1", |path, s| match path {
+        "/v1/find" => reply(s, "307 Temporary Redirect", "Location: /v1/other\r\n", b""),
+        _ => ok(s, b"other"),
+    });
+    let names: [(&str, &[&str]); 1] = [("parts.example", &["127.0.0.1"])];
+    let rig = local(&["parts.example"], &names).submitting(&["POST /v1/find", "POST /v1/other"]);
+    let url = format!("http://parts.example:{}/v1/find", server.port);
+    let (answer, _) = rig
+        .call()
+        .want(json!({ "url": url, "method": "POST" }))
+        .await;
+    assert!(answer.unwrap_err().contains("不跟过去"));
+    assert_eq!(server.hits(), 1);
 }

@@ -12,6 +12,7 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -71,6 +72,27 @@ impl Credential {
             Credential::None { reason } => json!({ "mode": "none", "reason": reason }),
         }
     }
+}
+
+/// What the user entered for the one site a plugin uses (#579), and what it was entered for. The
+/// two are one value, so that an entry can never end up with another purpose.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Login {
+    purpose: String,
+    entries: BTreeMap<String, String>,
+}
+
+/// What `nexteda-cred login get` prints, for `nexteda-pkg web-call` alone.
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum LoginAnswer {
+    Live {
+        entries: BTreeMap<String, String>,
+    },
+    None,
+    /// Entered for another site, another use of it or another author's plugin.
+    Changed,
 }
 
 /// The operating system's credential store, or a stand-in for tests.
@@ -205,6 +227,66 @@ impl Credentials {
         format!("{id}@{}", self.data_dir.display())
     }
 
+    fn login_account(&self, plugin: &str) -> Result<String> {
+        ensure!(
+            !plugin.is_empty()
+                && plugin.len() <= 180
+                && plugin
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b)),
+            "invalid plugin id {plugin:?}"
+        );
+        Ok(self.account(&format!("login:{plugin}")))
+    }
+
+    /// `purpose` is what the host worked out from the installed plugin (`SiteLogin::purpose`).
+    pub fn set_login(
+        &self,
+        plugin: &str,
+        purpose: &str,
+        entries: BTreeMap<String, String>,
+    ) -> Result<()> {
+        let account = self.login_account(plugin)?;
+        ensure!(
+            purpose.len() == 64 && purpose.bytes().all(|b| b.is_ascii_hexdigit()),
+            "the purpose of a login is a SHA-256"
+        );
+        ensure!(!entries.is_empty(), "nothing to save");
+        for (name, value) in &entries {
+            // These go into a header or an address; anything else is a paste mistake.
+            ensure!(
+                (1..=512).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic()),
+                "{name} 是 1 到 512 个英文字符，中间没有空格"
+            );
+        }
+        let kept = Login {
+            purpose: purpose.to_owned(),
+            entries,
+        };
+        self.store.set(&account, &serde_json::to_string(&kept)?)
+    }
+
+    pub fn login(&self, plugin: &str, purpose: &str) -> Result<LoginAnswer> {
+        let Some(kept) = self.store.get(&self.login_account(plugin)?)? else {
+            return Ok(LoginAnswer::None);
+        };
+        // The parse error could quote a secret.
+        let Ok(kept) = serde_json::from_str::<Login>(&kept) else {
+            bail!("the saved login is not readable; enter it again");
+        };
+        Ok(match kept.purpose == purpose {
+            true => LoginAnswer::Live {
+                entries: kept.entries,
+            },
+            false => LoginAnswer::Changed,
+        })
+    }
+
+    /// `false` when there was none.
+    pub fn remove_login(&self, plugin: &str) -> Result<bool> {
+        self.store.delete(&self.login_account(plugin)?)
+    }
+
     fn sample_marker(&self, id: &str) -> PathBuf {
         self.data_dir.join("supply").join(format!("{id}.sample"))
     }
@@ -272,7 +354,6 @@ impl Credentials {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
     #[derive(Clone, Default)]
@@ -398,6 +479,62 @@ mod tests {
         assert_eq!(mode(&credentials), "sample");
 
         assert!(Credentials::new(Path::new("relative"), Box::new(MemoryStore::default())).is_err());
+    }
+
+    #[test]
+    fn a_login_is_given_out_only_for_what_it_was_entered_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MemoryStore::default();
+        let credentials = Credentials::new(dir.path(), Box::new(store.clone())).unwrap();
+        let (this, other) = ("a".repeat(64), "b".repeat(64));
+        let ask = |plugin: &str, purpose: &str| credentials.login(plugin, purpose).unwrap();
+        let entries = |value: &str| BTreeMap::from([("key".to_owned(), value.to_owned())]);
+        let set = |plugin: &str, purpose: &str, value: &str| {
+            credentials.set_login(plugin, purpose, entries(value))
+        };
+        assert_eq!(ask("li.stock", &this), LoginAnswer::None);
+        set("li.stock", &this, "key-12345").unwrap();
+        let live = LoginAnswer::Live {
+            entries: entries("key-12345"),
+        };
+        assert_eq!(ask("li.stock", &this), live);
+        assert_eq!(ask("li.stock", &other), LoginAnswer::Changed);
+        assert_eq!(ask("li.other", &this), LoginAnswer::None);
+
+        // Entered again, for something else: the old purpose goes with the old entry.
+        set("li.stock", &other, "key-67890").unwrap();
+        assert_eq!(ask("li.stock", &this), LoginAnswer::Changed);
+        assert!(credentials.remove_login("li.stock").unwrap());
+        assert!(!credentials.remove_login("li.stock").unwrap());
+        assert_eq!(ask("li.stock", &other), LoginAnswer::None);
+
+        for bad in [
+            "",
+            "has a space in it",
+            "line\nbreak-line",
+            &"k".repeat(513),
+        ] {
+            let error = set("li.stock", &this, bad).unwrap_err().to_string();
+            assert!(bad.is_empty() || !error.contains(bad), "{error}");
+        }
+        assert!(
+            credentials
+                .set_login("li.stock", &this, BTreeMap::new())
+                .is_err()
+        );
+        for plugin in ["", "../a", "A.b", "a@b"] {
+            assert!(set(plugin, &this, "key-12345").is_err());
+        }
+        assert!(set("li.stock", "x", "key-12345").is_err());
+        let account = credentials.login_account("li.stock").unwrap();
+        let unreadable = r#"{"purpose":"x","entries":"leaky-value"}"#;
+        store
+            .entries
+            .lock()
+            .unwrap()
+            .insert(account, unreadable.into());
+        let error = credentials.login("li.stock", &this).unwrap_err();
+        assert!(!format!("{error:?}").contains("leaky"), "{error:?}");
     }
 
     #[test]

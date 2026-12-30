@@ -416,6 +416,8 @@ impl Installer<'_> {
         if dir.parent() == Some(&self.plugins_dir().join("store")) && dir.file_name().is_some() {
             let _ = fs::remove_dir_all(dir);
         }
+        // Whatever this version asks for: an earlier one may have had its user enter something.
+        crate::site_login::forget(self.data_dir, id);
         Ok(())
     }
 

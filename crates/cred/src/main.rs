@@ -1,5 +1,6 @@
 use anyhow::{Result, bail};
-use nexteda_cred::{ApiKey, Credential, Credentials};
+use nexteda_cred::{ApiKey, Credential, Credentials, LoginAnswer};
+use std::collections::BTreeMap;
 use std::env;
 use std::io::{BufRead, IsTerminal};
 
@@ -15,9 +16,49 @@ fn main() -> Result<()> {
             println!("nexteda-cred {}", nexteda_cred::VERSION);
             Ok(())
         }
+        ["login", "remove", plugin] => {
+            match Credentials::open()?.remove_login(plugin)? {
+                true => println!("{plugin}：录入的删掉了"),
+                false => println!("{plugin}：没有录入过"),
+            }
+            Ok(())
+        }
+        ["login", action, plugin, purpose, names @ ..] => login(action, plugin, purpose, names),
         [action, id] => run(action, id),
-        _ => bail!("usage: nexteda-cred --version | set|sample|status|remove|get jlcpcb-openapi"),
+        _ => bail!(USAGE),
     }
+}
+
+const USAGE: &str = "usage: nexteda-cred --version | set|sample|status|remove|get jlcpcb-openapi | login set <plugin> <purpose> <name>... | login status|get <plugin> <purpose> | login remove <plugin>";
+
+/// What a plugin's site wants from its user. `nexteda-host credentials` has said what it is for.
+fn login(action: &str, plugin: &str, purpose: &str, names: &[&str]) -> Result<()> {
+    let credentials = Credentials::open()?;
+    match (action, names) {
+        ("set", [_, ..]) => {
+            let mut entries = BTreeMap::new();
+            for name in names {
+                entries.insert((*name).to_owned(), read_secret(name)?);
+            }
+            credentials.set_login(plugin, purpose, entries)?;
+            println!("{plugin}：存进系统凭据库了");
+        }
+        ("status", []) => println!(
+            "{plugin}：{}",
+            match credentials.login(plugin, purpose)? {
+                LoginAnswer::Live { .. } => "录入过了",
+                LoginAnswer::None => "还没有录入",
+                LoginAnswer::Changed =>
+                    "录入过的不会再用：插件换了来源、网站或密钥的用法，要重新录入",
+            }
+        ),
+        ("get", []) => {
+            let answer = credentials.login(plugin, purpose)?;
+            println!("{}", serde_json::to_string(&answer)?);
+        }
+        _ => bail!(USAGE),
+    }
+    Ok(())
 }
 
 /// Manage or fetch a service key. Keys are read from the terminal or stdin, never from the command
@@ -54,7 +95,7 @@ fn run(action: &str, id: &str) -> Result<()> {
             let payload = credentials.load(id).meta();
             println!("{}", serde_json::to_string(&payload)?);
         }
-        _ => bail!("usage: nexteda-cred --version | set|sample|status|remove|get jlcpcb-openapi"),
+        _ => bail!(USAGE),
     }
     Ok(())
 }

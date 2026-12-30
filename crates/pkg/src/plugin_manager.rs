@@ -116,6 +116,19 @@ fn also(m: &PluginManifest) -> Vec<String> {
             sites.join("、")
         ));
     }
+    if !m.permissions.submit.is_empty() {
+        more.push(format!(
+            "向 {} 提交内容，不再每次问你：{}",
+            sites.join("、"),
+            m.permissions.submit.join("、")
+        ));
+    }
+    if m.permissions.site_auth.is_some() {
+        more.push(format!(
+            "用你在 {} 的密钥：要你自己录入，只用来联这个网站，插件看不到",
+            sites.join("、")
+        ));
+    }
     if m.permissions.data == DataScope::PluginData {
         more.push("在你电脑上它自己的文件夹里存东西，别的项目里也能用".to_owned());
     }
@@ -139,11 +152,19 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<String> {
     let output = |m: &PluginManifest| m.permissions.output == OutputScope::RunDir;
     let data = |m: &PluginManifest| m.permissions.data == DataScope::PluginData;
     let code = |m: &PluginManifest| m.kind.runs();
+    let submits = |m: &PluginManifest| m.permissions.submit.clone();
+    let more_submits = submits(new)
+        .into_iter()
+        .filter(|to| !submits(old).contains(to));
     [
         (code(new) && !code(old), "运行插件自带的程序"),
         (project(new) && !project(old), "读这个项目里的文件"),
         (output(new) && !output(old), "在项目里保存结果文件"),
         (data(new) && !data(old), "跨项目保存插件自己的数据"),
+        (
+            new.permissions.site_auth.is_some() && old.permissions.site_auth.is_none(),
+            "用你在那个网站的密钥",
+        ),
         (
             new.permissions.confirm && !old.permissions.confirm,
             "通过宿主向你弹出确认请求",
@@ -166,6 +187,7 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<String> {
     .filter(|(more, _)| *more)
     .map(|(_, words)| words.to_owned())
     .chain(more_sites.map(|site| format!("联网查 {site}")))
+    .chain(more_submits.map(|to| format!("提交内容：{to}")))
     .collect()
 }
 
@@ -565,7 +587,9 @@ impl PluginManager {
             "change": if update { "update" } else { "install" },
             "id": m.id, "name": m.name, "description": description, "version": m.version,
             "previousVersion": old.as_ref().map(|o| o.version.clone()),
-            "reads": reads, "sites": sites(m), "wont": wont, "also": also, "adds": adds,
+            "reads": reads, "sites": sites(m),
+            "usesKey": m.permissions.site_auth.is_some(),
+            "submits": m.permissions.submit, "wont": wont, "also": also, "adds": adds,
             "views": m.views.iter().map(|v| v.title.as_str()).collect::<Vec<_>>(),
             "source": staged.source, "market": staged.market, "digest": staged.inspected.digest,
             "endorsement": endorsement, "reviewed": reviewed,
@@ -1013,5 +1037,18 @@ mod tests {
         assert_eq!(added(&plain, &one), ["联网查 a.example.com"]);
         assert_eq!(added(&one, &two), ["联网查 b.example.com"]);
         assert!(added(&two, &one).is_empty());
+        let keyed = manifest(
+            json!({ "filesystem": "none", "network": "allowlist:a.example.com",
+            "siteAuth": { "ask": ["key"], "headers": { "X-API-Key": "{key}" } },
+            "submit": ["POST /v1/find"] }),
+        );
+        let said = also(&keyed);
+        assert!(said[1].contains("向 a.example.com 提交内容") && said[1].contains("POST /v1/find"));
+        assert!(said[2].contains("你在 a.example.com 的密钥"));
+        assert_eq!(
+            added(&one, &keyed),
+            ["用你在那个网站的密钥", "提交内容：POST /v1/find"]
+        );
+        assert!(added(&keyed, &one).is_empty());
     }
 }

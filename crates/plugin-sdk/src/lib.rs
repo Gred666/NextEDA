@@ -2,7 +2,7 @@
 //! and 6-grade evidence provenance.
 //! No global IR and no EDA-specific domain types: EDA adapters own their own domain models.
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -12,6 +12,7 @@ use std::fmt;
 pub mod endorsement;
 pub mod instrument;
 pub mod quote;
+pub mod site_auth;
 pub mod tool_surface;
 pub mod web;
 pub use tool_surface::McpToolDescriptor;
@@ -132,6 +133,12 @@ pub struct PluginPermissions {
     pub network: String,
     #[serde(default)]
     pub credentials: Vec<String>,
+    /// Where on the one site in `network` it may send something to, like `POST /v1/path`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub submit: Vec<String>,
+    /// How that site knows its user: see [`site_auth::SiteAuth`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_auth: Option<site_auth::SiteAuth>,
     #[serde(default)]
     pub external_binary: Vec<String>,
     /// Bench instruments the plugin opens: `tcp`, `hid:10c4:ea80`, `serial:COM5` …. Shown to the
@@ -206,6 +213,23 @@ pub struct ViewDecl {
 }
 
 impl PluginManifest {
+    /// What is wrong with `permissions.submit` or `siteAuth`, and which, for the plugin's author.
+    pub fn site_problem(&self) -> Option<(&'static str, String)> {
+        let p = &self.permissions;
+        if p.submit.is_empty() && p.site_auth.is_none() {
+            return None;
+        }
+        let field = ["submit", "siteAuth"][usize::from(p.submit.is_empty())];
+        // With a second site, what a login opens on the first could be sent on to it.
+        if !matches!(web::allowed_sites(&p.network), Ok(sites) if sites.len() == 1) {
+            let why =
+                "要提交内容或用密钥的插件只能联一个网站：network 写 \"allowlist:\" 加那一个域名";
+            return Some((field, why.to_owned()));
+        }
+        let submit = web::submit_problem(&p.submit).map(|why| ("submit", why.to_owned()));
+        submit.or_else(|| Some(("siteAuth", p.site_auth.as_ref()?.problem()?)))
+    }
+
     /// Enforce structural and least-privilege invariants before loading any plugin.
     pub fn validate(&self) -> Result<()> {
         ensure!(
@@ -321,6 +345,9 @@ impl PluginManifest {
                     );
                 }
             }
+        }
+        if let Some((field, why)) = self.site_problem() {
+            bail!("plugin {} permissions.{field}: {why}", self.id);
         }
         if let Some(tools) = &self.observation_tools {
             ensure!(

@@ -383,6 +383,44 @@ fn what_a_user_plugin_may_not_be() {
     for network in ["allowlist:*", "allowlist:127.0.0.1", "all"] {
         refused(&online(network, "none"), "网站写得不对");
     }
+    // What a login opens at one site must not be sent on to a second one.
+    let keyed = |network: &'static str, auth: Value| {
+        move |m: &mut Value| {
+            online(network, "none")(m);
+            m["permissions"]["siteAuth"] = auth.clone();
+        }
+    };
+    let header = json!({ "ask": ["key"], "headers": { "X-API-Key": "{key}" } });
+    assert_eq!(
+        check(&keyed("allowlist:example.com", header.clone())),
+        Ok(())
+    );
+    refused(&keyed("none", header.clone()), "siteAuth 写得不对");
+    refused(
+        &keyed("allowlist:example.com,example.org", header),
+        "siteAuth 写得不对",
+    );
+    refused(
+        &keyed(
+            "allowlist:example.com",
+            json!({ "ask": ["key"], "headers": { "Host": "{key}" } }),
+        ),
+        "siteAuth 写得不对",
+    );
+    let sends = |network: &'static str, to: &'static str| {
+        move |m: &mut Value| {
+            online(network, "none")(m);
+            m["permissions"]["submit"] = json!([to]);
+        }
+    };
+    let one = "allowlist:example.com";
+    assert_eq!(check(&sends(one, "POST /v1/find")), Ok(()));
+    refused(&sends(one, "POST /v1/*"), "submit 写得不对");
+    refused(&sends("none", "POST /v1/find"), "submit 写得不对");
+    refused(
+        &sends("allowlist:example.com,example.org", "POST /v1/find"),
+        "submit 写得不对",
+    );
     refused(
         &process("filesystem", json!("workcopy-only")),
         "workcopy-only",

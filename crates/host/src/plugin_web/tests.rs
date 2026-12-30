@@ -1,4 +1,4 @@
-//! With a stand-in for `nexteda-pkg web-get`; what that lets through is tested there, and the two
+//! With a stand-in for `nexteda-pkg web-call`; what that lets through is tested there, and the two
 //! together in `tests/mcp_stdio.rs`.
 
 use super::*;
@@ -38,6 +38,11 @@ async fn pages_come_only_while_the_call_lasts() {
     };
     let web = web(&node);
     let call = web.open().unwrap();
+    // Told, not left out: the plugin would think that it was sent along.
+    let mut extra = ask(&call, "https://a.example/").unwrap();
+    extra["headers"] = json!({ "Accept": "text/csv" });
+    let why = web.answer(Some(extra)).await.unwrap_err();
+    assert!(why.contains("headers"), "{why}");
     let page = web.answer(ask(&call, "https://a.example/")).await.unwrap();
     assert_eq!(page["body"], "for-a-call");
     let why = web.answer(ask(&call, "https://a.example/no")).await;
@@ -136,7 +141,7 @@ async fn a_plugin_asks_over_the_connection_it_has() {
     let plugin = start(Some(web.clone())).await;
     let host = call(&plugin, "host", json!({}), None).await;
     let offered = &host["capabilities"]["experimental"];
-    assert_eq!(offered[nexteda_plugin_sdk::web::HTTP_GET_METHOD], json!({}));
+    assert_eq!(offered[nexteda_plugin_sdk::web::HTTP_METHOD], json!({}));
     // Later versions of MCP let no server send its client a request.
     assert_eq!(host["protocolVersion"], "2025-11-25");
 

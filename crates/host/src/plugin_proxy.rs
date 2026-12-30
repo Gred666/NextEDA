@@ -7,7 +7,7 @@
 //! this build of it ([`crate::seen_tools`]). A pinned build that has not run here yet is started
 //! with the host once, to learn them.
 
-use crate::credentials::{ApiKey, CREDENTIAL_META_KEY, Credential, credential_for};
+use crate::credentials::{ApiKey, CREDENTIAL_META_KEY, Credential, credential_for, site_login};
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{
     LaunchContext, PackMount, build_id, collect_pack_mounts, launch_spec, plugin_data_dir,
@@ -30,7 +30,7 @@ use crate::seen_tools::SeenTools;
 use crate::workspace::display_path;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
-use nexteda_plugin_sdk::web::NETWORK_META_KEY;
+use nexteda_plugin_sdk::web::{NETWORK_META_KEY, WebScope};
 use nexteda_plugin_sdk::{
     DATA_DIR_META_KEY, DataScope, FilesystemScope, KEEP_RUNNING_CAPABILITY, OutputScope,
     PACKS_META_KEY, PROJECT_ROOT_META_KEY,
@@ -536,7 +536,11 @@ impl ProcessPlugins {
             });
         let web = match spec.sites.as_slice() {
             [] => None,
-            sites => Some(Arc::new(PluginWeb::new(sites)?)),
+            sites => Some(Arc::new(PluginWeb::new(&WebScope {
+                sites: sites.to_vec(),
+                submit: plugin.manifest.permissions.submit.clone(),
+                login: site_login(plugin),
+            })?)),
         };
         let process = PluginProcess::start_redacted(
             id,

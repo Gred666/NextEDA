@@ -1,14 +1,15 @@
-// Asks the host for web pages. Test fixture; the example for authors is examples/plugins/part-stock.
+// Asks the host for the web. Test fixture; the example for authors is examples/plugins/part-stock.
 import readline from 'node:readline';
 
 const waiting = new Map();
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
 let asked = 0;
-const get = (call, url) =>
+// `want` is an address, or `{ url, method, body }` to send something.
+const get = (call, want) =>
   new Promise((resolve, reject) => {
     const id = `get-${(asked += 1)}`;
     waiting.set(id, { resolve, reject });
-    send({ id, method: 'io.nexteda/httpGet', params: { call, url } });
+    send({ id, method: 'io.nexteda/http', params: typeof want === 'string' ? { call, url: want } : { call, ...want } });
   });
 
 let earlier;

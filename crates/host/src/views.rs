@@ -90,6 +90,7 @@ mod tests {
             dir: dir.path().to_path_buf(),
             manifest,
             endorsement: None,
+            origin: None,
         };
         let err = read_view(&[plugin], "ui://a.b/v").unwrap_err();
         assert!(err.to_string().contains("larger"), "{err}");

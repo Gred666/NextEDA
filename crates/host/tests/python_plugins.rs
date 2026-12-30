@@ -72,6 +72,7 @@ fn make_python_plugin(dir: &Path, entry: &str, perms: Value) -> LoadedPlugin {
         dir: dir.to_path_buf(),
         manifest,
         endorsement: None,
+        origin: None,
     }
 }
 
