@@ -295,6 +295,7 @@ fn a_newer_program_updates_what_it_brought_and_respects_the_person() -> Result<(
         dir: builtin.path().to_owned(),
         manifest: serde_json::from_value(manifest)?,
         endorsement: None,
+        origin: None,
     }];
     let report = computer.seed(second.path())?;
     assert_eq!(ids(&report).0, ["nexteda.kept"], "{report:?}");

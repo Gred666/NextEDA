@@ -26,6 +26,8 @@ pub struct LoadedPlugin {
     pub manifest: PluginManifest,
     /// Who vouches for it; `None` for what ships with the program.
     pub endorsement: Option<VerifiedEndorsement>,
+    /// See [`crate::user_plugins::Installed::origin`]; `None` for what ships with the program.
+    pub origin: Option<String>,
 }
 
 impl LoadedPlugin {
@@ -126,6 +128,7 @@ pub fn load_plugins(plugins_root: &Path) -> Result<Vec<LoadedPlugin>> {
             dir,
             manifest,
             endorsement: None,
+            origin: None,
         });
     }
     Ok(loaded)

@@ -71,6 +71,14 @@ fn a_bad_key_or_name_is_refused_and_never_printed() {
     );
     let (ok, text) = run(dir.path(), &["credentials", "sample", "other"], "");
     assert!(!ok && text.contains("unknown credential"), "{text}");
+    // Neither a named key nor an installed plugin: the key is not even asked for.
+    let (ok, text) = run(
+        dir.path(),
+        &["credentials", "set", "li.stock"],
+        "SECRET-VALUE\n",
+    );
+    assert!(!ok && text.contains("没有装着的插件 li.stock"), "{text}");
+    assert!(!text.contains("SECRET-VALUE"), "{text}");
     // A key is never taken from the command line.
     let (ok, _) = run(
         dir.path(),

@@ -13,7 +13,7 @@ use nexteda_host::runs::allocate_run_dir;
 use nexteda_host::sandbox::{Inputs, input_dir};
 use nexteda_host::user_plugins::inspect_plugin;
 use nexteda_host::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
-use nexteda_plugin_sdk::web::{HTTP_GET_METHOD, NETWORK_META_KEY};
+use nexteda_plugin_sdk::web::{HTTP_METHOD, NETWORK_META_KEY};
 use nexteda_plugin_sdk::{
     DATA_DIR_META_KEY, DataScope, FilesystemScope, McpToolDescriptor, OutputScope, PACKS_META_KEY,
     PROJECT_ROOT_META_KEY, PluginKind, PluginManifest,
@@ -310,8 +310,8 @@ impl Session {
                 }
             } else if message.get("id").is_some() {
                 // A plugin waiting for a page or an answer would otherwise hang.
-                let (code, why) = match message["method"] == HTTP_GET_METHOD {
-                    true => (-32600, "自检不联网，取不到网页"),
+                let (code, why) = match message["method"] == HTTP_METHOD {
+                    true => (-32600, "自检不联网"),
                     false => (-32601, "自检里没有人能回答"),
                 };
                 let error = json!({ "code": code, "message": why });
@@ -389,6 +389,7 @@ pub async fn test_plugin(dir: &Path, call_limit: Duration) -> Report {
         dir: dir.to_path_buf(),
         manifest,
         endorsement: None,
+        origin: None,
     };
     match plugin.manifest.kind {
         PluginKind::Pack => {

@@ -414,7 +414,12 @@ impl Installer<'_> {
         let dir = self.plugins_dir().join("store").join(record.dir);
         // The record may have been edited by hand; only ever delete inside the store.
         if dir.parent() == Some(&self.plugins_dir().join("store")) && dir.file_name().is_some() {
+            let had_a_login = fs::read_to_string(dir.join(MANIFEST_FILE))
+                .is_ok_and(|manifest| manifest.contains("siteAuth"));
             let _ = fs::remove_dir_all(dir);
+            if had_a_login {
+                crate::site_login::forget(self.data_dir, id);
+            }
         }
         Ok(())
     }

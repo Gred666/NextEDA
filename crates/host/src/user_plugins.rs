@@ -101,6 +101,18 @@ pub struct Installed {
 }
 
 impl Installed {
+    /// Whose word decides what this id is: the market it is listed in, or where it was fetched
+    /// from. What its user entered for a site is bound to it (`SiteLogin`).
+    pub fn origin(&self) -> String {
+        let (kind, from) = match (&self.market, &self.source) {
+            (Some(market), _) => ("market", market),
+            (None, Source::Folder { location }) => ("folder", location),
+            (None, Source::Archive { location, .. }) => ("archive", location),
+            (None, Source::Git { location, .. }) => ("git", location),
+        };
+        format!("{kind}:{from}")
+    }
+
     /// The strictest thing any market says about this plugin, and which market: malicious
     /// before switched off, switched off before used anyway.
     pub fn withdrawal(&self) -> Option<(&str, &Withdrawal)> {
@@ -372,7 +384,11 @@ fn broken_rule(
         ));
     }
     if !p.credentials.is_empty() {
-        return Some(("credentials", "自己装的插件拿不到密钥", "改成 []"));
+        return Some((
+            "credentials",
+            "自己装的插件拿不到密钥",
+            "改成 []；要用用户在网站上的密钥，写 siteAuth，由 NextEDA 代填",
+        ));
     }
     match allowed_sites(&p.network) {
         Err(fix) => return Some(("network", "要联网的网站写得不对", fix)),
@@ -552,6 +568,10 @@ fn inspect(
     };
     let expected = tier(&vouched(&manifest, None));
     allowed(expected)?;
+    if let Some((field, fix)) = manifest.site_problem() {
+        let message = format!("permissions.{field} 写得不对");
+        return Err(named(at(line_of(&raw, field), message, &fix)));
+    }
     manifest.validate().map_err(|e| {
         named(at(
             None,
@@ -711,6 +731,7 @@ fn load_one(
         dir,
         manifest: found.manifest,
         endorsement: Some(found.endorsement),
+        origin: Some(record.origin()),
     })
 }
 

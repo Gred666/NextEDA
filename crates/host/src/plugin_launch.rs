@@ -898,6 +898,7 @@ mod tests {
             dir: dir.to_path_buf(),
             manifest,
             endorsement: None,
+            origin: None,
         }
     }
 

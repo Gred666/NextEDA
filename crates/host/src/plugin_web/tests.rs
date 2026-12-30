@@ -1,4 +1,4 @@
-//! With a stand-in for `nexteda-pkg web-get`; what that lets through is tested there, and the two
+//! With a stand-in for `nexteda-pkg web-call`; what that lets through is tested there, and the two
 //! together in `tests/mcp_stdio.rs`.
 
 use super::*;
@@ -136,7 +136,7 @@ async fn a_plugin_asks_over_the_connection_it_has() {
     let plugin = start(Some(web.clone())).await;
     let host = call(&plugin, "host", json!({}), None).await;
     let offered = &host["capabilities"]["experimental"];
-    assert_eq!(offered[nexteda_plugin_sdk::web::HTTP_GET_METHOD], json!({}));
+    assert_eq!(offered[nexteda_plugin_sdk::web::HTTP_METHOD], json!({}));
     // Later versions of MCP let no server send its client a request.
     assert_eq!(host["protocolVersion"], "2025-11-25");
 

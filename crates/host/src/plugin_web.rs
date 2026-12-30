@@ -1,10 +1,10 @@
-//! Web pages for a plugin that may use some sites (`nexteda_plugin_sdk::web`). The host opens no
-//! connection of its own (#595): per tool call it starts one `nexteda-pkg web-get`, passes the
+//! The web for a plugin that may use some sites (`nexteda_plugin_sdk::web`). The host opens no
+//! connection of its own (#595): per tool call it starts one `nexteda-pkg web-call`, passes the
 //! plugin's requests on to it, and keeps what it reports for the call's receipt.
 
 use crate::pkg_helper::pkg_exe;
 use anyhow::{Context, Result};
-use nexteda_plugin_sdk::web::{WebAsk, WebLine, WebRequest};
+use nexteda_plugin_sdk::web::{WebAsk, WebLine, WebRequest, WebScope, WebWant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -50,10 +50,10 @@ struct Helper {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Ask {
     call: String,
-    url: String,
+    #[serde(flatten)]
+    want: WebWant,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -61,11 +61,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl PluginWeb {
-    pub(crate) fn new(sites: &[String]) -> Result<Self> {
-        let allowed = format!("allowlist:{}", sites.join(","));
+    pub(crate) fn new(scope: &WebScope) -> Result<Self> {
+        let scope = serde_json::to_string(scope)?;
         Ok(Self::through(
             pkg_exe()?,
-            vec!["web-get".into(), allowed.into()],
+            vec!["web-call".into(), scope.into()],
         ))
     }
 
@@ -97,23 +97,24 @@ impl PluginWeb {
         })
     }
 
-    /// Answer one `HTTP_GET_METHOD` request. The error is for the plugin's author and the model.
+    /// Answer one `HTTP_METHOD` request. The error is for the plugin's author and the model.
     pub(crate) async fn answer(&self, params: Option<Value>) -> Answer {
-        let ask: Ask = serde_json::from_value(params.unwrap_or_default())
-            .map_err(|e| format!("参数是 {{ call, url }}：{e}"))?;
+        let ask: Ask = serde_json::from_value(params.unwrap_or_default()).map_err(|e| {
+            format!("参数是 {{ call, url }}，提交时再加 method、body、contentType：{e}")
+        })?;
         let traffic = lock(&self.calls)
             .get(&ask.call)
             .cloned()
             .ok_or("只有工具被调用的时候能联网，call 填这次调用 _meta 里给的")?;
         let mut ended = traffic.ended.subscribe();
         tokio::select! {
-            answer = self.pass_on(&traffic, ask.url) => answer,
+            answer = self.pass_on(&traffic, ask.want) => answer,
             _ = ended.wait_for(|ended| *ended) => Err("这次调用已经结束".to_owned()),
         }
     }
 
-    async fn pass_on(&self, traffic: &Arc<Traffic>, url: String) -> Answer {
-        let stopped = || "取网页的程序停了".to_owned();
+    async fn pass_on(&self, traffic: &Arc<Traffic>, want: WebWant) -> Answer {
+        let stopped = || "联网的程序停了".to_owned();
         let id = traffic.asked.fetch_add(1, Ordering::Relaxed);
         let (send, answer) = oneshot::channel();
         {
@@ -127,12 +128,12 @@ impl PluginWeb {
                 Some(waiting) => waiting.insert(id, send),
                 None => return Err(stopped()),
             };
-            let line = format!("{}\n", json!(WebAsk { id, url }));
+            let line = format!("{}\n", json!(WebAsk { id, want }));
             helper
                 .stdin
                 .write_all(line.as_bytes())
                 .await
-                .map_err(|e| format!("取网页的程序停了：{e}"))?;
+                .map_err(|e| format!("联网的程序停了：{e}"))?;
         }
         answer.await.map_err(|_| stopped())?
     }

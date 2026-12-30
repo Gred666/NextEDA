@@ -581,6 +581,8 @@ mod tests {
                 packs: vec![],
                 network: "none".into(),
                 credentials: vec![],
+                submit: Vec::new(),
+                site_auth: None,
                 external_binary: vec![],
                 devices: Vec::new(),
             },

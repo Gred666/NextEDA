@@ -12,7 +12,7 @@ const get = (call, url) =>
   new Promise((resolve, reject) => {
     const id = `get-${(asked += 1)}`;
     waiting.set(id, { resolve, reject });
-    send({ id, method: 'io.nexteda/httpGet', params: { call, url: String(url) } });
+    send({ id, method: 'io.nexteda/http', params: { call, url: String(url) } });
   });
 
 async function lookUp(call, code) {
