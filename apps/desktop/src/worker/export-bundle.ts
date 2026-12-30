@@ -1,4 +1,4 @@
-// 导出交付包：调宿主的 `workspace_export_bundle`（交付 ZIP，含硬件、文档和 SHA-256 清单）。
+// 导出交付包：调宿主的 `workspace_export_bundle`（交付 ZIP，含整个工程和 SHA-256 清单）。
 // 输出路径只来自主进程的系统保存对话框（用户亲手选的），不来自渲染进程。
 import type { HostToolResult } from "@nexteda/agent-runtime";
 import type { ExportStatus } from "../shared/agent-protocol";
@@ -34,6 +34,9 @@ export async function exportBundle(
     const named = Array.isArray(report.namesLocalFolders)
       ? report.namesLocalFolders.filter((n): n is string => typeof n === "string")
       : [];
+    const leftOut = (Array.isArray(report.leftOut) ? report.leftOut : [])
+      .map((left: { path?: unknown } | null) => left?.path)
+      .filter((path): path is string => typeof path === "string");
     publish({
       state: "done",
       path: typeof report.outputPath === "string" ? report.outputPath : outputPath,
@@ -41,6 +44,7 @@ export async function exportBundle(
       totalBytes: num(report.totalBytes),
       ...(typeof report.keyId === "string" ? { keyId: report.keyId } : {}),
       ...(named.length > 0 ? { namesLocalFolders: named } : {}),
+      ...(leftOut.length > 0 ? { leftOut } : {}),
     });
   } catch (err) {
     publish({ state: "failed", path: outputPath, message: err instanceof Error ? err.message : String(err) });

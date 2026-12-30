@@ -2833,7 +2833,7 @@ pub(crate) fn present_workspace_docs(root: &Path) -> Vec<String> {
         .collect()
 }
 
-fn normalize_rel_path(raw: &str) -> Result<String> {
+pub(crate) fn normalize_rel_path(raw: &str) -> Result<String> {
     let replaced = raw.replace('\\', "/");
     let path = Path::new(&replaced);
     ensure!(
