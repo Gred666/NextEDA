@@ -131,7 +131,7 @@
 
 ### 3.5 带签名插件的安装包（#586）
 
-默认的安装包把自带插件放在 `resources/plugins/`，跟着应用走，不能单独更新、卸载。`--seed-cache` 换一种放法：能移植的 9 个插件签了名放在 `resources/seed-cache/`，第一次打开工程时装上，之后和市场装的一样。
+默认的安装包把自带插件放在 `resources/plugins/`，跟着应用走，不能单独更新、卸载。`--seed-cache` 换一种放法：能移植的插件签了名放在 `resources/seed-cache/`，第一次打开工程时装上，之后和市场装的一样。
 
 ```powershell
 cargo build --release --locked --workspace

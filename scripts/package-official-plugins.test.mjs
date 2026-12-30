@@ -56,7 +56,7 @@ test("plugins/ directory accounts for every official plugin explicitly", () => {
   assert.deepEqual(actual, known);
 });
 
-test("all 9 portable official plugins pass strict equal-plugin inspection", () => {
+test("every portable official plugin passes strict equal-plugin inspection", () => {
   for (const dirName of PORTABLE_OFFICIAL_PLUGINS) {
     const info = inspectPortablePlugin(path.join(PLUGINS_ROOT, dirName));
     assert.match(info.digest, /^[0-9a-f]{64}$/, `${dirName} digest must be 64-hex`);

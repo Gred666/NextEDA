@@ -32,6 +32,7 @@ export const PORTABLE_OFFICIAL_PLUGINS = Object.freeze([
   "pack-scpi-instruments",
   "pack-stackup-jlcpcb",
   "review-schematic",
+  "view-3d",
 ]);
 
 /**

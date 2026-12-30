@@ -122,6 +122,8 @@ jobs:
         run: node --test "plugins/pack-stackup-jlcpcb/tests/*.test.mjs"
       - name: 2D FVM solver, SI-000..SI-005 regression, and --permission tests
         run: node --test "plugins/impedance-check/tests/*.test.mjs" "plugins/impedance-check/mcp/*.test.mjs"
+      - name: 3D view page manifest and input checks
+        run: node --test "plugins/view-3d/tests/*.test.mjs"
 
   t1-fixtures:
     name: T1 模型适配离线样例
