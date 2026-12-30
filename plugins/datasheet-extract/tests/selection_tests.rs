@@ -173,8 +173,18 @@ fn the_same_name_from_another_maker_is_caught() {
         },
         date_days("2026-12-23").unwrap(),
     );
-    assert_only_fails(&report, "parameters");
-    // A sheet nobody known signs cannot be attributed either way, and so does not pass.
+    let gate = report
+        .gates
+        .iter()
+        .find(|g| g.gate == "parameters")
+        .unwrap();
+    assert_eq!(gate.status, Status::Unverified);
+    let why = gate.reasons.concat();
+    assert!(
+        why.contains("上面写着「Texas Instruments Incorporated」"),
+        "{why}"
+    );
+    // A sheet nobody signs does not pass either.
     let report = run(r, Some(lib.clone()), Some(supply()));
     assert_eq!(status(&report, "parameters"), Status::Unverified);
     // The record copies the maker off the datasheet, but the library part is another one.
@@ -688,16 +698,16 @@ fn a_number_no_header_accounts_for_is_unverified() {
     }
 }
 
-/// The maker is looked up under the spellings its datasheets use, and under nothing a record adds.
+/// The maker is looked up under the names the library has for it, and under nothing a record adds.
 #[test]
-fn a_maker_is_known_by_its_own_spellings_only() {
+fn a_maker_is_known_by_the_names_in_the_library() {
     let with = |first_page: &str, maker: &str, in_library: &str| {
         let mut sheets = sheet();
         sheets.0.insert(1, page(&[first_page]));
         let mut r = record();
         r["part"]["manufacturer"] = json!(maker);
         let mut lib = library();
-        lib["C1"]["manufacturer"] = json!(in_library);
+        lib["C1"]["manufacturer"] = json!(Some(in_library).filter(|m| !m.is_empty()));
         let record: Record = serde_json::from_value(r).unwrap();
         let seen = Readbacks {
             library: Some(lib),
@@ -713,32 +723,25 @@ fn a_maker_is_known_by_its_own_spellings_only() {
     };
     let (pass, fail, unknown) = (Status::Pass, Status::Fail, Status::Unverified);
     let ams = "Advanced Monolithic Systems, Inc.";
-    assert_eq!(with(ams, "AMS", "AMS(先进单晶)"), (pass, pass));
-    assert_eq!(
-        with(ams, "AMS", "Advanced Monolithic Systems"),
-        (pass, pass)
-    );
+    let ams_in_library = "AMS(Advanced Monolithic Systems)";
+    assert_eq!(with(ams, "AMS", ams_in_library), (pass, pass));
     let ti = "Texas Instruments Incorporated www.ti.com";
-    assert_eq!(with(ti, "TI(德州仪器)", "德州仪器"), (pass, pass));
+    assert_eq!(with(ti, "德州仪器", "TI(德州仪器)"), (pass, pass));
+    assert_eq!(with(ti, "TI", ""), (pass, unknown), "the library has none");
     let espressif = "www.espressif.com";
-    assert_eq!(with(espressif, "乐鑫", "乐鑫"), (pass, pass));
-    let sensirion = "www.sensirion.com";
-    assert_eq!(with(sensirion, "Sensirion", "Sensirion"), (pass, pass));
+    assert_eq!(with(espressif, "乐鑫", "ESPRESSIF(乐鑫)"), (pass, pass));
 
     // Another maker's sheet, although it contains the recorded maker's name as a word.
     let words = "Linear regulator, ON state, clamping diodes";
     for (sheet_of, maker) in [(ams, "ON(安森美)"), (ti, "DIODES(美台)"), (ams, "Linear")] {
         let line = format!("{words} {sheet_of}");
-        assert_eq!(with(&line, maker, maker).0, fail, "{maker}");
+        assert_eq!(with(&line, maker, maker).0, unknown, "{maker}");
     }
-    assert_eq!(with(ams, "Systems", "Systems").0, fail);
-    assert_eq!(with(ams, "AMS", "UMW(友台半导体)"), (pass, fail));
-    assert_eq!(with(ti, "UMW(AMS)", "AMS").0, fail);
-
-    // A sheet nobody known signs: the bare word proves nothing either way.
-    let umw = "UMW AMS1117 Youtai Semiconductor";
-    assert_eq!(with(umw, "AMS", "AMS"), (unknown, pass));
-    assert_eq!(with(umw, "AMS(UMW)", "AMS").0, unknown);
+    // The library part is of another maker, whatever the sheet says.
+    assert_eq!(with(ams, "AMS", "UMW(友台半导体)"), (unknown, fail));
+    assert_eq!(with(ti, "UMW(TI)", "TI").1, fail);
+    assert_eq!(with(ti, "UMW(TI)", "").0, unknown);
+    assert_eq!(with(ams, "AMS", "AMS"), (unknown, pass));
     assert_eq!(with(words, "ON(安森美)", "ON(安森美)").0, unknown);
     assert_eq!(with(words, "Linear", "Linear").0, unknown);
     assert_eq!(
