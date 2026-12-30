@@ -362,6 +362,11 @@ export function toTurnEvent(event: AgentEvent): TurnEvent | undefined {
     }
     case "effort_adjusted":
       return { kind: "notice", text: effortNotice(event.model, event.requested, event.sent) };
+    case "route_warning":
+      return {
+        kind: "notice",
+        text: `「${event.model}」每次请求都会换一家来回答，前面的内容得重新算钱，长对话会贵很多。主程换成固定的模型更省。`,
+      };
     case "turn_ledger_failed":
       return { kind: "notice", text: "这一轮的运行记录没能写进项目的 .nexteda 文件夹，对话不受影响。" };
     case "doom_loop_tripped":
@@ -413,10 +418,6 @@ export function toTurnSignal(event: AgentEvent): TurnSignal | undefined {
     case "context_compacted": {
       const { role, beforeTokens, afterTokens } = event;
       return { kind: event.type, role, beforeTokens, afterTokens };
-    }
-    case "phase_handoff": {
-      const { role, phase, beforeTokens, afterTokens } = event;
-      return { kind: event.type, role, phase, beforeTokens, afterTokens };
     }
     case "context_window_lowered": {
       const { role, provider, model, windowTokens } = event;

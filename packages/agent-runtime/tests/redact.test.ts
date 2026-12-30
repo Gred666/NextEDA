@@ -359,7 +359,7 @@ describe("keys never reach the model or the session file", () => {
     expectHidden(ZHIPU, requests[1] as string);
   });
 
-  it("hides a router's literal key in the pinned contract, a handoff summary and a linked run file", async () => {
+  it("hides a router's literal key in the pinned contract and a linked run file", async () => {
     const root = tempDir();
     writeFileSync(path.join(root, "project.md"), `gateway key ${OWN}`);
     const uri = "nexteda://run/review/1700000000000-0123abcd/a.log";
@@ -394,12 +394,12 @@ describe("keys never reach the model or the session file", () => {
       router: new ModelRouter({ registry, transport, routing, env: {} }),
     });
     await agent.runTurn("go");
-    agent.handoffPhase("layout", `the key was ${OWN}`);
     await agent.runTurn("next");
     expect(requests).toHaveLength(4);
     for (const request of requests) expect(request).not.toContain(OWN.slice(0, 8));
     expect(requests[2]).toContain("chars 0-12 of");
-    expectHidden(OWN, requests[0] as string, sessionFile(root));
+    expectHidden(OWN, requests[0] as string);
+    expect(sessionFile(root)).not.toContain(OWN.slice(0, 8));
   });
 
   it("cleans the error text of a failed call, for the lead and a subagent", async () => {

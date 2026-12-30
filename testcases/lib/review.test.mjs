@@ -73,7 +73,9 @@ async function setup(t) {
     const evidence = (listed.structuredContent ?? JSON.parse(listed.text)).evidence;
     await host.close();
     hosts.splice(hosts.indexOf(host), 1);
-    return { reminders: events.filter(e => e.type === 'review_recommended'), evidence, events, history: agent.getHistory() };
+    const history = agent.getHistory();
+    const said = history.flatMap(m => m.blocks).filter(b => b.type === 'tool_result').flatMap(b => b.blocks).map(b => b.text ?? '');
+    return { reminders: said.flatMap(text => text.match(/^\[review_recommended\].*/gm) ?? []), evidence, events, history };
   }
   return { session, project, runtime };
 }
@@ -85,7 +87,7 @@ const clean = { subject: '主控选型', outcome: 'no_issues', summary: '核对�
 test('a recorded review holds across sessions until what it rests on changes', { skip: blocked ?? false }, async t => {
   const { session, project } = await setup(t);
   const nothing = await session([exportBundle]);
-  assert.equal(nothing.reminders[0]?.reason, 'no_review');
+  assert.match(nothing.reminders[0] ?? '', /no independent review/);
 
   const reviewed = await session([delegate()], { verdict: clean });
   assert.equal(reviewed.evidence.length, 1, JSON.stringify(reviewed.history));
@@ -104,8 +106,8 @@ test('a recorded review holds across sessions until what it rests on changes', {
 
   fs.writeFileSync(path.join(project, 'project.md'), DOC.replace('C3', 'S3'));
   const [reminder] = (await session([exportBundle])).reminders;
-  assert.equal(reminder?.reason, 'changed_since_review');
-  assert.match(reminder.records[0], /主控选型.*\[R-1\] changed/);
+  assert.match(reminder ?? '', /out of date/);
+  assert.match(reminder, /主控选型.*\[R-1\] changed/);
 });
 
 test('a review that names a part goes stale with the file, whichever part changed', { skip: blocked ?? false }, async t => {
@@ -119,27 +121,27 @@ test('a review that names a part goes stale with the file, whichever part change
 
   board({ R5: '10k', R6: '4.7k' });
   const [reminder] = (await session([exportBundle])).reminders;
-  assert.equal(reminder?.reason, 'changed_since_review');
+  assert.match(reminder ?? '', /out of date/);
 });
 
 test('found issues are cleared only after a change and a new review covering the same scope', { skip: blocked ?? false }, async t => {
   const { session, project } = await setup(t);
   await session([delegate()], { verdict: { ...clean, outcome: 'issues_found' } });
   const [reminder] = (await session([exportBundle])).reminders;
-  assert.equal(reminder?.reason, 'review_found_issues');
+  assert.match(reminder ?? '', /found issues/);
 
   // Before any change: same-subject-other-file or even same-scope no_issues cannot clear it.
   await session([delegate()], { verdict: { subject: clean.subject, outcome: 'no_issues', summary: 'other file', files: ['notes.txt'], dependsOn: [] } });
-  assert.equal((await session([exportBundle])).reminders[0]?.reason, 'review_found_issues');
+  assert.match((await session([exportBundle])).reminders[0] ?? '', /found issues/);
   await session([delegate()], { verdict: clean });
-  assert.equal((await session([exportBundle])).reminders[0]?.reason, 'review_found_issues');
+  assert.match((await session([exportBundle])).reminders[0] ?? '', /found issues/);
 
   // After changing what the failed review checked, empty-scope or same-subject-other-file still cannot clear it.
   fs.writeFileSync(path.join(project, 'board.txt'), 'R1 20k\n');
   await session([delegate()], { verdict: { subject: clean.subject, outcome: 'no_issues', summary: 'blank', files: [], dependsOn: [] } });
-  assert.equal((await session([exportBundle])).reminders[0]?.reason, 'changed_since_review');
+  assert.match((await session([exportBundle])).reminders[0] ?? '', /out of date/);
   await session([delegate()], { verdict: { subject: clean.subject, outcome: 'no_issues', summary: 'other', files: ['notes.txt'], dependsOn: [] } });
-  assert.equal((await session([exportBundle])).reminders[0]?.reason, 'changed_since_review');
+  assert.match((await session([exportBundle])).reminders[0] ?? '', /out of date/);
 
   // A new review after the change covering the same file and object clears it.
   await session([delegate()], { verdict: clean });
@@ -149,7 +151,7 @@ test('found issues are cleared only after a change and a new review covering the
   const fresh = await setup(t);
   await fresh.session([delegate()], { verdict: { ...clean, outcome: 'issues_found' } });
   await fresh.session([delegate()], { verdict: { subject: clean.subject, outcome: 'no_issues', summary: 'blank', files: [], dependsOn: [] } });
-  assert.equal((await fresh.session([exportBundle])).reminders[0]?.reason, 'review_found_issues');
+  assert.match((await fresh.session([exportBundle])).reminders[0] ?? '', /found issues/);
 });
 
 test('only a profile declared as a review, handing in a verdict, counts', { skip: blocked ?? false }, async t => {
@@ -160,7 +162,7 @@ test('only a profile declared as a review, handing in a verdict, counts', { skip
   assert.deepEqual(lookup.evidence, []);
   const silent = await session([delegate(), exportBundle]);
   assert.deepEqual(silent.evidence, []);
-  assert.equal(silent.reminders[0]?.reason, 'no_review');
+  assert.match(silent.reminders[0] ?? '', /no independent review/);
 });
 
 test("the model's own record cannot claim to be a review", { skip: blocked ?? false }, async t => {
@@ -173,7 +175,7 @@ test("the model's own record cannot claim to be a review", { skip: blocked ?? fa
     exportBundle,
   ]);
   assert.deepEqual(run.evidence, []);
-  assert.equal(run.reminders[0]?.reason, 'no_review');
+  assert.match(run.reminders[0] ?? '', /no independent review/);
 });
 
 const runId = 'w1';
@@ -194,24 +196,20 @@ test('a review of the project does not cover what a work copy changes', { skip: 
   await session([delegate()], { verdict: clean });
   // One file the copy changes and one it adds: nobody has looked at either.
   const added = await session(inCopy(project, { 'notes.txt': 'changed\n', 'new.txt': 'x\n' }, promote));
-  assert.deepEqual(
-    [added.reminders[0]?.reason, added.reminders[0]?.changedFiles],
-    ['not_covered', ['new.txt', 'notes.txt']],
-    JSON.stringify(added.history),
-  );
+  assert.match(added.reminders[0] ?? '', /no recorded review covers new\.txt, notes\.txt\./, JSON.stringify(added.history));
 });
 
 test('a review of the project goes out of date for a work copy that changes what it read', { skip: blocked ?? false }, async t => {
   const { session, project } = await setup(t);
   await session([delegate()], { verdict: clean });
   const [reminder] = (await session(inCopy(project, { 'board.txt': 'R1 1k\n' }, promote))).reminders;
-  assert.equal(reminder?.reason, 'changed_since_review');
-  assert.match(reminder.records[0], /board\.txt/);
+  assert.match(reminder ?? '', /out of date/);
+  assert.match(reminder, /board\.txt/);
   // A requirement the copy rewrites is named the same way.
   await session([['workspace_discard_workcopy', { runId }]]);
   const rewritten = { 'project.md': DOC.replace('C3', 'S3') };
   const [requirement] = (await session(inCopy(project, rewritten, promote))).reminders;
-  assert.match(requirement.records[0], /\[R-1\] changed/);
+  assert.match(requirement ?? '', /\[R-1\] changed/);
 });
 
 test('a review of the work copy covers its promote and stays valid afterwards', { skip: blocked ?? false }, async t => {

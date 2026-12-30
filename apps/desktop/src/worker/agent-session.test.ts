@@ -446,6 +446,14 @@ describe("AgentSession", () => {
     });
   });
 
+  it("主程用的是每次换一家的路由：说一句会贵", () => {
+    const warning = { type: "route_warning", role: "lead", provider: "orcarouter", reason: "x" } as const;
+    expect(toTurnEvent({ ...warning, model: "orcarouter/auto" })).toEqual({
+      kind: "notice",
+      text: expect.stringMatching(/^「orcarouter\/auto」.*固定的模型/),
+    });
+  });
+
   it("hello 带上已有对话", () => {
     expect(setup().session.hello()).toEqual({
       type: "hello",
@@ -612,14 +620,6 @@ describe("用量和运行时信号（#238）", () => {
     const ref = { provider: "qwen", model: "qwen4-max" };
     const events: AgentEvent[] = [
       { type: "context_compacted", role: "lead", beforeTokens: 9, afterTokens: 3, foldedMessages: 4 },
-      {
-        type: "phase_handoff",
-        role: "lead",
-        phase: "原理图",
-        beforeTokens: 9,
-        afterTokens: 2,
-        foldedMessages: 4,
-      },
       { type: "context_window_lowered", role: "lead", ...ref, windowTokens: 1000 },
       { type: "model_switched", role: "lead", from: ref, to: { provider: "deepseek", model: "d" } },
       { type: "images_withheld", role: "lead", ...ref, count: 2 },
@@ -631,7 +631,6 @@ describe("用量和运行时信号（#238）", () => {
     for (const e of events) emit(e);
     expect(sent.map((m) => (m.type === "turn/signal" ? m.signal : m))).toStrictEqual([
       { kind: "context_compacted", role: "lead", beforeTokens: 9, afterTokens: 3 },
-      { kind: "phase_handoff", role: "lead", phase: "原理图", beforeTokens: 9, afterTokens: 2 },
       { kind: "context_window_lowered", role: "lead", ...ref, windowTokens: 1000 },
       { kind: "model_switched", role: "lead", from: ref, to: { provider: "deepseek", model: "d" } },
       { kind: "images_withheld", role: "lead", ...ref, count: 2 },

@@ -21,7 +21,7 @@ import { JsonlSessionStore } from "../src/session.js";
 // - L3 `artifactPaths`：子 Agent 自己读工程文件，内联 `artifacts` 限 16 KiB；
 // - L3 账本：会话里每条用量写明角色，子 Agent 的还写这次委派的 run id；
 // - L2 高危节点提醒：导出生产文件、导出交付包、提升工作副本之前，若本会话没有只读子 Agent 审过当前文件
-//   （按宿主指纹比），发 `review_recommended` 并在结果前加一行提醒，不拦；
+//   （按宿主指纹比），在结果前加一行提醒，不拦；
 // - L2 大载荷提示：落盘的读取结果超过 24 KiB 时，摘要末尾提示可以派只读子Agent 去读；
 // - L4 看板接口：`runCrossVendorReview` / `estimateCrossVendorReview`。
 // 这里的假宿主列不出证据，走的是「按本会话记」的退路；记进证据的那条路见 `review-records.test.ts`。
@@ -236,23 +236,14 @@ describe("artifactPaths", () => {
 });
 
 describe("review before irreversible steps", () => {
-  it("reminds and emits review_recommended when nothing was reviewed, and still runs the step", async () => {
+  it("reminds when nothing was reviewed, and still runs the step", async () => {
     const dir = project();
     const { host, calls } = fakeHost({ files: { "a.pcb": "h1" } });
     const s = scripted([[exportBundle]]);
-    const { agent, events } = lead(dir, s.transport, host);
+    const { agent } = lead(dir, s.transport, host);
     await agent.runTurn("export");
     // This fake host lists no evidence, so the gate falls back to what the session saw.
     expect(calls).toEqual(["workspace_list_evidence", "workspace_fingerprints", "workspace_export_bundle"]);
-    expect(events.filter((e) => e.type === "review_recommended")).toEqual([
-      {
-        type: "review_recommended",
-        role: "lead",
-        tool: "workspace_export_bundle",
-        reason: "no_review",
-        changedFiles: [],
-      },
-    ]);
     const r = results(agent)[0];
     expect(r?.is_error).toBe(false);
     expect(r?.blocks[0]).toMatchObject({
@@ -267,9 +258,8 @@ describe("review before irreversible steps", () => {
     const dir = project();
     const { host } = fakeHost({ files: { "a.pcb": "h1" } });
     const s = scripted([[review()], [exportBundle]]);
-    const { agent, events } = lead(dir, s.transport, host);
+    const { agent } = lead(dir, s.transport, host);
     await agent.runTurn("review then export");
-    expect(events.some((e) => e.type === "review_recommended")).toBe(false);
     expect(textOf(results(agent)[1])).not.toContain("review_recommended");
   });
 
@@ -278,7 +268,7 @@ describe("review before irreversible steps", () => {
     const fp: { files: Record<string, string> | "error" } = { files: { "a.pcb": "h1", "b.sch": "h2" } };
     const { host } = fakeHost(fp);
     const s = scripted([[review()], [{ name: "workspace_status", arguments: {} }], [exportBundle]]);
-    const { agent, events } = lead(dir, s.transport, {
+    const { agent } = lead(dir, s.transport, {
       ...host,
       callTool: async (name, args) => {
         if (name === "workspace_status") fp.files = { "a.pcb": "h1x", "c.txt": "h3" };
@@ -286,13 +276,6 @@ describe("review before irreversible steps", () => {
       },
     });
     await agent.runTurn("review, edit, export");
-    expect(events.find((e) => e.type === "review_recommended")).toEqual({
-      type: "review_recommended",
-      role: "lead",
-      tool: "workspace_export_bundle",
-      reason: "changed_since_review",
-      changedFiles: ["a.pcb", "b.sch", "c.txt"],
-    });
     expect(textOf(results(agent)[2])).toContain(
       "these files changed since the last review: a.pcb, b.sch, c.txt",
     );
@@ -303,7 +286,7 @@ describe("review before irreversible steps", () => {
     const fp: { files: Record<string, string> | "error" } = { files: { "a.pcb": "h1" } };
     const { host } = fakeHost(fp);
     const s = scripted([[review()], [{ name: "workspace_status", arguments: {} }], [exportBundle]]);
-    const { agent, events } = lead(dir, s.transport, {
+    const { agent } = lead(dir, s.transport, {
       ...host,
       callTool: async (name, args) => {
         if (name === "workspace_status") fp.files = "error";
@@ -311,9 +294,7 @@ describe("review before irreversible steps", () => {
       },
     });
     await agent.runTurn("go");
-    expect(events.find((e) => e.type === "review_recommended")).toMatchObject({
-      reason: "fingerprints_unavailable",
-    });
+    expect(textOf(results(agent)[2])).toContain("the host could not list the project files");
   });
 
   it("doesn't count a subagent that may write as a review, and leaves other tools alone", async () => {
@@ -328,9 +309,9 @@ describe("review before irreversible steps", () => {
       [{ name: "workspace_status", arguments: {} }],
       [exportBundle],
     ]);
-    const { agent, events } = lead(dir, s.transport, host, { profiles });
+    const { agent } = lead(dir, s.transport, host, { profiles });
     await agent.runTurn("go");
-    expect(events.find((e) => e.type === "review_recommended")).toMatchObject({ reason: "no_review" });
+    expect(textOf(results(agent)[2])).toContain("no read-only subagent has reviewed the project");
     // Only the export asked for fingerprints: the write-capable delegation and workspace_status didn't.
     expect(calls.filter((c) => c === "workspace_fingerprints")).toHaveLength(1);
   });
@@ -418,7 +399,7 @@ describe("review from a desktop card", () => {
       routing,
       env,
     });
-    const { agent, events } = lead(dir, s.transport, host, { router });
+    const { agent } = lead(dir, s.transport, host, { router });
 
     expect(agent.estimateCrossVendorReview("Check the BOM.", ["boards/main.pcb"])).toEqual({
       models: ["qwen/qwen4-max"],
@@ -455,7 +436,7 @@ describe("review from a desktop card", () => {
     expect(brief).toContain("- boards/main.pcb");
 
     await agent.runTurn("export");
-    expect(events.some((e) => e.type === "review_recommended")).toBe(false);
+    expect(textOf(results(agent)[0])).not.toContain("[review_recommended]");
   });
 
   it("reports a same-vendor fallback to the card", async () => {
@@ -527,7 +508,7 @@ describe("a delegation that brought nothing back", () => {
     const dir = project();
     const { host } = fakeHost({ files: { "a.pcb": "h1" } });
     const s = scripted([[review(args)], [exportBundle]], sub, submits);
-    const { agent, events } = lead(dir, s.transport, host, {
+    const { agent } = lead(dir, s.transport, host, {
       router: routed(s.transport),
       ...(profiles ? { profiles } : {}),
     });
@@ -536,7 +517,7 @@ describe("a delegation that brought nothing back", () => {
     return {
       isError: result?.is_error,
       text: textOf(result),
-      reminded: events.some((e) => e.type === "review_recommended"),
+      reminded: textOf(results(agent)[1]).includes("[review_recommended]"),
     };
   }
 
@@ -588,12 +569,9 @@ describe("a delegation that brought nothing back", () => {
       },
       () => reviews === 0,
     );
-    const { agent, events } = lead(dir, s.transport, host);
+    const { agent } = lead(dir, s.transport, host);
     await agent.runTurn("go");
-    expect(events.find((e) => e.type === "review_recommended")).toMatchObject({
-      reason: "changed_since_review",
-      changedFiles: ["a.pcb"],
-    });
+    expect(textOf(results(agent)[2])).toContain("changed since the last review: a.pcb.");
   });
 
   it("counts a panel where one reviewer gave findings, and says which gave none", async () => {
@@ -644,11 +622,11 @@ describe("a delegation that brought nothing back", () => {
     const dir = project();
     const { host } = fakeHost({ files: { "a.pcb": "h1" } });
     const s = scripted([[exportBundle]], () => []);
-    const { agent, events } = lead(dir, s.transport, host, { router: routed(s.transport) });
+    const { agent } = lead(dir, s.transport, host, { router: routed(s.transport) });
     expect(await agent.runCrossVendorReview("Check the BOM.", [])).toEqual({
       error: expect.stringContaining("did not finish: it gave no answer."),
     });
     await agent.runTurn("export");
-    expect(events.some((e) => e.type === "review_recommended")).toBe(true);
+    expect(textOf(results(agent)[0])).toContain("[review_recommended]");
   });
 });

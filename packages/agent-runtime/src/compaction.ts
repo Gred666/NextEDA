@@ -42,7 +42,6 @@ export interface CompactionResult {
 export type KeepOriginals = (folded: readonly NeutralMessage[], earlier: readonly string[]) => string;
 
 export const HANDOFF_MARKER = "[NextEDA handoff]";
-export const PHASE_HANDOFF_MARKER = "[NextEDA phase handoff]";
 export const DEFAULT_HIGH_WATER_TOKENS = 80_000;
 export const DEFAULT_LOW_WATER_TOKENS = 30_000;
 /** From this window on, the high mark is the context limit itself; below it, 60% of the window. */
@@ -84,19 +83,14 @@ const CALL_ARGS_MAX_CHARS = 500;
 /** A typical handoff note at the default budgets, counted when choosing where to cut. */
 const HANDOFF_ALLOWANCE_TOKENS = 1_500;
 
-/** A phase summary is kept whole up to this size (scaled down with a small window); the newest MAX_PHASES are kept. */
-const PHASE_ITEM_MAX_CHARS = 3_000;
-const MAX_PHASES = 8;
 const SECTION_USER = "User requests";
 const SECTION_REPLIES = "Assistant conclusions";
 const SECTION_TOOLS = "Tool activity";
 const SECTION_ERRORS = "Open errors";
 const SECTION_OUTPUTS = "Saved outputs";
-const SECTION_PHASES = "Completed phases";
 const SECTION_ORIGINALS =
   'Folded messages in full (search one with read_tool_output {"id": "...", "query": "words"}; each starts with the ids before it)';
 const SECTION_ORDER = [
-  SECTION_PHASES,
   SECTION_USER,
   SECTION_REPLIES,
   SECTION_TOOLS,
@@ -267,7 +261,6 @@ interface HandoffBudget {
   outputItem: number;
   maxOutputs: number;
   maxOriginals: number;
-  phaseItem: number;
   allowanceTokens: number;
 }
 
@@ -286,7 +279,6 @@ function handoffBudget(low: number): HandoffBudget {
     outputItem: item(OUTPUT_ITEM_MAX_CHARS, 40),
     maxOutputs: Math.max(1, Math.floor(MAX_SAVED_OUTPUTS * scale)),
     maxOriginals: Math.max(2, Math.floor(MAX_ORIGINALS * Math.min(1, scale))),
-    phaseItem: item(PHASE_ITEM_MAX_CHARS, 120),
     allowanceTokens: Math.max(60, Math.floor(HANDOFF_ALLOWANCE_TOKENS * scale)),
   };
 }
@@ -483,9 +475,6 @@ function renderHandoff(state: HandoffState, budget: HandoffBudget): string {
     .slice(-budget.maxErrors)
     .map(([name, text]) => `${name}: ${text}`);
   const bySection: Record<string, string[]> = {
-    [SECTION_PHASES]: trimByCount(state.sections.get(SECTION_PHASES) ?? [], MAX_PHASES).map((item) =>
-      clip(item, budget.phaseItem),
-    ),
     [SECTION_USER]: state.sections.get(SECTION_USER) ?? [],
     [SECTION_REPLIES]: state.sections.get(SECTION_REPLIES) ?? [],
     [SECTION_TOOLS]: toolLines,
@@ -545,15 +534,10 @@ function parseHandoff(first: NeutralMessage | undefined): HandoffState | null {
   return state;
 }
 
-/**
- * The user message the old note was merged into, without the note (null when nothing else was in it).
- * A phase note's opening line goes too: its summary is already in the note's phase section.
- */
+/** The user message the old note was merged into, without the note (null when nothing else was in it). */
 function withoutHandoff(first: NeutralMessage): NeutralMessage | null {
   if (first.role !== "user") return null;
-  const blocks = first.blocks
-    .slice(1)
-    .filter((b) => !(b.type === "text" && b.text.startsWith(PHASE_HANDOFF_MARKER)));
+  const blocks = first.blocks.slice(1);
   return blocks.length === 0 ? null : { role: "user", blocks };
 }
 
@@ -561,80 +545,14 @@ function hasToolResult(msg: NeutralMessage): boolean {
   return msg.role === "user" && msg.blocks.some((b) => b.type === "tool_result");
 }
 
-export interface PhaseHandoffResult {
-  /** The whole new history: one user message with the handoff note. */
-  history: NeutralMessage[];
-  /** Messages of the old history that went into the note. */
-  foldedMessages: number;
-}
-
-/**
- * Close a phase (requirements frozen, schematic, layout, routing and DRC, release review): the whole
- * history goes into one handoff note and the next context starts from it alone. The note holds the usual
- * folded facts (original requests, conclusions, open errors, saved outputs) and a "Completed phases"
- * section with each phase's name and summary. The note is sized to the model's window like a fold's: each
- * summary is clipped to the window's budget and the newest MAX_PHASES are kept. Later folds read the section
- * back as data, so at the same window a summary comes through them unchanged. A short line after the note
- * says that the earlier conversation is gone. The pinned design contract is in the system prompt and is not
- * touched.
- */
-export function phaseHandoff(
-  history: readonly NeutralMessage[],
-  phase: string,
-  summary: string,
-  options: CompactionOptions = {},
-  keep?: KeepOriginals,
-): PhaseHandoffResult {
-  const previous = parseHandoff(history[0]);
-  const rest = previous ? withoutHandoff(history[0] as NeutralMessage) : null;
-  const folded = previous ? [...(rest ? [rest] : []), ...history.slice(1)] : [...history];
-  // Same rule as a fold: the note is sized to the context, so the next request fits that model.
-  const budget = handoffBudget(noteMark(options, resolveWaterMarks(options).lowWaterTokens));
-  const name = clip(phase.replace(/\s+/g, " ").trim(), 80);
-  const state = foldInto(previous, folded, budget);
-  const phases = state.sections.get(SECTION_PHASES) ?? [];
-  const body = summary.trim();
-  phases.push(body ? `${name}: ${body}` : name);
-  state.sections.set(SECTION_PHASES, phases);
-  keepOriginals(state, folded, budget, keep);
-  const note = renderHandoff(state, budget);
-  const line = `${PHASE_HANDOFF_MARKER} Phase "${name}" is complete. The conversation before this point is not in this context: the note above, the pinned design contract and the project files carry over.`;
-  return {
-    history: [
-      {
-        role: "user",
-        blocks: [
-          { type: "text", text: note },
-          { type: "text", text: line },
-        ],
-      },
-    ],
-    foldedMessages: folded.length,
-  };
-}
-
 /** The number of the fold whose note a history starts with, 0 without a note. */
 export function foldNumber(history: readonly NeutralMessage[]): number {
   return parseHandoff(history[0])?.folds ?? 0;
 }
 
-/** Whether a block was written by a fold or a phase handoff, not by the person. */
+/** Whether a block was written by a fold, not by the person. */
 export function isHandoffNote(block: { type: string; text?: string }): boolean {
-  const markers = [HANDOFF_MARKER, PHASE_HANDOFF_MARKER, "[Compacted earlier context"];
-  return block.type === "text" && markers.some((marker) => block.text?.startsWith(marker));
-}
-
-/** A user message that holds only a phase handoff note, which the next user turn is appended to. */
-export function isPhaseHandoffOnly(
-  msg: NeutralMessage | undefined,
-): msg is Extract<NeutralMessage, { role: "user" }> {
-  if (msg?.role !== "user" || msg.blocks.length === 0) return false;
-  const last = msg.blocks[msg.blocks.length - 1];
-  return (
-    msg.blocks.every((b) => b.type === "text") &&
-    last?.type === "text" &&
-    last.text.startsWith(PHASE_HANDOFF_MARKER)
-  );
+  return block.type === "text" && block.text?.startsWith(HANDOFF_MARKER) === true;
 }
 
 function clip(text: string, max: number): string {

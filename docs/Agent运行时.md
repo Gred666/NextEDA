@@ -57,10 +57,10 @@
 - `src/models/types.ts` 与 `src/models/codec.ts`：中立多轮对话格式、`TokenUsage`、`StreamDelta`、`ToolAnnotations` 与 **4 条线路协议**（Anthropic Messages 含可选 `promptCache` 断点、OpenAI Responses、OpenAI Chat Completions 含 `reasoning_content` 回放与 `extraBody`、Gemini `generateContent`），4 家解码器完整提取 `usage` / `usageMetadata` 并归一口径（`inputTokens` 为全部提示 token，含缓存读写；`outputTokens` 为全部生成 token，含推理；Anthropic 的 `input_tokens` 只算最后一个缓存断点之后的部分，Gemini 的 `thoughtsTokenCount`、`toolUsePromptTokenCount` 与提示、候选分开报，解码时相加），并守住 T1 全部不变量。
 - `src/models/registry.ts`：`ProviderRegistry` 与 17 组内置预设，支持任意自定义 Provider、`$ENV_VAR` 展开、多 Key 轮询、本地网关免密占位及 `GET {baseUrl}/models` 自动拉取。
 - `src/models/router.ts`：`ModelRouter`，开放 `default` + `overrides` + `parseModelSpec("provider/model#effort")` 路由，执行「同厂商多 Key 轮询 → 有序回退链」两级容错（遇到 `AbortError` 立即停止不烧链；流式已有增量推给调用方后不再换 Key 或回退，避免同一回复出现两遍），严格隔离跨厂商凭据/端点/头，多模态长度按块估算。
-- `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器，按 `project > user > pack` 发现任意自定义角色，内置的不能顶替；有问题的文件记进 `problems()`。
+- `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器，按 `project > user` 发现任意自定义角色，内置的不能顶替；有问题的文件记进 `problems()`。
 - `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连 4 条官方 SDK，完整支持原生 SSE 流式（`onDelta`）与 `AbortSignal` 取消。
 - `src/pinned-contract.ts`：把项目根的 `project.md`、`decisions.md`、`verification.md` 锚定进系统提示（见「上下文与缓存引擎」）。
-- `src/compaction.ts`：按水位的上下文折叠 `compactHistory` 与阶段交接 `phaseHandoff`（见「上下文与缓存引擎」）。
+- `src/compaction.ts`：按水位的上下文折叠 `compactHistory`（见「上下文与缓存引擎」）。
 - `src/session.ts`：`JsonlSessionStore`（追加式 `.nexteda/sessions/<id>.jsonl`，500 轮重载 `< 5 ms`；追加中途崩溃留下的未换行末行在读取时跳过，本实例第一次追加前截掉（完整记录只补换行），文件中间的坏行仍报错；并行步骤的结果先逐条记 `tool_result`，没返回的调用在载入时补上结果，见文末）（压缩已移到 `compaction.ts`）。
 - `src/policy.ts` 与 `src/exec.ts`：项目目录本机命令执行器（路径防逃逸、UTF-8 边界字节上限、`AbortSignal` 与超时等待进程树回收；子进程设 `PYTHONIOENCODING=utf-8`，Windows 上输出不是合法 UTF-8 时按 `chcp` 报告的控制台代码页解码，中文系统下 `dir`、`echo`、PowerShell 输出不再乱码）+ 副作用先问人（诚实定位为防误触护栏，去引号防误报；Windows 上有护栏的命令改普通文件不问，见 [命令护栏](命令护栏.md)「哪些命令先问」）+ 只读/不可信模式彻底停用本机 shell。
 - `src/tool-output.ts`：`ToolOutputGate` 与内置只读工具 `read_tool_output`，超过阈值的工具结果落盘，对话里只留结构摘要（见「上下文与缓存引擎」）。
@@ -135,7 +135,7 @@ pnpm -C packages/agent-runtime test
 | 1 `feat(agent): spill oversized tool output to disk` | 工具输出闸门：超过阈值（默认 8 KiB）的 `tool_result` 原文落盘，历史里只留「确定性结构摘要 + 路径 + 读回指引」；新增内置只读工具 `read_tool_output`（按字符区间、可选 JSON Pointer 读回）；只读/不可信模式落到调用方给的应用缓存目录，没有就内联截断，绝不写项目目录 | 单测：阈值边界、落盘位置、符号链接与路径穿越、只读模式、摘要确定性、读回、子 Agent；变异对照 |
 | 2 `perf(agent): keep the request prefix byte-stable and cache by default` | 工具按名称排序且 schema 键规范化；`promptCache` 默认开；Anthropic `ttl`（只对官方端点发，兼容端点不发）；OpenAI `prompt_cache_key`；前缀稳定性单测（同会话多轮请求逐字节前缀不变） | 单测：1h 在 5m 之前、断点数 ≤ 4、同输入同字节；在线实测命中字段 |
 | 3 `feat(agent): compact with hysteresis and a pinned design contract` | 双水位批压缩（未到高水位严格只追加）、真实 `usage` 驱动、结构化交接摘要不套娃、`project.md` / `decisions.md` 锚定契约（指纹变才刷新）、`runSubAgent` 也压缩；自己复现套娃与击穿 | 单测 + 30/60 步前缀回归基准（本轮自己跑） |
-| 4（视额度）P1 | `ModelRouter.longContext` 粘性、MCP 图片块与 JSONL 只存路径与摘要、`handoffPhase` | 与 #238 的路由改动协调，先读 #238 |
+| 4（视额度）P1 | `ModelRouter.longContext` 粘性、MCP 图片块与 JSONL 只存路径与摘要 | 与 #238 的路由改动协调，先读 #238 |
 
 通用验收：每个新检查做变异对照（临时去掉，必有测试失败，再改回）；`typecheck`、`lint`、`test` 全绿；改动只在 `packages/agent-runtime` 与文档。
 
@@ -176,7 +176,7 @@ pnpm -C packages/agent-runtime test
 - 触发：`highWaterTokens`（默认 80000）。水位优先用上一次响应里厂商报的 `inputTokens + outputTokens`，再加其后新增消息的估算；没有 `usage` 时整体估算（UTF-8 字节 / 3，图片 1600 token，计入系统提示与工具 schema）。未到高水位，历史**严格只追加**，任何旧消息一个字节都不动。
 - 折叠：越线时一次把较早的部分折进一条交接单，折到 `lowWaterTokens`（默认 30000，不超过高水位的一半）附近。切点只落在助手消息或不含 `tool_result` 的用户轮之前，`tool_call` 与 `tool_result` 永不拆开，末尾至少保留 `keepRecentMessages`（默认 4）条。折叠后保留下来的助手消息去掉旧的 `usage`（那是折叠前的上下文大小），下一次响应才重新给出准确数字。
 - 交接单：确定性提取，不调用模型。五节：用户请求（逐字，每条 ≤ 4000 字符、整节 ≤ 12000，超出时留第一条原始需求与最新的，中间写「N older items dropped」）、助手结论（无工具调用的回复，每条 ≤ 600）、工具活动（按名称计数）、未解决错误（同名工具后来成功就划掉，最多 10 条）、已落盘文件索引（`read_tool_output` 的 id 与结构摘要，最多 40 条）。再次折叠时把上一份交接单**解析成数据后与新折进去的消息合并**，不再把它当作普通文本摘要，所以不会套娃，也不会被逐层截短。
-- 默认开启（`compaction: false` 关闭），主程与子 Agent（`runSubAgent`）都折叠；事件 `context_compacted` 改报 `beforeTokens` / `afterTokens` / `foldedMessages`；会话文件的折叠记录改写 token 数，旧的 `beforeChars` / `afterChars` 记录照常读取。
+- 默认开启（`compaction: false` 关闭），主程与子 Agent（`runSubAgent`）都折叠；事件 `context_compacted` 改报 `beforeTokens` / `afterTokens` / `foldedMessages`；会话文件的折叠记录改写 token 数。
 - 与 #237 设想的差别（诚实记录）：五节是通用的（请求、结论、工具、错误、落盘索引），不是「阶段、设计决策、器件网络清单、ERC/DRC」——这些需要理解语义，确定性提取做不了，留给调用模型的交接摘要（后续）和锚定契约（PR 4：`project.md` / `decisions.md`）。
 - **核实 #237 的实测说法（我用同一个模拟器把旧算法与新算法各跑一遍）**：旧 `compactHistory`（`origin/main` 的 `c09f0dd` 版本，`maxChars` 36000，其余默认）与新折叠，同样 3 种负载，模拟前缀缓存取与上一次请求的最长公共前缀，数字为本机一次运行：
 
@@ -251,7 +251,7 @@ pnpm -C packages/agent-runtime test
 
 - `artifactPaths`（L3）：`delegate_subagent` 可以列工程里的相对路径（最多 20 个），子 Agent 的 brief 末尾写明这些文件让它自己读，内容不进主程和 brief。绝对路径、盘符、`..`、不存在的文件、非字符串直接报错。旧的内联 `artifacts` 保留，但合计超过 16 KiB 报错并请主程改用 `artifactPaths`（#238：「保留原有 `artifacts` 仅作向后兼容且限制小内联片段」）。
 - 用量归因（L3）：会话文件里每条用量记录多了 `role`（主程的角色或子 Agent 的档案名），子 Agent 的还有 `subagentRunId`（每次委派、`panel` 的每一路各一个）。旧记录没有这两个字段照常读，合计不变。子 Agent 的用量本来就计入主程合计（#237 已核实），这里补的是「谁花的」。
-- 高危节点提醒（L2）：主程要调带 `_meta["io.nexteda/reviewFirst"]` 标记的工具之前（宿主的 `workspace_export_bundle`、`workspace_promote_workcopy`，和插件清单 `reviewFirstTools` 里写的，见 [插件规范](插件规范.md)），先向宿主要 `workspace_fingerprints`，和本会话最近一次只读子 Agent 委派结束时记下的指纹比：没有复核（`no_review`）、复核后文件变了（`changed_since_review`，列出增、删、改的文件）、宿主给不出指纹（`fingerprints_unavailable`）时，发 `review_recommended` 事件，并在这次工具结果前加一行提醒（建议派只读、`cross_vendor` 的复核并把结论告诉用户）。不拦调用，审批照旧。**和 #238 原文不一样**：原文要查 `workspace_list_evidence` 里「针对当前文件指纹的未过期独立复核记录」，但宿主的证据记录没有标「独立复核」的字段（来源只有测量、工具、手册、用户、推断、未验证六种），所以改为运行时按本会话记：只读子 Agent 委派结束算一次复核，记下当时的文件指纹。会话重启后没有这份记录，会再提醒一次（宁可多提醒）。能写文件的子 Agent 不算复核。
+- 高危节点提醒（L2）：主程要调带 `_meta["io.nexteda/reviewFirst"]` 标记的工具之前（宿主的 `workspace_export_bundle`、`workspace_promote_workcopy`，和插件清单 `reviewFirstTools` 里写的，见 [插件规范](插件规范.md)），先向宿主要 `workspace_fingerprints`，和本会话最近一次只读子 Agent 委派结束时记下的指纹比：没有复核（`no_review`）、复核后文件变了（`changed_since_review`，列出增、删、改的文件）、宿主给不出指纹（`fingerprints_unavailable`）时，在这次工具结果前加一行提醒（建议派只读、`cross_vendor` 的复核并把结论告诉用户）。不拦调用，审批照旧。**和 #238 原文不一样**：原文要查 `workspace_list_evidence` 里「针对当前文件指纹的未过期独立复核记录」，但宿主的证据记录没有标「独立复核」的字段（来源只有测量、工具、手册、用户、推断、未验证六种），所以改为运行时按本会话记：只读子 Agent 委派结束算一次复核，记下当时的文件指纹。会话重启后没有这份记录，会再提醒一次（宁可多提醒）。能写文件的子 Agent 不算复核。
 - 大载荷提示（L2）：主程能委派时，落盘的工具结果超过 24 KiB，摘要末尾加一句「要通读可以派只读子 Agent 带着问题和这个 id 去读」；8–24 KiB 的落盘结果和不能委派时不加。
 - 看板复核接口（L4）：`LeadEngineerAgent.runCrossVendorReview(scope, artifactPaths, { panelSize: 1 | 2, agent?, signal? })` 在主程的轮次之外跑一次复核（1 = `cross_vendor`，2 = `panel`），返回文字、用到的模型和是否同家族降级；不进主程历史，用量照常计入会话；跑完也算一次复核（之后导出不再提醒）。`estimateCrossVendorReview(...)` 在开跑前给卡片看：会用哪些模型、是否同家族降级、粗估输入 token（范围说明和文件的字符数 / 4，加每路 3000 的系统提示和工具说明，乘以路数；只算第一次请求）。桌面端卡片和接线是桌面端那一路的事，这里只给接口和事件。
 - 审查时补（2026-12-23）：看板发起的复核和主程的轮次同时跑，所以只许只读子 Agent，能写的直接报错；返回和估算里的 `models` 写实际要用的 `provider/model`，不再是档案的别名（如 `reviewer`）。
@@ -287,18 +287,9 @@ pnpm -C packages/agent-runtime test
 
 - 问题：`routing.longContext` 每轮按当前历史字数决定走不走长上下文模型。历史刚过阈值时切过去，折叠把它拉回阈值以下，下一轮又切回原模型，两个模型的提示缓存都打不中。
 - 现在：主程（`lead` / `default` 角色、没指定模型时）有一轮真正发给了长上下文模型，之后的主程轮次都留在它上面，折叠后也不切回；`longContext.sticky: false` 关掉，行为和以前一样。只看字数的 `resolveRoleTarget` 查询不会让它留下；别的角色和指定了模型的调用不受影响。留下之后，`contextWindowFor` 按长上下文模型的窗口算折叠水位（和 #238 一致）。
-- 回到按字数：`router.resetLongContextRoute()`，用在阶段交接或同一个路由器开新会话时；`isLongContextLatched()` 查当前状态。`handoffPhase` 交接后会调它，新阶段的轮次重新按字数走（交接单里的请求最多留 4000 字，一般在阈值以下）。
+- 路由器用完之前不回到按字数；`isLongContextLatched()` 查当前状态。
 - 状态存在路由器里，桌面端每个会话一个路由器（桌面端现在不配置 `longContext`，不受影响）。
-- 测试：`tests/long-context-sticky.test.ts` 7 项：阶段交接后放开、下一轮回到短模型；历史在阈值上下来回只切一次；关掉粘性时每轮按字数；重置后按字数；只查询不留下、别的角色和指定模型不受影响；留下后按长模型的窗口折叠、重置后回到短模型的窗口；主程折叠后仍留在长模型上。变异对照 6 处都被抓到：去掉保持、从不留下、默认不粘、重置无效、任何非默认路由都留下、交接时不重置。
-
-**阶段交接 `handoffPhase`**（[#314](https://github.com/Gred666/NextEDA/issues/314)，2026-12-22）
-
-- 用法：在硬件里程碑（需求冻结、原理图、布局、布线 / DRC、投产复核）调用 `LeadEngineerAgent.handoffPhase(phase, summary)`。到此为止的全部历史折成一条交接单，下一轮只从这条交接单开始；系统提示里的锚定契约（`project.md` / `decisions.md` / `verification.md`）不动，下一轮照常按文件内容重建，交接前后字节一致。返回并发出 `phase_handoff` 事件（`role`、`phase`、折进去的消息数、前后估算 token）。
-- 交接单：和水位折叠用同一种确定性交接单（不调模型），多一节「Completed phases」，每个阶段一条「名称: 总结」，留最新的 8 个阶段。和水位折叠一样按模型窗口缩放：窗口不明时单条 ≤ 3000 字符，小窗口按低水位等比缩短（最短 120 字符），否则 8K 窗口上八段长总结约 2.4 万 token、远超高水位且永远折不下去。之后的水位折叠和再次交接都把它读回成数据，同一窗口下阶段总结原样留存，不套娃。交接单后面跟一行 `[NextEDA phase handoff]`，说明之前的对话已不在上下文里；下一轮的用户消息接在这条消息里，保持用户 / 助手严格交替，会话重载时同样拼回去。
-- 写入会话：和折叠一样记一条压缩记录，重启后 `loadSession()` 得到同样的历史；不受信任的只读项目不写会话（与原有规则一致）。
-- 限制：轮次进行中调用直接报错（不能在工具往返中间截断历史）；阶段名为空报错；交接后的第一步如果失败，交接单原样保留。
-- 没做：不往项目目录写阶段文件（issue 里「沉淀进开放目录」那部分），阶段总结由调用方给，运行时不替它写；桌面看板上的入口属于 #229；子 Agent 没有这个入口（子 Agent 本来就一次性）。
-- 测试：`tests/phase-handoff.test.ts` 10 项：小窗口（8K）上连交八段长总结后仍低于高水位（函数与主程各一）；交接单结构、之后的水位折叠留存整条阶段总结、两次交接不套娃、超过 8 个阶段只丢最旧的；主程交接前后系统提示一致、下一次请求只有交接单和新的一轮、会话文件里有交接单且重启后历史相同；轮次中调用与空阶段名被拒；交接后第一步失败不改动交接单；只读项目不写会话。
+- 测试：`tests/long-context-sticky.test.ts` 5 项：历史在阈值上下来回只切一次；关掉粘性时每轮按字数；只查询不留下、别的角色和指定模型不受影响；留下后按长模型的窗口折叠；主程折叠后仍留在长模型上。
 
 **Qwen 显式缓存**（#315，2026-12-22）
 
@@ -324,7 +315,7 @@ pnpm -C packages/agent-runtime test
 **PR 4：锚定设计契约**（`src/pinned-contract.ts`；叠在 PR 3 之上）
 
 - `loadPinnedContract`：读项目根的 `project.md`、`decisions.md`、`verification.md`（按这个顺序，缺哪份跳过哪份），拼成系统提示末尾的一节「Pinned design contract」，开头声明这是项目所有者写的需求与决策、不能授予权限或改变安全规则。换行统一成 `\n` 并去掉首尾空白，所以 Windows 与 Linux 编辑、末尾多一个空行都不改变指纹；`project.md` 与 `decisions.md` 各最多 6000 字符、`verification.md` 最多 2000，超出的用一行说明被截掉了多少，指引模型用工作区工具读全文；目录、符号链接、路径里带 `/`、`\`、`..` 的名字一律不读。
-- 主程在**每个用户轮开头**重读一次，指纹（内容 SHA-256）变了才更新并发 `pinned_contract_updated`；同一轮内的各步系统提示逐字节相同，哪怕工具在中途改了文件。系统提示不参与折叠，所以长会话压缩后约束仍在。内容没变的常态轮次不动缓存前缀；用户手改或改版后，下一轮起生效并重写一次缓存。
+- 主程在**每个用户轮开头**重读一次，指纹（内容 SHA-256）变了才更新；同一轮内的各步系统提示逐字节相同，哪怕工具在中途改了文件。系统提示不参与折叠，所以长会话压缩后约束仍在。内容没变的常态轮次不动缓存前缀；用户手改或改版后，下一轮起生效并重写一次缓存。
 - 不可信/只读项目不锚定：那里的文字不能获得系统提示的权威（`policy.isUntrustedReadonly()`）。`pinnedContract: false` 关闭。子 Agent 不锚定（它的 brief 要自包含，独立复核也要保持干净上下文）。
 - 与 #237 设想的差别：指纹是运行时对拼好文本自算的 SHA-256，没有和 Rust 宿主的指纹机制对齐（宿主那套是整个工作区的增量指纹，不暴露单文件内容哈希给 MCP）；`verification.md` 只锚定开头 2000 字符，不做摘要。
 
@@ -373,7 +364,7 @@ pnpm -C packages/agent-runtime test
 
 - 历史是给模型的，整理后开头是交接单；界面要的是说过什么。`getTranscript()` 返回另记的一份：用户和助手的文字按顺序排，整理过的地方插一条 `fold`。工具调用、思考、图片不进。没有会话文件（只读项目）时也记，刷新窗口不丢。
 - 载入时 `JsonlSessionStore.load()` 在读记录的同一遍里建好它，不多读文件。
-- 一个坑：新的一句话刚好触发整理时，它不单独写一条消息记录，只在那条 `compaction` 记录的快照末尾（可能和交接单在同一条消息里；上一轮停在工具中间的话，还和工具结果在一起）。读法：交接单开头的 `fold N` 比前面见过的大，才是一次新整理，取快照最后一条用户消息里除交接单以外的文字。修复会话写的快照编号不变，什么都不加。比交接单更早的记录（`beforeChars`）同样取最后一条，那时的整理不显示那一行。
+- 一个坑：新的一句话刚好触发整理时，它不单独写一条消息记录，只在那条 `compaction` 记录的快照末尾（可能和交接单在同一条消息里；上一轮停在工具中间的话，还和工具结果在一起）。读法：交接单开头的 `fold N` 比前面见过的大，才是一次新整理，取快照最后一条用户消息里除交接单以外的文字。修复会话写的快照编号不变，什么都不加。
 - 实测 `load()`（中位数，改前 → 改后）：142 条 2.6–2.9 → 3.7–3.9 ms；2000 条 18.6 MB 79–89 → 71–80 ms；2000 句纯对话 4.1–4.6 → 4.9–5.7 ms。
 - 发给模型的请求和写进会话文件的内容没变：同一段固定对话（20 多轮、多次整理、中途停止、阶段交接）改前改后逐字节相同（本机脚本，时间戳和原文编号抹掉后比）；仓库里的 `tests/transcript.test.ts` 另守住请求和记录的顺序。
 
@@ -381,7 +372,7 @@ pnpm -C packages/agent-runtime test
 
 - 起因：交接单只摘了请求、结论和错误。用户给过的数值、工具结果里的型号在折叠后模型看不到，原文虽在会话文件里，模型读不了。
 - 调研：只要「字面词、同一段、带偏移」，偏移要能直接给 `read_tool_output` 续读。正则几十行就够，没有引入检索库，也没有做库的对比实测。数值的多种写法（4.7k、4k7、4.7 kΩ）本项不归一。
-- 做法：折叠和阶段交接时，把要折掉的消息写成一份文本（谁说的、工具名和截到 500 字符的参数、历史里的结果原样），经 `ToolOutputGate` 存到 `tool-outputs/<会话>/fold-<内容哈希>.txt`。思考块和图片字节不进。写之前再过一遍脱敏（消息进历史之后才知道的密钥也藏掉），在截短参数之前做。
+- 做法：折叠时，把要折掉的消息写成一份文本（谁说的、工具名和截到 500 字符的参数、历史里的结果原样），经 `ToolOutputGate` 存到 `tool-outputs/<会话>/fold-<内容哈希>.txt`。思考块和图片字节不进。写之前再过一遍脱敏（消息进历史之后才知道的密钥也藏掉），在截短参数之前做。
 - 交接单多一节，列出编号和怎么搜，最多 12 个（小窗口按比例减少，最少 2 个）。每份原文开头写着它之前的编号，所以从单子上掉下去的也能顺着找到。编号由内容决定，写进单子后不变。
 - `read_tool_output` 加 `query`：不分大小写，所有词要出现在同一行的 400 字符内（一行的网表 JSON 也只回相关那一段）；最多 20 处，带偏移和前后各 80 字符，写明一共几处，总长受 `limit`（默认 8000）限制。有的词全文都没有时直接说是哪个词。对落盘的工具结果、`read_run_file` 读的运行文件同样可用。
 - 只有能调 `read_tool_output` 的 Agent 才写（主程、子 Agent 一样）。写失败或只读且没有缓存目录：照常折叠，单子上写明原文没能保存。只读目录规则和落盘结果相同。
@@ -518,7 +509,7 @@ PR 1（思考档位），`models/effort.ts`：
 - `turn/event` 的 `usage`：这一次请求的输入、输出、缓存读、缓存写、思考 token，谁用的（`role`、`scope` 主程或子助手、厂商、模型），会话累计 `total`，主程请求再带上下文 `context`（已用、到多少整理）。厂商没给的数没有这个字段，界面写「未知」。
 - **命中率** `total.cacheHitRate` = 缓存读 ÷ 给了缓存数的那些请求的全部输入（含缓存读和缓存写）。没给缓存数的请求不进分母；一个都没给就没有命中率。缓存写不算命中。按 token 算，不是按请求数。
 - 接上端口的 `hello` 带 `usage`、`context`，恢复的会话不用等下一轮。
-- `turn/signal` 只传数据：整理历史、阶段交接、上下文上限下调、换了回答的模型、图片没发出去、可选参数被去掉、子助手开始和结束。可选思考档位被调整走 `turn/event` 的提示（见前面的实现记录）。
+- `turn/signal` 只传数据：整理历史、上下文上限下调、换了回答的模型、图片没发出去、可选参数被去掉、子助手开始和结束。可选思考档位被调整走 `turn/event` 的提示（见前面的实现记录）。
 - 没做：界面显示（归界面那一路）；一轮之外的请求（决策卡上点的复核）不单独推送，下一次用量事件的累计里有它。
 
 
@@ -692,7 +683,7 @@ SDK 自带的重试关掉：它们等的时候什么都不说。只留这一层�
 
 **现在**（`redact.ts`）：进历史的文字先换成占位符 `[hidden-secret:…]`，后面是值的 SHA-256 前 8 位。同一个值总是同一个占位符，不带原值的前缀和长度。
 
-- **换的地方**：用户输入、阶段交接小结、固定进系统提示的项目文件、子 Agent 的任务和附件、每一步的全部工具结果（含错误、子 Agent 报告）、读进来的会话。超长结果在落盘前换，磁盘上的 `tool-outputs` 也是干净的；`read_run_file` 整个文件换完再切片。
+- **换的地方**：用户输入、固定进系统提示的项目文件、子 Agent 的任务和附件、每一步的全部工具结果（含错误、子 Agent 报告）、读进来的会话。超长结果在落盘前换，磁盘上的 `tool-outputs` 也是干净的；`read_run_file` 整个文件换完再切片。
 - **认什么**：按原文认的是名字含 KEY/TOKEN/SECRET/PASSWORD 的环境变量值（至少 8 个字符，和桌面端同一个 `secretValues`）、路由里各家的密钥、主程 target 的密钥。按样子认的是常见厂商前缀、`Authorization: Bearer`、JWT、PEM 私钥、智谱式（32 位十六进制、点、16 位），以及「名字说是密钥，值像密钥」的 `名字 = 值`。单独一个哈希不算。
 - **不往回填**。确认卡、回执、审计日志会记下工具参数，填回原值就等于把密钥写进去。参数里带占位符的调用不执行，并告诉模型这是藏起来的值、写进文件会毁掉真密钥。
 - 翻页用的 `nextPageToken` 一类不藏，模型要原样传回去。

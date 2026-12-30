@@ -135,13 +135,12 @@ describe("pinned contract in the agent", () => {
     const root = makeTempDir();
     write(root, "project.md", PROJECT);
     write(root, "decisions.md", DECISIONS);
-    const { lead, systems, events } = recordingAgent(root);
+    const { lead, systems } = recordingAgent(root);
     await lead.runTurn("one");
     await lead.runTurn("two");
     expect(systems[0]).toContain("J1 USB-C on the left edge.");
     expect(systems[0]).toContain("U3 pin 14 locked to I2C1_SDA.");
     expect(systems[1]).toBe(systems[0]);
-    expect(events.filter((e) => e.type === "pinned_contract_updated")).toHaveLength(1);
 
     write(root, "decisions.md", `${DECISIONS}- 2026-12-16: USB-C moved to the right edge.\n`);
     await lead.runTurn("three");
@@ -149,7 +148,6 @@ describe("pinned contract in the agent", () => {
     expect(systems[2]).not.toBe(systems[0]);
     await lead.runTurn("four");
     expect(systems[3]).toBe(systems[2]);
-    expect(events.filter((e) => e.type === "pinned_contract_updated")).toHaveLength(2);
   });
 
   it("does not change inside a turn even if a document is edited between its steps", async () => {
@@ -192,7 +190,6 @@ describe("pinned contract in the agent", () => {
     const none = recordingAgent(makeTempDir());
     await none.lead.runTurn("x");
     expect(none.systems[0]).not.toContain("Pinned design contract");
-    expect(none.events.some((e) => e.type === "pinned_contract_updated")).toBe(false);
   });
 
   it("stays in the system prompt after the history is folded", async () => {

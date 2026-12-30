@@ -67,16 +67,6 @@ describe("sticky long-context routing", () => {
     expect(router.isLongContextLatched()).toBe(false);
   });
 
-  it("a reset sends turns by size again", async () => {
-    const { router, models, turn } = setup(long);
-    await turn(1_200);
-    router.resetLongContextRoute();
-    await turn(300);
-    await turn(1_100);
-    await turn(200);
-    expect(models).toEqual(["long-1m", "short-32k", "long-1m", "long-1m"]);
-  });
-
   it("a size check alone does not latch, and other roles and explicit models are not held", async () => {
     const { router, models, turn } = setup(long);
     expect(router.resolveRoleTarget("lead", 5_000).model).toBe("long-1m");
@@ -95,8 +85,6 @@ describe("sticky long-context routing", () => {
     expect(router.contextWindowFor("lead")).toBe(32_768);
     await turn(1_200);
     expect(router.contextWindowFor("lead")).toBe(1_000_000);
-    router.resetLongContextRoute();
-    expect(router.contextWindowFor("lead")).toBe(32_768);
   });
 
   it("keeps the lead agent on the long-context model after its history is folded", async () => {
@@ -122,30 +110,5 @@ describe("sticky long-context routing", () => {
     expect(firstLong).toBeGreaterThan(0);
     expect(models.slice(firstLong).every((m) => m === "long-1m")).toBe(true);
     expect(lead.getHistory().length).toBeLessThan(16);
-  });
-
-  it("a phase handoff sends the lead's turns by size again (#312: held until the next handoff)", async () => {
-    // The note keeps at most 4000 characters of a request, so with the lead's system prompt the next
-    // phase starts under this threshold. Counted from the prompt itself, so a longer prompt neither
-    // breaks the test nor needs a cap of its own.
-    expect(leadPrompt.length).toBeGreaterThan(0);
-    const threshold = 4_000 + leadPrompt.length + 1_000;
-    const { router, models } = setup({ ...long, thresholdChars: threshold });
-    const lead = new LeadEngineerAgent({
-      projectRoot: "",
-      target: { provider: "local", model: "short-32k", effort: "medium" },
-      transport: { complete: async () => ({ role: "assistant", origin: "openai", blocks: [] }) },
-      router,
-      policy: new PolicyEngine(),
-      pinnedContract: false,
-      toolOutput: false,
-      compaction: false,
-    });
-    await lead.runTurn(`requirements ${"y".repeat(threshold)}`);
-    expect(router.isLongContextLatched()).toBe(true);
-    lead.handoffPhase("requirements frozen", "ESP32-C3, USB-C 5 V in.");
-    expect(router.isLongContextLatched()).toBe(false);
-    await lead.runTurn("Draw the schematic.");
-    expect(models).toEqual(["long-1m", "short-32k"]);
   });
 });

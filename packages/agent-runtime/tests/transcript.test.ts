@@ -129,23 +129,6 @@ describe("the conversation read back from a session file", () => {
     expect(store.load().transcript).toEqual([you("读网表"), it_("读一下"), fold, it_("读完了")]);
   });
 
-  it("shows a phase handoff as a fold, without its note or closing line", () => {
-    const store = saved(
-      message(user("画原理图")),
-      message(answer("画好了")),
-      snapshot(user(note(1), '[NextEDA phase handoff] Phase "原理图" is complete.')),
-      message(user("开始布局")),
-      message(answer("好")),
-    );
-    expect(store.load().transcript).toEqual([
-      you("画原理图"),
-      it_("画好了"),
-      fold,
-      you("开始布局"),
-      it_("好"),
-    ]);
-  });
-
   it("does not take a snapshot written to repair a session for a new fold", () => {
     const store = saved(
       message(user("第一句")),
@@ -158,17 +141,6 @@ describe("the conversation read back from a session file", () => {
       snapshot(user(note(1), "第二句"), answer("二"), user("第三句")),
     );
     expect(store.load().transcript).toEqual([you("第一句"), it_("一"), you("第二句"), fold, you("第三句")]);
-  });
-
-  it("keeps the new message of a snapshot written before the handoff note existed", () => {
-    const old = "[Compacted earlier context: 4 messages condensed to preserve key goals]\n- User: 旧的";
-    const store = saved(
-      message(user("第一句")),
-      message(answer("一")),
-      { kind: "compaction", beforeChars: 9, afterChars: 3, history: [user(old, "第二句")] },
-      message(answer("二")),
-    );
-    expect(store.load().transcript).toEqual([you("第一句"), it_("一"), you("第二句"), it_("二")]);
   });
 
   it("keeps what was said before a crash in the middle of a step, and no image-only message", () => {
@@ -250,7 +222,6 @@ describe("the conversation the running agent keeps", () => {
     const root = project();
     const { agent } = agentIn(root);
     for (const m of messages) await agent.runTurn(m);
-    agent.handoffPhase("原理图", "完成");
 
     expect(folds(agent)).toBeGreaterThan(2);
     expect(saidByUser(agent)).toEqual(messages);

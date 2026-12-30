@@ -55,7 +55,7 @@ export function loadRoles(options: {
     ...(projectRoles && trusted ? { projectDir: projectRoles } : {}),
   });
   const known = hostTools && new Set([...hostTools, ...LOCAL_TOOLS]);
-  for (const { file, name, model, review, skills, tools = [], disallowedTools = [] } of profiles.list()) {
+  for (const { file, name, model, review, tools = [], disallowedTools = [] } of profiles.list()) {
     if (!file) continue;
     const reason = whyModelUnusable(model, registry, router);
     if (reason) {
@@ -72,8 +72,6 @@ export function loadRoles(options: {
         name,
         `现在没有这些工具：${missing.join("、")}。名字写错了，或者带它的插件还没装、没授权。`,
       );
-    if (skills)
-      profiles.note(name, "skills 在桌面端还不起作用。把要读的技能文件写进正文，让它用 pack_read 读。");
   }
   return {
     profiles,

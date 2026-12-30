@@ -4,7 +4,7 @@ import { parse as parseYaml, YAMLParseError } from "yaml";
 import { oneLine } from "./pack-catalog.js";
 
 export type AgentMode = "primary" | "subagent";
-export type AgentProfileSource = "builtin" | "pack" | "user" | "project";
+export type AgentProfileSource = "builtin" | "user" | "project";
 
 /**
  * Declarative agent/subagent profile loaded from Markdown + YAML frontmatter
@@ -22,8 +22,6 @@ export interface AgentProfile {
   tools?: string[];
   /** Optional tool blocklist. */
   disallowedTools?: string[];
-  /** Optional Layer 1 skill paths or names to preload. */
-  skills?: string[];
   maxTurns: number;
   /**
    * Which model family a delegation runs on when `delegate_subagent` doesn't say (#238): `same` (the
@@ -77,7 +75,6 @@ const PROFILE_FIELDS = [
   "review",
   "tools",
   "disallowedTools",
-  "skills",
   "maxTurns",
   "diversity",
   "mode",
@@ -164,7 +161,6 @@ export function parseAgentProfileMarkdown(
   }
   const tools = listValue(meta.tools);
   const disallowedTools = listValue(meta.disallowedTools ?? meta.disallowed_tools);
-  const skills = listValue(meta.skills);
   const rawDiversity = scalar(meta.diversity);
   if (
     rawDiversity &&
@@ -183,7 +179,6 @@ export function parseAgentProfileMarkdown(
     readOnly,
     ...(tools ? { tools } : {}),
     ...(disallowedTools ? { disallowedTools } : {}),
-    ...(skills ? { skills } : {}),
     maxTurns,
     ...(rawReview === "true" ? { review: true } : {}),
     ...(rawDiversity ? { diversity: rawDiversity as SubagentDiversity } : {}),
@@ -193,8 +188,6 @@ export function parseAgentProfileMarkdown(
 }
 
 export interface ProfileDiscoveryOptions {
-  /** Layer 1 pack agent directories (lowest precedence). */
-  packDirs?: string[];
   /** User global agents directory (e.g. `~/.nexteda/agents`). */
   userDir?: string;
   /** Project-local agents directory (e.g. `<project>/.nexteda/agents`, highest precedence). */
@@ -206,7 +199,7 @@ const nameKey = (name: string) => name.normalize("NFKC").trim().toLowerCase();
 const BUILTIN_NAMES = new Set(BUILTIN_AGENT_PROFILES.map((p) => nameKey(p.name)));
 
 /**
- * Dynamic registry of agent & subagent profiles: `project > user > pack` for roles of the same name. The
+ * Dynamic registry of agent & subagent profiles: `project > user` for roles of the same name. The
  * built-in ones can't be replaced: a project that came from someone else must not bring its own reviewer.
  */
 export class AgentProfileRegistry {
@@ -221,9 +214,6 @@ export class AgentProfileRegistry {
 
   static discover(options: ProfileDiscoveryOptions = {}): AgentProfileRegistry {
     const registry = new AgentProfileRegistry();
-    for (const packDir of options.packDirs ?? []) {
-      registry.loadDirectory(packDir, "pack");
-    }
     if (options.userDir) {
       registry.loadDirectory(options.userDir, "user");
     }
@@ -245,7 +235,6 @@ export class AgentProfileRegistry {
       ...profile,
       ...(profile.tools ? { tools: [...profile.tools] } : {}),
       ...(profile.disallowedTools ? { disallowedTools: [...profile.disallowedTools] } : {}),
-      ...(profile.skills ? { skills: [...profile.skills] } : {}),
     });
   }
 

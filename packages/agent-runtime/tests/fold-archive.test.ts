@@ -192,26 +192,20 @@ describe("a fold keeps the originals of what it folds", () => {
     expect([...reached].sort()).toEqual(files.map((f) => `s1/${f}`).sort());
   });
 
-  it("archives at a phase handoff, also straight after a restart", async () => {
-    const root = makeTempDir();
-    const sessionStore = new JsonlSessionStore(root, "s1");
-    await agentIn(root, { sessionStore }).runTurn("the fuse is MF-MSMF050-2");
-    const resumed = agentIn(root, { sessionStore: new JsonlSessionStore(root, "s1") });
-    resumed.loadSession();
-    resumed.handoffPhase("requirements", "frozen");
-    const [id] = idsIn(note(resumed));
-    expect(reader(root).read({ id, query: "fuse" }).text).toContain("MF-MSMF050-2");
-  });
-
   it("holds no key, not even one that became known after the message was added", async () => {
     const root = makeTempDir();
     const secret = "plain-words-that-nobody-would-guess";
     const long = `${"a".repeat(480)} ${secret}`;
     const queue = [callTool("read_board", { note: long }, `saw ${secret}`), say(`it is ${secret}`)];
-    const agent = agentIn(root, { transport: scripted(queue), host: host(() => `value ${secret}`) });
+    const agent = agentIn(root, {
+      compaction: small,
+      transport: scripted(queue),
+      host: host(() => `value ${secret}`),
+    });
     await agent.runTurn(`use ${secret}`);
     vi.stubEnv("NEXTEDA_TEST_API_KEY", secret);
-    agent.handoffPhase("schematic", "done");
+    await agent.runTurn(filler);
+    await agent.runTurn(filler);
     const [file] = readdirSync(dirOf(root));
     const text = readFileSync(path.join(dirOf(root), file as string), "utf8");
     expect(text).toContain("[hidden-secret:");
@@ -223,10 +217,8 @@ describe("a fold keeps the originals of what it folds", () => {
     const root = makeTempDir();
     mkdirSync(path.join(root, ".nexteda"));
     writeFileSync(path.join(root, ".nexteda", "tool-outputs"), "in the way");
-    const agent = agentIn(root);
-    await agent.runTurn("hello");
-    agent.handoffPhase("layout", "done");
-    expect(agent.getHistory()).toHaveLength(1);
+    const agent = agentIn(root, { compaction: small });
+    for (let i = 0; i < 4; i++) await agent.runTurn(filler);
     expect(note(agent)).toContain("could not be kept");
     expect(idsIn(note(agent))).toEqual([]);
   });
@@ -236,11 +228,11 @@ describe("a fold keeps the originals of what it folds", () => {
       const root = makeTempDir();
       const cache = makeTempDir();
       const agent = agentIn(root, {
+        compaction: small,
         policy: new PolicyEngine({ untrustedReadonlyMode: true }),
         ...(cached ? { toolOutput: { readonlyCacheDir: cache } } : {}),
       });
-      await agent.runTurn("hello");
-      agent.handoffPhase("review", "done");
+      for (let i = 0; i < 4; i++) await agent.runTurn(filler);
       expect(existsSync(path.join(root, ".nexteda"))).toBe(false);
       expect(existsSync(path.join(cache, "tool-outputs", "s1"))).toBe(cached);
       expect(note(agent).includes("could not be kept")).toBe(!cached);
@@ -257,7 +249,6 @@ describe("a fold keeps the originals of what it folds", () => {
     for (let i = 0; i < 4; i++) await agent.runTurn(filler);
     expect(note(agent)).toContain("[NextEDA handoff]");
     expect(note(agent)).not.toContain("Folded messages in full");
-    agent.handoffPhase("layout", "done");
     expect(existsSync(dirOf(root))).toBe(false);
   });
 
