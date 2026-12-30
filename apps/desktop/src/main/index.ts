@@ -27,14 +27,13 @@ import {
   OPEN_EXTERNAL_CHANNEL,
 } from "../shared/bridge";
 import {
-  type EdaFilesResult,
-  type EdaOpenResult,
   type ExportStart,
+  type FileOpenResult,
   type OpenRecentResult,
   PROJECT_CLOSE_CHANNEL,
-  PROJECT_EDA_FILES_CHANNEL,
-  PROJECT_EDA_OPEN_CHANNEL,
   PROJECT_EXPORT_CHANNEL,
+  PROJECT_FILE_OPEN_CHANNEL,
+  PROJECT_FILES_CHANNEL,
   PROJECT_FORGET_CHANNEL,
   PROJECT_GET_CHANNEL,
   PROJECT_NOTE_CHANNEL,
@@ -42,6 +41,7 @@ import {
   PROJECT_OPEN_RECENT_CHANNEL,
   PROJECT_RECENT_CHANNEL,
   PROJECT_TRUST_CHANNEL,
+  type ProjectFilesResult,
   type ProjectView,
   type RecentProject,
 } from "../shared/project";
@@ -52,12 +52,12 @@ import {
   SETTINGS_SAVE_CHANNEL,
   type Settings,
 } from "../shared/settings";
-import { findEdaFiles, resolveEdaFile } from "./eda-files";
 import { externalUrl, ownPage } from "./guard";
 import { locateHost } from "./host-locate";
 import { readNotices } from "./notices";
 import { dropOverrides } from "./overrides";
 import { keepOffline, servePluginPages } from "./plugin-page";
+import { findProjectFiles, resolveProjectFile } from "./project-files";
 import { ProjectStore } from "./project-store";
 import { SettingsStore } from "./settings-store";
 import { parseSettingsUpdate } from "./settings-validate";
@@ -286,30 +286,30 @@ ipcMain.handle(PROJECT_TRUST_CHANNEL, async (event, trusted: unknown) => {
   return projectHandler(async (store) => applyProject(await store.setTrusted(trusted)))(event);
 });
 
-// 在嘉立创里打开、导出交付包：路径都由主进程定（扫描项目目录、系统保存对话框），渲染进程只能从列表里选
+// 打开工程文件、导出交付包：路径都由主进程定（扫描项目目录、系统保存对话框），渲染进程只能从列表里选
 const fromPage = (event: Electron.IpcMainInvokeEvent) => {
   if (!fromOwnPage(event.senderFrame?.url)) throw new Error("拒绝：请求不是来自本应用的页面");
 };
 
-ipcMain.handle(PROJECT_EDA_FILES_CHANNEL, async (event): Promise<EdaFilesResult> => {
+ipcMain.handle(PROJECT_FILES_CHANNEL, async (event): Promise<ProjectFilesResult> => {
   fromPage(event);
   const dir = currentProject.dir;
   if (!dir) return { ok: false, reason: "还没有打开项目" };
-  return { ok: true, files: await findEdaFiles(dir) };
+  return { ok: true, files: await findProjectFiles(dir, worker.projectFileKinds()) };
 });
 
-ipcMain.handle(PROJECT_EDA_OPEN_CHANNEL, async (event, file: unknown): Promise<EdaOpenResult> => {
+ipcMain.handle(PROJECT_FILE_OPEN_CHANNEL, async (event, file: unknown): Promise<FileOpenResult> => {
   fromPage(event);
   const dir = currentProject.dir;
   if (!dir) return { ok: false, reason: "还没有打开项目" };
-  const resolved = await resolveEdaFile(dir, file);
+  const resolved = await resolveProjectFile(dir, worker.projectFileKinds(), file);
   if (!resolved.ok) return resolved;
-  // 交给系统：用 .eprj3 关联的程序（嘉立创EDA）打开。出错时 openPath 返回原因文字
+  // 交给系统，由关联的程序打开。出错时 openPath 返回原因文字
   const failure = await shell.openPath(resolved.path);
   return failure
     ? {
         ok: false,
-        reason: `系统没能打开它：${failure}。多半是这台电脑上没装嘉立创EDA，或者 .eprj3 没有关联给它。`,
+        reason: `系统没能打开它：${failure}。多半是这台电脑上没装${resolved.openWith}，或者这种文件没有关联给它。`,
       }
     : { ok: true };
 });

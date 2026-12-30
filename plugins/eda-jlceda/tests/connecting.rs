@@ -144,6 +144,7 @@ fn a_changed_method_turns_off_only_what_calls_it_and_before_a_project_is_opened(
     for says in ["breaking API drift", "core_session", "openDocument"] {
         assert!(message(&refused).contains(says), "{refused:?}");
     }
+    assert!(include_str!("../status.html").contains("breaking API drift"));
     let report = Host::with_mock(&mock)?.ok("jlceda_inspect_api_drift", &json!({}))?;
     assert_eq!(report.said["breaking"], true);
     Ok(())
@@ -197,6 +198,8 @@ fn a_build_that_cannot_do_is_asked_for_its_version_and_nothing_else() -> Result<
         let mock = MockCli::new(build)?;
         let refused = Host::with_mock(&mock)?.err("jlceda_probe", &json!({}))?;
         assert!(message(&refused).contains(says), "{refused:?}");
+        let page = include_str!("../status.html");
+        assert!(page.contains(says), "the page has no words for {says:?}");
         let calls = std::fs::read_to_string(mock.dir.join("calls.log"))?;
         assert_eq!(calls, "--help|\n");
     }

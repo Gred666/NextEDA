@@ -254,7 +254,7 @@ Worker 崩溃的状态走 IPC，消息走端口并按帧合并，两条路没有
 
 做法：用例都经 `e2e/launch.ts` 的 `launchApp(userData, …)` 启动，目录是必填参数；`biome.json` 不让 spec 直接引 `_electron`。收尾用 `dropUserData`：用例失败时应用还开着，不先关掉删不了目录。
 
-守它的测试：`apps/desktop/e2e/host.spec.ts` 的 `授权记录写不进去：说没有授权成功和原因，指引回到可以再点的样子`（用例不直接用 `_electron` 由 `pnpm lint` 拦；`NEXTEDA_DATA_DIR` 是配置）
+守它的测试：`apps/desktop/e2e/host.spec.ts` 的 `授权记录写不进去：说没有授权成功和原因，可以再点`（用例不直接用 `_electron` 由 `pnpm lint` 拦；`NEXTEDA_DATA_DIR` 是配置）
 
 ## Windows 上 `scrollbar-width: thin` 仍带两头的箭头（2026-12-23）
 

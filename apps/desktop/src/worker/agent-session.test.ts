@@ -321,20 +321,18 @@ describe("AgentSession", () => {
     expect(sent).toEqual([]);
   });
 
-  it("重新检查嘉立创、授权插件交给 Worker 管宿主的那部分，不开一轮对话", () => {
+  it("授权插件交给 Worker 管宿主的那部分，不开一轮对话", () => {
     const calls: string[] = [];
     const { session, sent } = setup(undefined, undefined, {
-      recheckEda: () => calls.push("recheck"),
       authorizePlugin: (id) => calls.push(`authorize:${id}`),
     });
-    session.handle({ type: "eda/recheck" });
     session.handle({ type: "plugin/authorize", pluginId: "nexteda.eda-jlceda" });
     session.handle({ type: "plugin/authorize", pluginId: "../evil" }); // 不合格的 id 在解析时就丢了
-    expect(calls).toEqual(["recheck", "authorize:nexteda.eda-jlceda"]);
+    expect(calls).toEqual(["authorize:nexteda.eda-jlceda"]);
     expect(sent).toEqual([]);
     // 没有接这些操作（没连宿主）：消息被忽略，不抛错
     const bare = setup();
-    expect(() => bare.session.handle({ type: "eda/recheck" })).not.toThrow();
+    expect(() => bare.session.handle({ type: "plugin/authorize", pluginId: "a.b" })).not.toThrow();
   });
 
   const unfinished = (lastTurn: () => TurnSummary | undefined) => {

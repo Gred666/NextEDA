@@ -10,7 +10,21 @@
   "files": [
     "README.md",
     "THIRD-PARTY-NOTICES.txt",
-    "nexteda-eda-jlceda.wasm"
+    "nexteda-eda-jlceda.wasm",
+    "status.html"
+  ],
+  "projectFiles": [
+    {
+      "extension": "eprj3",
+      "openWith": "嘉立创EDA"
+    }
+  ],
+  "views": [
+    {
+      "id": "status",
+      "title": "嘉立创EDA",
+      "file": "status.html"
+    }
   ],
   "permissions": {
     "filesystem": "workcopy-only",

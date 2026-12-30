@@ -1,7 +1,7 @@
 // 看管 Agent Worker（utilityProcess）：启动、等它就绪、发现崩溃、重启，并给每个窗口接一条直通 Worker 的 MessagePort。
 // 不碰 electron：fork 和建通道由外面传入，所以能用假进程测崩溃、超时、重启的各种时序。
 import type { EventEmitter } from "node:events";
-import type { HostStatus, WorkerReport, WorkerState } from "../shared/agent-protocol";
+import type { HostStatus, ProjectFileKind, WorkerReport, WorkerState } from "../shared/agent-protocol";
 
 export interface WorkerProcess extends EventEmitter {
   postMessage(message: unknown, transfer?: object[]): void;
@@ -31,6 +31,8 @@ export class WorkerSupervisor {
   private proc: WorkerProcess | null = null;
   private state: WorkerState = { phase: "starting" };
   private readyTimer: ReturnType<typeof setTimeout> | undefined;
+  /** 这个 Worker 报上来的工程文件类型；换 Worker 就不算了 */
+  private kinds: readonly ProjectFileKind[] = [];
   private readonly clients = new Map<number, AgentClient>();
 
   constructor(private readonly deps: SupervisorDeps) {}
@@ -39,8 +41,13 @@ export class WorkerSupervisor {
     return this.state;
   }
 
+  projectFileKinds(): readonly ProjectFileKind[] {
+    return this.kinds;
+  }
+
   start(): void {
     if (this.proc) return;
+    this.kinds = [];
     this.setState({ phase: "starting" });
     let proc: WorkerProcess;
     try {
@@ -54,6 +61,7 @@ export class WorkerSupervisor {
     proc.on("message", (message: unknown) => {
       if (this.proc !== proc || !isReport(message)) return;
       if (message.type === "ready") this.becomeReady(message.host);
+      else if (message.type === "projectFiles") this.kinds = message.kinds;
       else if (message.type === "fatal") this.fail(proc, message.message);
     });
     // fail 自己会核对 proc 还是不是当前的，重启后旧进程迟到的 exit 到这里什么都不改

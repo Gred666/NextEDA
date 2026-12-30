@@ -1,5 +1,4 @@
 import { Mark } from "../Mark";
-import { Technical } from "../Technical";
 import styles from "./Guide.module.css";
 import type { GuideActionId, GuideStep } from "./steps";
 
@@ -17,8 +16,7 @@ export function Guide({
   /** 首页：列出全部没做完的 */
   all: boolean;
 }) {
-  const todo = steps.filter((s) => !s.done);
-  const shown = all ? todo : todo.slice(0, 1);
+  const shown = all ? steps : steps.slice(0, 1);
   if (shown.length === 0) return null;
   return (
     <section className={styles.guide} aria-label="开始之前">
@@ -26,31 +24,28 @@ export function Guide({
       <ol className={styles.list}>
         {shown.map((s) => (
           <li key={s.id} className={styles.step}>
-            <Mark kind={s.mark} />
+            <Mark kind="none" />
             <div className={styles.body}>
               <p>
                 <span className={styles.stepTitle}>{s.title}</span>
                 <span className={styles.text}>{s.text}</span>
               </p>
-              <Technical detail={s.detail} />
             </div>
-            {s.actions.length > 0 && (
-              <span className={styles.actions}>
-                {/* 首页的「最近的项目」旁边已经有打开按钮，不放第二个 */}
-                {s.actions
-                  .filter((a) => !(all && a.id === "open-project"))
-                  .map((a, n) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      className={n > 0 ? styles.link : a.primary ? styles.solid : styles.outlined}
-                      onClick={() => onAction(a.id)}
-                    >
-                      {a.label}
-                    </button>
-                  ))}
-              </span>
-            )}
+            <span className={styles.actions}>
+              {/* 首页的「最近的项目」旁边已经有打开按钮，不放第二个 */}
+              {s.actions
+                .filter((a) => !(all && a.id === "open-project"))
+                .map((a, n) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    className={n > 0 ? styles.link : styles.solid}
+                    onClick={() => onAction(a.id)}
+                  >
+                    {a.label}
+                  </button>
+                ))}
+            </span>
           </li>
         ))}
       </ol>

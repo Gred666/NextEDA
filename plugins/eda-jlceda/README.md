@@ -13,3 +13,5 @@ Reads, checks, edits and exports boards with the JLCEDA Pro on your computer, th
 JLCEDA Pro 4.1.123 is the reviewed one, and what 4.1.148 changed since has been reviewed as well. A newer 4.x is compared with them once, method by method; tools that use a method changed in any other way are switched off and say so. `jlceda_self_test` tries out what works. 4.1.148 opens a project only while you are signed in to it: sign in and leave it open.
 
 The client has to be in half-offline mode. If it is installed somewhere NextEDA does not look, you are asked for its place once.
+
+The page 嘉立创EDA (`status.html`) says whether the editor on this computer can be used, and what to do when it cannot.

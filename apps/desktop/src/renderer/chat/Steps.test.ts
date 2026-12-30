@@ -88,16 +88,13 @@ describe("挨着的工具调用", () => {
 
 describe("开始之前", () => {
   const list: GuideStep[] = [
-    { id: "key", title: "甲", text: "做完的", mark: "pass", done: true, actions: [] },
     {
       id: "project",
       title: "乙",
       text: "卡住的",
-      mark: "none",
-      done: false,
-      actions: [{ id: "open-project", label: "选项目文件夹", primary: true }],
+      actions: [{ id: "open-project", label: "选项目文件夹" }],
     },
-    { id: "eda", title: "丙", text: "后面的", mark: "none", done: false, actions: [] },
+    { id: "plugins", title: "丙", text: "后面的", actions: [{ id: "show-plugins", label: "去授权" }] },
   ];
   const guide = (all: boolean) =>
     renderToStaticMarkup(createElement(Guide, { steps: list, all, onAction: () => {} }));
@@ -105,13 +102,12 @@ describe("开始之前", () => {
     const out = guide(false);
     expect(out).toContain("卡住的");
     expect(out).toContain("选项目文件夹");
-    expect(out).not.toContain("做完的");
     expect(out).not.toContain("后面的");
   });
   it("首页列出没做完的；打开项目的按钮首页已经有了，不放第二个", () => {
     const out = guide(true);
     expect(out).toContain("后面的");
-    expect(out).not.toContain("做完的");
+    expect(out).toContain("去授权");
     expect(out).not.toContain("选项目文件夹");
   });
 });

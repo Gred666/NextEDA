@@ -5,6 +5,7 @@ import {
   ElicitRequestSchema,
   type ElicitResult,
   ResourceUpdatedNotificationSchema,
+  ToolListChangedNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import type { ToolSpec } from "./models/types.js";
 
@@ -57,6 +58,8 @@ export interface StdioMcpClientOptions {
    * (`notifications/resources/updated`). The notification carries no content; read the resource.
    */
   onResourceUpdated?: (uri: string) => void;
+  /** Called when the host has other tools than before: a plugin came, went, or was allowed. */
+  onToolsChanged?: () => void;
 }
 
 export interface HostCallOptions {
@@ -215,6 +218,9 @@ export class StdioMcpClient implements HostMcpGateway {
         onResourceUpdated(notification.params.uri);
       });
     }
+    const onToolsChanged = options.onToolsChanged;
+    if (onToolsChanged)
+      client.setNotificationHandler(ToolListChangedNotificationSchema, () => onToolsChanged());
     await client.connect(transport);
     return new StdioMcpClient(client, transport, options);
   }

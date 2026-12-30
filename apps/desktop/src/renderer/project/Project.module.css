@@ -164,9 +164,15 @@
 .plugin {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
   overflow-wrap: anywhere;
+}
+
+/* 按钮多了就换到下一行，不挤名字和说明 */
+.plugin > div {
+  flex: 1 1 200px;
 }
 
 .plugin > button {

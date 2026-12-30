@@ -60,7 +60,6 @@ export function useAgentChat() {
     connection.current?.send({ type: "decision/answer", id, approved });
   }, []);
 
-  const recheckEda = useCallback(() => connection.current?.send({ type: "eda/recheck" }), []);
   const authorizePlugin = useCallback((pluginId: string) => {
     dispatch({ type: "authorize" });
     connection.current?.send({ type: "plugin/authorize", pluginId });
@@ -78,7 +77,6 @@ export function useAgentChat() {
     cancel,
     restart,
     decide,
-    recheckEda,
     authorizePlugin,
     forgetProject,
     pageLink,

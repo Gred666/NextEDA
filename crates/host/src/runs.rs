@@ -627,6 +627,7 @@ mod tests {
             script_tools: Vec::new(),
             output_tools: Vec::new(),
             views: Vec::new(),
+            project_files: Vec::new(),
             description: None,
         }
     }

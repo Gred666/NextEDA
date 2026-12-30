@@ -12,6 +12,7 @@ import {
   parseModelSpec,
   readTurns,
   StdioMcpClient,
+  type StdioMcpClientOptions,
 } from "@nexteda/agent-runtime";
 import {
   type HostStatus,
@@ -22,9 +23,9 @@ import {
 } from "../shared/agent-protocol";
 import { KEY_ENV } from "../shared/settings";
 import { AgentSession, secretRedactor, sessionUsage } from "./agent-session";
+import { authorizePlugin } from "./authorize";
 import { BoardFeed, type BoardMessage, boardOptions } from "./board";
 import { askedBy, type CardParts, diffOf } from "./diff-card";
-import { authorizePlugin, EDA_PLUGIN_ID, EdaProbe } from "./eda-probe";
 import { exportBundle } from "./export-bundle";
 import { explainModelError } from "./model-errors";
 import { reportModels } from "./model-list";
@@ -48,7 +49,7 @@ const HOST_CONNECT_TIMEOUT_MS = 10_000;
  * 项目没有信任时宿主以只读模式启动。连不上返回失败原因，不抛错。
  */
 async function connectHost(
-  onResourceUpdated: () => void,
+  on: Required<Pick<StdioMcpClientOptions, "onResourceUpdated" | "onToolsChanged">>,
   config: WorkerConfig,
   confirm: (
     request: { tool?: string; message: string; card?: unknown },
@@ -70,7 +71,7 @@ async function connectHost(
       command.args.push("--review-timeout-secs", String(config.host.reviewTimeoutSecs));
     const connecting = StdioMcpClient.connect(command, undefined, {
       onConfirmationRequest: confirm,
-      onResourceUpdated,
+      ...on,
     });
     const host = await Promise.race([
       connecting,
@@ -103,7 +104,6 @@ async function createSession(
   session: AgentSession;
   hostStatus: HostStatus;
   board: BoardFeed | undefined;
-  eda: EdaProbe | undefined;
   parts: PartsFeed;
   pages: PluginPages | undefined;
   roles: ServerMessage;
@@ -131,6 +131,7 @@ async function createSession(
   // 决策卡：运行时的副作用审批和宿主的确认都经这个会话发给用户
   let session: AgentSession | undefined;
   let board: BoardFeed | undefined;
+  let pages: PluginPages | undefined;
   // 物料页的数据从工具调用里读
   const parts = new PartsFeed(send);
   const ask = (request: DecisionCardRequest, options?: { signal?: AbortSignal }) => {
@@ -140,7 +141,14 @@ async function createSession(
   };
   const policy = new PolicyEngine({ untrustedReadonlyMode: config.readonly, approvalHandler: ask });
   const { host: rawHost, status: hostStatus } = await connectHost(
-    () => board?.notifyUpdated(),
+    {
+      onResourceUpdated: () => board?.notifyUpdated(),
+      // 装、停、卸了插件，或授权变了（不管是在哪里点的）：项目菜单、指引和插件的页面跟着更新
+      onToolsChanged: () => {
+        pages?.reload();
+        board?.reloadPlugins();
+      },
+    },
     config,
     async (r, context) => {
       // 宿主连上之后才会问；运行时把它当不透明的 attachment 带过来
@@ -151,7 +159,7 @@ async function createSession(
     },
   );
   // 插件的页面：助手做出来的文件，哪个页面画得了就交给它
-  const pages = rawHost ? new PluginPages(rawHost, send) : undefined;
+  pages = rawHost ? new PluginPages(rawHost, send) : undefined;
   // 助手的调用经过这两层；看板等别的用途仍用原来的连接
   const host = rawHost && pages ? parts.wrap(pages.wrap(rawHost)) : undefined;
   // 项目要连宿主却没连上：宿主管的球权和写保护都没了，退回只读，不放开本机命令
@@ -168,15 +176,6 @@ async function createSession(
   // 宿主里装了技能包：把目录放进系统提示词的静态前缀，主程按目录用 pack_read 现读正文（#254）。
   // 一个会话取一次，内容不变字节就不变，不破坏提示缓存
   const packCatalog = host ? await buildPackCatalog(host) : "";
-  // 嘉立创专业版有没有装、版本认不认识：宿主连上了才查；不等结果，免得拖慢就绪（探测最长要一分多钟）
-  const eda = host ? new EdaProbe(host, (status) => send({ type: "eda", status })) : undefined;
-  void eda?.check();
-  // 助手用的连接：它在对话里授权、或插件出错时，提示和项目菜单跟着更新
-  const reloadPlugins = () => {
-    pages?.reload();
-    board?.reloadPlugins();
-  };
-  const agentHost = host && eda ? eda.wrap(host, reloadPlugins) : host;
   const sessionStore =
     config.projectDir && !policy.isUntrustedReadonly()
       ? new JsonlSessionStore(config.projectDir, SESSION_ID)
@@ -202,7 +201,7 @@ async function createSession(
         router,
         policy,
         profiles: roles.profiles,
-        ...(agentHost ? { host: agentHost } : {}),
+        ...(host ? { host } : {}),
         ...(packCatalog ? { skillsMarkdown: packCatalog } : {}),
         sessionStore,
         streaming: true,
@@ -234,14 +233,10 @@ async function createSession(
     secretRedactor(process.env),
     (err) => explainModelError(err, spec.provider, spec.model),
     {
-      recheckEda: () => void eda?.check(),
       authorizePlugin: (pluginId) => {
         if (!host) return;
-        const done =
-          eda && pluginId === EDA_PLUGIN_ID ? eda.authorize(pluginId) : authorizePlugin(host, pluginId);
-        void done.then((message) => {
+        void authorizePlugin(host, pluginId).then((message) => {
           if (message) send({ type: "plugin/authorize-failed", message });
-          reloadPlugins();
         });
       },
       openPage: (uri) => void pages?.open(uri),
@@ -253,6 +248,8 @@ async function createSession(
     const show = (message: BoardMessage) => {
       send({ type: "board", ...message });
       void parts.recheck();
+      const plugins = message.snapshot?.plugins;
+      if (plugins) report({ type: "projectFiles", kinds: plugins.flatMap((p) => p.projectFiles ?? []) });
     };
     board = new BoardFeed(rawHost, show, boardOptions(config));
     void board.start();
@@ -276,7 +273,6 @@ async function createSession(
     session,
     hostStatus,
     board,
-    eda,
     parts,
     pages,
     roles: { type: "roles", ...roles.report },
@@ -292,8 +288,10 @@ async function main(): Promise<void> {
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const { session, hostStatus, board, eda, parts, pages, roles, exportTo, latestModels } =
-    await createSession(config, send);
+  const { session, hostStatus, board, parts, pages, roles, exportTo, latestModels } = await createSession(
+    config,
+    send,
+  );
 
   parentPort.on("message", (event) => {
     const data = event.data as { type?: unknown; outputPath?: unknown } | null;
@@ -317,7 +315,6 @@ async function main(): Promise<void> {
     for (const pending of session.pendingDecisions()) port.postMessage(pending);
     const latest = board?.latest();
     if (latest) port.postMessage({ type: "board", ...latest });
-    if (eda) port.postMessage({ type: "eda", status: eda.latest() });
     const known = parts.latest();
     if (known) port.postMessage(known);
     void pages?.latest().then((shown) => {

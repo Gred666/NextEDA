@@ -158,6 +158,7 @@ describe("BoardFeed", () => {
         version: "0.1.0",
         kind: "process",
         endorsement: null,
+        projectFiles: [{ extension: "eprj3", openWith: "甲" }],
       },
       {
         id: "nexteda.pack-x",
@@ -188,6 +189,11 @@ describe("BoardFeed", () => {
       ["nexteda.eda-jlceda", true],
       ["nexteda.pack-x", undefined],
       ["other", false],
+    ]);
+    expect(plugins.map((p) => p.projectFiles)).toEqual([
+      [{ extension: "eprj3", openWith: "甲" }],
+      undefined,
+      undefined,
     ]);
     expect(plugins.map((p) => p.vouched)).toEqual(["随应用安装", "随应用安装", "随应用安装"]);
 

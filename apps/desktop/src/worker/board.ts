@@ -179,6 +179,11 @@ const parsePlugins = (
     };
     const pages = records(p.views).map((v) => ({ uri: str(v.uri), title: str(v.title) }));
     if (pages.length > 0) base.pages = pages;
+    const files = records(p.projectFiles).map((f) => ({
+      extension: str(f.extension),
+      openWith: str(f.openWith),
+    }));
+    if (files.length > 0) base.projectFiles = files;
     // 能跑的插件，工具要先经人授权才会出现在宿主的工具列表里；列表取不到时不下结论
     return kind !== "pack" && toolNames
       ? { ...base, authorized: toolNames.some((n) => n.startsWith(toolPrefix(id))) }
