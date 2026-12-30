@@ -27,13 +27,14 @@ use crate::runs::{
 };
 use crate::sandbox::{Inputs, input_dir};
 use crate::seen_tools::SeenTools;
-use crate::workspace::display_path;
+use crate::workspace::edit::Edit;
+use crate::workspace::{FingerprintDiff, WorkspaceSession, display_path};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
 use nexteda_plugin_sdk::web::WebScope;
 use nexteda_plugin_sdk::{
-    DATA_DIR_META_KEY, DataScope, FilesystemScope, KEEP_RUNNING_CAPABILITY, OutputScope,
-    PACKS_META_KEY, PROJECT_ROOT_META_KEY,
+    DATA_DIR_META_KEY, DataScope, FILES_CHANGED_META_KEY, FilesystemScope, KEEP_RUNNING_CAPABILITY,
+    OutputScope, PACKS_META_KEY, PROJECT_ROOT_META_KEY,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientRequest, ContentBlock, ElicitResult,
@@ -306,6 +307,8 @@ pub(crate) struct ProcessPlugins {
     launch: Option<Arc<LaunchContext>>,
     receipts: Option<Arc<ReceiptBook>>,
     kept: Option<Arc<KeptRuns>>,
+    /// For what a plugin changes in a work copy.
+    workspace: Option<Arc<Mutex<WorkspaceSession>>>,
     call_timeout: Duration,
     idle_timeout: Option<Duration>,
     eager_start: bool,
@@ -420,12 +423,14 @@ impl ProcessPlugins {
     pub(crate) fn start_all(
         plugins: &[LoadedPlugin],
         launch: LaunchContext,
+        workspace: Arc<Mutex<WorkspaceSession>>,
         kept: Arc<KeptRuns>,
         data_dir: &Path,
         pin_path: Arc<PathBuf>,
         options: PluginRuntimeOptions,
     ) -> Result<Self> {
         let this = Self {
+            workspace: Some(workspace),
             kept: Some(kept),
             seen: Some(Arc::new(SeenTools::new(data_dir))),
             pin_path,
@@ -999,19 +1004,24 @@ impl ProcessPlugins {
         // during the call, rather than the copy's older text passing for what was checked.
         // The copies are removed when this call is over, however it ends.
         let inputs = match (copies_for, params.arguments.take()) {
-            (Some(launch), Some(mut handed))
-                if plugin.manifest.permissions.filesystem == FilesystemScope::ProjectReadonly =>
-            {
+            (Some(launch), Some(mut handed)) => {
                 let (runs, slug) = (runs_root.to_path_buf(), plugin_tool_slug(id)?);
+                let changes =
+                    plugin.manifest.permissions.filesystem == FilesystemScope::WorkcopyOnly;
                 let staged = blocking(move || {
                     let dir = input_dir(&runs, &slug)?;
-                    let inputs =
-                        Inputs::stage(&mut handed, &launch.project_root, &runs, &datasheets, &dir)?;
-                    Ok((handed, inputs))
+                    let stage = match changes {
+                        true => Inputs::stage_workcopy,
+                        false => Inputs::stage,
+                    };
+                    let project = &launch.project_root;
+                    let inputs = stage(&mut handed, project, &runs, &datasheets, &dir)?;
+                    let edit = Edit::of(&inputs)?;
+                    Ok((handed, inputs, edit))
                 });
-                let (handed, inputs) = staged.await?;
+                let (handed, inputs, edit) = staged.await?;
                 params.arguments = Some(handed);
-                Some(inputs)
+                Some((inputs, edit))
             }
             (_, handed) => {
                 params.arguments = handed;
@@ -1038,6 +1048,8 @@ impl ProcessPlugins {
         for asking in asking {
             done.push(asking.finish().await);
         }
+        let workspace = self.workspace.clone();
+        let by = namespace_plugin_tool(id, tool)?;
         blocking(move || {
             let open = open.map(|(book, mut open)| {
                 for (method, entries) in done {
@@ -1061,7 +1073,18 @@ impl ProcessPlugins {
                     return Err(error);
                 }
             };
-            if let Some(inputs) = &inputs {
+            if let Some((inputs, edit)) = &inputs {
+                if let Some(edit) = edit {
+                    let take = |changed: &[String]| {
+                        ensure!(!read_only, "{by} 标了只读，不能改工作副本");
+                        let workspace = workspace.context("no workspace")?;
+                        let mut workspace = workspace
+                            .lock()
+                            .map_err(|_| anyhow!("host state lock poisoned"))?;
+                        workspace.take_edit(edit, changed, &by)
+                    };
+                    take_changes(&mut result, take);
+                }
                 restore_paths(&mut result, inputs);
             }
             let index = run.as_ref().map(RunDir::index).transpose();
@@ -1357,6 +1380,37 @@ fn exposed_tool(name: String, d: &McpToolDescriptor) -> Tool {
     let mut tool = Tool::new(name, d.description.clone(), schema);
     tool.annotations = serde_json::from_value::<ToolAnnotations>(d.annotations.clone()).ok();
     tool
+}
+
+/// Puts what the plugin says it changed into the work copy. If that does not work out, the call
+/// failed: nothing it did is left.
+fn take_changes(
+    result: &mut CallToolResult,
+    take: impl FnOnce(&[String]) -> Result<FingerprintDiff>,
+) {
+    let said = (result.meta.as_ref()).and_then(|meta| meta.0.get(FILES_CHANGED_META_KEY).cloned());
+    let Some(said) = said.filter(|_| result.is_error != Some(true)) else {
+        return;
+    };
+    let taken = serde_json::from_value::<Vec<String>>(said)
+        .with_context(|| format!("{FILES_CHANGED_META_KEY} 要是路径的列表"))
+        .and_then(|changed| take(&changed));
+    match taken {
+        Ok(diff) => result.content.push(ContentBlock::text(format!(
+            "The host put these changes into the work copy: {}",
+            json!(diff)
+        ))),
+        Err(error) => {
+            let message = format!("工作副本没有改动：{error:#}");
+            result.is_error = Some(true);
+            result.content = vec![ContentBlock::text(message.clone())];
+            if result.structured_content.is_some() {
+                result.structured_content = Some(json!({
+                    "status": "failed", "errorKind": "workcopy_not_changed", "message": message,
+                }));
+            }
+        }
+    }
 }
 
 /// The plugin saw copies; whoever reads the answer knows the originals.

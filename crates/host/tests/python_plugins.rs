@@ -147,15 +147,6 @@ fn python_launch_spec_enforces_isolated_flags_openblas_cap_and_safety_checks() -
             .contains("externalBinary")
     );
 
-    // workcopy-only refused for Python entries.
-    let wc = make_python_plugin(&plug, "server.py", json!({ "filesystem": "workcopy-only" }));
-    assert!(
-        launch_spec(&wc, &ctx)
-            .unwrap_err()
-            .to_string()
-            .contains("workcopy-only")
-    );
-
     // Tampered .py detected at launch.
     fs::write(plug.join("server.py"), "evil()\n")?;
     assert!(

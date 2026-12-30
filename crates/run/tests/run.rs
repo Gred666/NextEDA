@@ -39,6 +39,8 @@ impl Call {
             .arg(json!(scope).to_string())
             .current_dir(dir)
             .env("PATH", std::env::join_paths(path).unwrap())
+            .env("HOME", dir.join("home"))
+            .env("LOCALAPPDATA", dir.join("home"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -194,14 +196,27 @@ fn whatever_a_program_started_ends_with_it() {
     stopped(&file("slow"));
     stopped(&file("left"));
 
-    // The end of the call, and of the host, which closes the input as well.
+    // The end of the call, and of the host, which closes the input as well. Several run at once.
     let mut call = Call::new(tmp.path(), &scope, &[&bin]);
-    call.send(json!({ "program": "tool", "args": ["keep", file("call")] }));
-    wait_until(|| beats(&file("call")) > 0);
+    for name in ["call", "too"] {
+        call.send(json!({ "program": "tool", "args": ["keep", file(name)] }));
+    }
+    wait_until(|| beats(&file("call")) > 0 && beats(&file("too")) > 0);
+    // The end of one is not that of the others.
+    call.send(json!({ "program": "tool", "args": ["say", "a"] }));
+    let answered = loop {
+        if let AskLine::Answer { id, .. } = call.next() {
+            break id;
+        }
+    };
+    assert_eq!(answered, 2);
+    let before = beats(&file("call"));
+    wait_until(|| beats(&file("call")) > before);
     let began = Instant::now();
     call.over();
     assert!(began.elapsed() < Duration::from_secs(5));
     stopped(&file("call"));
+    stopped(&file("too"));
 }
 
 #[test]
@@ -236,6 +251,28 @@ fn a_program_is_the_users_or_ours_or_the_first_on_the_path() {
     let said = json!({ "shipped": at("shipped"), "at": { "tool": chosen } });
     assert_eq!(found(said, &path), Ok(slashes(&chosen)));
     // What the user pointed at is gone: another one is not what they meant.
+    // Not on the path, but where programs are installed, if there is one.
+    let [one, other] = match std::env::consts::OS {
+        "windows" => [("home/Programs/a", "probe"), ("home/Programs/b", "probe")],
+        "macos" => [
+            ("home/Applications/a.app/Contents/MacOS", "probe"),
+            ("home/Applications/b.app/Contents/MacOS", "probe"),
+        ],
+        _ => [
+            ("home/.local/bin", "probe"),
+            ("home/Applications", "probe-1.AppImage"),
+        ],
+    };
+    let one = put(&at(one.0), one.1);
+    let there = found(json!({}), &[]).unwrap();
+    let real = |path: &Path| path.canonicalize().unwrap();
+    assert_eq!(real(Path::new(&there)), real(&one));
+    assert!(!there.starts_with("//?/"), "{there}");
+    let why = found(json!({ "notIn": [at("home")] }), &[]).unwrap_err();
+    assert!(why.contains("没找到"), "{why}");
+    put(&at(other.0), other.1);
+    let why = found(json!({}), &[]).unwrap_err();
+    assert!(why.contains("不止一个"), "{why}");
     let gone = json!({ "at": { "tool": at("gone") } });
     let why = found(gone, &path).unwrap_err();
     assert!(why.contains("重新指"), "{why}");

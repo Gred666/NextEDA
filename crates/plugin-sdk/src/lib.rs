@@ -43,6 +43,11 @@ pub const PACKS_META_KEY: &str = "io.nexteda/packs";
 /// plugin saw them. The host cannot watch a process open files, and evidence covers only what a
 /// check read, so what neither the arguments nor this list names does not count as read.
 pub const FILES_READ_META_KEY: &str = "io.nexteda/filesRead";
+/// `tools/call` result `_meta` key with which a plugin that declares `"filesystem":
+/// "workcopy-only"` says which files or folders of the work copy it changed, by the paths it was
+/// given. The plugin worked on a copy; the host puts what differs in there into the work copy, and
+/// nothing else. A failed call and a read-only tool change nothing.
+pub const FILES_CHANGED_META_KEY: &str = "io.nexteda/filesChanged";
 /// Elicitation `_meta` key marking a confirmation forwarded by the host on behalf of a plugin.
 pub const PLUGIN_CONFIRM_META_KEY: &str = "io.nexteda/pluginConfirm";
 pub const MAX_DECLARED_PACKS: usize = 16;
@@ -77,7 +82,9 @@ pub enum PluginKind {
 #[serde(rename_all = "kebab-case")]
 pub enum FilesystemScope {
     None,
+    /// The files of the project that a call names; in a container or as WebAssembly, copies of them.
     ProjectReadonly,
+    /// A copy of the work copy a call names, to change; see [`FILES_CHANGED_META_KEY`].
     WorkcopyOnly,
 }
 
@@ -341,11 +348,6 @@ impl PluginManifest {
                         "wasm plugin {} cannot request external binaries",
                         self.id
                     );
-                    ensure!(
-                        self.permissions.filesystem != FilesystemScope::WorkcopyOnly,
-                        "wasm plugin {} cannot request filesystem=workcopy-only",
-                        self.id
-                    );
                 }
                 if let Some(why) = self.programs_problem() {
                     anyhow::bail!("plugin {} permissions.programs: {why}", self.id);
@@ -543,16 +545,16 @@ mod tests {
             change(&mut m);
             m.validate().is_ok()
         };
-        let some: [fn(&mut PluginManifest); 6] = [
+        let some: [fn(&mut PluginManifest); 7] = [
             |m| m.permissions.filesystem = FilesystemScope::ProjectReadonly,
+            |m| m.permissions.filesystem = FilesystemScope::WorkcopyOnly,
             |m| m.permissions.output = OutputScope::RunDir,
             |m| m.permissions.data = DataScope::PluginData,
             |m| m.permissions.confirm = true,
             |m| m.permissions.packs = vec!["nexteda.pack-a".into()],
             |m| m.permissions.network = "allowlist:example.com".into(),
         ];
-        let never: [fn(&mut PluginManifest); 4] = [
-            |m| m.permissions.filesystem = FilesystemScope::WorkcopyOnly,
+        let never: [fn(&mut PluginManifest); 3] = [
             |m| m.permissions.credentials = vec!["key".into()],
             |m| m.permissions.external_binary = vec!["node".into()],
             |m| m.permissions.devices = vec!["tcp:5025".into()],

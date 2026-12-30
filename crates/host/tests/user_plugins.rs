@@ -424,9 +424,9 @@ fn what_a_user_plugin_may_not_be() {
         &sends("allowlist:example.com,example.org", "POST /v1/find"),
         "submit 写得不对",
     );
-    refused(
-        &process("filesystem", json!("workcopy-only")),
-        "workcopy-only",
+    assert_eq!(
+        check(&process("filesystem", json!("workcopy-only"))),
+        Ok(())
     );
     let wasm = |m: &mut Value| {
         m["kind"] = json!("wasm");

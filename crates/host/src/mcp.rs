@@ -1800,6 +1800,7 @@ pub fn serve_stdio(
         server.processes = ProcessPlugins::start_all(
             &loaded.plugins,
             launch,
+            server.workspace.clone(),
             server.kept.clone(),
             &data_dir,
             server.pin_path.clone(),

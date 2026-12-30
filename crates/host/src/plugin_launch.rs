@@ -169,7 +169,13 @@ impl LaunchContext {
 
     /// Whether `plugin` gets copies of the files a call names, in place of the project.
     pub(crate) fn hands_copies(&self, plugin: &LoadedPlugin) -> Result<bool> {
-        Ok(plugin.manifest.kind == PluginKind::Wasm || self.contains(&plugin.dir)?.is_some())
+        Ok(match plugin.manifest.permissions.filesystem {
+            FilesystemScope::None => false,
+            FilesystemScope::WorkcopyOnly => true,
+            FilesystemScope::ProjectReadonly => {
+                plugin.manifest.kind == PluginKind::Wasm || self.contains(&plugin.dir)?.is_some()
+            }
+        })
     }
 
     /// The rule for installed plugins, if `plugin_dir` is one. Not being able to tell is an
@@ -452,10 +458,13 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
             folders.push((dir, false));
         }
         FilesystemScope::ProjectReadonly => args.push(grant("read", &ctx.project_root)),
-        FilesystemScope::WorkcopyOnly => bail!(
-            "plugin {}: filesystem=workcopy-only is not supported for Node entries yet",
-            manifest.id
-        ),
+        FilesystemScope::WorkcopyOnly => {
+            let dir = input_dir(&ctx.runs_root, &slug)?;
+            sweep_inputs(&dir)?;
+            args.push(grant("read", &dir));
+            args.push(grant("write", &dir));
+            folders.push((dir, true));
+        }
     }
     if manifest.permissions.output == OutputScope::RunDir {
         let runs = plugin_runs_dir(&ctx.runs_root, &slug)?;
@@ -521,10 +530,10 @@ fn launch_wasm(
     let program = helper_program("nexteda-wasm", ctx)?;
     let mut folders = Vec::new();
     // Never the project itself: a call's files are copied in (`sandbox`).
-    if permissions.filesystem == FilesystemScope::ProjectReadonly {
+    if permissions.filesystem != FilesystemScope::None {
         let dir = input_dir(&ctx.runs_root, &slug)?;
         sweep_inputs(&dir)?;
-        folders.push((dir, false));
+        folders.push((dir, permissions.filesystem == FilesystemScope::WorkcopyOnly));
     }
     if permissions.output == OutputScope::RunDir {
         folders.push((plugin_runs_dir(&ctx.runs_root, &slug)?, true));
@@ -606,10 +615,11 @@ fn launch_python(
             folders.push((dir, false));
         }
         FilesystemScope::ProjectReadonly => {}
-        FilesystemScope::WorkcopyOnly => bail!(
-            "plugin {}: filesystem=workcopy-only is not supported for Python entries yet",
-            manifest.id
-        ),
+        FilesystemScope::WorkcopyOnly => {
+            let dir = input_dir(&ctx.runs_root, &plugin_tool_slug(&manifest.id)?)?;
+            sweep_inputs(&dir)?;
+            folders.push((dir, true));
+        }
     }
     if manifest.permissions.output == OutputScope::RunDir {
         let runs = plugin_runs_dir(&ctx.runs_root, &plugin_tool_slug(&manifest.id)?)?;
@@ -985,8 +995,6 @@ mod tests {
         );
         assert!(slug_runs.is_dir());
 
-        let workcopy = json!({ "permissions": { "filesystem": "workcopy-only" } });
-        assert!(err("main.mjs", workcopy, &ctx).contains("not supported"));
         let other = json!({ "files": ["eda.exe"] });
         assert!(err("main.mjs", other, &ctx).contains("not listed in files"));
         let no_node = json!({ "permissions": { "externalBinary": [] } });
