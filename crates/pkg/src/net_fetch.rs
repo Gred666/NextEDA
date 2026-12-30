@@ -1,8 +1,11 @@
 //! Domain-agnostic SSRF-guarded public HTTPS fetcher (`nexteda-pkg` helper, #595).
 //!
-//! Every address — initial URL, every redirect target, and every DNS-resolved IP — must be public
-//! HTTPS. Proxies are disabled so DNS resolution never bypasses the ACL.
+//! The initial URL and every redirect target must be public HTTPS by name and by literal address.
+//! On a direct connection every resolved address is checked too. Behind the computer's proxy the
+//! proxy looks names up, so a public name that leads to the intranet is only stopped by the
+//! certificate: the server there has to prove it holds that name (`docs/手册下载.md`).
 
+use crate::system_proxy::ProxyNames;
 use anyhow::{Context, Result, anyhow, ensure};
 use nexteda_plugin_sdk::web::is_private_name;
 use reqwest::header::{ETAG, IF_NONE_MATCH};
@@ -11,7 +14,6 @@ use reqwest_ssrf_guard::Acl;
 use serde::{Deserialize, Serialize};
 use std::error::Error as _;
 use std::io::Write;
-use std::sync::Arc;
 use std::time::Duration;
 
 /// Default maximum payload size (`docs/手册解析.md` 8.4).
@@ -79,6 +81,8 @@ pub struct NetFetcher {
     timeout: Duration,
     /// Only a test of the DNS resolver switches this off.
     check_names: bool,
+    /// Go through the computer's proxy when it has one.
+    system_proxy: bool,
 }
 
 impl Default for NetFetcher {
@@ -100,6 +104,7 @@ impl NetFetcher {
             max_bytes: DEFAULT_MAX_BYTES,
             timeout: DEFAULT_TIMEOUT,
             check_names: true,
+            system_proxy: true,
         }
     }
 
@@ -110,6 +115,7 @@ impl NetFetcher {
         Self {
             acl: Acl::new().deny_local_network().allow_cidr(this_computer),
             https_only: false,
+            system_proxy: false,
             ..Self::new()
         }
     }
@@ -190,11 +196,15 @@ impl NetFetcher {
 
     /// A successful answer, or "not modified" when `etag` was given.
     async fn request(&self, url: &Url, etag: Option<&str>) -> Result<Response> {
-        let client = reqwest::Client::builder()
+        let proxies = ProxyNames::default();
+        let client = reqwest::Client::builder();
+        let client = match self.system_proxy {
+            true => client.proxy(proxies.proxy()),
+            false => client.no_proxy(),
+        };
+        let client = client
             .user_agent(concat!("NextEDA/", env!("CARGO_PKG_VERSION")))
-            // A proxy would resolve names itself, out of the address check's sight.
-            .no_proxy()
-            .dns_resolver(Arc::new(self.acl.clone()))
+            .dns_resolver(proxies.resolver(self.acl.clone()))
             .redirect(self.redirect_policy())
             .https_only(self.https_only)
             .connect_timeout(CONNECT_TIMEOUT)

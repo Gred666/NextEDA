@@ -14,12 +14,14 @@ base64.workspace = true
 encoding_rs.workspace = true
 getrandom.workspace = true
 git2.workspace = true
+# Reads the system's proxy setting; `reqwest` uses the same crate for it.
+hyper-util = { version = "0.1", features = ["client-proxy", "client-proxy-system"] }
 jiff = { version = "1", default-features = false, features = ["std"] }
 nexteda-crypto-ed25519 = { path = "../crypto-ed25519" }
 nexteda-host = { path = "../host" }
 nexteda-plugin-sdk = { path = "../plugin-sdk" }
 # TLS by rustls (aws-lc-rs), server certificates verified against the system's roots.
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "socks"] }
 reqwest-ssrf-guard = "0.3"
 rmcp.workspace = true
 serde.workspace = true

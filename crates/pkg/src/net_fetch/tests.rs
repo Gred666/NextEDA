@@ -4,6 +4,7 @@
 use super::*;
 use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const PAYLOAD: &[u8] = b"%PDF-1.7\n1 0 obj << \x00\x1a\r\n >> endobj\n%%EOF\n";
@@ -173,6 +174,7 @@ async fn production_refuses_plain_http_and_every_address_that_is_not_public() {
     // A name that passes the suffix filter and resolves inward is stopped when it resolves.
     let fetcher = NetFetcher {
         check_names: false,
+        system_proxy: false,
         ..NetFetcher::new()
     };
     let url = fetcher.check_url("https://localhost/a.pdf").unwrap();
