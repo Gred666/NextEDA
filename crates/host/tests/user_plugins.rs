@@ -498,6 +498,14 @@ fn what_a_user_plugin_may_not_be() {
         &|m| m["permissions"]["programs"] = json!({ "ngspice": ["ngspice"] }),
         "要起的程序",
     );
+    // For a newer NextEDA: that is what it says, not that it wrote something unknown.
+    let newer = |m: &mut Value| {
+        m["minAppVersion"] = json!("99.0.0");
+        m["somethingNew"] = json!(true);
+    };
+    refused(&newer, "要 NextEDA 99.0.0 或更新的版本");
+    assert_eq!(check(&|m| m["minAppVersion"] = json!("0.0.1")), Ok(()));
+    refused(&|m| m["minAppVersion"] = json!("soon"), "0.3.0");
     // Whoever installs a plugin can have it say which of its tools check, like any other.
     assert_eq!(check(&process("observationTools", json!(["drc"]))), Ok(()));
     refused(&process("observationTools", json!(["No"])), "tool name");

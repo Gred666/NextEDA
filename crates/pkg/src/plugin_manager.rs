@@ -503,6 +503,11 @@ impl PluginManager {
                                 "malicious": w.malicious, "replacement": w.replacement })),
                             "installed": version, "update": update && taken.is_none() })
                     })
+                    .chain(market.newer.iter().map(|entry| {
+                        json!({ "id": entry.id, "name": entry.name,
+                            "description": entry.description, "version": entry.version,
+                            "needsApp": entry.min_app_version, "update": false })
+                    }))
                     .collect();
                 let mut listed = json!({ "location": location, "plugins": rows,
                     "official": self.official.first() == Some(location),

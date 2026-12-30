@@ -113,7 +113,9 @@ pub(crate) fn manifest() -> PluginManifest {
             publisher: "test".into(),
             status: "unsigned-local".into(),
         },
-        observation_tools: None,
+        min_app_version: None,
+        // Every tool the tests call may carry a "pass", except where a test says otherwise.
+        observation_tools: Some(["check", "export", "probe"].map(str::to_owned).to_vec()),
         review_first_tools: Vec::new(),
         script_tools: Vec::new(),
         output_tools: Vec::new(),

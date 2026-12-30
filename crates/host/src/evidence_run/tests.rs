@@ -429,6 +429,12 @@ fn only_a_tool_that_checks_carries_a_pass() -> Result<()> {
     assert!(offered.contains(&check), "{offered}");
     assert_eq!(offered.matches(&export).count(), 1, "{offered}");
     lab.pass(&check, &["hw/a.sch"], &[])?;
+    // A plugin that does not say which of its tools check has none.
+    let mut silent = manifest();
+    silent.observation_tools = None;
+    let call = lab.start_of(silent, "check", true, json!({ "project": "hw/a.sch" }))?;
+    let unsaid = lab.answer(call, &CallToolResult::default())?;
+    refused(lab.pass(&unsaid, &["hw/a.sch"], &[]), "checks nothing");
     // What it did not find is still worth keeping.
     lab.record("fail", Some(&export), &["hw/a.sch"], &[])?;
 

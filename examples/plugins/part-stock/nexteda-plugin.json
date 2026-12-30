@@ -13,5 +13,6 @@
     "network": "allowlist:jlcsearch.tscircuit.com",
     "externalBinary": ["node"]
   },
+  "observationTools": [],
   "signature": { "publisher": "me", "status": "unsigned" }
 }

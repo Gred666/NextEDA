@@ -15,7 +15,9 @@ use nexteda_plugin_sdk::endorsement::{
     EndorsementTier, SignedEndorsement, VerifiedEndorsement, is_nexteda_id,
 };
 use nexteda_plugin_sdk::web::allowed_sites;
-use nexteda_plugin_sdk::{FilesystemScope, PluginKind, PluginManifest, hex_sha256};
+use nexteda_plugin_sdk::{
+    APP_VERSION, FilesystemScope, PluginKind, PluginManifest, hex_sha256, needs_newer_app,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -234,6 +236,14 @@ fn bad_files(dir: &Path, files: &[String]) -> Option<String> {
 fn line_of(raw: &str, key: &str) -> Option<usize> {
     let quoted = format!("\"{key}\"");
     raw.lines().position(|l| l.contains(&quoted)).map(|i| i + 1)
+}
+
+pub const NEWER_APP_FIX: &str = "先更新 NextEDA";
+
+/// What a plugin that needs the NextEDA `needed` gets to hear.
+pub fn newer_app_message(needed: &str) -> String {
+    let needed = needed.escape_debug();
+    format!("要 NextEDA {needed} 或更新的版本，这里是 {APP_VERSION}")
 }
 
 pub fn parse_problem(file: &str, err: &serde_json::Error) -> PluginProblem {
@@ -559,6 +569,16 @@ fn inspect(
             "清单文件开头带了 UTF-8 BOM".to_owned(),
             "改存为无 BOM 的 UTF-8（Windows PowerShell 5.1 的 Set-Content -Encoding UTF8 会写入 BOM）",
         ));
+    }
+    let value: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    if let Some(needed) = needs_newer_app(&value) {
+        let mut problem = at(
+            line_of(&raw, "minAppVersion"),
+            newer_app_message(needed),
+            NEWER_APP_FIX,
+        );
+        problem.plugin = value["id"].as_str().map(str::to_owned);
+        return Err(problem);
     }
     let mut manifest: PluginManifest =
         serde_json::from_str(&raw).map_err(|e| Box::new(parse_problem(&file, &e)))?;

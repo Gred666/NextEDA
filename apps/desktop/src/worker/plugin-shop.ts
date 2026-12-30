@@ -86,6 +86,7 @@ const entry = (p: Json): ShopEntry => ({
   badge: badge(p.endorsement),
   update: p.update === true,
   justReleased: Boolean(p.justReleased),
+  ...(text(p.needsApp) ? { needsApp: text(p.needsApp) } : {}),
   ...withdrawn(p.withdrawn),
 });
 

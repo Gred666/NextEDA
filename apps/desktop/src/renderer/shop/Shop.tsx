@@ -156,13 +156,15 @@ function Market({ market, state, busy, act, wanted }: Tab & { market: ShopMarket
                   {entry.version} · {entry.badge}
                 </p>
                 {entry.withdrawn && <Taken by={entry.withdrawn} />}
+                {entry.needsApp && <p>要先把 NextEDA 更新到 {entry.needsApp}。</p>}
               </div>
               {has && !entry.update ? (
                 <span className={styles.quiet}>已装</span>
               ) : has ? (
                 <Update entry={entry} busy={busy} act={act} />
               ) : (
-                !entry.withdrawn && (
+                !entry.withdrawn &&
+                !entry.needsApp && (
                   <button
                     type="button"
                     className={styles.button}

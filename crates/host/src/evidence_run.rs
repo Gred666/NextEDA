@@ -111,7 +111,7 @@ pub(crate) fn cited_run(
             receipt.error.as_deref().unwrap_or("no answer")
         );
         ensure!(
-            receipt.observes != Some(false),
+            receipt.observes,
             "{} checks nothing: its plugin does not list {} among the tools whose answer settles whether something holds (`observationTools`), so it cannot carry a \"pass\". {}",
             named(&receipt),
             receipt.tool,
@@ -497,7 +497,7 @@ fn recent_runs(receipts: &Receipts) -> String {
         .filter_map(|run| receipts.load(run).ok().flatten())
         .filter(|read| read.must_count().is_ok())
         .map(|read| read.receipt)
-        .filter(|r| r.outcome == Outcome::Ok && r.observes != Some(false))
+        .filter(|r| r.outcome == Outcome::Ok && r.observes)
         .take(RECENT_RUNS)
         .map(|receipt| format!("{} {}", receipt.tool, receipt.run))
         .collect();

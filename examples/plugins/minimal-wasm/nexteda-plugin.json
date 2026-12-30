@@ -9,5 +9,6 @@
   "entry": "bom-count.wasm",
   "files": ["bom-count.wasm"],
   "permissions": { "filesystem": "project-readonly", "network": "none" },
+  "observationTools": [],
   "signature": { "publisher": "me", "status": "unsigned" }
 }

@@ -59,6 +59,8 @@ export interface ShopEntry {
   /** 装着的不是这一版 */
   update: boolean;
   justReleased: boolean;
+  /** 这个 NextEDA 太旧，要更新到这一版才能装 */
+  needsApp?: string;
   withdrawn?: Withdrawn;
 }
 

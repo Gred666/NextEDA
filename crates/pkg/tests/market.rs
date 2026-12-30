@@ -126,6 +126,41 @@ fn a_folder_market_installs_only_what_it_lists() -> Result<()> {
     Ok(())
 }
 
+/// Listed for a newer NextEDA, with things in its entry this one does not know: the others go on.
+#[test]
+fn a_plugin_for_a_newer_nexteda_is_named_and_stops_nothing_else() -> Result<()> {
+    let scratch = tempdir()?;
+    let (data, market) = (scratch.path().join("data"), scratch.path().join("market"));
+    pack(&market.join("parts"), "1.0.0")?;
+    let installer = installer(&data);
+    let good = entry(&installer, &market.join("parts"), "parts")?;
+    let newer = json!({ "id": "a.next", "name": "下一代", "version": "2.0.0",
+        "minAppVersion": "99.0.0", "permissions": { "telepathy": true }, "howToGetIt": [] });
+    write_index(&market, &[newer.clone(), good.clone()])?;
+    let place = market.display().to_string();
+    let listed = Market::load(&installer, &place).map_err(|p| anyhow::anyhow!("{p}"))?;
+    assert_eq!(listed.entries.len(), 1);
+    assert_eq!(listed.newer[0].min_app_version, "99.0.0");
+    let why = refusal(listed.stage(&installer, "a.next"));
+    assert!(
+        why.contains("要 NextEDA 99.0.0") && why.contains("更新 NextEDA"),
+        "{why}"
+    );
+    listed
+        .stage(&installer, "liwei.parts")
+        .map_err(|p| anyhow::anyhow!("{p}"))?;
+
+    // What people get to see of it is held to the same rules.
+    for (field, bad) in [("name", "字".repeat(41)), ("id", "liwei.parts".to_owned())] {
+        let mut odd = newer.clone();
+        odd[field] = json!(bad);
+        write_index(&market, &[odd, good.clone()])?;
+        let read = Market::load(&installer, &place).map_err(|p| anyhow::anyhow!("{p}"))?;
+        assert!(read.stale.is_some(), "{field}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_bad_index_says_what_is_wrong() -> Result<()> {
     let scratch = tempdir()?;

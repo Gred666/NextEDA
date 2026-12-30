@@ -20,7 +20,7 @@ fn plugin() -> PluginManifest {
     serde_json::from_value(json!({
         "schemaVersion": 1, "id": "acme.scope", "name": "Scope", "version": "1.0.0",
         "kind": "process", "license": "Apache-2.0", "entry": "scope.mjs", "files": ["scope.mjs"],
-        "contentSha256": "0".repeat(64),
+        "contentSha256": "0".repeat(64), "observationTools": ["read"],
         "permissions": { "filesystem": "project-readonly", "network": "none",
                          "externalBinary": [], "output": "run-dir" },
         "signature": { "publisher": "official", "status": "unsigned-local" },

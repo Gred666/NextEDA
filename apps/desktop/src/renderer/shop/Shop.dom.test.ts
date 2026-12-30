@@ -26,7 +26,7 @@ const state = (over: Partial<ShopState>): ShopState => ({
 const html = (shown: ShopState | null, ready = true) =>
   renderToStaticMarkup(createElement(Shop, { state: shown, ready, act: () => {}, onClose: () => {} }));
 
-it("市场页：撤下的没有安装按钮，说原因和改用哪个；市场读不到、不让装都说", () => {
+it("市场页：撤下的、要更新 NextEDA 的没有安装按钮，都说原因；市场读不到、不让装都说", () => {
   const market = {
     location: AT,
     official: true,
@@ -38,10 +38,12 @@ it("市场页：撤下的没有安装按钮，说原因和改用哪个；市场�
         name: "撤的",
         withdrawn: { reason: "有洞", malicious: false, replacement: "a.b" },
       },
+      { ...entry, id: "e.f", name: "新的", needsApp: "0.3.0" },
     ],
   };
   const shown = html(state({ markets: [market] }));
   expect(shown.match(/>安装</g)).toHaveLength(1);
+  expect(shown).toContain("要先把 NextEDA 更新到 0.3.0");
   expect(shown).toContain("市场撤下了它：有洞。改用 a.b");
   expect(shown).not.toContain("去掉"); // 官方市场去不掉
   const old = html(

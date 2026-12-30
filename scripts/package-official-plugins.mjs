@@ -339,6 +339,7 @@ export function packageOfficialPlugins({
       name: info.manifest.name,
       description: info.manifest.description,
       version: info.manifest.version,
+      ...(info.manifest.minAppVersion ? { minAppVersion: info.manifest.minAppVersion } : {}),
       digest: info.digest,
       permissions: info.manifest.permissions,
       source: `${base}/${zipName}`,

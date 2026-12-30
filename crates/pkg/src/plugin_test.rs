@@ -420,6 +420,13 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
     if context.python.is_none() {
         context.python = python_on_path();
     }
+    if plugin.manifest.observation_tools.is_none() {
+        report.add(
+            Verdict::Warn,
+            "哪些工具是检查",
+            "清单没写 observationTools，它的工具都不能支持「通过」。有判断对错的工具就写上名字，没有就写 []",
+        );
+    }
     if runs_python(&plugin.manifest) {
         context.allow_uncontained_python = true;
         report.add(
