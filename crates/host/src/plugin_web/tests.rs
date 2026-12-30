@@ -78,11 +78,13 @@ async fn a_helper_that_is_gone_leaves_nobody_waiting() {
         return eprintln!("skipped: no node");
     };
     let web = web(&node);
-    let call = web.open().unwrap();
-    for _ in 0..2 {
-        let answer = web.answer(ask(&call, "https://a.example/quit"));
-        let answer = tokio::time::timeout(Duration::from_secs(10), answer).await;
-        assert!(answer.expect("an answer").unwrap_err().contains("停了"));
+    // The second still reads what it is asked, so that asking it again does not fail by itself.
+    for end in ["https://a.example/quit", "https://a.example/hush"] {
+        let call = web.open().unwrap();
+        for _ in 0..2 {
+            let answer = tokio::time::timeout(Duration::from_secs(10), web.answer(ask(&call, end)));
+            assert!(answer.await.expect(end).unwrap_err().contains("停了"));
+        }
     }
     let missing = Arc::new(PluginWeb::through("no-such-program".into(), Vec::new()));
     let call = missing.open().unwrap();

@@ -113,7 +113,7 @@ impl PluginWeb {
     }
 
     async fn pass_on(&self, traffic: &Arc<Traffic>, url: String) -> Answer {
-        let stopped = |_| "取网页的程序停了".to_owned();
+        let stopped = || "取网页的程序停了".to_owned();
         let id = traffic.asked.fetch_add(1, Ordering::Relaxed);
         let (send, answer) = oneshot::channel();
         {
@@ -122,10 +122,11 @@ impl PluginWeb {
                 Some(helper) => helper,
                 None => slot.insert(self.start(traffic).map_err(|e| format!("{e:#}"))?),
             };
-            // Without a place to put it, `send` is dropped and the wait below ends at once.
-            if let Some(waiting) = &mut *lock(&traffic.waiting) {
-                waiting.insert(id, send);
-            }
+            // Writing to a helper that is gone may still seem to work (on Windows it does).
+            match &mut *lock(&traffic.waiting) {
+                Some(waiting) => waiting.insert(id, send),
+                None => return Err(stopped()),
+            };
             let line = format!("{}\n", json!(WebAsk { id, url }));
             helper
                 .stdin
@@ -133,7 +134,7 @@ impl PluginWeb {
                 .await
                 .map_err(|e| format!("取网页的程序停了：{e}"))?;
         }
-        answer.await.map_err(|_| stopped(()))?
+        answer.await.map_err(|_| stopped())?
     }
 
     fn start(&self, traffic: &Arc<Traffic>) -> Result<Helper> {

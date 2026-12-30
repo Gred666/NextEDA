@@ -28,9 +28,9 @@
 
 #233 调研时在 Windows 11 实测：`node --permission -e "require('net').connect(9,'127.0.0.1')"`，Node 24.24 得到 `ECONNREFUSED`（连接真的发了出去），Node 26.15 得到 `ERR_ACCESS_DENIED`。网络默认拒绝要 Node 25 起才有（`--allow-net` 自 v25.0.0）。另外 `apps/desktop/electron-builder.yml` 关了 `runAsNode` fuse，关掉后 `ELECTRON_RUN_AS_NODE=1` 不再生效，`child_process.fork` 直接报错，所以 Rust 宿主不能借 Electron 二进制跑 JS 插件。
 
-做法：随安装包带官方 Node 26 LTS，宿主拉起声明 `network: "none"` 的 Node 插件前读 `node --version`，低于 25 就拒绝启动（开发机可设 `NEXTEDA_ALLOW_NODE_NETWORK=1` 放行，宿主会告警，#228）；拉起时加 `--permission`，只放开插件目录、输入目录的读权限和本次输出目录的读写权限；输出目录要先建好，且同时给读、写权限，否则 `ERR_ACCESS_DENIED`。这是 Node 官方说的「安全带」，不是防恶意代码的沙箱。详见 [原理图审查规则包](../原理图审查规则包.md#24-运行时与形态实测)。
+做法：随安装包带官方 Node 26 LTS，宿主拉起 Node 插件前（要联网的也一样，它的请求由宿主外的程序代发）读 `node --version`，低于 25 就拒绝启动（开发机可设 `NEXTEDA_ALLOW_NODE_NETWORK=1` 放行，宿主会告警，#228）；拉起时加 `--permission`，只放开插件目录、输入目录的读权限和本次输出目录的读写权限；输出目录要先建好，且同时给读、写权限，否则 `ERR_ACCESS_DENIED`。这是 Node 官方说的「安全带」，不是防恶意代码的沙箱。详见 [原理图审查规则包](../原理图审查规则包.md#24-运行时与形态实测)。
 
-守它的测试：`crates/host/src/plugin_launch.rs` 的 `network_none_needs_a_node_that_denies_the_network`；`crates/host/tests/mcp_stdio.rs` 的 `mcp_stdio_refuses_network_none_node_plugins_on_node_before_25`
+守它的测试：`crates/host/src/plugin_launch.rs` 的 `a_node_plugin_needs_a_node_that_denies_the_network`；`crates/host/tests/mcp_stdio.rs` 的 `mcp_stdio_refuses_network_none_node_plugins_on_node_before_25`
 
 ## 每次调用的目录不能靠环境变量或工作目录传给常驻插件
 
