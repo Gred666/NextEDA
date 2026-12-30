@@ -3,16 +3,18 @@
 //! that claims `source: tool` is checked against this, not against what the model says it ran.
 //!
 //! Receipts live in `receipts/<plugin_slug>/<runId>.json` beside `runs/`, not inside the run
-//! directory, which the plugin can write.
+//! directory, which the plugin can write. Each is signed ([`nexteda_evidence`]): one written or
+//! edited by anything else backs nothing (#588).
 
 use crate::runs::{
     ResolvedRunLink, RunIndex, RunUri, parse_run_uri, plugin_runs_dir, read_run_resource,
 };
 use crate::workspace::{
     ALLOWED_VERDICTS, hash_file_streaming, hash_settled, is_link_or_reparse, is_reserved_dir_name,
-    validate_no_symlink_components, write_json_atomic,
+    validate_no_symlink_components, write_atomic,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
+use nexteda_evidence::{Kind, Notary, Standing, Subject};
 use nexteda_plugin_sdk::instrument::InstrumentCall;
 use nexteda_plugin_sdk::web::WebRequest;
 use nexteda_plugin_sdk::{PluginManifest, canonical_sha256, hex_sha256};
@@ -152,11 +154,43 @@ pub struct ReportedFailure {
     pub depends_on: Option<Vec<String>>,
 }
 
+/// The receipts beside one `runs/` folder, and who may have signed them.
+#[derive(Debug, Clone)]
+pub(crate) struct Receipts {
+    runs_root: PathBuf,
+    notary: Notary,
+}
+
+/// A receipt as it was read.
+pub(crate) struct ReadReceipt {
+    pub(crate) receipt: Receipt,
+    /// Of its bytes on disk.
+    pub(crate) sha256: String,
+    /// `None` for one from before receipts were signed: nobody can tell who wrote it.
+    standing: Option<Standing>,
+}
+
+impl ReadReceipt {
+    /// Whether a conclusion may rest on it.
+    pub(crate) fn must_count(&self) -> Result<()> {
+        let run = &self.receipt.run;
+        match &self.standing {
+            Some(standing) if standing.counts() => Ok(()),
+            Some(_) => bail!(
+                "the record of {run} was signed on another computer, and nobody here has confirmed whose it is; run the tool again here and cite the new run"
+            ),
+            None => bail!(
+                "the record of {run} is not signed: it is from an older NextEDA, or something else wrote it; run the tool again and cite the new run"
+            ),
+        }
+    }
+}
+
 /// Writes the receipts of one host session.
 pub(crate) struct ReceiptBook {
     /// Canonical.
     project_root: PathBuf,
-    runs_root: PathBuf,
+    receipts: Receipts,
     hashes: HashCache,
 }
 
@@ -202,10 +236,10 @@ pub(crate) enum CallEnd<'a> {
 }
 
 impl ReceiptBook {
-    pub(crate) fn new(project_root: &Path, runs_root: &Path) -> Self {
+    pub(crate) fn new(project_root: &Path, receipts: Receipts) -> Self {
         Self {
             project_root: project_root.to_path_buf(),
-            runs_root: runs_root.to_path_buf(),
+            receipts,
             hashes: HashCache::default(),
         }
     }
@@ -282,7 +316,7 @@ impl ReceiptBook {
             input.sha256_after = (now != input.sha256).then_some(now);
         }
         let uri = parse_run_uri(&receipt.run)?;
-        let dir = plugin_runs_dir(&receipts_root(&self.runs_root), &uri.slug)?;
+        let dir = plugin_runs_dir(&receipts_root(&self.receipts.runs_root), &uri.slug)?;
         match end {
             CallEnd::Unanswered { outcome, error } => {
                 receipt.outcome = outcome;
@@ -324,8 +358,11 @@ impl ReceiptBook {
                 });
             }
         }
-        write_json_atomic(&dir.join(format!("{}.json", uri.run_id)), &receipt)?;
-        Ok(())
+        let signed = self
+            .receipts
+            .notary
+            .seal(Kind::Activity, about(&receipt), &receipt)?;
+        write_atomic(&dir.join(format!("{}.json", uri.run_id)), &signed.bytes)
     }
 
     /// Every file the arguments lead to: a named file with everything in its folder (an EDA project
@@ -422,7 +459,7 @@ impl ReceiptBook {
                     .collect(),
             )
         };
-        let runs = fs::canonicalize(&self.runs_root).ok();
+        let runs = fs::canonicalize(&self.receipts.runs_root).ok();
         if let Some(parts) = runs.as_deref().and_then(parts) {
             let [slug, run_id, rest @ ..] = parts.as_slice() else {
                 return None;
@@ -647,14 +684,62 @@ pub(crate) fn receipts_root(runs_root: &Path) -> PathBuf {
     runs_root.with_file_name(RECEIPTS_DIR)
 }
 
-/// A receipt and the SHA-256 of its bytes on disk; `None` when the host wrote none for this run.
-pub(crate) fn load_receipt(runs_root: &Path, run: &RunUri) -> Result<Option<(Receipt, String)>> {
-    let Some(bytes) = read_beside_runs(runs_root, run, "json")? else {
-        return Ok(None);
-    };
-    let receipt: Receipt = serde_json::from_slice(&bytes)
-        .with_context(|| format!("the host's receipt of {} is damaged", run.index_uri()))?;
-    Ok(Some((receipt, hex_sha256(&bytes))))
+impl Receipts {
+    pub(crate) fn new(runs_root: PathBuf, notary: Notary) -> Self {
+        Self { runs_root, notary }
+    }
+
+    pub(crate) fn runs_root(&self) -> &Path {
+        &self.runs_root
+    }
+
+    /// `None` when there is none for this run. One that was changed is an error.
+    pub(crate) fn load(&self, run: &RunUri) -> Result<Option<ReadReceipt>> {
+        let Some(bytes) = read_beside_runs(&self.runs_root, run, "json")? else {
+            return Ok(None);
+        };
+        let uri = run.index_uri();
+        let damaged = || format!("the host's receipt of {uri} is damaged");
+        let (receipt, standing) = if is_signed(&bytes) {
+            let signed = self
+                .notary
+                .open::<Receipt>(Kind::Activity, &bytes)
+                .with_context(damaged)?;
+            (signed.body, Some(signed.standing))
+        } else {
+            (serde_json::from_slice(&bytes).with_context(damaged)?, None)
+        };
+        ensure!(
+            receipt.run == uri,
+            "the host's receipt of {uri} is that of {}",
+            receipt.run
+        );
+        Ok(Some(ReadReceipt {
+            receipt,
+            sha256: hex_sha256(&bytes),
+            standing,
+        }))
+    }
+}
+
+fn is_signed(bytes: &[u8]) -> bool {
+    let value: Option<Value> = serde_json::from_slice(bytes).ok();
+    value.is_some_and(|v| v.get("payloadType").is_some())
+}
+
+/// What any in-toto reader is told the call is about: the files it left, or its answer.
+fn about(receipt: &Receipt) -> Vec<Subject> {
+    if receipt.outputs.is_empty() {
+        let answer = receipt.result.as_ref().map(|r| &r.sha256);
+        return vec![Subject::new(
+            &receipt.run,
+            answer.unwrap_or(&receipt.arguments_sha256),
+        )];
+    }
+    let files = receipt.outputs.iter();
+    files
+        .map(|f| Subject::new(format!("{}{}", receipt.run, f.path), &f.sha256))
+        .collect()
 }
 
 /// The tool's answer as the host kept it; `None` when it was too large or is gone.
@@ -685,13 +770,14 @@ fn read_beside_runs(runs_root: &Path, run: &RunUri, extension: &str) -> Result<O
 
 /// `resources/read` for `nexteda://run/...`: a run's files, and in its index the host's receipt
 /// and the tool's answer. A run without a directory of its own has an index with no files.
-pub fn read_run(runs_root: &Path, uri: &str) -> Result<Option<ResourceContents>> {
+pub(crate) fn read_run(receipts: &Receipts, uri: &str) -> Result<Option<ResourceContents>> {
+    let runs_root = receipts.runs_root();
     let contents = read_run_resource(runs_root, uri)?;
     let run = parse_run_uri(uri)?;
     if !run.segments.is_empty() {
         return Ok(contents);
     }
-    let Some((receipt, _)) = load_receipt(runs_root, &run)? else {
+    let Some(ReadReceipt { receipt, .. }) = receipts.load(&run)? else {
         return Ok(contents);
     };
     let mut index = match &contents {

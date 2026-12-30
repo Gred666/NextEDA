@@ -33,6 +33,8 @@ const ACTIONS: Record<string, (a: Args) => string> = {
   workspace_reclaim_from_user: () => "接回工程接着做",
   workspace_record_evidence: (a) => `记下结论${quoted(a.subject)}`,
   workspace_list_evidence: () => "查看记下的结论",
+  workspace_confirm_signer: (a) =>
+    text(a.name) ? `请你确认${quoted(a.name)}签的结论算不算数` : "请你确认不再采用一位同事签的结论",
   workspace_recheck_plan: () => "列出改图后要重做的检查",
   workspace_audit_log: () => "查看操作记录",
   workspace_export_bundle: () => "导出交付包",

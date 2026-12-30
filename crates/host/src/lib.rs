@@ -12,6 +12,7 @@
 pub mod bounds_gate;
 pub mod bundle;
 pub(crate) mod chain;
+mod conclusions;
 pub mod confirm;
 pub mod credentials;
 pub mod data_dir;
@@ -1061,10 +1062,9 @@ mod tests {
         fs::write(dir.path().join("artifacts/bom.csv"), "R1,10k\n")?;
 
         // 1. Readonly mode must refuse writing a bundle inside target project root.
-        let mut ro_session = WorkspaceSession::Readonly(ReadonlyWorkspace::open_with_cache_dir(
-            dir.path(),
-            cache_dir.path().join("ro"),
-        )?);
+        let mut ro_session = WorkspaceSession::Readonly(Box::new(
+            ReadonlyWorkspace::open_with_cache_dir(dir.path(), cache_dir.path().join("ro"))?,
+        ));
         assert!(
             export_bundle(
                 &mut ro_session,

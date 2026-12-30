@@ -34,7 +34,7 @@ impl Lab {
         fs::write(root.join("notes.md"), "n")?;
         let root = root.canonicalize()?;
         let ws = ManagedWorkspace::open_or_init(&root)?;
-        let book = ReceiptBook::new(&root, &ws.runs_dir());
+        let book = ReceiptBook::new(&root, ws.receipts().clone());
         Ok(Self {
             _dir: dir,
             root,
@@ -431,5 +431,77 @@ fn records_from_before_are_kept_and_marked() -> Result<()> {
     let views = ManagedWorkspace::open_or_init(&root)?.list_evidence()?;
     assert_eq!(views[0].record.verdict, "pass");
     assert!(views[0].source_unverified && !views[0].stale);
+    Ok(())
+}
+
+/// Where the receipt of `run` is.
+fn receipt_of(lab: &Lab, run: &str) -> PathBuf {
+    let id = run.trim_end_matches('/').rsplit('/').next().expect("id");
+    let dir = lab.root.join(".nexteda/receipts/acme_check");
+    dir.join(format!("{id}.json"))
+}
+
+/// #588: a file anyone can write into the project is no proof that a tool ran.
+#[test]
+fn a_receipt_the_host_did_not_sign_carries_no_pass() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let failed = lab.start(true, json!({ "project": "hw/a.sch" }))?;
+    let failed = lab.answer(
+        failed,
+        &CallToolResult::error(vec![ContentBlock::text("3 errors")]),
+    )?;
+    let (good, _) = lab.export("NET")?;
+    lab.pass(&good, &["hw/a.sch"], &[])?;
+
+    // What it says without its signature, as an older NextEDA or a script would write it.
+    let path = receipt_of(&lab, &good);
+    let genuine = fs::read(&path)?;
+    let receipt = lab
+        .ws
+        .receipts()
+        .load(&parse_run_uri(&good)?)?
+        .expect("receipt");
+    fs::write(&path, serde_json::to_vec(&receipt.receipt)?)?;
+    refused(lab.pass(&good, &["hw/a.sch"], &[]), "is not signed");
+    let said = lab.record("fail", Some(&good), &["hw/a.sch"], &[])?;
+    assert_eq!(said.run.expect("bad news is kept, with its run").uri, good);
+
+    // Signed, and then changed.
+    let mut envelope: Value = serde_json::from_slice(&genuine)?;
+    let payload = envelope["payload"].as_str().expect("payload").to_owned();
+    envelope["payload"] = json!(format!("{}{}", &payload[4..], &payload[..4]));
+    fs::write(&path, envelope.to_string())?;
+    refused(lab.pass(&good, &["hw/a.sch"], &[]), "changed since");
+
+    // A good receipt under the name of a run that failed.
+    fs::write(receipt_of(&lab, &failed), &genuine)?;
+    refused(
+        lab.pass(&failed, &["hw/a.sch"], &[]),
+        "is that of nexteda://run/",
+    );
+
+    fs::write(&path, &genuine)?;
+    lab.pass(&good, &["hw/a.sch"], &[])?;
+    Ok(())
+}
+
+/// #588, 3A: a check a colleague ran counts once the user has said whose key that is.
+#[test]
+fn a_run_on_another_computer_carries_a_pass_once_its_signer_is_confirmed() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let (theirs, key) = lab.ws.receipts().of_another(7)?;
+    let mine = std::mem::replace(&mut lab.book, ReceiptBook::new(&lab.root, theirs));
+    let (export, net) = lab.export("NET")?;
+    lab.book = mine;
+    let review = lab.run(json!({ "netlist": net }))?;
+    let unknown = "nobody here has confirmed whose it is";
+    refused(lab.pass(&export, &["hw/a.sch"], &[]), unknown);
+    // Nor through a check of mine that read what theirs made.
+    refused(lab.pass(&review, &["hw/a.sch"], &[]), unknown);
+    lab.ws.conclusions().confirm_signer(&key, Some("Li Lei"))?;
+    lab.pass(&export, &["hw/a.sch"], &[])?;
+    lab.pass(&review, &["hw/a.sch"], &[])?;
+    lab.ws.conclusions().confirm_signer(&key, None)?;
+    refused(lab.pass(&export, &["hw/a.sch"], &[]), unknown);
     Ok(())
 }

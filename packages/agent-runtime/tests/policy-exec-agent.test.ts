@@ -553,6 +553,15 @@ describe("Host-confirmed tools", () => {
     expect(policy.evaluateToolCall("workspace_reclaim_from_user", undefined, true).allowed).toBe(true);
   });
 
+  it("gates counting a colleague's records when the host does not ask the person itself", () => {
+    const policy = new PolicyEngine();
+    expect(policy.evaluateToolCall("workspace_confirm_signer")).toEqual({
+      allowed: false,
+      requiresApproval: "native_eda_write",
+    });
+    expect(policy.evaluateToolCall("workspace_confirm_signer", undefined, true).allowed).toBe(true);
+  });
+
   it("still blocks host-confirmed writes in readonly mode and answers no without a card handler", async () => {
     const readonly = new PolicyEngine({ untrustedReadonlyMode: true });
     expect(

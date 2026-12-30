@@ -25,6 +25,9 @@ describe("summarizeCall：做了什么、对哪个文件", () => {
     expect(summarizeCall(tool("workspace_promote_workcopy", { args: { runId: "r1" } }))).toBe(
       "把改动写进你的工程",
     );
+    expect(summarizeCall(tool("workspace_confirm_signer", { args: { publicKey: "ab", name: "李雷" } }))).toBe(
+      "请你确认「李雷」签的结论算不算数",
+    );
     expect(summarizeCall(tool("workspace_record_evidence", { args: { subject: "上拉电阻核对" } }))).toBe(
       "记下结论「上拉电阻核对」",
     );

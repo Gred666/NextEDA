@@ -3,13 +3,16 @@
 //! and 6-grade provenance evidence store.
 
 pub use crate::chain::Integrity;
-use crate::chain::{Reading, Vault};
+use crate::chain::Vault;
+pub use crate::conclusions::SignedBy;
+use crate::conclusions::{Conclusion, Conclusions, Recorded};
 use crate::data_dir::{ensure_apart, rename_failed};
 use crate::evidence_deps;
 use crate::evidence_quote::{self, EvidenceQuote, QuoteInput};
 use crate::evidence_run::{EvidenceRun, cited_run};
 use crate::kept_runs::{KeptRuns, Originals};
 use crate::measurement::{self, Measurement, MeasurementInput};
+use crate::receipts::Receipts;
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::{EvidenceSource, canonical_sha256, hex_sha256};
 pub use nexteda_sandbox::fs_util::{display_path, is_link_or_reparse};
@@ -328,7 +331,11 @@ pub enum ReviewOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceRecord {
+    /// Handy to name it by. Two computers may have given the same one; `record_id` is unique.
     pub id: u64,
+    /// SHA-256 of what was signed; absent before #588. Told when it is read, not part of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
     pub subject: String,
     pub verdict: String,
     pub source: EvidenceSource,
@@ -400,6 +407,9 @@ pub struct EvidenceView {
     /// Whether this is what NextEDA wrote. A record that may not be is also stale.
     #[serde(default, skip_serializing_if = "Integrity::is_sound")]
     pub integrity: Integrity,
+    /// Who signed it, if not this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer: Option<SignedBy>,
     /// Whether what it rests on can still be opened; absent when it names no plugin run, and
     /// where only counts were asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -444,6 +454,9 @@ pub struct WorkspaceStatus {
     /// yet; it may turn out not stale once the plugin answers.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub objects_pending_count: usize,
+    /// Short name of the key this computer signs evidence with, for others to compare.
+    #[serde(default)]
+    pub signer_key_id: String,
     /// See [`EvidenceList::log_problems`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log_problems: Vec<String>,
@@ -479,6 +492,7 @@ pub struct ReadonlyWorkspace {
     fingerprint_index: FingerprintIndex,
     fingerprinter: evidence_deps::FingerprinterSlot,
     vault: Vault,
+    conclusions: Conclusions,
     kept: Arc<KeptRuns>,
 }
 
@@ -513,15 +527,17 @@ impl ReadonlyWorkspace {
         // Asked under the lock: another host may have made the folder and written in it meanwhile.
         let new_dir = holds_only_the_lock(&cache_dir)?;
         let vault = Vault::open(data_dir, &cache_dir.canonicalize()?)?;
+        let conclusions = Conclusions::open(&cache_dir, data_dir, &vault)?;
         let ws = Self {
             root,
             fingerprint_index,
             fingerprinter: Default::default(),
             kept: Arc::new(KeptRuns::new(
                 cache_dir.join("runs"),
-                logs::evidence_file(&cache_dir, &vault),
+                conclusions.clone(),
                 Some(cache_dir.join("lock")),
             )),
+            conclusions,
             vault,
             cache_dir,
         };
@@ -533,7 +549,7 @@ impl ReadonlyWorkspace {
     /// Caller must hold [`Self::lock_cache`]. Read anew for each write: several readonly hosts may
     /// share this cache.
     fn open_logs(&self, new_dir: bool) -> Result<Logs> {
-        Logs::open(&self.cache_dir, &self.vault, new_dir)
+        Logs::open(&self.cache_dir, &self.vault, &self.conclusions, new_dir)
     }
 
     pub fn root(&self) -> &Path {
@@ -599,7 +615,7 @@ impl ReadonlyWorkspace {
 
     /// The record this input would become; nothing is written.
     fn draft_evidence(&mut self, mut input: EvidenceInput) -> Result<EvidenceRecord> {
-        let measurement = measurement::resolve(&self.runs_dir(), &mut input)?;
+        let measurement = measurement::resolve(self.kept.receipts(), &mut input)?;
         validate_evidence_input(&input)?;
         ensure!(
             input.run_id.is_none(),
@@ -608,7 +624,7 @@ impl ReadonlyWorkspace {
         Self::ensure_cache_dir(&self.cache_dir)?;
         let current_fp = self.fingerprints()?;
         let bound_files = bind_evidence_files(&input.files, &current_fp)?;
-        let run = cited_run(&self.runs_dir(), &input, &bound_files, &current_fp)?;
+        let run = cited_run(self.kept.receipts(), &input, &bound_files, &current_fp)?;
         let quotes = evidence_quote::backing(&input)?;
         let depends_on = evidence_deps::normalize_depends_on(&evidence_quote::with_sheets(
             &input.depends_on,
@@ -636,6 +652,7 @@ impl ReadonlyWorkspace {
         }
         let mut record = EvidenceRecord {
             id: 0,
+            record_id: None,
             subject: input.subject,
             verdict: input.verdict,
             source: input.source,
@@ -687,7 +704,7 @@ impl ReadonlyWorkspace {
         current_fp: &BTreeMap<String, String>,
         reads: ObjectReads,
     ) -> Result<EvidenceList> {
-        let log = logs::evidence_file(&self.cache_dir, &self.vault).read()?;
+        let log = self.conclusions.read()?;
         with_object_oracle(&self.fingerprinter, current_fp, reads, |oracle| {
             evaluate_evidence_staleness(&log, &|_| self.root.as_path(), current_fp, oracle)
         })
@@ -763,6 +780,7 @@ pub struct ManagedWorkspace {
     runtime_dir: PathBuf,
     _lock: HeldLock,
     vault: Vault,
+    conclusions: Conclusions,
     kept: Arc<KeptRuns>,
     logs: Logs,
     state: WorkspaceState,
@@ -813,7 +831,8 @@ impl ManagedWorkspace {
         ensure_runtime_gitignore(&runtime_dir)?;
 
         let vault = Vault::open(data_dir, &runtime_dir)?;
-        let logs = Logs::open(&runtime_dir, &vault, new_dir)?;
+        let conclusions = Conclusions::open(&runtime_dir, data_dir, &vault)?;
+        let logs = Logs::open(&runtime_dir, &vault, &conclusions, new_dir)?;
 
         let state_path = runtime_dir.join("state.json");
         let state = if ensure_regular_file_or_absent(&state_path)? {
@@ -833,9 +852,10 @@ impl ManagedWorkspace {
             _lock: HeldLock(lock),
             kept: Arc::new(KeptRuns::new(
                 runtime_dir.join("runs"),
-                logs::evidence_file(&runtime_dir, &vault),
+                conclusions.clone(),
                 None,
             )),
+            conclusions,
             runtime_dir,
             vault,
             logs,
@@ -865,6 +885,15 @@ impl ManagedWorkspace {
 
     pub fn runtime_dir(&self) -> &Path {
         &self.runtime_dir
+    }
+
+    pub(crate) fn receipts(&self) -> &Receipts {
+        self.kept.receipts()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn conclusions(&self) -> &Conclusions {
+        &self.conclusions
     }
 
     pub fn runs_dir(&self) -> PathBuf {
@@ -1476,14 +1505,14 @@ impl ManagedWorkspace {
     /// The record this input would become; nothing is written.
     fn draft_evidence(&mut self, mut input: EvidenceInput) -> Result<EvidenceRecord> {
         self.ensure_host_controlled()?;
-        let measurement = measurement::resolve(&self.runs_dir(), &mut input)?;
+        let measurement = measurement::resolve(self.receipts(), &mut input)?;
         validate_evidence_input(&input)?;
 
         let live = self.fingerprints()?;
         let tree = self.checked_tree(input.run_id.as_deref(), live)?;
         let current_fp = &tree.fp;
         let bound_files = bind_evidence_files(&input.files, current_fp)?;
-        let run = cited_run(&self.runs_dir(), &input, &bound_files, current_fp)?;
+        let run = cited_run(self.receipts(), &input, &bound_files, current_fp)?;
         let quotes = evidence_quote::backing(&input)?;
         let depends_on = evidence_deps::normalize_depends_on(&evidence_quote::with_sheets(
             &input.depends_on,
@@ -1511,6 +1540,7 @@ impl ManagedWorkspace {
         }
         let mut record = EvidenceRecord {
             id: 0,
+            record_id: None,
             subject: input.subject,
             verdict: input.verdict,
             source: input.source,
@@ -1566,14 +1596,10 @@ impl ManagedWorkspace {
         current_fp: &BTreeMap<String, String>,
         reads: ObjectReads,
     ) -> Result<EvidenceList> {
-        let log = self.read_evidence()?;
+        let log = self.conclusions.read()?;
         with_object_oracle(&self.fingerprinter, current_fp, reads, |oracle| {
             evaluate_evidence_staleness(&log, &|_| self.root.as_path(), current_fp, oracle)
         })
-    }
-
-    fn read_evidence(&self) -> Result<Reading<EvidenceRecord>> {
-        logs::evidence_file(&self.runtime_dir, &self.vault).read()
     }
 
     /// Staleness as it would be once work copy `run_id` were promoted: its files stand in for the
@@ -1582,7 +1608,7 @@ impl ManagedWorkspace {
         let live = self.fingerprints()?;
         let tree = self.checked_tree(Some(run_id), live)?;
         let reads = self.object_reads(reads);
-        let log = self.read_evidence()?;
+        let log = self.conclusions.read()?;
         let mut list = with_object_oracle(&self.fingerprinter, &tree.fp, reads, |oracle| {
             evaluate_evidence_staleness(&log, &|file| tree.root_of(file), &tree.fp, oracle)
         })?;
@@ -1638,8 +1664,7 @@ impl ManagedWorkspace {
 
 /// Unified workspace handle used by the MCP server for both readonly and managed sessions.
 pub enum WorkspaceSession {
-    Readonly(ReadonlyWorkspace),
-    /// Boxed: it holds both logs open for appending, and is far larger than the other.
+    Readonly(Box<ReadonlyWorkspace>),
     Managed(Box<ManagedWorkspace>),
 }
 
@@ -1649,7 +1674,9 @@ impl WorkspaceSession {
         let root = root.as_ref().canonicalize().context("open project root")?;
         ensure_apart(&root, data_dir)?;
         if readonly {
-            Ok(Self::Readonly(ReadonlyWorkspace::open(root, data_dir)?))
+            Ok(Self::Readonly(Box::new(ReadonlyWorkspace::open(
+                root, data_dir,
+            )?)))
         } else {
             Ok(Self::Managed(Box::new(ManagedWorkspace::open(
                 root, data_dir,
@@ -1714,6 +1741,7 @@ impl WorkspaceSession {
                     project_digest: canonical_sha256(&fp)?,
                     stale_evidence_count,
                     objects_pending_count,
+                    signer_key_id: ws.conclusions.key_id(),
                     log_problems: list.log_problems,
                     cache_dir: Some(display_path(ws.cache_dir())),
                 })
@@ -1739,6 +1767,7 @@ impl WorkspaceSession {
                     project_digest: canonical_sha256(&fp)?,
                     stale_evidence_count,
                     objects_pending_count,
+                    signer_key_id: ws.conclusions.key_id(),
                     log_problems: list.log_problems,
                     cache_dir: None,
                 })
@@ -1889,6 +1918,15 @@ impl WorkspaceSession {
     /// The checks to run again: stale evidence grouped by the source and reference it came from.
     pub fn recheck_plan(&mut self) -> Result<RecheckPlan> {
         Ok(recheck_plan(&self.list_evidence()?))
+    }
+
+    /// `None` for `name`: what the key signed no longer counts.
+    pub(crate) fn confirm_signer(&self, public_key: &str, name: Option<&str>) -> Result<()> {
+        let conclusions = match self {
+            Self::Readonly(ws) => &ws.conclusions,
+            Self::Managed(ws) => &ws.conclusions,
+        };
+        conclusions.confirm_signer(public_key, name)
     }
 
     pub(crate) fn is_readonly(&self) -> bool {
@@ -2133,18 +2171,22 @@ pub fn create_unique_temp_file(parent: &Path, base_name: &str) -> Result<(PathBu
 }
 
 pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let mut buf = serde_json::to_vec_pretty(value)?;
+    buf.push(b'\n');
+    write_atomic(path, &buf)
+}
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
-        .context("atomic json target has no parent directory")?;
+        .context("atomic write target has no parent directory")?;
     let name = path
         .file_name()
-        .context("atomic json target missing file name")?
+        .context("atomic write target missing file name")?
         .to_string_lossy();
     let (tmp, mut file) = create_unique_temp_file(parent, name.as_ref())?;
     let res = (|| -> Result<()> {
-        let mut buf = serde_json::to_vec_pretty(value)?;
-        buf.push(b'\n');
-        file.write_all(&buf)?;
+        file.write_all(bytes)?;
         file.sync_data()?;
         drop(file);
         fs::rename(&tmp, path).map_err(rename_failed)?;
@@ -2740,7 +2782,7 @@ fn with_object_oracle<T>(
 }
 
 fn evaluate_evidence_staleness<'r>(
-    log: &Reading<EvidenceRecord>,
+    log: &Recorded,
     root_of: &evidence_deps::RootOf<'_, 'r>,
     current_fp: &BTreeMap<String, String>,
     oracle: Option<&dyn evidence_deps::ObjectFingerprinter>,
@@ -2756,13 +2798,18 @@ fn evaluate_evidence_staleness<'r>(
     }
     let current_digest = canonical_sha256(current_fp)?;
     let memo = oracle.map(|o| {
-        let named = log.entries.iter().map(|(r, _)| r.depends_on.as_slice());
+        let named = log.entries.iter().map(|c| c.record.depends_on.as_slice());
         evidence_deps::FingerprintMemo::new(o, named)
     });
     let oracle = memo
         .as_ref()
         .map(|m| m as &dyn evidence_deps::ObjectFingerprinter);
-    for (record, integrity) in &log.entries {
+    for Conclusion {
+        record,
+        integrity,
+        signer,
+    } in &log.entries
+    {
         let mut file_reasons = Vec::new();
         let mut removed = Vec::new();
         if record.bound_files.is_empty() {
@@ -2796,6 +2843,7 @@ fn evaluate_evidence_staleness<'r>(
                 _ => false,
             },
             integrity: *integrity,
+            signer: signer.clone(),
             originals: None,
             record: record.clone(),
         };
@@ -2861,17 +2909,23 @@ fn evaluate_evidence_staleness<'r>(
         // hand, naming any key, and there were none before lines were marked.
         if matches!(
             integrity,
-            Integrity::Altered | Integrity::OtherKey | Integrity::BeforeMarks
+            Integrity::Altered
+                | Integrity::OtherKey
+                | Integrity::Unconfirmed
+                | Integrity::BeforeMarks
         ) {
             view.record.review = None;
         }
         if let Some(problem) = integrity.problem() {
             view.stale = true;
             let mut reason = problem.to_owned();
-            if matches!(integrity, Integrity::Altered | Integrity::OtherKey) {
+            if matches!(
+                integrity,
+                Integrity::Altered | Integrity::OtherKey | Integrity::Unconfirmed
+            ) {
                 // Anyone can write that a person measured and confirmed it: listed as the claim
-                // it is, so that no reader takes it for more. That includes a line naming another
-                // key: any made-up `keyId` reads as one.
+                // it is, so that no reader takes it for more. That includes one with another key:
+                // any made-up `keyId` reads as one, and anyone can make a key to sign with.
                 let claimed = std::mem::replace(&mut view.record.verdict, "unverified".into());
                 let source = std::mem::replace(&mut view.record.source, EvidenceSource::Unverified);
                 reason += &format!("; it claims {claimed:?} from {}", serde_json::json!(source));
@@ -3144,6 +3198,7 @@ fn normalize_rel_path(raw: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conclusions::tests::BeforeSigning;
     use tempfile::tempdir;
 
     /// On Unix a child being started shares the lock's file until it runs its own program.
@@ -3287,6 +3342,7 @@ mod tests {
 
     #[test]
     fn managed_workspace_opens_with_a_torn_last_line_and_appends_after_it() -> Result<()> {
+        let _before = BeforeSigning::begin();
         for how in [Damage::Cut, Damage::Nuls, Damage::NoNewline] {
             for file in ["evidence.jsonl", "audit.jsonl"] {
                 let dir = tempdir()?;
@@ -3339,6 +3395,7 @@ mod tests {
 
     #[test]
     fn readonly_workspace_skips_a_torn_last_line_and_repairs_it_before_appending() -> Result<()> {
+        let _before = BeforeSigning::begin();
         for how in [Damage::Cut, Damage::Nuls, Damage::NoNewline] {
             for file in ["evidence.jsonl", "audit.jsonl"] {
                 let dir = tempdir()?;
@@ -3389,6 +3446,7 @@ mod tests {
 
     #[test]
     fn a_repair_is_logged_even_when_the_open_then_fails() -> Result<()> {
+        let _before = BeforeSigning::begin();
         // The cut happens at open; if a later step of the same open fails (here a broken state.json),
         // the next open finds a clean tail and repairs nothing, so the record must already be written.
         let dir = tempdir()?;
@@ -3419,6 +3477,7 @@ mod tests {
 
     #[test]
     fn a_bad_line_in_the_middle_of_a_log_is_kept_and_said() -> Result<()> {
+        let _before = BeforeSigning::begin();
         for file in ["evidence.jsonl", "audit.jsonl"] {
             let dir = tempdir()?;
             fs::write(dir.path().join("project.md"), "# Board\n")?;
@@ -4196,7 +4255,7 @@ mod tests {
         ro.record_evidence(depends("r5", &["main.board"], &["part:R5"]))?;
         rewrite(dir.path(), "main.board", r#"{"R5":"10k","R6":"4k7"}"#)?;
         fake.delay_ms.store(3000, Ordering::SeqCst);
-        let mut session = WorkspaceSession::Readonly(ro);
+        let mut session = WorkspaceSession::Readonly(Box::new(ro));
         let started = std::time::Instant::now();
         assert_eq!(session.status()?.objects_pending_count, 1);
         assert!(started.elapsed() < std::time::Duration::from_millis(1500));

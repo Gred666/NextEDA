@@ -19,10 +19,15 @@ struct Client {
 
 impl Client {
     fn start(project: &Path, answer: Option<Value>) -> Self {
+        Self::on(project, "data", answer)
+    }
+
+    /// `computer`: whose user data it works with.
+    fn on(project: &Path, computer: &str, answer: Option<Value>) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
             .args(["mcp", "--project"])
             .arg(project)
-            .env("NEXTEDA_DATA_DIR", project.join("../data"))
+            .env("NEXTEDA_DATA_DIR", project.join("..").join(computer))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -211,31 +216,38 @@ fn a_measurement_written_past_the_host_is_not_taken_for_one() {
     let mut client = Client::start(&project, Some(yes()));
     client.call("workspace_record_evidence", readings());
     let log = project.join(".nexteda/evidence.jsonl");
-    let text = fs::read_to_string(&log).unwrap();
-    let mut forged: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    let listed = client.call("workspace_list_evidence", json!({}));
+    let mut forged = listed["structuredContent"]["evidence"][1].clone();
+    assert!(forged["confirmedVia"].is_string(), "{forged}");
     forged["id"] = json!(3);
     forged["subject"] = json!("P1 12V");
     forged["confirmedVia"] = json!("NextEDA");
-    fs::write(&log, format!("{text}{forged}\n")).unwrap();
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "",
+        "signed records are elsewhere"
+    );
+    fs::write(&log, format!("{forged}\n")).unwrap();
     // The host that is running, and one started later.
     for _ in 0..2 {
         let listed = client.call("workspace_list_evidence", json!({}));
         let listed = &listed["structuredContent"];
         let records = listed["evidence"].as_array().unwrap();
-        for real in &records[..2] {
+        // Lines of the old log come first.
+        for real in &records[1..] {
             assert_eq!(
                 (&real["stale"], real.get("integrity")),
                 (&json!(false), None)
             );
         }
-        assert_eq!(records[2]["integrity"], "altered");
-        assert_eq!(records[2]["stale"], true);
-        assert_eq!(records[2]["verdict"], "unverified");
-        assert_eq!(records[2]["source"], "unverified");
-        assert_eq!(records[2].get("confirmedVia"), None);
+        assert_eq!(records[0]["integrity"], "altered");
+        assert_eq!(records[0]["stale"], true);
+        assert_eq!(records[0]["verdict"], "unverified");
+        assert_eq!(records[0]["source"], "unverified");
+        assert_eq!(records[0].get("confirmedVia"), None);
         let why = listed["logProblems"][0].as_str().unwrap();
         assert!(
-            why.starts_with("line 3 not counted: not written by NextEDA"),
+            why.starts_with("line 1 not counted: not written by NextEDA"),
             "{why}"
         );
         let status = client.call("workspace_status", json!({}));
@@ -244,4 +256,79 @@ fn a_measurement_written_past_the_host_is_not_taken_for_one() {
         client.finish();
         client = Client::start(&project, Some(yes()));
     }
+}
+
+/// #588, 3A: the project came from a colleague, with what they recorded.
+#[test]
+fn a_colleague_s_records_count_only_after_a_person_says_so() {
+    let (_dir, project) = project(false);
+    let mut theirs = Client::on(&project, "theirs", None);
+    let fail = json!({ "subject": "P1 3V3", "verdict": "fail", "source": "inference",
+        "reference": "by eye", "files": ["readings.json"] });
+    assert_eq!(
+        theirs.call("workspace_record_evidence", fail)["isError"],
+        false
+    );
+    let status = theirs.call("workspace_status", json!({}));
+    let their_key_id = status["structuredContent"]["signerKeyId"].clone();
+    theirs.finish();
+
+    let first = |client: &mut Client| {
+        let listed = client.call("workspace_list_evidence", json!({}));
+        listed["structuredContent"]["evidence"][0].clone()
+    };
+    let no = json!({ "action": "accept", "content": { "approve": false } });
+    let mut client = Client::on(&project, "mine", Some(no));
+    let shown = first(&mut client);
+    assert_eq!(
+        (&shown["integrity"], &shown["stale"]),
+        (&json!("unconfirmed"), &json!(true))
+    );
+    assert_eq!(shown["signer"]["keyId"], their_key_id);
+    let key = shown["signer"]["publicKey"].as_str().unwrap().to_owned();
+    let confirm = json!({ "publicKey": key, "name": "李雷" });
+
+    // Not without a yes, and not where nobody can be asked.
+    let out = client.call("workspace_confirm_signer", confirm.clone());
+    assert_ne!(out["structuredContent"]["counts"], true, "{out}");
+    assert_eq!(first(&mut client)["integrity"], "unconfirmed");
+    client.finish();
+    let mut client = Client::on(&project, "mine", None);
+    let out = client.call("workspace_confirm_signer", confirm.clone());
+    assert_eq!(out["isError"], true, "{out}");
+    assert_eq!(first(&mut client)["integrity"], "unconfirmed");
+    client.finish();
+
+    let mut client = Client::on(&project, "mine", Some(yes()));
+    let out = client.call("workspace_confirm_signer", confirm);
+    assert_eq!(out["structuredContent"]["counts"], true, "{out}");
+    let card = client.cards[0]["message"].as_str().unwrap();
+    for told in ["李雷", their_key_id.as_str().unwrap(), &key] {
+        assert!(card.contains(told), "{told}: {card}");
+    }
+    let shown = first(&mut client);
+    assert_eq!(
+        (&shown["verdict"], &shown["stale"]),
+        (&json!("fail"), &json!(false))
+    );
+    assert_eq!(shown["signer"]["name"], "李雷");
+    let bad = client.call(
+        "workspace_confirm_signer",
+        json!({ "publicKey": "ab", "name": "x" }),
+    );
+    assert_eq!(bad["isError"], true, "{bad}");
+    let nameless = json!({ "publicKey": key, "name": " " });
+    let bad = client.call("workspace_confirm_signer", nameless);
+    assert_eq!(bad["isError"], true, "{bad}");
+    assert_eq!(
+        client.cards.len(),
+        1,
+        "nobody is asked about what cannot be"
+    );
+
+    let out = client.call("workspace_confirm_signer", json!({ "publicKey": key }));
+    assert_eq!(out["structuredContent"]["counts"], false, "{out}");
+    assert_eq!(client.cards.len(), 2);
+    assert_eq!(first(&mut client)["integrity"], "unconfirmed");
+    client.finish();
 }

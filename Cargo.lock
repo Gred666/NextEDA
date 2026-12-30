@@ -1632,6 +1632,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexteda-evidence"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "getrandom 0.4.4",
+ "nexteda-crypto-ed25519",
+ "nexteda-sandbox",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "nexteda-experience"
 version = "0.1.0"
 dependencies = [
@@ -1657,6 +1672,7 @@ dependencies = [
  "hmac",
  "libc",
  "nexteda-crypto-ed25519",
+ "nexteda-evidence",
  "nexteda-plugin-sdk",
  "nexteda-sandbox",
  "rmcp",

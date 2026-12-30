@@ -430,10 +430,10 @@ impl ProcessPlugins {
         pack_mounts.extend(collect_pack_mounts(plugins));
         let this = Self {
             pack_mounts: Arc::new(Mutex::new(pack_mounts)),
-            receipts: Some(Arc::new(ReceiptBook::new(
-                &launch.project_root,
-                &launch.runs_root,
-            ))),
+            receipts: self.receipts.or_else(|| {
+                let receipts = self.kept.as_ref()?.receipts().clone();
+                Some(Arc::new(ReceiptBook::new(&launch.project_root, receipts)))
+            }),
             launch: Some(Arc::new(launch)),
             call_timeout: options.call_timeout,
             idle_timeout: options.idle_timeout,
@@ -1607,7 +1607,13 @@ mod tests {
 
         let stderr = Arc::new(Mutex::new(String::new()));
         let sink = stderr.clone();
+        // As the host names it, or the receipt takes its files for outside the project.
+        let project = at("project").canonicalize().unwrap();
+        let own = nexteda_evidence::Identity::load_or_create(&at("data")).unwrap();
+        let notary = nexteda_evidence::Notary::new(own, Default::default(), "p");
+        let receipts = crate::receipts::Receipts::new(project.join("runs"), notary);
         let seeded = ProcessPlugins {
+            receipts: Some(Arc::new(ReceiptBook::new(&project, receipts))),
             credential: Some(Credential::Live(key())),
             stderr: Some(Redactor {
                 secrets: Arc::default(),
@@ -1616,8 +1622,6 @@ mod tests {
             seen: Some(Arc::new(SeenTools::new(&at("data")))),
             ..Default::default()
         };
-        // As the host names it, or the receipt takes its files for outside the project.
-        let project = at("project").canonicalize().unwrap();
         let plugins = seeded
             .start(
                 &load_plugins(&at("plugins")).unwrap(),
@@ -1779,8 +1783,14 @@ mod tests {
         assert_ne!(result.is_error, Some(true), "{result:?}");
         let receipts = project.join("receipts/nexteda_supply_jlcpcb");
         let receipt = fs::read_dir(receipts).unwrap().next().unwrap().unwrap();
-        let receipt: serde_json::Value =
+        let envelope: serde_json::Value =
             serde_json::from_slice(&fs::read(receipt.path()).unwrap()).unwrap();
+        let signed = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            envelope["payload"].as_str().unwrap(),
+        );
+        let signed: serde_json::Value = serde_json::from_slice(&signed.unwrap()).unwrap();
+        let receipt = &signed["predicate"]["body"];
         let input = &receipt["inputs"][0];
         assert_eq!(input["path"], "board.txt", "{receipt}");
         assert_eq!(

@@ -112,6 +112,11 @@ cargo test --locked -p nexteda-host --lib seal
 cargo test --locked -p nexteda-host --lib chain
 cargo test --locked -p nexteda-host --lib logs
 cargo test --locked -p nexteda-host --test attest_stdio written_past_the_host
+# 结论和回执各自签名（#588）：伪造、改过、抄自别的工程、删掉、两个分支合并、同事签的要用户确认：
+cargo test --locked -p nexteda-evidence
+cargo test --locked -p nexteda-host --lib conclusions
+cargo test --locked -p nexteda-host --lib evidence_run
+cargo test --locked -p nexteda-host --test attest_stdio colleague
 # 进程插件的环境清理、工作目录、进程树回收（宿主拉起进程插件；PATH 上要有 node，没有就跳过）：
 cargo test --locked -p nexteda-host --lib plugin_process
 # 进程插件入口解析与 Node --permission 授权（PATH 上要有 node 22.13+，没有就跳过）：

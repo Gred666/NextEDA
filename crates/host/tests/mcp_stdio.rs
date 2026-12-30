@@ -1,4 +1,6 @@
 use anyhow::{Context, Result};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -2536,14 +2538,19 @@ fn run_index(client: &mut McpClient, result: &Value) -> Result<(String, Value)> 
     Ok((uri, serde_json::from_str(text)?))
 }
 
-/// Receipts on disk, oldest run first.
+/// Receipts on disk, oldest run first, out of their signed envelopes.
 fn receipts_on_disk(project: &Path) -> Result<Vec<Value>> {
     let mut names: Vec<_> = fs::read_dir(project.join(".nexteda/receipts/test_probe"))?
         .map(|e| Ok(e?.path()))
         .collect::<Result<_>>()?;
     names.retain(|p| !p.to_string_lossy().ends_with(".result.json"));
     names.sort();
-    let read = |p: &std::path::PathBuf| Ok(serde_json::from_slice(&fs::read(p)?)?);
+    let read = |p: &std::path::PathBuf| {
+        let envelope: Value = serde_json::from_slice(&fs::read(p)?)?;
+        let payload = BASE64.decode(envelope["payload"].as_str().context("payload")?)?;
+        let mut signed: Value = serde_json::from_slice(&payload)?;
+        Ok(signed["predicate"]["body"].take())
+    };
     names.iter().map(read).collect()
 }
 
