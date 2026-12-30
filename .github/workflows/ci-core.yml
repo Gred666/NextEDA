@@ -17,7 +17,8 @@ jobs:
   check:
     name: core (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # On Windows the tests take 14 to 15 minutes.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
