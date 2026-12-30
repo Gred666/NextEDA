@@ -336,16 +336,14 @@ impl HostMcpServer {
             ),
             tool_def(
                 "workspace_export_bundle",
-                "Export a self-contained delivery ZIP (hardware, docs, optional artifacts/references, the files plugins left for the evidence, and SHA-256 MANIFEST.json), signed by this computer, with a `verify.py` the receiver runs without NextEDA. Tell the user three things: `keyId`, which they should give the receiver by another way than the package, or it proves only that nothing was damaged; `namesLocalFolders`, the files in it that name folders of this computer; `originalsNotIncluded`, plugin files that are gone or were changed. Replaces any existing regular file at outputPath.",
+                "Export a self-contained delivery ZIP (the whole project, the files plugins left for the evidence, and SHA-256 MANIFEST.json), signed by this computer, with a `verify.py` the receiver runs without NextEDA. Hidden files and references/ stay out unless `include` names them; `exclude` names what else stays out. Tell the user four things: `leftOut`, what of the project is not in it and why; `keyId`, which they should give the receiver by another way than the package, or it proves only that nothing was damaged; `namesLocalFolders`, the files in it that name folders of this computer; `originalsNotIncluded`, plugin files that are gone or were changed. Replaces any existing regular file at outputPath.",
                 object!({
                     "type": "object",
                     "required": ["outputPath"],
                     "properties": {
                         "outputPath": { "type": "string" },
-                        "includeHardware": { "type": "boolean" },
-                        "includeDocs": { "type": "boolean" },
-                        "includeReferences": { "type": "boolean" },
-                        "includeArtifacts": { "type": "boolean" }
+                        "include": { "type": "array", "items": { "type": "string" }, "description": "Project files or folders to put in although they are hidden or under references/." },
+                        "exclude": { "type": "array", "items": { "type": "string" }, "description": "Project files or folders to leave out, such as build caches or drafts." }
                     },
                     "additionalProperties": false
                 }),
@@ -665,10 +663,8 @@ impl HostMcpServer {
             "workspace_export_bundle" => {
                 let output_path = required_str(&args, "outputPath")?;
                 let options = BundleExportOptions {
-                    include_hardware: optional_bool(&args, "includeHardware", true)?,
-                    include_docs: optional_bool(&args, "includeDocs", true)?,
-                    include_references: optional_bool(&args, "includeReferences", false)?,
-                    include_artifacts: optional_bool(&args, "includeArtifacts", true)?,
+                    include: optional_strings(&args, "include")?,
+                    exclude: optional_strings(&args, "exclude")?,
                 };
                 let report = export_bundle(&mut ws, Path::new(output_path), &options)?;
                 // An in-project bundle changes the visible file set.
@@ -1855,6 +1851,14 @@ fn optional_bool(args: &Value, key: &str, default: bool) -> Result<bool> {
         None | Some(Value::Null) => Ok(default),
         Some(Value::Bool(b)) => Ok(*b),
         Some(_) => bail!("parameter {key:?} must be a boolean"),
+    }
+}
+
+fn optional_strings(args: &Value, key: &str) -> Result<Vec<String>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(list) => serde_json::from_value(list.clone())
+            .with_context(|| format!("parameter {key:?} must be a list of strings")),
     }
 }
 
