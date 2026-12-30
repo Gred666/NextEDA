@@ -731,13 +731,16 @@ impl ProcessPlugins {
             .iter()
             .filter(|(_, h)| !matches!(h.state, State::Failed(_)))
             .filter_map(|(id, h)| {
-                let outputs = h.plugin.manifest.output_tools.clone();
-                let confirm = h.plugin.manifest.permissions.confirm && ours(&h.plugin);
-                Some((id.clone(), outputs, confirm, h.tools.clone()?))
+                let manifest = &h.plugin.manifest;
+                let outputs = manifest.output_tools.clone();
+                let review_first = manifest.review_first_tools.clone();
+                let confirm = manifest.permissions.confirm && ours(&h.plugin);
+                let tools = h.tools.clone()?;
+                Some((id.clone(), outputs, review_first, confirm, tools))
             })
             .collect();
         let mut tools = Vec::new();
-        for (id, outputs, confirm, descriptors) in known {
+        for (id, outputs, review_first, confirm, descriptors) in known {
             let verified = plan_tool_pin(pin_path, &id, &descriptors)
                 .ok()
                 .and_then(|plan| plan.verification());
@@ -751,6 +754,9 @@ impl ProcessPlugins {
                         tool = output_tool(tool);
                     } else if confirm && d.annotations["readOnlyHint"] != true {
                         tool = crate::mcp::human_confirmed(tool);
+                    }
+                    if review_first.contains(&d.name) {
+                        tool = crate::mcp::review_first(tool);
                     }
                     tools.push(tool);
                 }

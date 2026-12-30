@@ -677,6 +677,7 @@ return parts.filter((p) => p.vmax < 1.5 * p.rail).map((p) => p.ref)`;
   it("carries the review reminder to the model", async () => {
     const host = fakeHost().host;
     host.listTools = async () => [spec("workspace_export_bundle")];
+    host.wantsReviewFirst = (name) => name === "workspace_export_bundle";
     const { text } = await lead(
       "await tools.call('workspace_export_bundle'); await tools.call('workspace_export_bundle'); return 1",
       { host },

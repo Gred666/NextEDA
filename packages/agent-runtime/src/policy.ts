@@ -70,22 +70,16 @@ const NATIVE_EDA_FILE_EXT_RE = /\.(?:eprj3|epro|kicad_pcb|kicad_sch)\b/i;
 const NATIVE_EDA_FILE_WRITE_VERB_RE =
   />>?|\b(?:write|writeFile|writeFileSync|save|edit|modify|rm|del|Remove-Item)\b/i;
 
-const GATED_MCP_TOOLS: Record<string, SideEffectCategory> = {
+/** The host's own tools. Everything else is judged by its annotations, whoever made it. */
+const GATED_HOST_TOOLS: Record<string, SideEffectCategory> = {
   workspace_promote_workcopy: "native_eda_write",
   // Taking the baton back lets the agent overwrite the user's hand edits.
   workspace_reclaim_from_user: "native_eda_write",
   // From then on whatever that key signed counts as checked, in every project.
   workspace_confirm_signer: "native_eda_write",
-  jlceda_apply_changes: "native_eda_write",
-  jlceda_apply_schematic: "native_eda_write",
-  jlceda_apply_pcb: "native_eda_write",
-  eda_apply_changes: "native_eda_write",
-  eda_write_back: "native_eda_write",
-  upload_artifact: "external_network_upload",
-  place_fab_order: "account_order_payment",
 };
 
-const FALLBACK_READONLY_MCP_TOOLS = new Set([
+const FALLBACK_READONLY_HOST_TOOLS = new Set([
   "workspace_status",
   "workspace_fingerprints",
   "workspace_list_files",
@@ -94,8 +88,6 @@ const FALLBACK_READONLY_MCP_TOOLS = new Set([
   "workspace_list_evidence",
   "workspace_recheck_plan",
   "workspace_audit_log",
-  "experience_query",
-  "nexteda_experience__experience_query",
   "plugins_list",
   "pack_read",
 ]);
@@ -251,7 +243,7 @@ export class PolicyEngine {
       const isReadOnly =
         annotations?.readOnlyHint !== undefined
           ? annotations.readOnlyHint
-          : FALLBACK_READONLY_MCP_TOOLS.has(toolName);
+          : FALLBACK_READONLY_HOST_TOOLS.has(toolName);
       if (!isReadOnly) {
         return {
           allowed: false,
@@ -262,7 +254,7 @@ export class PolicyEngine {
     if (hostConfirms) {
       return { allowed: true };
     }
-    const explicitCategory = GATED_MCP_TOOLS[toolName];
+    const explicitCategory = GATED_HOST_TOOLS[toolName];
     if (explicitCategory) {
       return { allowed: false, requiresApproval: explicitCategory };
     }
@@ -333,7 +325,7 @@ export class PolicyEngine {
     request: { tool?: string; message: string; attachment?: unknown },
     options?: { signal?: AbortSignal },
   ): Promise<boolean> {
-    const category = (request.tool && GATED_MCP_TOOLS[request.tool]) || "host_confirmation";
+    const category = (request.tool && GATED_HOST_TOOLS[request.tool]) || "host_confirmation";
     const result = await this.requestApproval(
       {
         category,
