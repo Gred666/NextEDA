@@ -16,7 +16,7 @@ console.log = toStderr;
 console.info = toStderr;
 console.debug = toStderr;
 
-const { inspectPack, crossCheck, measurePadCopper, suggestedEvidence, observationsFromCrossCheck, exportsRead } = await import('../lib/crosscheck.mjs');
+const { inspectPack, crossCheck, measurePadCopper, suggestedEvidence, exportsRead } = await import('../lib/crosscheck.mjs');
 const { writeReportsToRunDir } = await import('../lib/report.mjs');
 const { readLimits } = await import('../lib/decoupling.mjs');
 const { CopperUnsupported } = await import('../lib/copper.mjs');
@@ -352,16 +352,15 @@ function handleCrossCheck(args, meta) {
   const severe = result.findings.filter(f => f.severity === 'P0' || f.severity === 'P1');
   const top = severe.slice(0, TOP_FINDINGS);
 
-  const readExports = exportsRead({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist });
-  const obsOpts = { unlisted: severe.length - top.length, skipped: result.skippedChecks };
-
   return {
     status: result.status,
     counts: result.counts,
     findingCount: result.findings.length,
     topFindings: top,
-    evidence: suggestedEvidence(top, readExports, obsOpts),
-    observations: observationsFromCrossCheck(top, readExports, obsOpts),
+    evidence: suggestedEvidence(top, exportsRead({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist }), {
+      unlisted: severe.length - top.length,
+      skipped: result.skippedChecks,
+    }),
     skippedChecks: result.skippedChecks,
     packSummary: result.packSummary,
     copper: result.copper,

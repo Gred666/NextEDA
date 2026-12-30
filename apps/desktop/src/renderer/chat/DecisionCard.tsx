@@ -61,6 +61,10 @@ const KNOWN_ACTIONS: Record<string, { title: string; lead: string; approve?: str
     title: "收回控制权，让助手继续改",
     lead: "你手改期间的改动会成为新的起点；之前给过的同意全部作废。",
   },
+  workspace_confirm_signer: {
+    title: "这位同事签的结论算不算数",
+    lead: "同意前请和本人核对技术细节里的密钥编号：名字是谁都能填的。不同意的话，这些结论照旧标成「没确认」。",
+  },
   plugins_verify_tool_pins: {
     title: "授权插件的工具",
     lead: "同意后助手才能使用这个插件的工具。技术细节里是插件声明的全部工具说明，请确认你认可它们。",

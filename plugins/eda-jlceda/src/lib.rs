@@ -32,7 +32,7 @@ pub use actions::{Change, Endpoint};
 pub use capability::{Capability, CapabilityState};
 pub use diff::{EntityDelta, FieldDelta, NetDelta, SemanticBoardDiff, compute_semantic_diff};
 pub use drift::{ApiDrift, ScanTransport};
-pub use export::RenderArtifacts;
+pub use export::{Exported3d, RenderArtifacts};
 pub use layout::{
     BoardShape, Keepout, LayoutEdit, NetClass, PartPose, PathPoint, PourArea, Removal, Side,
     TrackPath, ViaSpot,

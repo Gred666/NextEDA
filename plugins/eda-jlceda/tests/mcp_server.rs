@@ -151,6 +151,9 @@ fn jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff() -> Result<()> {
     let mut client = McpClient::spawn()?;
     let init = client.init()?;
     assert_eq!(init["result"]["serverInfo"]["name"], "nexteda-eda-jlceda");
+    // The host would stop it for being idle, and the next call would compare the CLI again.
+    let keep = nexteda_plugin_sdk::KEEP_RUNNING_CAPABILITY;
+    assert!(init["result"]["capabilities"]["experimental"][keep].is_object());
 
     let listed = client.request("tools/list", json!({}))?;
     let tools = listed["result"]["tools"]
@@ -176,10 +179,6 @@ fn jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff() -> Result<()> {
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
-    assert!(
-        !names.contains(&"jlceda_object_fingerprints"),
-        "deprecated pseudo-IR tool jlceda_object_fingerprints must not be exposed (#588)"
-    );
     // Planning needs no approval, drawing does; both take the same drawing.
     let tool = |name: &str| tools.iter().find(|t| t["name"] == name).context("tool");
     let (plan, draw) = (
@@ -2950,14 +2949,9 @@ fn ratlines_are_counted_in_full_and_listed_up_to_a_limit() -> Result<()> {
     assert_eq!(left["nets"], json!({"GND": 227, "SDA": 3}));
     assert_eq!(left["ratlines"].as_array().map(Vec::len), Some(200));
     assert_eq!(left["ratlines"][0], line("SDA"));
-    assert!(
-        left["evidence"][0].get("dependsOn").is_none(),
-        "must not emit hardcoded CIRCUIT_KINDS pseudo-IR keys (#588): {left}"
-    );
-    assert_eq!(left["observations"][0]["verdict"], "fail", "{left}");
     assert_eq!(
-        left["observations"][0]["detail"]["nets"],
-        json!({"GND": 227, "SDA": 3})
+        left["evidence"][0]["dependsOn"],
+        json!(["net:GND", "tracks:net:GND", "net:SDA", "tracks:net:SDA"])
     );
     client.shutdown()?;
     Ok(())
@@ -3201,6 +3195,145 @@ fn live_mcp_lays_out_testcase_1() -> Result<()> {
             "{back}"
         );
         assert!(tree_bytes(&copy)? == files, "the rolled back copy differs");
+        client.shutdown()?;
+        Ok(None)
+    })
+}
+
+#[test]
+fn export_3d_writes_verified_obj_and_refuses_bad_format_or_degraded() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mock = fixtures::MockCli::build(&root, "4.1.124.compat01")?;
+    let manifest = fixtures::workcopy(&root, "board_3d")?;
+    let meta_for = |name: &str| -> Result<(PathBuf, Value)> {
+        let p = root.join(name);
+        std::fs::create_dir_all(&p)?;
+        Ok((
+            p.clone(),
+            json!({ nexteda_plugin_sdk::RUN_DIR_META_KEY: p.to_string_lossy().replace('\\', "/") }),
+        ))
+    };
+    let (run, meta) = meta_for("run-3d")?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    mock.clear_log()?;
+    let bad = client.call_with_meta(
+        "jlceda_export_3d",
+        json!({ "workcopyManifest": manifest, "format": "step" }),
+        &meta,
+    )?;
+    assert!(
+        bad["result"]["isError"] == true
+            && bad.to_string().contains("unsupported 3D export format"),
+        "{bad}"
+    );
+    assert_eq!(mock.count("open|")?, 0);
+    let ok = client.call_with_meta(
+        "jlceda_export_3d",
+        json!({ "workcopyManifest": manifest }),
+        &meta,
+    )?;
+    assert_ne!(ok["result"]["isError"], true, "{ok}");
+    let sc = &ok["result"]["structuredContent"];
+    assert_eq!(
+        (
+            &sc["format"],
+            &sc["betaApi"],
+            &sc["faceCount"],
+            &sc["pathsRelativeToRunDir"]
+        ),
+        (&json!("obj"), &json!(true), &json!(1), &json!(true))
+    );
+    assert!(
+        run.join(sc["objFile"].as_str().context("objFile")?)
+            .is_file()
+    );
+    client.shutdown()?;
+
+    mock.answer_with(|b| {
+        b["signatures"]["PCB_ManufactureData.get3DFile"]["isAsync"] = false.into();
+    })?;
+    let mut degraded = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    degraded.init()?;
+    let (_, meta2) = meta_for("run-3d-degraded")?;
+    let refused = degraded.call_with_meta(
+        "jlceda_export_3d",
+        json!({ "workcopyManifest": manifest }),
+        &meta2,
+    )?;
+    assert!(
+        refused["result"]["isError"] == true && refused.to_string().contains("export_3d"),
+        "{refused}"
+    );
+    degraded.shutdown()
+}
+
+/// Live headless JLCEDA 3D export on a temp workcopy of Case 1 (or `NEXTEDA_EDA_PROJECT`/`NEXTEDA_EDA_SEED`).
+#[test]
+#[ignore = "requires official desktop CLI, half-offline mode and component catalog"]
+fn live_mcp_exports_3d_testcase_1() -> Result<()> {
+    let case: Value = serde_json::from_str(include_str!(
+        "../../../testcases/01-mcu-sht40-board/schematic.json"
+    ))?;
+    let layout: Value = serde_json::from_str(include_str!("fixtures/case1-layout.json"))?;
+    support::with_fixture(|cli, _| {
+        let workspace = tempfile::tempdir()?;
+        let root = workspace.path().canonicalize()?;
+        let copy = if let Some(src) =
+            std::env::var_os("NEXTEDA_EDA_PROJECT").or_else(|| std::env::var_os("NEXTEDA_EDA_SEED"))
+        {
+            host_style_workcopy(&root, Path::new(&src))?
+        } else {
+            let created = cli.create()?;
+            let dir = created
+                .working_manifest()
+                .parent()
+                .context("source folder")?
+                .to_owned();
+            cli.ensure_closed(&[dir.as_path()])?;
+            host_style_workcopy(&root, &dir)?
+        };
+        let manifest = std::fs::read_dir(&copy)?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e == "eprj3"))
+            .context("no .eprj3")?;
+        let mut client = McpClient::spawn()?;
+        client.init()?;
+        if std::env::var_os("NEXTEDA_EDA_PROJECT").is_none() {
+            for (tool, mut req) in [
+                ("jlceda_apply_schematic", case["request"].clone()),
+                ("jlceda_apply_pcb", layout.clone()),
+            ] {
+                req["workcopyManifest"] = json!(manifest);
+                tool_ok(&mut client, tool, req)?;
+            }
+        }
+        let out_dir = root.join("out-3d");
+        std::fs::create_dir_all(&out_dir)?;
+        let res = tool_ok(
+            &mut client,
+            "jlceda_export_3d",
+            json!({ "workcopyManifest": manifest, "outputDir": out_dir }),
+        )?;
+        eprintln!("jlceda_export_3d result: {res}");
+        assert!(
+            res["format"] == "obj"
+                && res["betaApi"] == true
+                && res["faceCount"].as_u64().unwrap_or(0) > 100,
+            "{res}"
+        );
+        let obj_path = PathBuf::from(res["objFile"].as_str().context("objFile")?);
+        assert!(obj_path.is_file());
+        if let Some(keep) = std::env::var_os("NEXTEDA_KEEP_3D") {
+            let dst = PathBuf::from(keep);
+            std::fs::create_dir_all(&dst)?;
+            std::fs::copy(&obj_path, dst.join("board.obj"))?;
+            if let Some(mtl) = res["mtlFile"].as_str() {
+                std::fs::copy(mtl, dst.join("board.mtl"))?;
+            }
+        }
         client.shutdown()?;
         Ok(None)
     })

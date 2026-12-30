@@ -135,6 +135,8 @@ fn install(root: &Path, ids: &[&str]) {
                 installed_at_ms: 0,
                 market: None,
                 withdrawals: Default::default(),
+                endorsement: None,
+                seeded: false,
                 source: Source::Folder {
                     location: "D:/插件".into(),
                 },
@@ -145,6 +147,7 @@ fn install(root: &Path, ids: &[&str]) {
     let state = StateFile {
         version: 1,
         plugins,
+        ..Default::default()
     };
     let path = root.join("数据 data/plugins/state.json");
     fs::write(path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
@@ -278,8 +281,15 @@ fn what_a_user_plugin_may_not_be() {
         m["files"] = json!(["main.mjs"]);
         m["permissions"] = json!({ "filesystem": "project-readonly", "network": "none", "externalBinary": ["node"] });
     };
+    let py_script = |m: &mut Value| {
+        m["kind"] = json!("process");
+        m["entry"] = json!("main.py");
+        m["files"] = json!(["main.py"]);
+        m["permissions"] = json!({ "filesystem": "project-readonly", "network": "none", "externalBinary": ["python"] });
+    };
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("main.mjs"), "").unwrap();
+    fs::write(dir.join("main.py"), "").unwrap();
     let check = |edit: &dyn Fn(&mut Value)| {
         let mut m = manifest("liwei.check", "检查");
         edit(&mut m);
@@ -288,12 +298,13 @@ fn what_a_user_plugin_may_not_be() {
     };
     assert_eq!(check(&|_| {}), Ok(()));
     assert_eq!(check(&script), Ok(()));
+    assert_eq!(check(&py_script), Ok(()));
     let refused = |edit: &dyn Fn(&mut Value), word: &str| {
         let message = check(edit).expect_err(word);
         assert!(message.contains(word), "{word}: {message}");
     };
     for id in ["nexteda.x", "nexteda", "nexteda-x"] {
-        refused(&|m| m["id"] = json!(id), "留给自带插件");
+        refused(&|m| m["id"] = json!(id), "留给 NextEDA");
     }
     refused(&|m| m["id"] = json!("a..b"), "id 只能用");
     for publisher in ["official", " Official ", "NextEDA", "官方"] {
@@ -335,13 +346,20 @@ fn what_a_user_plugin_may_not_be() {
         move |m: &mut Value| {
             script(m);
             match key {
-                "entry" | "objectFingerprints" | "kind" | "id" => m[key] = value.clone(),
+                "entry" | "observationTools" | "kind" | "id" => m[key] = value.clone(),
                 _ => m["permissions"][key] = value.clone(),
             }
         }
     };
     refused(&process("entry", json!("nexteda-eda-jlceda")), "只收 Node");
-    refused(&process("entry", json!("main.py")), "只收 Node");
+    refused(&process("entry", json!("main.sh")), "只收 Node");
+    refused(
+        &|m| {
+            py_script(m);
+            m["permissions"]["externalBinary"] = json!(["node"]);
+        },
+        "只能声明 python",
+    );
     refused(&process("entry", json!("other.mjs")), "没有列在 files");
     refused(
         &process("externalBinary", json!(["node", "python"])),
@@ -349,20 +367,45 @@ fn what_a_user_plugin_may_not_be() {
     );
     refused(&process("externalBinary", json!([])), "只能声明 node");
     refused(&process("credentials", json!(["jlcpcb-openapi"])), "密钥");
+    // Sites are named one by one, and a plugin that has them reads nothing of the project.
+    let online = |network: &'static str, filesystem: &'static str| {
+        move |m: &mut Value| {
+            script(m);
+            m["permissions"]["network"] = json!(network);
+            m["permissions"]["filesystem"] = json!(filesystem);
+        }
+    };
+    assert_eq!(check(&online("allowlist:example.com", "none")), Ok(()));
     refused(
-        &process("network", json!("allowlist:example.com")),
-        "不联网",
+        &online("allowlist:example.com", "project-readonly"),
+        "不能同时读项目",
     );
+    for network in ["allowlist:*", "allowlist:127.0.0.1", "all"] {
+        refused(&online(network, "none"), "网站写得不对");
+    }
     refused(
         &process("filesystem", json!("workcopy-only")),
         "workcopy-only",
     );
-    refused(&process("kind", json!("wasm")), "wasm");
-    refused(&process("id", json!("pack-tools")), "撞上");
+    let wasm = |m: &mut Value| {
+        m["kind"] = json!("wasm");
+        m["entry"] = json!("tool.wasm");
+        m["files"] = json!(["tool.wasm"]);
+        m["permissions"] =
+            json!({ "filesystem": "project-readonly", "network": "none", "output": "run-dir" });
+    };
+    fs::write(dir.join("tool.wasm"), b"\0asm\x01\0\0\0").unwrap();
+    assert_eq!(check(&wasm), Ok(()));
+    refused(&|m| (wasm(m), m["entry"] = json!("main.mjs")).1, ".wasm");
     refused(
-        &process("objectFingerprints", json!({ "tool": "t", "files": ["a"] })),
-        "证据",
+        &|m| (wasm(m), m["entry"] = json!("b.wasm")).1,
+        "没有列在 files",
     );
+    refused(&|m| (wasm(m), m["id"] = json!("pack-tools")).1, "撞上");
+    refused(&process("id", json!("pack-tools")), "撞上");
+    // Whoever installs a plugin can have it say which of its tools check, like any other.
+    assert_eq!(check(&process("observationTools", json!(["drc"]))), Ok(()));
+    refused(&process("observationTools", json!(["No"])), "tool name");
 }
 
 #[test]
@@ -418,6 +461,18 @@ fn a_user_script_plugin_starts_and_a_broken_script_does_not_affect_it() {
     install(root, &["a.probe", "b.crash"]);
 
     let mut host = Host::start_with_node(root, &node);
+    // Process plugins stay idle at startup until first use.
+    let initial = host.call("plugins_list", json!({})).unwrap();
+    let initial_states: Vec<Value> = initial["structuredContent"]["plugins"].as_array().unwrap()
+        [1..]
+        .iter()
+        .map(|p| p["process"]["state"].clone())
+        .collect();
+    assert_eq!(initial_states, [json!("idle"), json!("idle")]);
+    // Trigger lazy startup on both plugins.
+    for id in ["a.probe", "b.crash"] {
+        let _ = host.call("plugins_verify_tool_pins", json!({ "pluginId": id }));
+    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let states = loop {
         let listed = host.call("plugins_list", json!({})).unwrap();

@@ -9,15 +9,14 @@ use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::confirm::{self, HumanConfirmer, Refusal};
 use crate::datasheets::{self, DatasheetCache};
 use crate::evidence_quote::{self, Found};
-use crate::experience_tools::{self, QUERY_TOOL, WRITE_TOOL};
-use crate::object_fingerprints::PluginFingerprinter;
 
 /// How long a listing, recheck plan, bundle or record waits for plugins to answer for objects
 /// before judging the rest by whole files (marked `objectsPending`).
-const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{Contain, LaunchContext};
-use crate::plugin_proxy::{CallArguments, PLUGIN_POLL, ProcessPlugins, blocking};
+use crate::plugin_proxy::{
+    CallArguments, PLUGIN_POLL, PluginRuntimeOptions, ProcessPlugins, blocking,
+};
 use crate::plugin_set::PluginSet;
 use crate::plugins::{commit_tool_pin, plan_tool_pin};
 use crate::receipts::read_run;
@@ -56,6 +55,7 @@ const RECORD_TOOL: &str = "workspace_record_evidence";
 /// Request `_meta` key under which a client states that an independent review is behind the record.
 const REVIEW_META_KEY: &str = "io.nexteda/review";
 const RECLAIM_TOOL: &str = "workspace_reclaim_from_user";
+const SIGNER_TOOL: &str = "workspace_confirm_signer";
 const PINS_TOOL: &str = "plugins_verify_tool_pins";
 const FETCH_TOOL: &str = "datasheet_fetch";
 /// Tool `_meta` key telling clients the host asks the human itself, so a client-side
@@ -168,21 +168,12 @@ impl HostMcpServer {
             plugins_changed: Arc::default(),
             processes: ProcessPlugins::default(),
             pin_path,
-            tools: Arc::new(
-                Self::tools_catalog()
-                    .into_iter()
-                    .chain(experience_tools::tools())
-                    .collect(),
-            ),
+            tools: Arc::new(Self::tools_catalog()),
             subscriptions: Arc::new(Mutex::new(BTreeSet::new())),
             confirmer: Arc::new(HumanConfirmer::new(review_timeout)?),
             datasheets: Arc::new(DatasheetCache::new(data_dir)),
             instruments_seen: Arc::default(),
         })
-    }
-
-    pub(crate) fn project_root(&self) -> &Path {
-        &self.project_root
     }
 
     /// Take up what was installed, switched off or removed since the last look.
@@ -400,6 +391,7 @@ impl HostMcpServer {
                                         "additionalProperties": false
                                     },
                                     "dependsOn": { "type": "array", "items": { "type": "string" } },
+                                    "supersedes": { "type": "array", "items": { "type": "string" } },
                                     "quotes": quotes_schema("As above, for this conclusion.")
                                 },
                                 "additionalProperties": false
@@ -413,12 +405,18 @@ impl HostMcpServer {
                         "dependsOn": {
                             "type": "array",
                             "maxItems": 256,
-                            "description": "Objects the conclusion rests on, as kind:name: req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256>, unit:<prototype>:<test point>, or a circuit object (part:, placement:, net:, via:, vias:, tracks:, pour:, silk:, rule:, stackup:). Only the evidence whose objects changed goes stale; objects the host cannot fingerprint fall back to the whole-file check.",
+                            "description": "What the conclusion rests on besides `files`, as kind:name. The host keeps an eye on req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256> and unit:<prototype>:<test point>. Any other kind:name is the label a tool gave a part of the design (copy it from the tool's own suggestion): it says which of that tool's findings the conclusion is about, and changes nothing about when it goes stale.",
                             "items": { "type": "string" }
                         },
                         "run": {
                             "type": "string",
-                            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host checks that the call succeeded, reported nothing against the conclusion and read the files as they are now. A script or command you ran yourself is source inference, not tool."
+                            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host checks that the call succeeded, reported nothing against the conclusion and read every one of `files` as they are now. A script or command you ran yourself is source inference, not tool."
+                        },
+                        "supersedes": {
+                            "type": "array",
+                            "maxItems": 50,
+                            "description": "Conclusions this one takes the place of, by `recordId` (or `id` where only one has it) from workspace_list_evidence: after a fault is fixed and the check run again, the old `fail`. They are kept, marked `archived`, and no longer asked for. Only for the same check: a new run of the same tool on the same files, a datasheet for a datasheet. What the user or a measurement said is replaced only by the user or a measurement, and they see it on the card.",
+                            "items": { "type": "string" }
                         },
                         "quotes": quotes_schema("The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host reads that page of the PDF itself and refuses words that are not on it. Copy a whole table row or sentence from datasheet_read_text. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import).")
                     },
@@ -429,18 +427,33 @@ impl HostMcpServer {
             )),
             tool_def(
                 "workspace_recheck_plan",
-                "List the checks to run again after a change: stale evidence grouped by the source and reference it came from, each with the reasons it went stale.",
+                "List the checks to run again after a change: stale evidence grouped by the source and reference it came from, each with the reasons it went stale. `steps` are the plugin calls among them in the order to make them, exports before the checks that read them, with the arguments used then; `<step N>/` stands for the run link in the result of step N. After an export, list the evidence again: where it made the same files as before, the checks that read them still hold (`madeAgainBy`) and need no rerun.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
                 false,
             ),
             tool_def(
                 "workspace_list_evidence",
-                "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. With `runId`, staleness is what it would be after promoting that work copy: conclusions checked on the copy hold, ones about content it changes do not. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), and `logProblems` names lines changed, removed or unreadable. `originals` says whether the files a plugin left for an entry are still there as they were; if not, nobody can check it again. Tell the user about them.",
+                "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. With `runId`, staleness is what it would be after promoting that work copy: conclusions checked on the copy hold, ones about content it changes do not. `archived` entries were replaced or belong to a discarded work copy: leave them alone. `requirements` says for each numbered requirement of project.md where it stands; tell the user about those that are `unchecked`, `failed` or `outdated`. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), `signer` on one recorded on another computer, and `logProblems` names records changed, removed or unreadable. `originals` says whether the files a plugin left for an entry are still there as they were; if not, nobody can check it again. Tell the user about them.",
                 object!({ "type": "object", "properties": { "runId": { "type": "string" } }, "additionalProperties": false }),
                 true,
                 false,
             ),
+            human_confirmed(tool_def(
+                SIGNER_TOOL,
+                "Let evidence that somebody else signed on their computer count here as if recorded here, or stop it counting. Such entries of workspace_list_evidence have `integrity: \"unconfirmed\"` and a `signer` with its `publicKey` and `keyId`. Only when the user says whose key it is: the host asks them itself (MCP elicitation) and shows the `keyId` to compare with what that person sees as `signerKeyId` in their own workspace_status. Applies to every project of this user.",
+                object!({
+                    "type": "object",
+                    "required": ["publicKey"],
+                    "properties": {
+                        "publicKey": { "type": "string" },
+                        "name": { "type": "string", "description": "What the user calls this person or computer. Leave out to stop counting what the key signed." }
+                    },
+                    "additionalProperties": false
+                }),
+                false,
+                false,
+            )),
             tool_def(
                 "workspace_audit_log",
                 "Read the append-only audit.jsonl timeline (.nexteda/ or readonly app cache). `integrity` and `logProblems` as in workspace_list_evidence.",
@@ -450,7 +463,7 @@ impl HostMcpServer {
             ),
             tool_def(
                 "plugins_list",
-                "List verified 2-layer plugins (pack + process; wasm reserved) with manifest kind, contentSha256, permissions, and signature status.",
+                "List verified plugins (pack, process and wasm) with manifest kind, contentSha256, permissions, and signature status.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
                 false,
@@ -538,7 +551,6 @@ impl HostMcpServer {
     fn dispatch_tool_blocking(&self, name: &str, args: Value) -> Result<(Value, bool)> {
         // Lock-free path for pure read-only metadata / file browsing / verified packs.
         match name {
-            QUERY_TOOL => return Ok((self.query_experience(args)?, false)),
             "workspace_list_files" => {
                 let prefix = optional_str(&args, "prefix")?;
                 let max_entries = optional_usize_in_range(
@@ -573,6 +585,7 @@ impl HostMcpServer {
                             "name": p.manifest.name,
                             "description": p.manifest.description,
                             "source": if loaded.user_ids.contains(&p.manifest.id) { "user" } else { "builtin" },
+                            "endorsement": p.endorsement,
                             "version": p.manifest.version,
                             "kind": p.manifest.kind,
                             "license": p.manifest.license,
@@ -611,15 +624,6 @@ impl HostMcpServer {
                 ));
             }
             _ => {}
-        }
-
-        // Reading a board through an EDA plugin takes seconds to minutes: queue what this call
-        // needs under the lock, wait for the plugin without it, then answer from the cache.
-        if matches!(
-            name,
-            "workspace_list_evidence" | "workspace_recheck_plan" | "workspace_export_bundle"
-        ) {
-            self.wait_for_objects(&[], optional_str(&args, "runId")?)?;
         }
 
         // Workspace-stateful operations acquire the mutex inside `spawn_blocking`.
@@ -678,7 +682,6 @@ impl HostMcpServer {
 
     /// Record conclusions nobody has to confirm.
     fn record_blocking(&self, input: EvidenceInput) -> Result<(Value, bool)> {
-        self.wait_for_objects(&attest::split(input.clone())?, None)?;
         let mut ws = self
             .workspace
             .lock()
@@ -716,7 +719,7 @@ impl HostMcpServer {
                 &self.processes,
                 sheet,
                 &self.pin_path,
-                &self.runs_root,
+                self.kept.receipts(),
                 ctx.ct.cancelled(),
             );
             read.insert(sha256, pages.await?);
@@ -740,29 +743,6 @@ impl HostMcpServer {
         }
     }
 
-    /// Queue the board reads these records and the existing evidence need, and wait for them
-    /// without holding the workspace.
-    fn wait_for_objects(&self, records: &[EvidenceInput], run_id: Option<&str>) -> Result<()> {
-        let mut cache = None;
-        {
-            let mut ws = self
-                .workspace
-                .lock()
-                .map_err(|_| anyhow!("host state lock poisoned"))?;
-            for record in records
-                .iter()
-                .map(Some)
-                .chain(records.is_empty().then_some(None))
-            {
-                cache = ws.queue_object_reads(record, run_id)?;
-            }
-        }
-        if let Some(cache) = cache {
-            cache.wait_idle(OBJECT_READ_WAIT);
-        }
-        Ok(())
-    }
-
     /// `measurement` and `user`: written only after the person approved the card (see `attest`).
     async fn call_attest(
         &self,
@@ -770,16 +750,6 @@ impl HostMcpServer {
         request: CallToolRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let queued = input.clone();
-        let this = self.clone();
-        let waited = tokio::task::spawn_blocking(move || {
-            this.wait_for_objects(&attest::split(queued)?, None)
-        })
-        .await
-        .map_err(|e| McpError::internal_error(format!("host worker panicked: {e}"), None))?;
-        if let Err(err) = waited {
-            return Ok(tool_error(format!("{err:#}")));
-        }
         let via = ctx.client_info().map_or_else(
             || "an unnamed client".to_owned(),
             |c| {
@@ -840,8 +810,8 @@ impl HostMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let args = Value::Object(request.arguments.clone().unwrap_or_default());
-        let prepared = (|| {
-            let cache = &self.datasheets;
+        let cache = Arc::clone(&self.datasheets);
+        let prepared = blocking(move || {
             let url = cache.check_url(required_str(&args, "url")?)?;
             let purpose = required_str(&args, "purpose")?.to_owned();
             let expected = optional_str(&args, "sha256")?
@@ -853,7 +823,8 @@ impl HostMcpServer {
                 (false, None) => cache.from_url(&url)?,
             };
             Ok::<_, anyhow::Error>((url, purpose, expected, cached))
-        })();
+        })
+        .await;
         let (url, purpose, expected, cached) = match prepared {
             Ok(prepared) => prepared,
             Err(err) => return Ok(tool_error(format!("{err:#}"))),
@@ -874,7 +845,7 @@ impl HostMcpServer {
         let message = format!(
             "NextEDA 宿主请求确认：联网下载一份器件手册。\n网址：{}\n域名：{}\n用途（模型填写，未核实）：{}\n只接收公网 https 上的 PDF，跳转后的地址同样检查；最大 {} MB，最长 {} 秒。文件存进本机缓存，不写入工程。",
             confirm::escape_for_prompt(url.as_str()),
-            confirm::escape_for_prompt(url.host_str().unwrap_or_default()),
+            confirm::escape_for_prompt(url.host_str()),
             confirm::escape_for_prompt(&purpose.chars().take(200).collect::<String>()),
             datasheets::MAX_PDF_BYTES / 1024 / 1024,
             datasheets::FETCH_TIMEOUT.as_secs(),
@@ -1014,6 +985,68 @@ impl HostMcpServer {
             |ws, digest, cancelled| {
                 let report = ws.managed_mut()?.reclaim_from_user(digest, cancelled)?;
                 Ok(serde_json::to_value(report)?)
+            },
+        )
+        .await
+    }
+
+    /// Whose signed records count here: only the user can say.
+    async fn call_confirm_signer(
+        &self,
+        request: CallToolRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let args = Value::Object(request.arguments.clone().unwrap_or_default());
+        let parsed = (|| -> Result<(String, Option<String>, String)> {
+            let key = required_str(&args, "publicKey")?.trim().to_owned();
+            let name = optional_str(&args, "name")?
+                .map(|name| nexteda_evidence::Trusted::check_name(name).map(str::to_owned))
+                .transpose()?;
+            let key_id = nexteda_evidence::key_id(&key)?;
+            Ok((key, name, key_id))
+        })();
+        let (key, name, key_id) = match parsed {
+            Ok(parsed) => parsed,
+            Err(err) => return Ok(tool_error(format!("{err:#}"))),
+        };
+        let message = match &name {
+            Some(name) => format!(
+                "NextEDA 宿主请求确认：以后「{}」签名的结论在你这里算数，和你自己记的一样，每个工程都算。\n密钥编号：{key_id}\n请和本人核对这个编号（对方的 NextEDA 里问「我的签名编号是多少」）。对不上就不要同意：名字是谁都能填的。\n公钥：{key}",
+                confirm::escape_for_prompt(name)
+            ),
+            None => format!(
+                "NextEDA 宿主请求确认：密钥 {key_id} 签名的结论以后在你这里不再算数，已有的也变回「没确认」。\n公钥：{key}"
+            ),
+        };
+        let confirmed = Confirmed {
+            tool: SIGNER_TOOL,
+            audit_action: "confirm_signer",
+            audit_target: match &name {
+                Some(name) => format!("{key_id} counts, as {name}"),
+                None => format!("{key_id} no longer counts"),
+            },
+            include_docs: Some(false),
+            refusal_note: None,
+        };
+        let prompt = confirm::ConfirmationPrompt {
+            digest: format!("{key} {}", name.as_deref().unwrap_or_default()),
+            message,
+            card: None,
+        };
+        let target = confirmed.audit_target.clone();
+        self.run_confirmed(
+            confirmed,
+            request,
+            ctx,
+            move |_| Ok(Preflight::Ask(prompt)),
+            move |ws, digest, _| {
+                anyhow::ensure!(
+                    digest == format!("{key} {}", name.as_deref().unwrap_or_default()),
+                    "not written: what was approved is not what was asked; call again"
+                );
+                ws.confirm_signer(&key, name.as_deref())?;
+                ws.append_host_audit("confirm_signer", &target, "done")?;
+                Ok(json!({ "keyId": key_id, "name": name, "counts": name.is_some() }))
             },
         )
         .await
@@ -1387,9 +1420,9 @@ impl ServerHandler for HostMcpServer {
             match name.as_str() {
                 PROMOTE_TOOL => return this.call_promote(request, context).await,
                 RECLAIM_TOOL => return this.call_reclaim(request, context).await,
+                SIGNER_TOOL => return this.call_confirm_signer(request, context).await,
                 PINS_TOOL => return this.call_verify_pins(request, context).await,
                 FETCH_TOOL => return this.call_fetch(request, context).await,
-                WRITE_TOOL => return this.call_experience_write(request, context).await,
                 _ => {}
             }
             let args = Value::Object(request.arguments.clone().unwrap_or_default());
@@ -1576,7 +1609,7 @@ impl ServerHandler for HostMcpServer {
                     .into());
                 }
                 if uri.starts_with(RUN_URI_PREFIX) {
-                    let contents = read_run(&this.runs_root, &uri)
+                    let contents = read_run(this.kept.receipts(), &uri)
                         .map_err(|e| McpError::invalid_params(format!("{e:#}"), None))?
                         .ok_or_else(|| {
                             McpError::resource_not_found(
@@ -1628,8 +1661,8 @@ impl ServerHandler for HostMcpServer {
     }
 }
 
-/// Notice plugin changes while nothing is being called, and tell the client when the tools it
-/// was shown are no longer the tools there are.
+/// Notice plugin changes while nothing is being called, reap idle plugin processes, and tell the
+/// client when the tools it was shown are no longer the tools there are.
 async fn watch_plugins(server: HostMcpServer, peer: Peer<RoleServer>) {
     let names = |server: &HostMcpServer| -> Vec<String> {
         let tools = server.processes.exposed_tools(&server.pin_path);
@@ -1641,6 +1674,7 @@ async fn watch_plugins(server: HostMcpServer, peer: Peer<RoleServer>) {
         if peer.is_transport_closed() {
             return;
         }
+        server.processes.reap_idle().await;
         server.follow_plugin_changes();
         let current = names(&server);
         // The names alone would miss a change that came and went between two looks, or a tool
@@ -1659,11 +1693,12 @@ pub fn serve_stdio(
     data_dir: &Path,
     readonly: bool,
     review_timeout: Duration,
-    plugin_call_timeout: Duration,
+    plugin_options: PluginRuntimeOptions,
 ) -> Result<()> {
     let mut server =
         HostMcpServer::open(project_dir, plugins_dir, data_dir, readonly, review_timeout)?;
     let mut launch = LaunchContext::from_host_env(&server.project_root, &server.runs_root)?;
+    launch.with_data_dir(data_dir);
     launch.contain = Some(Contain {
         installed: data_dir.join("plugins").join("store"),
         records: data_dir.join("plugins").join("containers"),
@@ -1682,27 +1717,23 @@ pub fn serve_stdio(
             }
         });
     }
+    let data_dir = data_dir.to_path_buf();
+    let inputs_root = server.runs_root.join(".input");
+    rt.spawn_blocking(move || {
+        if let Err(err) = crate::sandbox::sweep_all_inputs(&inputs_root) {
+            eprintln!("nexteda-host warning: remove old plugin inputs: {err:#}");
+        }
+    });
     rt.block_on(async move {
         let loaded = server.plugins.get();
         server.processes = ProcessPlugins::start_all(
             &loaded.plugins,
             launch,
             server.kept.clone(),
-            plugin_call_timeout,
-        )?;
-        if let Some(oracle) = PluginFingerprinter::new(
-            &loaded.plugins,
-            server.processes.clone(),
+            &data_dir,
             server.pin_path.clone(),
-            server.runs_root.clone(),
-            tokio::runtime::Handle::current(),
-        ) {
-            server
-                .workspace
-                .lock()
-                .map_err(|_| anyhow!("workspace lock poisoned"))?
-                .set_object_fingerprinter(Arc::new(oracle));
-        }
+            plugin_options,
+        )?;
         let processes = server.processes.clone();
         let pin_path = server.pin_path.clone();
         let watched = server.clone();

@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "id": "nexteda.review-schematic",
   "name": "原理图审查引擎（嘉立创官方规则，离线网表）",
+  "description": "离线解析网表与嘉立创官方规则，生成可追溯原理图审查报告",
   "version": "0.1.0",
   "kind": "process",
   "license": "Apache-2.0",
@@ -62,7 +63,7 @@
     "tools/verify-upstream.mjs",
     "tools/verify.test.mjs"
   ],
-  "contentSha256": "c9b23ca5c8a7c4662db0f5b73368a041ab3a18fa10dad5a785b01c04bf2a02b1",
+  "contentSha256": "3f225cb29bf0268e6bdf0f4628825c6d5a16f537e020b38546adcf356c16df31",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",
@@ -72,12 +73,12 @@
       "node"
     ]
   },
-  "signature": {
-    "publisher": "official",
-    "status": "unsigned-local"
-  },
   "observationTools": [
     "schreview_run",
     "schreview_merge"
-  ]
+  ],
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
 }

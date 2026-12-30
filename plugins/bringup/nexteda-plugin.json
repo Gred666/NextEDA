@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "id": "nexteda.bringup",
   "name": "首次上电清单与实测回填",
+  "description": "按电路与引脚清单生成首次上电检查项并回填实测数据",
   "version": "0.1.0",
   "kind": "process",
   "license": "Apache-2.0",
@@ -11,7 +12,7 @@
     "lib/readings.mjs",
     "mcp/server.mjs"
   ],
-  "contentSha256": "ad162a516895cfd7669306cc348287ac0c0d26d837fdc18913a3c7f46b9cb3e9",
+  "contentSha256": "4a68d7ebf92111ddfd5259eea93b24cb7c238e0e4de2023908117cd03b86f585",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",
@@ -21,11 +22,11 @@
       "node"
     ]
   },
+  "observationTools": [
+    "bringup_check_readings"
+  ],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"
-  },
-  "observationTools": [
-    "bringup_check_readings"
-  ]
+  }
 }

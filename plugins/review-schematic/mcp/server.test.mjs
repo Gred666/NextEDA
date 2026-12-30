@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { suggestedEvidence, suggestedObservations } from './depends.mjs';
+import { findingDependsOn, suggestedEvidence } from './depends.mjs';
 import { RULE_SETS, rulesNotRun } from './rules.mjs';
 import { comp, drawn, netlist } from '../tests/helpers.mjs';
 
@@ -155,27 +155,31 @@ test('reviews a project netlist and writes only into the host run directory', op
       assert.ok(fs.statSync(path.join(runDir, file)).isFile(), file);
     }
     assert.deepEqual(JSON.parse(result.content[0].text), out);
-    // #588: zero-IR findings carry no hardcoded `part:`/`net:` pseudo-IR `dependsOn` keys;
-    // structured `observations` are emitted directly for the host Evidence DAG.
+    // #357: each listed finding names the objects it rests on; the whole review names none.
     // #452: what the review did not look at is said, or the host would take a "pass" for it.
+    const model = JSON.parse(fs.readFileSync(path.join(runDir, 'model.json'), 'utf8'));
     assert.deepEqual(out.evidence.at(-1), { reference: 'schreview_run mode=rules' });
-    assert.ok(out.top.length > 0, 'the fixture has P0/P1 findings');
+    const named = out.top.filter(f => f.dependsOn);
+    assert.ok(named.length > 0, 'the fixture has a P0/P1 finding that names its objects');
+    assert.equal(named.length, out.top.length);
     assert.ok(out.skippedRules.some(r => r.ruleId === 'R005'), 'no DRC file was given');
     const open = out.evidence.at(-2);
     assert.deepEqual([open.verdict, open.dependsOn], ['unverified', []]);
     for (const r of out.skippedRules) assert.ok(open.subject.includes(`${r.ruleId}（${r.reason}）`), open.subject);
-    assert.equal(out.evidence.length, out.top.length + 2);
-    for (const [i, f] of out.top.entries()) {
-      assert.equal(f.dependsOn, undefined, 'no pseudo-IR dependsOn on findings');
+    assert.equal(out.evidence.length, named.length + 2);
+    for (const [i, f] of named.entries()) {
+      for (const d of f.designators) assert.ok(f.dependsOn.includes(`part:${d}`), JSON.stringify(f));
+      for (const n of f.nets) {
+        assert.ok(f.dependsOn.includes(`net:${n}`), JSON.stringify(f));
+        for (const pin of model.nets.find(x => x.name === n).pins) assert.ok(f.dependsOn.includes(`part:${pin.designator}`));
+      }
       assert.deepEqual(out.evidence[i], {
         subject: f.title,
         verdict: 'fail',
         reference: `schreview ${f.ruleId} ${f.findingKey}`,
+        dependsOn: f.dependsOn,
       });
     }
-    assert.ok(Array.isArray(out.observations) && out.observations.length >= out.top.length + 1);
-    assert.equal(out.observations[0].verdict, 'fail');
-    assert.equal(out.observations.at(-1).verdict, 'unverified');
     assert.deepEqual(listTree(box.project), projectBefore);
     assert.deepEqual(fs.readdirSync(box.runs), ['run-1']);
   } finally {
@@ -695,23 +699,54 @@ test('the host grants deny writes outside the run directory, child processes and
   assert.ok(!fs.existsSync(path.join(ROOT, 'x.txt')));
 });
 
-test('suggestedEvidence and suggestedObservations emit zero-IR records and cover unlisted/clean runs (#588)', () => {
-  const at = title => ({ title, ruleId: 'R001', findingKey: title, severity: 'P0', designators: ['R1'], nets: ['VCC'] });
-  const top = [at('a'), at('b')];
+test('a finding rests on its parts, its nets and the parts on those nets (#357)', () => {
+  const model = {
+    nets: [
+      { name: 'CC1', pins: [{ designator: 'J1' }, { designator: 'R6' }] },
+      { name: 'GND', pins: Array.from({ length: 300 }, (_, i) => ({ designator: `C${i}` })) },
+    ],
+  };
+  const at = location => ({ location });
+  assert.deepEqual(findingDependsOn(at({ designators: ['J1'], nets: ['CC1'] }), model), ['part:J1', 'part:R6', 'net:CC1']);
+  assert.deepEqual(findingDependsOn(at({ designators: ['U1'] }), model), ['part:U1']);
+  // Nothing named, too many objects, a net the netlist lacks or no netlist: judged by whole files.
+  assert.equal(findingDependsOn(at({}), model), null);
+  assert.equal(findingDependsOn(at({ nets: ['GND'] }), model), null);
+  assert.equal(findingDependsOn(at({ nets: ['NOPE'] }), model), null);
+  assert.equal(findingDependsOn(at({ designators: ['J1'] }), null), null);
+});
+
+test('a model finding rests on the evidence it cites, not on where it points (#357)', () => {
+  const model = {
+    components: [{ uid: 'u-j1', designator: 'J1' }, { uid: 'u-r6', designator: 'R6' }, { uid: 'u-u2', designator: 'U2' }],
+    nets: [
+      { name: 'CC1', pins: [{ designator: 'J1' }, { designator: 'R6' }] },
+      { name: 'VBUS', pins: [{ designator: 'J1' }, { designator: 'U2' }] },
+    ],
+  };
+  const ai = (evidence, location = { designators: ['J1'], nets: [] }) => ({ source: 'ai', evidence, location });
+  // The model followed VBUS to U2: U2 and the parts on VBUS count, though the finding points at J1 only.
+  assert.deepEqual(
+    findingDependsOn(ai([{ kind: 'pin', uid: 'u-j1', pin: 'A4', net: 'VBUS' }, { kind: 'component', uid: 'u-u2' }]), model),
+    ['part:J1', 'part:U2', 'net:VBUS'],
+  );
+  assert.deepEqual(findingDependsOn(ai([{ kind: 'net', net: 'CC1' }]), model), ['part:J1', 'part:R6', 'net:CC1']);
+  // Evidence it cannot name as parts and nets, an unknown part or none at all: whole files.
+  assert.equal(findingDependsOn(ai([{ kind: 'drc', primitiveId: 'p1' }]), model), null);
+  assert.equal(findingDependsOn(ai([{ kind: 'component', uid: 'u-j1' }, { kind: 'drc', primitiveId: 'p1' }]), model), null);
+  assert.equal(findingDependsOn(ai([{ kind: 'component', uid: 'nope' }]), model), null);
+  assert.equal(findingDependsOn(ai([]), model), null);
+});
+
+test('findings without known objects and findings left out of the list are suggested too (#452)', () => {
+  const at = (title, dependsOn) => ({ title, ruleId: 'R001', findingKey: title, severity: 'P0', ...(dependsOn ? { dependsOn } : {}) });
+  const top = [at('a', ['part:R1']), at('b')];
   const findings = [...top, at('c'), { severity: 'P2' }];
   assert.deepEqual(suggestedEvidence(top, 'rules', { findings }), [
-    { subject: 'a', verdict: 'fail', reference: 'schreview R001 a' },
+    { subject: 'a', verdict: 'fail', reference: 'schreview R001 a', dependsOn: ['part:R1'] },
     { subject: 'b', verdict: 'fail', reference: 'schreview R001 b' },
     { subject: '另有 1 条 P0/P1 发现没列在这里', verdict: 'fail', reference: 'schreview_run mode=rules' },
     { reference: 'schreview_run mode=rules' },
   ]);
   assert.deepEqual(suggestedEvidence([], 'rules', { findings: [{ severity: 'P2' }] }), [{ reference: 'schreview_run mode=rules' }]);
-
-  const failObs = suggestedObservations(top, 'rules', { findings });
-  assert.equal(failObs.length, 3);
-  assert.equal(failObs[0].verdict, 'fail');
-  assert.deepEqual(failObs[0].detail.designators, ['R1']);
-  const passObs = suggestedObservations([], 'rules', { findings: [{ severity: 'P2' }] });
-  assert.equal(passObs.length, 1);
-  assert.equal(passObs[0].verdict, 'pass');
 });

@@ -4,14 +4,13 @@ use crate::types::{AdapterError, AdapterOperation};
 use crate::{Adapter, Capability, Project};
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
-use nexteda_plugin_sdk::{SliceManifest, canonical_sha256, hex_sha256};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_RENDER_BYTES: usize = 32 * 1024 * 1024;
 const MAX_RENDER_ZIP_EXPANSION_BYTES: u64 = 64 * 1024 * 1024;
@@ -448,153 +447,173 @@ fn verify_zip(bytes: &[u8], design: &Value) -> Result<()> {
     Ok(())
 }
 
-/// A verified manufacturing bundle with canonical content-addressed slices for zero-IR Early Cutoff (#588).
+/// A verified 3D OBJ (+ optional MTL) export produced by JLCEDA BETA `get3DFile`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Exported3d {
+    pub output_dir: String,
+    pub format: String,
+    pub obj_file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtl_file: Option<String>,
+    pub obj_bytes: usize,
+    pub mtl_bytes: usize,
+    pub face_count: usize,
+    pub material_count: usize,
+    pub elapsed_ms: u64,
+    pub beta_api: bool,
+}
+
+struct Verified3dObj {
+    obj: Vec<u8>,
+    mtl: Option<Vec<u8>>,
+    face_count: usize,
+    material_count: usize,
+}
+
+fn validate_obj_bytes(data: &[u8]) -> Result<usize> {
+    ensure!(
+        !data.is_empty() && !data.contains(&0),
+        "invalid or empty OBJ"
+    );
+    let text = std::str::from_utf8(data).context("exported OBJ is not valid UTF-8")?;
+    let (mut verts, mut faces) = (0usize, 0usize);
+    for line in text.strip_prefix('\u{feff}').unwrap_or(text).lines() {
+        let t = line.trim_start();
+        if t.starts_with("v ") || t.starts_with("v\t") {
+            verts += 1;
+        } else if t.starts_with("f ") || t.starts_with("f\t") {
+            faces += 1;
+        }
+    }
+    ensure!(
+        verts > 0 && faces > 0,
+        "exported OBJ has no usable geometry ({verts}v/{faces}f)"
+    );
+    Ok(faces)
+}
+
+fn validate_mtl_bytes(data: &[u8]) -> Result<usize> {
+    ensure!(!data.contains(&0), "exported MTL contains NUL bytes");
+    let text = std::str::from_utf8(data).context("exported MTL is not valid UTF-8")?;
+    let count = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .lines()
+        .filter(|l| {
+            let t = l.trim_start();
+            t.starts_with("newmtl ") || t.starts_with("newmtl\t")
+        })
+        .count();
+    ensure!(
+        count > 0,
+        "exported MTL contains no material definitions (newmtl)"
+    );
+    Ok(count)
+}
+
+/// The OBJ names its material file as the editor called it, but we always write `board.mtl` (or
+/// no material file): make its `mtllib` line say so, leaving every other byte as it was.
+fn point_at_board_mtl(obj: &[u8], has_mtl: bool) -> Vec<u8> {
+    const BOM: &[u8] = b"\xEF\xBB\xBF";
+    const OURS: &[u8] = b"mtllib board.mtl";
+    let (bom, body) = match obj.strip_prefix(BOM) {
+        Some(body) => (BOM, body),
+        None => (&obj[..0], obj),
+    };
+    let mut out = Vec::with_capacity(obj.len() + OURS.len() + 2);
+    let mut named = false;
+    for line in body.split_inclusive(|b| *b == b'\n') {
+        let text = line.strip_suffix(b"\n").unwrap_or(line);
+        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        let is_mtllib = text
+            .trim_ascii_start()
+            .strip_prefix(b"mtllib")
+            .is_some_and(|rest| rest.first().is_none_or(u8::is_ascii_whitespace));
+        if !is_mtllib {
+            out.extend_from_slice(line);
+        } else if has_mtl && !named {
+            out.extend_from_slice(OURS);
+            out.extend_from_slice(&line[text.len()..]);
+            named = true;
+        }
+    }
+    if has_mtl && !named {
+        let end: &[u8] = if body.windows(2).any(|w| w == b"\r\n") {
+            b"\r\n"
+        } else {
+            b"\n"
+        };
+        out = [OURS, end, &out].concat();
+    }
+    [bom, &out].concat()
+}
+
+fn verify_and_extract_3d_obj(data: &[u8]) -> Result<Verified3dObj> {
+    ensure!(
+        !data.is_empty() && data.len() <= MAX_RENDER_BYTES,
+        "3D payload empty or > 32 MiB"
+    );
+    let (obj, mtl) = if data.starts_with(ZIP_MAGIC) {
+        let mut archive = zip::ZipArchive::new(Cursor::new(data))
+            .context("invalid 3D OBJ ZIP returned by BETA get3DFile")?;
+        ensure!(!archive.is_empty(), "empty 3D OBJ ZIP");
+        let (mut rem, mut found_obj, mut found_mtl) = (MAX_RENDER_ZIP_EXPANSION_BYTES, None, None);
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            if entry.is_dir() {
+                continue;
+            }
+            let name = entry.name().to_ascii_lowercase();
+            ensure!(
+                !name.contains("..") && !name.starts_with('/') && !name.starts_with('\\'),
+                "unsafe ZIP entry path in 3D export: {}",
+                entry.name()
+            );
+            ensure!(entry.size() < rem, "3D ZIP expansion limit exceeded");
+            let mut buf = Vec::new();
+            (&mut entry).take(rem).read_to_end(&mut buf)?;
+            ensure!(
+                buf.len() as u64 == entry.size(),
+                "incomplete 3D ZIP member: {}",
+                entry.name()
+            );
+            rem -= buf.len() as u64;
+            if name.ends_with(".obj") && found_obj.is_none() {
+                found_obj = Some(buf);
+            } else if name.ends_with(".mtl") && found_mtl.is_none() {
+                found_mtl = Some(buf);
+            }
+        }
+        (
+            found_obj.context("3D export ZIP contains no .obj file")?,
+            found_mtl,
+        )
+    } else {
+        (data.to_vec(), None)
+    };
+    let face_count = validate_obj_bytes(&obj)?;
+    let mtl = mtl.filter(|m| !m.is_empty());
+    let material_count = mtl
+        .as_deref()
+        .map(validate_mtl_bytes)
+        .transpose()?
+        .unwrap_or(0);
+    let obj = point_at_board_mtl(&obj, mtl.is_some());
+    Ok(Verified3dObj {
+        obj,
+        mtl,
+        face_count,
+        material_count,
+    })
+}
+
+/// A verified manufacturing bundle.
 #[derive(Debug)]
 pub struct Exported {
     pub dir: PathBuf,
     /// Components without pads that only the board has. The position file lists them, the BOM does not.
     pub printed: Vec<String>,
-    /// Deterministic canonical per-file / per-Gerber-layer SHA-256 slice manifest.
-    pub slice_manifest: SliceManifest,
-}
-
-/// Normalize text line endings (CRLF -> LF) and decode optional UTF-16LE/BE or UTF-8 BOM.
-fn decode_canonical_text(raw: &[u8]) -> String {
-    let text = if raw.starts_with(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = raw[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        String::from_utf16_lossy(&units)
-    } else if raw.starts_with(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = raw[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
-            .collect();
-        String::from_utf16_lossy(&units)
-    } else {
-        let body = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
-        String::from_utf8_lossy(body).into_owned()
-    };
-    text.replace("\r\n", "\n").replace('\r', "\n")
-}
-
-/// Strip volatile timestamp/creation-date comment lines from Gerber RS-274X, Excellon drill,
-/// or PADS netlist exports so re-exporting an unchanged layer produces an identical SHA-256
-/// for zero-IR Early Cutoff (#588).
-fn canonical_gerber_or_drill_bytes(raw: &[u8]) -> Vec<u8> {
-    let text = decode_canonical_text(raw);
-    let mut out = String::with_capacity(text.len());
-    for line in text.lines() {
-        let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        let volatile_gerber = trimmed.starts_with("G04")
-            && (lower.contains("date")
-                || lower.contains("time")
-                || lower.contains("generated")
-                || lower.contains("created")
-                || lower.contains("easyeda")
-                || lower.contains("jlceda"));
-        let volatile_attr = trimmed.starts_with("%TF.CreationDate,")
-            || trimmed.starts_with("%TF.GenerationSoftware,");
-        let volatile_excellon = trimmed.starts_with(';')
-            && (lower.contains("date")
-                || lower.contains("time")
-                || lower.contains("generated")
-                || lower.contains("created"));
-        if volatile_gerber || volatile_attr || volatile_excellon {
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out.into_bytes()
-}
-
-fn canonical_pads_bytes(raw: &[u8]) -> Vec<u8> {
-    let text = decode_canonical_text(raw);
-    let mut out = String::with_capacity(text.len());
-    for line in text.lines() {
-        let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        if trimmed.starts_with("*REMARK*")
-            && (lower.contains("date") || lower.contains("time") || lower.contains("generated"))
-        {
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out.into_bytes()
-}
-
-/// Build a deterministic, domain-agnostic [`SliceManifest`] from an exported manufacturing
-/// directory (`design.asc`, `board.enet`, `bom.csv`, `positions.csv`, and every normalized
-/// Gerber/Excellon member inside `gerber.zip`).
-///
-/// Moving silkscreen changes ONLY `gerber/<silkscreen_layer>`, leaving `board.enet`, `bom.csv`,
-/// `positions.csv`, copper layers, and drill layers with identical SHA-256 digests so downstream
-/// checks trigger sound Early Cutoff without any global circuit IR.
-pub(crate) fn canonical_export_slices(
-    source_slot: &str,
-    source_sha256: &str,
-    export_dir: &Path,
-) -> Result<SliceManifest> {
-    let mut slices = BTreeMap::new();
-    for name in EXPORT_FILES {
-        let path = export_dir.join(name);
-        let raw = fs::read(&path).with_context(|| format!("read export artifact {name}"))?;
-        match name {
-            "board.enet" => {
-                let sha = match serde_json::from_slice::<Value>(&raw) {
-                    Ok(val) => canonical_sha256(&val)?,
-                    Err(_) => hex_sha256(decode_canonical_text(&raw).as_bytes()),
-                };
-                slices.insert(name.to_owned(), sha);
-            }
-            "bom.csv" | "positions.csv" => {
-                let canon = decode_canonical_text(&raw);
-                slices.insert(name.to_owned(), hex_sha256(canon.as_bytes()));
-            }
-            "design.asc" => {
-                let canon = canonical_pads_bytes(&raw);
-                slices.insert(name.to_owned(), hex_sha256(&canon));
-            }
-            "gerber.zip" => {
-                let mut archive = zip::ZipArchive::new(Cursor::new(&raw))
-                    .context("open gerber.zip for canonical slice hashing")?;
-                let mut member_names = Vec::with_capacity(archive.len());
-                for i in 0..archive.len() {
-                    let f = archive.by_index(i)?;
-                    if !f.is_dir() {
-                        member_names.push(f.name().to_owned());
-                    }
-                }
-                member_names.sort();
-                for member in member_names {
-                    let mut entry = archive.by_name(&member)?;
-                    let mut bytes = Vec::new();
-                    entry.read_to_end(&mut bytes)?;
-                    let normalized_name =
-                        member.replace('\\', "/").trim_start_matches('/').to_owned();
-                    if normalized_name.is_empty() {
-                        continue;
-                    }
-                    let canon = canonical_gerber_or_drill_bytes(&bytes);
-                    slices.insert(format!("gerber/{normalized_name}"), hex_sha256(&canon));
-                }
-            }
-            _ => {
-                slices.insert(name.to_owned(), hex_sha256(&raw));
-            }
-        }
-    }
-    SliceManifest::build(
-        source_slot.to_owned(),
-        source_sha256.to_owned(),
-        "nexteda.eda-jlceda/export-slices/v1",
-        slices,
-    )
 }
 
 impl Adapter {
@@ -632,14 +651,11 @@ impl Adapter {
                 _ => ensure!(actual.starts_with(b"!PADS-"), "invalid PADS header"),
             }
         }
-        let manifest_sha = hex_sha256(&fs::read(&p.manifest)?);
-        let slice_manifest = canonical_export_slices(p.board(), &manifest_sha, dir.path())?;
         p.check(self, true)?;
         self.record(json!({"event":"exportVerified","path":dir.path(),"manifest":p.manifest}))?;
         Ok(Exported {
             printed: printed(design)?.into_iter().map(str::to_owned).collect(),
             dir: dir.keep(),
-            slice_manifest,
         })
     }
 
@@ -710,6 +726,79 @@ impl Adapter {
             schematic_png,
             pcb_pdf,
             pcb_pdf_error,
+        })
+    }
+
+    /// Export 3D OBJ (+ optional MTL) via JLCEDA BETA `PCB_ManufactureData.get3DFile` into a new
+    /// `nexteda-3d-*` folder outside the project tree. Only `"obj"` is supported in v1.
+    pub fn export_3d(
+        &mut self,
+        p: &Project,
+        output_dir: &Path,
+        format: &str,
+    ) -> Result<Exported3d> {
+        ensure!(
+            format == "obj",
+            "unsupported 3D export format {format:?}: only \"obj\" (OBJ+MTL) is supported (STEP is not supported)"
+        );
+        self.require(&[Capability::Export3d])?;
+        let started = Instant::now();
+        let parent = p.prepare_output_dir(output_dir)?;
+        let result = self.action(
+            p,
+            "export_3d",
+            crate::capability::EXPORT_3D_JS,
+            json!({ "target": p.target, "changes": [], "format": format }),
+            Duration::from_secs(120),
+        )?;
+        let b64 = result["base64"]
+            .as_str()
+            .context("BETA get3DFile returned no base64 payload")?;
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .context("invalid base64 payload from BETA get3DFile")?;
+        if let Some(declared_size) = result.get("size").and_then(Value::as_u64) {
+            ensure!(
+                declared_size == data.len() as u64,
+                "3D export payload size mismatch: declared {declared_size}, decoded {}",
+                data.len()
+            );
+        }
+        let verified = verify_and_extract_3d_obj(&data)?;
+        let dir = tempfile::Builder::new()
+            .prefix("nexteda-3d-")
+            .tempdir_in(&parent)?;
+        let out_abs = dir.path().to_path_buf();
+        let obj_path = atomic_write_verified(&out_abs, "board.obj", &verified.obj)?;
+        let mtl_path = match &verified.mtl {
+            Some(mtl) => Some(atomic_write_verified(&out_abs, "board.mtl", mtl)?),
+            None => None,
+        };
+        p.check(self, true)?;
+        let out_abs = dir.keep();
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.record(json!({
+            "event": "export3dVerified",
+            "dir": out_abs,
+            "manifest": p.manifest,
+            "faces": verified.face_count,
+            "materials": verified.material_count,
+            "elapsedMs": elapsed_ms,
+        }))?;
+        Ok(Exported3d {
+            output_dir: crate::project::cli_path(&out_abs)?,
+            format: format.to_owned(),
+            obj_file: crate::project::cli_path(&obj_path)?,
+            mtl_file: mtl_path
+                .as_deref()
+                .map(crate::project::cli_path)
+                .transpose()?,
+            obj_bytes: verified.obj.len(),
+            mtl_bytes: verified.mtl.as_ref().map_or(0, Vec::len),
+            face_count: verified.face_count,
+            material_count: verified.material_count,
+            elapsed_ms,
+            beta_api: true,
         })
     }
 }
@@ -1130,92 +1219,68 @@ mod tests {
     }
 
     #[test]
-    fn canonical_export_slices_strip_timestamps_and_isolate_silkscreen_for_early_cutoff()
-    -> Result<()> {
-        let make_export = |dir: &Path, date: &str, silk: &str, copper: &str| -> Result<()> {
-            fs::write(
-                dir.join("design.asc"),
-                format!(
-                    "!PADS-POWERPCB-V9.0-MILS!\n*REMARK* Generated Date: {date}\n*PART*\nR1 0603\n"
-                ),
-            )?;
-            fs::write(
-                dir.join("board.enet"),
-                r#"{"version":"1","components":{"R1":{"props":{"Designator":"R1"}}}}"#,
-            )?;
-            fs::write(dir.join("bom.csv"), "Designator,Value\r\nR1,10k\r\n")?;
-            fs::write(
-                dir.join("positions.csv"),
-                "Designator,Mid X,Mid Y\nR1,10,20\n",
-            )?;
+    fn verify_and_extract_3d_obj_handles_zip_raw_and_rejects_bad_inputs() -> Result<()> {
+        let obj = b"v 0 0 0\nv 10 0 0\nv 10 10 0\nf 1 2 3\nf 1 3 2\n";
+        let mtl = b"newmtl mask\nKd 0.1 0.5 0.2\nnewmtl gold\nKd 0.8 0.6 0.2\n";
+        let zip_of = |items: &[(&str, &[u8])]| -> Result<Vec<u8>> {
             let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
-            let opts = SimpleFileOptions::default();
-            z.start_file("Gerber_TopLayer.GTL", opts)?;
-            z.write_all(
-                format!(
-                    "G04 EasyEDA Pro Generated Date: {date}*\r\n%TF.CreationDate,{date}*%\r\n{copper}\r\nM02*\r\n"
-                )
-                .as_bytes(),
-            )?;
-            z.start_file("Gerber_TopSilkscreenLayer.GTO", opts)?;
-            z.write_all(format!("G04 Created Time: {date}*\n{silk}\nM02*\n").as_bytes())?;
-            z.start_file("Drill_PTH_Through.DRL", opts)?;
-            z.write_all(format!(";CreationDate: {date}\nM48\nT1C0.300\nM30\n").as_bytes())?;
-            let zip_bytes = z.finish()?.into_inner();
-            fs::write(dir.join("gerber.zip"), zip_bytes)?;
-            Ok(())
+            for (name, body) in items {
+                z.start_file(*name, SimpleFileOptions::default())?;
+                z.write_all(body)?;
+            }
+            Ok(z.finish()?.into_inner())
         };
-
-        let d1 = tempfile::tempdir()?;
-        let d2 = tempfile::tempdir()?;
-        let d3 = tempfile::tempdir()?;
-        make_export(
-            d1.path(),
-            "2026-12-28T09:00:00Z",
-            "X100Y100D01*",
-            "X10Y10D01*",
-        )?;
-        // Same design exported at a later timestamp -> identical SliceManifest & root_sha256!
-        make_export(
-            d2.path(),
-            "2026-12-29T18:30:45Z",
-            "X100Y100D01*",
-            "X10Y10D01*",
-        )?;
-        // Silkscreen moved ONLY -> copper, drill, netlist, BOM, CPL stay byte-for-byte identical!
-        make_export(
-            d3.path(),
-            "2026-12-30T10:00:00Z",
-            "X250Y250D01*",
-            "X10Y10D01*",
-        )?;
-
-        let dummy_sha = "a".repeat(64);
-        let s1 = canonical_export_slices("main-board", &dummy_sha, d1.path())?;
-        let s2 = canonical_export_slices("main-board", &dummy_sha, d2.path())?;
-        let s3 = canonical_export_slices("main-board", &dummy_sha, d3.path())?;
-
-        assert_eq!(s1.root_sha256, s2.root_sha256);
-        assert_eq!(s1.slices, s2.slices);
-
-        assert_ne!(s1.root_sha256, s3.root_sha256);
-        assert_ne!(
-            s1.slices["gerber/Gerber_TopSilkscreenLayer.GTO"],
-            s3.slices["gerber/Gerber_TopSilkscreenLayer.GTO"]
+        let out =
+            verify_and_extract_3d_obj(&zip_of(&[("sub/board.obj", obj), ("sub/board.mtl", mtl)])?)?;
+        assert_eq!((out.face_count, out.material_count), (2, 2));
+        let with_name = [&b"mtllib board.mtl\n"[..], obj].concat();
+        assert_eq!(
+            (&out.obj[..], out.mtl.as_deref()),
+            (&with_name[..], Some(&mtl[..]))
         );
-        for unchanged in [
-            "design.asc",
-            "board.enet",
-            "bom.csv",
-            "positions.csv",
-            "gerber/Gerber_TopLayer.GTL",
-            "gerber/Drill_PTH_Through.DRL",
+        let raw = verify_and_extract_3d_obj(obj)?;
+        assert_eq!(
+            (raw.face_count, raw.material_count, raw.mtl.is_none()),
+            (2, 0, true)
+        );
+        for bad in [
+            &b""[..],
+            b"v 0 0 0\n",
+            b"v 0 0 0\0\nf 1 2 3",
+            b"PK\x03\x04bad",
         ] {
-            assert_eq!(
-                s1.slices[unchanged], s3.slices[unchanged],
-                "{unchanged} must stay unchanged when only silkscreen moved"
-            );
+            assert!(verify_and_extract_3d_obj(bad).is_err());
         }
+        assert!(
+            verify_and_extract_3d_obj(&zip_of(&[("a.obj", obj), ("a.mtl", b"Kd 1 1 1\n")])?)
+                .is_err()
+        );
+        assert!(verify_and_extract_3d_obj(&zip_of(&[("../escape.obj", obj)])?).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn the_obj_names_the_material_file_we_write() {
+        let named = |obj: &str, has_mtl| {
+            String::from_utf8(point_at_board_mtl(obj.as_bytes(), has_mtl)).unwrap()
+        };
+        // Another name, with and without a path or CRLF; only that line changes.
+        assert_eq!(
+            named("# 嘉立创\nmtllib PCB_1.mtl\nv 0 0 0\nf 1 1 1", true),
+            "# 嘉立创\nmtllib board.mtl\nv 0 0 0\nf 1 1 1"
+        );
+        assert_eq!(
+            named("\u{feff}mtllib ./3d/My Board.mtl\r\nv 0 0 0\r\n", true),
+            "\u{feff}mtllib board.mtl\r\nv 0 0 0\r\n"
+        );
+        // No line at all, and a second one that would name a file we do not write.
+        assert_eq!(named("v 0 0 0\n", true), "mtllib board.mtl\nv 0 0 0\n");
+        assert_eq!(
+            named("mtllib a.mtl\nmtllib b.mtl\nusemtl gold\n", true),
+            "mtllib board.mtl\nusemtl gold\n"
+        );
+        // No material file: nothing may point at one.
+        assert_eq!(named("mtllib a.mtl\nv 0 0 0\n", false), "v 0 0 0\n");
+        assert_eq!(named("mtllibx\nv 0 0 0\n", false), "mtllibx\nv 0 0 0\n");
     }
 }

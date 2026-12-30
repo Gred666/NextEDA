@@ -825,10 +825,16 @@ export function checkBoard({
 }
 
 /**
- * Evidence to record from a board check (#588). Zero circuit-object pseudo-IR (`tracks:net:`,
- * `stackup:board`): all findings and the whole check are judged against the exported board/Gerber
- * files and deterministic slices tracked by the host Evidence DAG. A skipped check speaks only
- * against the whole (`dependsOn: []`).
+ * Evidence to record from a board check (#357 step 4). Only a trace routed on a plane layer
+ * (SI-000) names everything it rests on: that net's traces. Which layers are planes comes from the
+ * stackup the call picked (`stackupId`), not from the board; the board's stackup is listed too,
+ * since a change there usually means the call should pick another, and an extra object only
+ * expires the evidence sooner. The other checks read objects no finding names (any copper on a reference
+ * layer, the ground vias nearby, all copper near an antenna, both nets of a pair), so they and the
+ * check as a whole carry no `dependsOn` and are judged by whole files, which never misses a change.
+ * The host takes no "pass" from this run that an entry here speaks against (#452): a P0/P1 finding
+ * without `dependsOn` speaks against everything, a skipped check only against the whole
+ * (`dependsOn: []`).
  */
 export function suggestedEvidence(findings, skippedChecks = []) {
   const entries = findings
@@ -839,6 +845,7 @@ export function suggestedEvidence(findings, skippedChecks = []) {
         subject: f.title,
         verdict: 'fail',
         reference: ['imp_check_board', f.ruleId, net].filter(Boolean).join(' '),
+        ...(f.ruleId === 'SI-000' && net ? { dependsOn: [`tracks:net:${net}`, 'stackup:board'] } : {}),
       };
     });
   if (skippedChecks.length > 0) {
@@ -846,37 +853,4 @@ export function suggestedEvidence(findings, skippedChecks = []) {
     entries.push({ subject: `没做的检查：${ids}`, verdict: 'unverified', reference: 'imp_check_board', dependsOn: [] });
   }
   return [...entries, { reference: 'imp_check_board' }];
-}
-
-/**
- * Structured zero-IR `ToolObservation` records ingested directly into the host Evidence DAG (#588).
- */
-export function observationsFromBoardCheck(findings, skippedChecks = []) {
-  const observations = findings
-    .filter(f => f.ruleId === 'SI-000' || f.severity === 'P0' || f.severity === 'P1')
-    .map(f => {
-      const net = typeof f.net === 'string' ? f.net.trim() : '';
-      return {
-        subject: f.title,
-        verdict: 'fail',
-        summary: ['imp_check_board', f.ruleId, net].filter(Boolean).join(' '),
-        detail: { ruleId: f.ruleId, severity: f.severity ?? 'P0', ...(net ? { net } : {}) },
-      };
-    });
-  if (skippedChecks.length > 0) {
-    const ids = [...new Set(skippedChecks.map(s => s.checkId))].join('、');
-    observations.push({
-      subject: `没做的检查：${ids}`,
-      verdict: 'unverified',
-      summary: `imp_check_board skipped checks: ${ids}`,
-    });
-  }
-  if (observations.length === 0) {
-    observations.push({
-      subject: '阻抗与回流路径检查无严重违规',
-      verdict: 'pass',
-      summary: 'imp_check_board passed with 0 severe findings and 0 skipped checks',
-    });
-  }
-  return observations;
 }

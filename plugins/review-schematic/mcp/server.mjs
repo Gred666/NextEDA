@@ -38,7 +38,7 @@ globalThis.__nextedaReviewEmbedded = true;
 const { commandRun, normalizeOpts } = await import('../scripts/review.mjs');
 const { createLogger, skillVersion } = await import('../scripts/lib/util.mjs');
 const { validateEvidence } = await import('../scripts/merge-findings.mjs');
-const { isSevere, suggestedEvidence, suggestedObservations } = await import('./depends.mjs');
+const { findingDependsOn, isSevere, suggestedEvidence } = await import('./depends.mjs');
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** What a run was made with: a later call refuses to continue from another engine or patch set. */
@@ -207,8 +207,16 @@ function writeRunRecord(runDir, record) {
   fs.writeFileSync(path.join(runDir, RUN_RECORD), `${JSON.stringify({ schema: 1, ...engineIdentity(), ...record }, null, 2)}\n`);
 }
 
+function readModel(runDir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(runDir, 'model.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
 /** The first P0/P1 findings, in the engine's order, in the shape the tools return. */
-function topFindings(findings) {
+function topFindings(findings, model) {
   return findings
     .filter(isSevere)
     .slice(0, TOP_FINDINGS)
@@ -223,6 +231,7 @@ function topFindings(findings) {
       suggestion: f.suggestion,
       designators: f.location?.designators ?? [],
       nets: f.location?.nets ?? [],
+      ...(findingDependsOn(f, model) ? { dependsOn: findingDependsOn(f, model) } : {}),
     }));
 }
 
@@ -244,8 +253,7 @@ function summarize(runDir, exitCode, mode) {
   const final = JSON.parse(fs.readFileSync(path.join(runDir, 'findings.final.json'), 'utf8'));
   const counts = { P0: 0, P1: 0, P2: 0, P3: 0 };
   for (const f of final.findings) counts[f.severity] = (counts[f.severity] || 0) + 1;
-  const top = topFindings(final.findings);
-  const metaCtx = { findings: final.findings, skippedRules: final.coverage?.skippedRules };
+  const top = topFindings(final.findings, readModel(runDir));
   return {
     engineVersion: final.skillVersion,
     mode: mode ?? final.mode,
@@ -258,8 +266,7 @@ function summarize(runDir, exitCode, mode) {
     ...(mode ? { rulesNotRun: rulesNotRun(mode) } : {}),
     warnings: final.warnings ?? [],
     top,
-    evidence: suggestedEvidence(top, mode ?? final.mode, metaCtx),
-    observations: suggestedObservations(top, mode ?? final.mode, metaCtx),
+    evidence: suggestedEvidence(top, mode ?? final.mode, { findings: final.findings, skippedRules: final.coverage?.skippedRules }),
     exitCode,
     files: fs.readdirSync(runDir, { recursive: true }).map(f => String(f).split(path.sep).join('/')).sort(),
     pathsRelativeToRunDir: true,
@@ -295,12 +302,7 @@ async function schreviewRun(args, meta) {
   const lint = JSON.parse(fs.readFileSync(path.join(runDir, 'lint.json'), 'utf8'));
   const counts = { P0: 0, P1: 0, P2: 0, P3: 0 };
   for (const f of lint.findings ?? []) counts[f.severity] = (counts[f.severity] || 0) + 1;
-  const ruleTop = topFindings(lint.findings ?? []);
-  const pendingCtx = {
-    findings: lint.findings ?? [],
-    skippedRules: lint.coverage?.skippedRules,
-    awaitingModel: true,
-  };
+  const ruleTop = topFindings(lint.findings ?? [], readModel(runDir));
   return {
     engineVersion: skillVersion(),
     mode,
@@ -310,8 +312,11 @@ async function schreviewRun(args, meta) {
     // What the rules found is already certain: shown now, not only after the model's merge (which may never come).
     ruleTop,
     // The rule findings stand on their own; the review as a whole is not finished yet.
-    evidence: suggestedEvidence(ruleTop, mode, pendingCtx),
-    observations: suggestedObservations(ruleTop, mode, pendingCtx),
+    evidence: suggestedEvidence(ruleTop, mode, {
+      findings: lint.findings ?? [],
+      skippedRules: lint.coverage?.skippedRules,
+      awaitingModel: true,
+    }),
     skippedRules: lint.coverage?.skippedRules ?? [],
     rulesNotRun: rulesNotRun(mode),
     packets: manifest.packets.map(p => ({

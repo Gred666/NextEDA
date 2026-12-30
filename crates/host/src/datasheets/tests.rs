@@ -1,58 +1,17 @@
-//! Downloads against a local server. Production refuses loopback and plain HTTP; only these tests
-//! can allow them.
+//! Local content-addressed datasheet cache, concurrency, integrity, helper delegation, and
+//! cancellation tests. Network-level SSRF, redirect, status, and timeout tests live next to the
+//! HTTP client in `crates/pkg/src/net_fetch/tests.rs`.
 
 use super::*;
-use std::io::{BufRead, BufReader};
-use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-const PDF: &[u8] = b"%PDF-1.7\n1 0 obj << >> endobj\n%%EOF\n";
+const PDF: &[u8] = b"%PDF-1.7\n1 0 obj << \x00\x1a\r\n >> endobj\n%%EOF\n";
 
 fn local(dir: &Path) -> DatasheetCache {
     DatasheetCache {
-        acl: Acl::new()
-            .deny_local_network()
-            .allow_cidr("127.0.0.1/32".parse().unwrap()),
-        https_only: false,
         max_bytes: 4096,
         timeout: Duration::from_secs(2),
         ..DatasheetCache::new(dir)
     }
-}
-
-/// Serves each connection with what `answer` writes for the requested path.
-fn serve(
-    answer: impl Fn(&str, &mut TcpStream) + Send + Sync + 'static,
-) -> (String, Arc<AtomicUsize>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let hits = Arc::new(AtomicUsize::new(0));
-    let (seen, answer) = (hits.clone(), Arc::new(answer));
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            seen.fetch_add(1, Ordering::SeqCst);
-            let answer = answer.clone();
-            std::thread::spawn(move || {
-                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
-                let request = lines.next().unwrap().unwrap();
-                while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
-                answer(request.split(' ').nth(1).unwrap(), &mut stream);
-            });
-        }
-    });
-    (base, hits)
-}
-
-fn reply(stream: &mut TcpStream, status: &str, headers: &str, body: &[u8]) {
-    let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\n{headers}\r\n");
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(body);
-}
-
-fn ok(stream: &mut TcpStream, body: &[u8]) {
-    let length = format!("Content-Length: {}\r\n", body.len());
-    reply(stream, "200 OK", &length, body);
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -73,184 +32,6 @@ fn files(dir: &Path) -> Vec<String> {
         .unwrap_or_default();
     names.sort();
     names
-}
-
-async fn fetch(cache: &DatasheetCache, url: &str) -> Result<Datasheet> {
-    cache.fetch(&cache.check_url(url)?, None).await
-}
-
-#[tokio::test]
-async fn a_pdf_is_stored_under_its_hash_and_found_again_by_hash_and_address() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let cache = local(dir.path());
-    let (base, hits) = serve(|path, s| match path {
-        "/moved" => reply(s, "302 Found", "Location: /sheet.pdf\r\n", b""),
-        _ => ok(s, PDF),
-    });
-    let got = fetch(&cache, &format!("{base}/moved")).await?;
-    assert_eq!(got.sha256, sha(PDF));
-    assert_eq!(fs::read(&got.path)?, PDF);
-    assert!(!got.cached);
-    assert_eq!(
-        files(dir.path()),
-        [
-            format!("{}.json", got.sha256),
-            format!("{}.pdf", got.sha256)
-        ]
-    );
-    let url = cache.check_url(&format!("{base}/moved"))?;
-    assert_eq!(
-        cache.from_url(&url)?.map(|d| d.sha256),
-        Some(got.sha256.clone())
-    );
-    assert!(cache.get(&got.sha256)?.is_some_and(|d| d.cached));
-    assert_eq!(hits.load(Ordering::SeqCst), 2, "one redirect, one file");
-
-    // The same bytes from another address are one file with two addresses.
-    let again = fetch(&cache, &format!("{base}/mirror")).await?;
-    assert!(again.cached);
-    assert_eq!(again.urls.len(), 2);
-
-    // A damaged file is dropped, not handed out.
-    fs::write(&got.path, b"%PDF- something else")?;
-    assert!(cache.get(&got.sha256)?.is_none());
-    assert!(!got.path.exists());
-    Ok(())
-}
-
-#[tokio::test]
-async fn what_is_not_the_wanted_pdf_leaves_nothing_behind() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let cache = local(dir.path());
-    let (base, _) = serve(|path, s| match path {
-        "/page" => ok(s, b"<html>sign in</html>"),
-        "/missing" => reply(s, "404 Not Found", "Content-Length: 0\r\n", b""),
-        "/huge" => reply(s, "200 OK", "Content-Length: 5000\r\n", PDF),
-        // No length announced: the limit applies to what actually arrives.
-        "/endless" => reply(s, "200 OK", "", &[PDF, &[b' '; 8000]].concat()),
-        "/cut" => reply(s, "200 OK", "Content-Length: 900\r\n", PDF),
-        "/stall" => {
-            reply(s, "200 OK", "Content-Length: 900\r\n", PDF);
-            std::thread::sleep(Duration::from_secs(5));
-        }
-        "/loop" => reply(s, "302 Found", "Location: /loop\r\n", b""),
-        "/inward" => reply(s, "302 Found", "Location: http://10.0.0.1/x.pdf\r\n", b""),
-        "/metadata" => reply(
-            s,
-            "302 Found",
-            "Location: http://[::ffff:169.254.169.254]/\r\n",
-            b"",
-        ),
-        "/file" => reply(s, "302 Found", "Location: file:///etc/passwd\r\n", b""),
-        "/named" => reply(s, "302 Found", "Location: http://router.lan/x.pdf\r\n", b""),
-        _ => ok(s, PDF),
-    });
-    for (path, wanted) in [
-        ("/page", "不是 PDF"),
-        ("/missing", "404"),
-        ("/huge", "上限"),
-        ("/endless", "上限"),
-        ("/cut", "下载失败"),
-        ("/stall", "超时"),
-        ("/loop", "跳转次数太多"),
-        ("/inward", "内网"),
-        ("/metadata", "内网"),
-        ("/file", "下载失败"),
-        ("/named", "内网"),
-    ] {
-        let err = fetch(&cache, &format!("{base}{path}")).await.unwrap_err();
-        assert!(format!("{err:#}").contains(wanted), "{path}: {err:#}");
-        assert!(
-            format!("{err:#}").contains("datasheet_import"),
-            "{path}: {err:#}"
-        );
-        assert_eq!(files(dir.path()), Vec::<String>::new(), "{path}");
-    }
-    let url = cache.check_url(&format!("{base}/sheet.pdf"))?;
-    let err = cache.fetch(&url, Some(&"0".repeat(64))).await.unwrap_err();
-    assert!(err.to_string().contains("哈希不符"), "{err:#}");
-    assert_eq!(files(dir.path()), Vec::<String>::new());
-
-    // Nothing listening: the network is down as far as the caller can tell.
-    let closed = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-    let err = fetch(&cache, &format!("http://{closed}/x.pdf"))
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("下载失败"), "{err:#}");
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_cancelled_download_removes_its_partial_file() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let cache = local(dir.path());
-    let (base, _) = serve(|_, s| {
-        reply(s, "200 OK", "Content-Length: 900\r\n", PDF);
-        std::thread::sleep(Duration::from_secs(5));
-    });
-    let url = format!("{base}/slow.pdf");
-    let cancelled = tokio::time::timeout(Duration::from_millis(500), fetch(&cache, &url)).await;
-    assert!(cancelled.is_err());
-    assert_eq!(files(dir.path()), Vec::<String>::new());
-    Ok(())
-}
-
-#[tokio::test]
-async fn production_refuses_plain_http_and_every_address_that_is_not_public() {
-    let cache = DatasheetCache::new(Path::new("unused"));
-    for url in [
-        "http://example.com/a.pdf",
-        "ftp://example.com/a.pdf",
-        "file:///c:/windows/win.ini",
-        "https://user:secret@example.com/a.pdf",
-        "https://127.0.0.1/a.pdf",
-        "https://2130706433/a.pdf",
-        "https://[::1]/a.pdf",
-        "https://192.168.1.1/a.pdf",
-        "https://10.1.2.3/a.pdf",
-        "https://169.254.169.254/latest",
-        "https://100.64.0.1/a.pdf",
-        "https://[fd00::1]/a.pdf",
-        "not a url",
-    ] {
-        assert!(cache.check_url(url).is_err(), "{url}");
-    }
-    assert!(
-        cache
-            .check_url("https://www.ti.com/lit/ds/symlink/a.pdf")
-            .is_ok()
-    );
-    for url in [
-        "https://localhost/a.pdf",
-        "https://LOCALHOST./a.pdf",
-        "https://nas/a.pdf",
-        "https://printer.local/a.pdf",
-        "https://git.corp.internal/a.pdf",
-        "https://router.lan/a.pdf",
-        "https://box.home.arpa/a.pdf",
-        "https://dev.localhost/a.pdf",
-        "https://app.test/a.pdf",
-    ] {
-        let err = cache.check_url(url).unwrap_err();
-        assert!(err.to_string().contains("内网"), "{url}: {err:#}");
-    }
-    for url in [
-        "https://localhost.example.com/a.pdf",
-        "https://ti.com./a.pdf",
-    ] {
-        assert!(cache.check_url(url).is_ok(), "{url}");
-    }
-    let long = format!("https://www.ti.com/{}", "a".repeat(MAX_URL_CHARS));
-    let err = cache.check_url(&long).unwrap_err();
-    assert!(err.to_string().contains("超过"), "{err:#}");
-    // A name that passes and resolves inward is stopped when it resolves.
-    let cache = DatasheetCache {
-        check_names: false,
-        ..DatasheetCache::new(Path::new("unused"))
-    };
-    let url = cache.check_url("https://localhost/a.pdf").unwrap();
-    let err = cache.fetch(&url, None).await.unwrap_err();
-    assert!(format!("{err:#}").contains("denied by ACL"), "{err:#}");
 }
 
 #[test]
@@ -289,6 +70,43 @@ fn a_full_disk_is_reported_and_a_user_file_is_taken_in_once() -> Result<()> {
 }
 
 #[test]
+fn damaged_cache_entry_is_evicted_and_from_url_matches_latest() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cache = local(dir.path());
+    let mut sink = cache.sink()?;
+    sink.push(PDF)?;
+    let url = CheckedUrl {
+        url: "https://www.ti.com/lit/ds/a.pdf".to_owned(),
+        host: "www.ti.com".to_owned(),
+    };
+    let got = cache.keep(sink, None, Some(url.as_str()))?;
+    assert!(!got.cached);
+    assert_eq!(got.sha256, sha(PDF));
+    assert_eq!(
+        cache.from_url(&url)?.map(|d| d.sha256),
+        Some(got.sha256.clone())
+    );
+    assert!(cache.get(&got.sha256)?.is_some_and(|d| d.cached));
+
+    // The same bytes from another address keep both URLs on one file.
+    let mut sink2 = cache.sink()?;
+    sink2.push(PDF)?;
+    let mirror = CheckedUrl {
+        url: "https://mirror.example/a.pdf".to_owned(),
+        host: "mirror.example".to_owned(),
+    };
+    let again = cache.keep(sink2, None, Some(mirror.as_str()))?;
+    assert!(again.cached);
+    assert_eq!(again.urls.len(), 2);
+
+    // A damaged file is dropped, not handed out.
+    fs::write(&got.path, b"%PDF- something else")?;
+    assert!(cache.get(&got.sha256)?.is_none());
+    assert!(!got.path.exists());
+    Ok(())
+}
+
+#[test]
 fn an_upper_case_hash_is_the_same_hash_and_anything_else_is_refused() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let cache = local(dir.path());
@@ -301,6 +119,162 @@ fn an_upper_case_hash_is_the_same_hash_and_anything_else_is_refused() -> Result<
         assert!(cache.get(bad).is_err(), "{bad}");
         assert!(cache.import(&mine, Some(bad)).is_err(), "{bad}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_helper_fails_closed_and_oversize_url_fails_before_spawn() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut cache = local(dir.path());
+    cache.helper_override = Some(dir.path().join("missing-nexteda-pkg"));
+
+    // Oversize URL is rejected locally even when helper is absent.
+    let long = format!("https://www.ti.com/{}", "a".repeat(MAX_URL_CHARS));
+    let err = cache.check_url(&long).unwrap_err();
+    assert!(err.to_string().contains("超过"), "{err:#}");
+
+    let err = cache.check_url("https://www.ti.com/a.pdf").unwrap_err();
+    assert!(err.to_string().contains("not found"), "{err:#}");
+
+    let url = CheckedUrl {
+        url: "https://www.ti.com/a.pdf".to_owned(),
+        host: "www.ti.com".to_owned(),
+    };
+    let err = cache.fetch(&url, None).await.unwrap_err();
+    assert!(format!("{err:#}").contains("datasheet_import"), "{err:#}");
+    assert_eq!(files(dir.path()), Vec::<String>::new());
+    Ok(())
+}
+
+fn find_node() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("NEXTEDA_NODE") {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    let out = Command::new(if cfg!(windows) { "where" } else { "which" })
+        .arg("node")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| p.is_file())
+}
+
+#[tokio::test]
+async fn helper_streaming_preserves_binary_enforces_limits_and_cleans_up_on_cancel() -> Result<()> {
+    let Some(node) = find_node() else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let script = dir.path().join("fake-pkg.mjs");
+    fs::write(
+        &script,
+        r#"
+const args = process.argv.slice(2);
+if (args[0] === "fetch-check") {
+  const url = args[1];
+  if (!url.startsWith("https://")) {
+    process.stderr.write("Error: 只从 https 网址下载手册：" + url + "\n");
+    process.exit(1);
+  }
+  const parsed = new URL(url);
+  process.stdout.write(JSON.stringify({ url: parsed.toString(), host: parsed.hostname }) + "\n");
+  process.exit(0);
+}
+if (args[0] === "fetch-https") {
+  const url = args[args.indexOf("--url") + 1];
+  const pdf = Buffer.from("%PDF-1.7\n1 0 obj << \x00\x1a\r\n >> endobj\n%%EOF\n", "binary");
+  if (url.endsWith("/ok.pdf")) {
+    process.stdout.write(pdf);
+    process.exit(0);
+  }
+  if (url.endsWith("/html")) {
+    process.stdout.write("<html>sign in</html>");
+    process.exit(0);
+  }
+  if (url.endsWith("/oversize")) {
+    process.stdout.write(Buffer.concat([pdf, Buffer.alloc(6000, 0x20)]));
+    process.exit(0);
+  }
+  if (url.endsWith("/fail")) {
+    process.stderr.write("Error: 下载失败：服务器回应 404 Not Found\n");
+    process.exit(1);
+  }
+  if (url.endsWith("/stall")) {
+    process.stdout.write(pdf);
+    setTimeout(() => process.exit(0), 10000);
+  } else {
+    process.exit(2);
+  }
+} else {
+  process.exit(2);
+}
+"#,
+    )?;
+
+    let mut cache = local(dir.path());
+    cache.helper_override = Some(node);
+    cache.helper_prefix_args = vec![script.to_string_lossy().into_owned()];
+
+    // 1. fetch-check rejects http and returns canonical JSON for https.
+    assert!(cache.check_url("http://example.com/ok.pdf").is_err());
+    let ok_url = cache.check_url("https://www.ti.com/ok.pdf")?;
+    assert_eq!(ok_url.host_str(), "www.ti.com");
+
+    // 2. Binary bytes with NUL, 0x1A, and CRLF arrive byte-for-byte intact over stdout.
+    let got = cache.fetch(&ok_url, None).await?;
+    assert_eq!(got.sha256, sha(PDF));
+    assert_eq!(fs::read(&got.path)?, PDF);
+    assert!(!got.cached);
+    assert_eq!(
+        cache.from_url(&ok_url)?.map(|d| d.sha256),
+        Some(got.sha256.clone())
+    );
+
+    // 3. Hash mismatch, non-PDF, host-side oversize cutoff, and helper failure leave no temp files.
+    let dir2 = tempfile::tempdir()?;
+    let mut cache2 = local(dir2.path());
+    cache2.helper_override = cache.helper_override.clone();
+    cache2.helper_prefix_args = cache.helper_prefix_args.clone();
+
+    let err = cache2
+        .fetch(&ok_url, Some(&"0".repeat(64)))
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("哈希不符"), "{err:#}");
+    assert_eq!(files(dir2.path()), Vec::<String>::new());
+
+    for (suffix, expected_msg) in [
+        ("/html", "不是 PDF"),
+        ("/oversize", "上限"),
+        ("/fail", "404 Not Found"),
+    ] {
+        let u = cache2.check_url(&format!("https://www.ti.com{suffix}"))?;
+        let err = cache2.fetch(&u, None).await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains(expected_msg),
+            "{suffix}: {err:#}"
+        );
+        assert!(
+            format!("{err:#}").contains("datasheet_import"),
+            "{suffix}: {err:#}"
+        );
+        assert_eq!(files(dir2.path()), Vec::<String>::new(), "{suffix}");
+    }
+
+    // 4. Cancelled download kills the helper process and deletes the partial temp file immediately.
+    let stall_url = cache2.check_url("https://www.ti.com/stall")?;
+    let timed_out =
+        tokio::time::timeout(Duration::from_millis(400), cache2.fetch(&stall_url, None)).await;
+    assert!(timed_out.is_err());
+    assert_eq!(files(dir2.path()), Vec::<String>::new());
     Ok(())
 }
 

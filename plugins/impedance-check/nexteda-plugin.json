@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "id": "nexteda.impedance-check",
   "name": "受控阻抗 2D FVM 求解与多层回流路径检查插件",
+  "description": "基于 2D FVM 求解受控阻抗并检查多层参考平面回流路径",
   "version": "0.1.0",
   "kind": "process",
   "license": "Apache-2.0",
@@ -16,7 +17,7 @@
     "lib/stackups.json",
     "mcp/server.mjs"
   ],
-  "contentSha256": "8e07eab63afe2ee14e7f60e78142ddee0c3d639c8eed35e22422457394b85f21",
+  "contentSha256": "b165d83253a1e3ae638a315f64a1f991ad969f00e95e3c0fe712e8f658601103",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",
@@ -26,12 +27,11 @@
       "node"
     ]
   },
+  "observationTools": [
+    "imp_check_board"
+  ],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"
-  },
-  "observationTools": [
-    "imp_solve",
-    "imp_check_board"
-  ]
+  }
 }

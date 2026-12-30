@@ -25,7 +25,7 @@ export interface ReviewSubmission {
 export const SUBMIT_REVIEW_TOOL_SPEC: ToolSpec = {
   name: SUBMIT_REVIEW_TOOL_NAME,
   description:
-    "Hand in your review verdict; call it once, when you have finished checking. Without it nothing is recorded and the check does not count as a review. Name in `files` the project files you actually checked, and in `dependsOn` cite relevant requirements/decisions/datasheets/slices (`req:R-N`, `decision:D-N`, `datasheet:<sha256>`, `slice:<sourceFile>:<selector>`). If what you checked is a work copy, give its `runId` and name files as the project names them.",
+    "Hand in your review verdict; call it once, when you have finished checking. Without it nothing is recorded and the check does not count as a review. Name in `files` the project files you actually checked, and copy `dependsOn` only from the `evidence` lists of tool results, never write one yourself. If what you checked is a work copy, give its `runId` and name files as the project names them.",
   input_schema: {
     type: "object",
     required: ["subject", "outcome", "summary"],
@@ -103,10 +103,10 @@ export interface ListedEvidence {
   subject: string;
   stale: boolean;
   staleReasons?: string[];
+  /** Set by the host when another conclusion took its place or its work copy was discarded. */
+  archived?: string;
   boundFiles?: Record<string, string>;
   dependsOn?: string[];
-  superseded?: boolean;
-  discardedWorkcopy?: boolean;
   review?: { independent?: boolean; outcome?: ReviewOutcome };
 }
 
@@ -142,8 +142,9 @@ function supersedes(later: ListedEvidence, earlier: ListedEvidence): boolean {
  * the files the step is about to write or remove, when the step says which.
  */
 export function reviewGap(evidence: ListedEvidence[], changed: string[]): ReviewGap | undefined {
+  // The host lets only another finished review, or the person, take the place of a review.
   const reviews = evidence
-    .filter((e) => e.review?.independent === true && !e.superseded && !e.discardedWorkcopy)
+    .filter((e) => e.review?.independent === true && !e.archived)
     .sort((a, b) => a.id - b.id);
   const good = reviews.filter((r) => !r.stale && r.review?.outcome === "no_issues");
   const open = reviews.filter(

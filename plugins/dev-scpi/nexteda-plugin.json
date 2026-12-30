@@ -23,12 +23,9 @@
       "tcp"
     ]
   },
+  "observationTools": [],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"
-  },
-  "observationTools": [
-    "device_read",
-    "device_capture"
-  ]
+  }
 }

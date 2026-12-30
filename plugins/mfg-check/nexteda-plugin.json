@@ -1,7 +1,8 @@
 {
   "schemaVersion": 1,
   "id": "nexteda.mfg-check",
-  "name": "制造文件独立对账引擎（Gerber / Excellon / BOM / CPL）",
+  "name": "制造文件独立对账引擎（Gerber/Excellon/BOM/CPL）",
+  "description": "离线对账 Gerber、钻孔、BOM 与贴片坐标，核查 DFM 与极性",
   "version": "0.1.0",
   "kind": "process",
   "license": "Apache-2.0",
@@ -22,7 +23,7 @@
     "lib/zip.mjs",
     "mcp/server.mjs"
   ],
-  "contentSha256": "c1fd24be3ebc72452ab36e4f13e5f2e28b8750bed1dccbcf1700040181608043",
+  "contentSha256": "292090cf7e903914f2e1bc4e7ca0857ad9a388628abf5ea1503096541f0d3522",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",
@@ -32,14 +33,13 @@
       "node"
     ]
   },
+  "observationTools": [
+    "mfg_cross_check",
+    "mfg_dfm_check",
+    "mfg_pad_copper"
+  ],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"
-  },
-  "observationTools": [
-    "mfg_inspect_pack",
-    "mfg_cross_check",
-    "mfg_pad_copper",
-    "mfg_dfm_check"
-  ]
+  }
 }

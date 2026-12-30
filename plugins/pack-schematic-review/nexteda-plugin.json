@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "id": "nexteda.pack-schematic-review",
   "name": "原理图审查方法与规则目录",
+  "description": "提供原理图审查方法、DRC 规则目录与网表格式参考文档",
   "version": "0.1.0",
   "kind": "pack",
   "license": "Apache-2.0",

@@ -96,11 +96,13 @@ function realisticNextEdaToolSurface(): ToolSpec[] {
     makeTool("plugins_verify_tool_pins", "Verify or update plugin MCP tool metadata pins.", {}, false),
     makeTool("datasheet_fetch", "Download a vendor PDF datasheet by HTTPS URL.", {}, false),
     makeTool("datasheet_import", "Import a local PDF datasheet into the cache.", {}, false),
-    makeTool("experience_query", "Search verified hardware engineering experience library (经验库检索)."),
-    makeTool("experience_write", "Record a reusable hardware engineering lesson.", {}, false),
-    makeTool("experience_mark_applied", "Mark an experience entry as applied.", {}, false),
   ];
   const pluginSpecs: Array<[string, string]> = [
+    [
+      "nexteda_experience__experience_query",
+      "Search verified hardware engineering experience library (经验库检索).",
+    ],
+    ["nexteda_experience__experience_write", "Record a reusable hardware engineering lesson."],
     [
       "nexteda_eda_jlceda__jlceda_probe",
       "Probe local JLCEDA Pro desktop CLI version and compatibility (嘉立创探测).",
@@ -250,8 +252,8 @@ describe("ToolDisclosureSession: progressive disclosure & BM25/CJK search", () =
     expect(bilingual.search({ query: "阻抗" }).matched[0]).toBe("nexteda_impedance_check__impedance_calc");
     expect(bilingual.search({ query: "仿真" }).matched[0]).toBe("nexteda_sim_ngspice__ngspice_run");
     expect(bilingual.search({ query: "万用表" }).matched[0]).toBe("nexteda_dev_ut61eplus__ut61e_read");
-    expect(bilingual.search({ query: "经验" }).matched).toContain("experience_query");
-    expect(bilingual.search({ query: "经验" }).matched).toContain("experience_write");
+    expect(bilingual.search({ query: "经验" }).matched).toContain("nexteda_experience__experience_query");
+    expect(bilingual.search({ query: "经验" }).matched).toContain("nexteda_experience__experience_write");
 
     // Subsequent search for already-loaded tools does not re-mark as newlyActivated
     const repeat = plan.search({ names: ["nexteda_review_schematic__schreview_run"] });
@@ -477,9 +479,13 @@ describe("LeadEngineerAgent integration: monotonic activation and prompt cache s
     const plan = new ToolDisclosureSession().plan(realisticNextEdaToolSurface());
     plan.search({ plugin: "nexteda_sim_ngspice" });
     const before = plan.activeTools().map((t) => t.name);
-    // Sorts before the ngspice tools by name.
-    plan.search({ names: ["experience_query"] });
-    expect(plan.activeTools().map((t) => t.name)).toEqual([...before, "experience_query"]);
+    // Sorts before the ngspice tools by name; small plugin groups activate together after `before`.
+    plan.search({ names: ["nexteda_experience__experience_query"] });
+    expect(plan.activeTools().map((t) => t.name)).toEqual([
+      ...before,
+      "nexteda_experience__experience_query",
+      "nexteda_experience__experience_write",
+    ]);
   });
 
   it("loads what a reopened conversation already called", async () => {

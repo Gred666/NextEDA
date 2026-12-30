@@ -15,6 +15,7 @@
     "templates/v1/draw.js",
     "templates/v1/edit.js",
     "templates/v1/export.js",
+    "templates/v1/export_3d.js",
     "templates/v1/geometry.js",
     "templates/v1/inspect.js",
     "templates/v1/layout.js",
@@ -28,7 +29,7 @@
     "templates/v1/search.js",
     "templates/v1/target.js"
   ],
-  "contentSha256": "2b701bb304870df5dcffd60a116cacd447c56bc770090eeaa149fe36649eabf5",
+  "contentSha256": "987b95928d179b1c685217b6a10c36d9baf9577f172dac641504d1bdeaa90628",
   "permissions": {
     "filesystem": "workcopy-only",
     "output": "run-dir",
@@ -39,12 +40,12 @@
       "easyeda-pro"
     ]
   },
-  "signature": {
-    "publisher": "official",
-    "status": "unsigned-local"
-  },
   "observationTools": [
     "jlceda_check_design",
     "jlceda_read_ratlines"
-  ]
+  ],
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
 }

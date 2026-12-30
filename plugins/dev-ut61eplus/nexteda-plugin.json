@@ -20,11 +20,9 @@
       "hid:10c4:ea80"
     ]
   },
+  "observationTools": [],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"
-  },
-  "observationTools": [
-    "meter_read"
-  ]
+  }
 }

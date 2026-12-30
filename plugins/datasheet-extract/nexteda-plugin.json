@@ -17,11 +17,11 @@
     "credentials": [],
     "externalBinary": []
   },
+  "observationTools": [
+    "datasheet_check_selection"
+  ],
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"
-  },
-  "observationTools": [
-    "datasheet_check_selection"
-  ]
+  }
 }

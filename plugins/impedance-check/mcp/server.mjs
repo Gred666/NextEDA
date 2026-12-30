@@ -15,7 +15,7 @@ console.info = toStderr;
 console.debug = toStderr;
 
 const { solveImpedance, synthesizeWidth } = await import('../lib/solver.mjs');
-const { checkBoard, suggestedEvidence, observationsFromBoardCheck } = await import('../lib/board-check.mjs');
+const { checkBoard, suggestedEvidence } = await import('../lib/board-check.mjs');
 const { writeSolveReports, writeBoardReports } = await import('../lib/report.mjs');
 
 export const TOOLS = [
@@ -255,7 +255,6 @@ function handleCheckBoard(args, meta) {
     findingCount: res.findings.length,
     findings: res.findings,
     evidence: suggestedEvidence(res.findings, res.skippedChecks),
-    observations: observationsFromBoardCheck(res.findings, res.skippedChecks),
     skippedChecks: res.skippedChecks,
     impedanceEvaluations: res.impedanceEvaluations,
     couponCalibrations: res.couponCalibrations,
