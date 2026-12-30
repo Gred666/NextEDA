@@ -1,5 +1,7 @@
 use super::*;
 use crate::market::now_ms;
+use nexteda_host::trust::verify_domain_value;
+use nexteda_host::user_plugins::MANIFEST_FILE;
 use nexteda_plugin_sdk::endorsement::{Delegation, EndorsementTier, MARKET_INDEX_DOMAIN};
 use serde_json::json;
 use std::fs;
@@ -77,7 +79,7 @@ impl Fixture {
 fn valid_official_vendor_and_audited_endorsements_verify() {
     let f = Fixture::new();
     let now = parse_rfc3339_ms("2026-12-28T03:00:00Z").unwrap();
-    let roots = verify_trust_roots(&f.roots, &[f.root.pubkey_hex()], 1, now).unwrap();
+    let roots = current_roots(&f.roots, &[f.root.pubkey_hex()], now).unwrap();
 
     let digest = "a".repeat(64);
     for (id, role, kp, tier, badge) in [
@@ -111,7 +113,7 @@ fn valid_official_vendor_and_audited_endorsements_verify() {
             published: Some("2026-12-28T00:00:00Z".into()),
         };
         let signed = sign_endorsement(claim, kp).unwrap();
-        let verified = verify_plugin_endorsement(roots, &signed, id, "1.0.0", &digest).unwrap();
+        let verified = roots.endorsement(&signed, id, "1.0.0", &digest).unwrap();
         assert_eq!(verified.tier, tier);
         assert_eq!(verified.badge, badge);
         assert_eq!(verified.role.as_deref(), Some(role));
@@ -123,7 +125,7 @@ fn valid_official_vendor_and_audited_endorsements_verify() {
 fn adversarial_attacks_are_all_refused() {
     let f = Fixture::new();
     let now = parse_rfc3339_ms("2026-12-28T03:00:00Z").unwrap();
-    let roots = verify_trust_roots(&f.roots, &[f.root.pubkey_hex()], 2, now).unwrap();
+    let roots = current_roots(&f.roots, &[f.root.pubkey_hex()], now).unwrap();
     let digest = "b".repeat(64);
 
     // 1. Impersonation: attacker signs claim for jlceda-official with own key.
@@ -136,7 +138,8 @@ fn adversarial_attacks_are_all_refused() {
     };
     let forged = sign_endorsement(claim.clone(), &f.attacker).unwrap();
     assert!(
-        verify_plugin_endorsement(roots, &forged, "jlceda.pro-adapter", "1.0.0", &digest)
+        roots
+            .endorsement(&forged, "jlceda.pro-adapter", "1.0.0", &digest)
             .unwrap_err()
             .to_string()
             .contains("not delegated")
@@ -149,7 +152,8 @@ fn adversarial_attacks_are_all_refused() {
     };
     let esc = sign_endorsement(esc_claim, &f.jlceda).unwrap();
     assert!(
-        verify_plugin_endorsement(roots, &esc, "nexteda.fake-core", "1.0.0", &digest)
+        roots
+            .endorsement(&esc, "nexteda.fake-core", "1.0.0", &digest)
             .unwrap_err()
             .to_string()
             .contains("not permitted to endorse")
@@ -159,26 +163,23 @@ fn adversarial_attacks_are_all_refused() {
     let good = sign_endorsement(claim.clone(), &f.jlceda).unwrap();
     let tampered_digest = format!("c{}", &digest[1..]);
     assert!(
-        verify_plugin_endorsement(
-            roots,
-            &good,
-            "jlceda.pro-adapter",
-            "1.0.0",
-            &tampered_digest
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("does not match")
+        roots
+            .endorsement(&good, "jlceda.pro-adapter", "1.0.0", &tampered_digest)
+            .unwrap_err()
+            .to_string()
+            .contains("does not match")
     );
     assert!(
-        verify_plugin_endorsement(roots, &good, "jlceda.pro-adapter", "1.0.1", &digest)
+        roots
+            .endorsement(&good, "jlceda.pro-adapter", "1.0.1", &digest)
             .unwrap_err()
             .to_string()
             .contains("does not match")
     );
 
     assert!(
-        verify_plugin_endorsement(roots, &good, "jlceda.other-plugin", "1.0.0", &digest)
+        roots
+            .endorsement(&good, "jlceda.other-plugin", "1.0.0", &digest)
             .unwrap_err()
             .to_string()
             .contains("does not match")
@@ -190,21 +191,15 @@ fn adversarial_attacks_are_all_refused() {
     sig_raw[0] ^= 0x01;
     flipped.sig = BASE64.encode(&sig_raw);
     assert!(
-        verify_plugin_endorsement(roots, &flipped, "jlceda.pro-adapter", "1.0.0", &digest).is_err()
-    );
-
-    // 5. Trust-roots rollback (seen version 3, served version 2).
-    assert!(
-        verify_trust_roots(&f.roots, &[f.root.pubkey_hex()], 3, now)
-            .unwrap_err()
-            .to_string()
-            .contains("rollback")
+        roots
+            .endorsement(&flipped, "jlceda.pro-adapter", "1.0.0", &digest)
+            .is_err()
     );
 
     // 6. Trust-roots freeze (now past expires).
     let after_expiry = parse_rfc3339_ms("2028-02-01T00:00:00Z").unwrap();
     assert!(
-        verify_trust_roots(&f.roots, &[f.root.pubkey_hex()], 1, after_expiry)
+        current_roots(&f.roots, &[f.root.pubkey_hex()], after_expiry)
             .unwrap_err()
             .to_string()
             .contains("expired")
@@ -212,7 +207,7 @@ fn adversarial_attacks_are_all_refused() {
 
     // 7. Wrong pinned root key.
     assert!(
-        verify_trust_roots(&f.roots, &[f.attacker.pubkey_hex()], 1, now)
+        current_roots(&f.roots, &[f.attacker.pubkey_hex()], now)
             .unwrap_err()
             .to_string()
             .contains("did not verify")
@@ -228,9 +223,10 @@ fn adversarial_attacks_are_all_refused() {
         .revoked_pubkeys
         .push(f.index.pubkey_hex().to_owned());
     let rev_roots = sign_trust_roots(rev_body, &f.root).unwrap();
-    let rev_doc = verify_trust_roots(&rev_roots, &[f.root.pubkey_hex()], 3, now).unwrap();
+    let rev_doc = current_roots(&rev_roots, &[f.root.pubkey_hex()], now).unwrap();
     assert!(
-        verify_plugin_endorsement(rev_doc, &good, "jlceda.pro-adapter", "1.0.0", &digest)
+        rev_doc
+            .endorsement(&good, "jlceda.pro-adapter", "1.0.0", &digest)
             .unwrap_err()
             .to_string()
             .contains("revoked")
@@ -238,16 +234,11 @@ fn adversarial_attacks_are_all_refused() {
     let idx_sig =
         sign_domain_value(MARKET_INDEX_DOMAIN, &json!({"sequence": 1}), &f.index).unwrap();
     assert!(
-        verify_index_signature(
-            rev_doc,
-            MARKET_INDEX_DOMAIN,
-            &json!({"sequence": 1}),
-            f.index.pubkey_hex(),
-            &idx_sig,
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("revoked")
+        rev_doc
+            .check_index(&json!({"sequence": 1}), f.index.pubkey_hex(), &idx_sig)
+            .unwrap_err()
+            .to_string()
+            .contains("revoked")
     );
 }
 
@@ -344,7 +335,7 @@ fn a_changed_package_is_no_longer_vouched_for() {
     let (id, ver, digest) = identity(&dir);
     // Sign and verify on disk, then tamper 1 byte -> verification must fail.
     let f = Fixture::new();
-    let roots = verify_trust_roots(&f.roots, &[f.root.pubkey_hex()], 1, now_ms()).unwrap();
+    let roots = current_roots(&f.roots, &[f.root.pubkey_hex()], now_ms()).unwrap();
     let signed = sign_endorsement(
         EndorsementClaim {
             id: id.clone(),
@@ -357,7 +348,8 @@ fn a_changed_package_is_no_longer_vouched_for() {
     )
     .unwrap();
     assert_eq!(
-        verify_plugin_endorsement(roots, &signed, &id, &ver, &digest)
+        roots
+            .endorsement(&signed, &id, &ver, &digest)
             .unwrap()
             .badge,
         "嘉立创官方"
@@ -366,19 +358,18 @@ fn a_changed_package_is_no_longer_vouched_for() {
     fs::write(dir.join("server.mjs"), "console.error('pwned');\n").unwrap();
     let (id2, ver2, digest2) = identity(&dir);
     assert_ne!(digest2, digest);
-    assert!(verify_plugin_endorsement(roots, &signed, &id2, &ver2, &digest2).is_err());
+    assert!(roots.endorsement(&signed, &id2, &ver2, &digest2).is_err());
 
     // Uppercase hex pubkey in SignedEndorsement must be rejected (cannot dodge revocation matching).
     let mut upper = signed.clone();
     upper.pubkey = upper.pubkey.to_uppercase();
-    assert!(verify_plugin_endorsement(roots, &upper, &id, &ver, &digest).is_err());
+    assert!(roots.endorsement(&upper, &id, &ver, &digest).is_err());
 
     // Incident lockdown: empty pubkeys list on a delegation validates and rejects endorsements.
     let mut locked = f.roots.body.clone();
     locked.version = 4;
     locked.delegations[1].pubkeys.clear();
     let locked_signed = sign_trust_roots(locked, &f.root).unwrap();
-    let locked_doc =
-        verify_trust_roots(&locked_signed, &[f.root.pubkey_hex()], 4, now_ms()).unwrap();
-    assert!(verify_plugin_endorsement(locked_doc, &signed, &id, &ver, &digest).is_err());
+    let locked_doc = current_roots(&locked_signed, &[f.root.pubkey_hex()], now_ms()).unwrap();
+    assert!(locked_doc.endorsement(&signed, &id, &ver, &digest).is_err());
 }

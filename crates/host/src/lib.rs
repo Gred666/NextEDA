@@ -40,6 +40,7 @@ pub mod runs;
 pub use nexteda_sandbox::sandbox;
 pub(crate) mod seal;
 mod seen_tools;
+pub mod trust;
 pub mod user_plugins;
 pub mod views;
 pub mod workspace;

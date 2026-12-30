@@ -1,8 +1,7 @@
 //! `nexteda-pkg plugin keygen | sign-roots | sign-index | sign-endorsement | verify-endorsement`: what the
 //! keepers of a key run, on the computer the key is on. None of it uses the network.
 
-use super::{inspect_package, sign_endorsement, sign_trust_roots};
-use super::{verify_plugin_endorsement, verify_trust_roots};
+use super::{current_roots, inspect_package, sign_endorsement, sign_trust_roots};
 use anyhow::{Context, Result, anyhow, bail};
 use nexteda_crypto_ed25519::{Ed25519Signer, read_seed_file, write_seed_file};
 use nexteda_plugin_sdk::endorsement::EndorsementClaim;
@@ -81,11 +80,10 @@ fn verify(dir: &Path, flags: &[&str]) -> Result<()> {
     let roots = read_json(flags.required("--roots")?)?;
     let root = flags.required("--root-pubkey")?;
     // Which version was seen before is only known where markets are kept, so no rollback check.
-    let roots = verify_trust_roots(&roots, &[root], 1, crate::market::now_ms())?;
+    let roots = current_roots(&roots, &[root], crate::market::now_ms())?;
     let found = inspect_package(dir)?;
     let endorsement = read_json(flags.required("--endorsement")?)?;
-    let verified = verify_plugin_endorsement(
-        roots,
+    let verified = roots.endorsement(
         &endorsement,
         &found.manifest.id,
         &found.manifest.version,

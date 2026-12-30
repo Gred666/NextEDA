@@ -71,6 +71,7 @@ fn make_python_plugin(dir: &Path, entry: &str, perms: Value) -> LoadedPlugin {
     LoadedPlugin {
         dir: dir.to_path_buf(),
         manifest,
+        endorsement: None,
     }
 }
 
@@ -343,6 +344,7 @@ for line in sys.stdin:
             market: None,
             withdrawals: Default::default(),
             endorsement: None,
+            seeded: false,
         },
     );
     fs::write(
@@ -350,6 +352,7 @@ for line in sys.stdin:
         serde_json::to_vec_pretty(&StateFile {
             version: 1,
             plugins,
+            ..Default::default()
         })?,
     )?;
 

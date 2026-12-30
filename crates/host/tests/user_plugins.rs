@@ -136,6 +136,7 @@ fn install(root: &Path, ids: &[&str]) {
                 market: None,
                 withdrawals: Default::default(),
                 endorsement: None,
+                seeded: false,
                 source: Source::Folder {
                     location: "D:/插件".into(),
                 },
@@ -146,6 +147,7 @@ fn install(root: &Path, ids: &[&str]) {
     let state = StateFile {
         version: 1,
         plugins,
+        ..Default::default()
     };
     let path = root.join("数据 data/plugins/state.json");
     fs::write(path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
@@ -302,7 +304,7 @@ fn what_a_user_plugin_may_not_be() {
         assert!(message.contains(word), "{word}: {message}");
     };
     for id in ["nexteda.x", "nexteda", "nexteda-x"] {
-        refused(&|m| m["id"] = json!(id), "留给自带插件");
+        refused(&|m| m["id"] = json!(id), "留给 NextEDA");
     }
     refused(&|m| m["id"] = json!("a..b"), "id 只能用");
     for publisher in ["official", " Official ", "NextEDA", "官方"] {

@@ -11,7 +11,8 @@ use nexteda_host::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for
 use nexteda_host::plugin_launch::{LaunchContext, python_unavailable};
 use nexteda_host::plugins::{LoadedPlugin, load_plugins};
 use nexteda_host::user_plugins::{
-    Installed, MANIFEST_FILE, PluginProblem, Source, inspect_plugin, load_user_plugins, read_state,
+    Installed, MANIFEST_FILE, PluginProblem, Source, inspect_installed, load_user_plugins,
+    read_state,
 };
 use nexteda_host::workspace::display_path;
 use nexteda_plugin_sdk::endorsement::{EndorsementTier, VerifiedEndorsement};
@@ -232,20 +233,17 @@ impl PluginManager {
             .iter()
             .map(|p| Self::row(&p.manifest, "builtin", true, None))
             .collect();
-        let (_, problems) = load_user_plugins(&self.data_dir, &builtins);
+        let (_, problems) = load_user_plugins(&self.data_dir, &builtins, self.pinned_roots);
         let plugins_dir = self.data_dir.join("plugins");
         // Expired ones still say who vouched, and what has been revoked; unreadable ones nothing.
         let roots = trust::known(&plugins_dir, self.pinned_roots).unwrap_or_default();
         // An unreadable record is already the one problem reported above.
         for (id, record) in read_state(&plugins_dir).unwrap_or_default().plugins {
-            let found = inspect_plugin(&plugins_dir.join("store").join(&record.dir));
-            let vouched = found.as_ref().ok().and_then(|found| {
-                let (claim, roots) = (record.endorsement.as_ref()?, roots.as_ref()?);
-                let m = &found.manifest;
-                roots
-                    .endorsement(claim, &m.id, &m.version, &found.digest)
-                    .ok()
-            });
+            let found = inspect_installed(&plugins_dir, &record, roots.as_ref());
+            let endorsement = match &found {
+                Ok(found) => found.endorsement.clone(),
+                Err(_) => VerifiedEndorsement::unverified(),
+            };
             let mut row = match found {
                 Ok(found) => Self::row(
                     &found.manifest,
@@ -258,7 +256,7 @@ impl PluginManager {
                     "enabled": record.enabled, "source": record.source }),
             };
             row["market"] = json!(record.market);
-            row["endorsement"] = json!(vouched.unwrap_or_else(VerifiedEndorsement::unverified));
+            row["endorsement"] = json!(endorsement);
             if let Some((market, taken)) = record.withdrawal() {
                 row["withdrawn"] = json!(taken);
                 row["withdrawn"]["market"] = json!(market);
@@ -304,7 +302,8 @@ impl PluginManager {
                     return from_market(&market, id, *accept_new);
                 }
                 let source = self.recorded_source(id)?;
-                let staged = installer.stage(&source)?;
+                let claim = self.installed(id)?.and_then(|r| r.endorsement);
+                let staged = installer.stage_vouched(&source, claim.as_ref())?;
                 let found = &staged.inspected.manifest.id;
                 if id == found {
                     return Ok(staged);
@@ -366,13 +365,14 @@ impl PluginManager {
                 };
                 // Read after the load, which marks what this market withdrew.
                 let installed = read_state(&plugins_dir).unwrap_or_default().plugins;
+                let roots = trust::known(&plugins_dir, self.pinned_roots).unwrap_or_default();
                 let rows: Vec<Value> = market
                     .entries
                     .iter()
                     .map(|entry| {
                         let record = installed.get(&entry.id);
                         let version = record.and_then(|r| {
-                            inspect_plugin(&plugins_dir.join("store").join(&r.dir))
+                            inspect_installed(&plugins_dir, r, roots.as_ref())
                                 .ok()
                                 .map(|found| found.manifest.version)
                         });
@@ -517,8 +517,10 @@ impl PluginManager {
         let (reads, wont) = reads_and_wont(m);
         let also = also(m);
         let old = staged.replaces.as_ref().and_then(|record| {
-            let dir = self.data_dir.join("plugins/store").join(&record.dir);
-            inspect_plugin(&dir).ok().map(|i| i.manifest)
+            let plugins_dir = self.data_dir.join("plugins");
+            let roots = trust::known(&plugins_dir, self.pinned_roots).ok()?;
+            let old = inspect_installed(&plugins_dir, record, roots.as_ref());
+            old.ok().map(|i| i.manifest)
         });
         // An old version that cannot be read any more granted nothing we can compare with.
         let adds = match (&staged.replaces, &old) {
@@ -526,10 +528,7 @@ impl PluginManager {
             _ => Vec::new(),
         };
         let update = staged.replaces.is_some();
-        let endorsement = match &staged.endorsement {
-            Some(endorsed) => endorsed.verified.clone(),
-            None => VerifiedEndorsement::unverified(),
-        };
+        let endorsement = &staged.inspected.endorsement;
         // A maker vouching for their own plugin is not somebody else having looked at it.
         let reviewed = endorsement.tier == EndorsementTier::Audited;
         let description = m.description.clone().unwrap_or_default();

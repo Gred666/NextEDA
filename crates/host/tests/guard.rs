@@ -801,6 +801,7 @@ fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
             market: None,
             withdrawals: Default::default(),
             endorsement: None,
+            seeded: false,
         },
     );
     nexteda_host::workspace::write_json_atomic(
@@ -808,6 +809,7 @@ fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
         &nexteda_host::user_plugins::StateFile {
             version: 1,
             plugins: plugins_state,
+            ..Default::default()
         },
     )?;
     fs::write(f.project.join(".nexteda/evidence.jsonl"), "")?;

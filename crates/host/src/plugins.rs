@@ -4,6 +4,7 @@
 
 use crate::workspace::{hash_file_streaming, is_link_or_reparse, write_json_atomic};
 use anyhow::{Context, Result, bail, ensure};
+use nexteda_plugin_sdk::endorsement::VerifiedEndorsement;
 use nexteda_plugin_sdk::tool_surface::pin_digest;
 use nexteda_plugin_sdk::{PluginKind, PluginManifest, canonical_sha256};
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,8 @@ const PIN_FILE_VERSION: u32 = 2;
 pub struct LoadedPlugin {
     pub dir: PathBuf,
     pub manifest: PluginManifest,
+    /// Who vouches for it; `None` for what ships with the program.
+    pub endorsement: Option<VerifiedEndorsement>,
 }
 
 impl LoadedPlugin {
@@ -126,7 +129,11 @@ pub fn load_plugins(plugins_root: &Path) -> Result<Vec<LoadedPlugin>> {
             manifest.content_sha256,
             actual_sha
         );
-        loaded.push(LoadedPlugin { dir, manifest });
+        loaded.push(LoadedPlugin {
+            dir,
+            manifest,
+            endorsement: None,
+        });
     }
     Ok(loaded)
 }

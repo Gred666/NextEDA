@@ -1622,6 +1622,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hmac",
  "libc",
+ "nexteda-crypto-ed25519",
  "nexteda-plugin-sdk",
  "nexteda-sandbox",
  "rmcp",

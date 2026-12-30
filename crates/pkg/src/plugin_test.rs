@@ -373,6 +373,7 @@ pub async fn test_plugin(dir: &Path, call_limit: Duration) -> Report {
     let plugin = LoadedPlugin {
         dir: dir.to_path_buf(),
         manifest,
+        endorsement: None,
     };
     match plugin.manifest.kind {
         PluginKind::Pack => {

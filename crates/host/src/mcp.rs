@@ -564,6 +564,7 @@ impl HostMcpServer {
                             "name": p.manifest.name,
                             "description": p.manifest.description,
                             "source": if loaded.user_ids.contains(&p.manifest.id) { "user" } else { "builtin" },
+                            "endorsement": p.endorsement,
                             "version": p.manifest.version,
                             "kind": p.manifest.kind,
                             "license": p.manifest.license,

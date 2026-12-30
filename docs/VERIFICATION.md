@@ -40,6 +40,8 @@ cargo test --locked -p nexteda-host --test mcp_stdio plugin_manager
 cargo test --locked -p nexteda-pkg --test market
 # 签了名的目录：去掉、改掉、换掉签名都不采用，吊销的密钥不再算数：
 cargo test --locked -p nexteda-pkg --test market_signed
+# 安装包带来的插件，和签名让插件能叫什么：
+cargo test --locked -p nexteda-pkg --test seed_cache
 # 插件背书的格式、签名和离线命令（#579）：
 cargo test --locked -p nexteda-plugin-sdk endorsement
 cargo test --locked -p nexteda-pkg --lib endorsement

@@ -10,6 +10,7 @@ base64.workspace = true
 encoding_rs.workspace = true
 getrandom.workspace = true
 hmac = "0.13"
+nexteda-crypto-ed25519 = { path = "../crypto-ed25519" }
 nexteda-plugin-sdk = { path = "../plugin-sdk" }
 nexteda-sandbox = { path = "../sandbox" }
 rmcp.workspace = true

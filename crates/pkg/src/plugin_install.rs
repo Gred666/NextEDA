@@ -6,17 +6,18 @@
 //! staging directory is removed however the install ends.
 
 use crate::net_fetch::{self, NetFetcher};
+use crate::trust::{self, Roots};
 use nexteda_host::data_dir::rename_failed;
 use nexteda_host::plugins::LoadedPlugin;
 use nexteda_host::user_plugins::{
     Inspected, Installed, MANIFEST_FILE, MAX_ENTRIES, MAX_FILE_BYTES, MAX_MANIFEST_BYTES,
-    MAX_TOTAL_BYTES, PluginProblem, Source, StateFile, bad_path, conflict, inspect_plugin,
+    MAX_TOTAL_BYTES, PluginProblem, Source, StateFile, Vouch, bad_path, conflict, inspect_vouched,
     load_user_plugins, read_state,
 };
 use nexteda_host::workspace::{
     display_path, hash_file_streaming, is_link_or_reparse, write_json_atomic,
 };
-use nexteda_plugin_sdk::endorsement::{SignedEndorsement, VerifiedEndorsement};
+use nexteda_plugin_sdk::endorsement::{EndorsementTier, SignedEndorsement};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -80,15 +81,10 @@ pub struct Staged {
     pub unused_files: usize,
     /// The market it was chosen from; updates then follow that market.
     pub market: Option<String>,
-    /// Who vouches for it, if the market it was chosen from says so and the signature holds.
-    pub endorsement: Option<Endorsed>,
-}
-
-/// An endorsement that held when it was checked, with the signed claim it rests on.
-#[derive(Debug, Clone)]
-pub struct Endorsed {
-    pub signed: SignedEndorsement,
-    pub verified: VerifiedEndorsement,
+    /// The signed claim that `inspected.endorsement` rests on.
+    claim: Option<SignedEndorsement>,
+    /// It comes with the program (`seed_cache`).
+    pub(crate) seeded: bool,
 }
 
 impl Staged {
@@ -123,14 +119,20 @@ impl Installer<'_> {
     /// `source`: a folder, a `.zip`, the `https://` address of a `.zip`, or an `https://`
     /// repository address with an optional `#branch`, `#tag` or `#<full commit>`.
     pub fn stage(&self, source: &str) -> Result<Staged> {
+        self.stage_vouched(source, None)
+    }
+
+    /// The same for a source that comes with a signed claim about it. If the claim does not hold
+    /// for what is found there, it is staged as something nobody vouches for.
+    pub fn stage_vouched(&self, source: &str, claim: Option<&SignedEndorsement>) -> Result<Staged> {
         let path = Path::new(source);
-        self.stage_with(|staging, copy| {
+        self.stage_with(claim, |staging, copy| {
             if is_zip_address(source) {
                 self.fetch_zip(source, staging, copy)
             } else if source.contains("://") || source.starts_with("git@") {
                 self.fetch_git(source, "", staging, copy)
             } else if path.is_dir() {
-                self.copy_folder(path, copy)
+                self.copy_folder(path, claim, copy)
             } else {
                 let location = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
                 self.extract_zip(path, display_path(&location), copy)
@@ -164,13 +166,31 @@ impl Installer<'_> {
     }
 
     /// The plugin in folder `dir` of the repository at `address`.
-    pub(crate) fn stage_from_repo(&self, address: &str, dir: &str) -> Result<Staged> {
-        self.stage_with(|staging, copy| self.fetch_git(address, dir, staging, copy))
+    pub(crate) fn stage_from_repo(
+        &self,
+        address: &str,
+        dir: &str,
+        claim: Option<&SignedEndorsement>,
+    ) -> Result<Staged> {
+        self.stage_with(claim, |staging, copy| {
+            self.fetch_git(address, dir, staging, copy)
+        })
+    }
+
+    fn roots(&self) -> Result<Option<Roots>> {
+        trust::known(&self.plugins_dir(), self.pinned_roots)
+    }
+
+    fn inspect(&self, dir: &Path, claim: Option<&SignedEndorsement>) -> Result<Inspected> {
+        let roots = self.roots()?;
+        let vouch = claim.zip(roots.as_ref());
+        inspect_vouched(dir, vouch.map(|(claim, roots)| Vouch { claim, roots }))
     }
 
     /// `fill` copies the source into the staging directory and says how many files it holds.
     fn stage_with(
         &self,
+        claim: Option<&SignedEndorsement>,
         fill: impl FnOnce(&Path, &Path) -> Result<(Source, usize)>,
     ) -> Result<Staged> {
         let staging = self.new_staging()?;
@@ -185,7 +205,7 @@ impl Installer<'_> {
             Source::Git { location, .. } => format!("{location} 里的 "),
         };
         let staged_at = format!("{}/", display_path(&copy));
-        let inspected = inspect_plugin(&copy).map_err(|mut p| {
+        let inspected = self.inspect(&copy, claim).map_err(|mut p| {
             p.file = p.file.replace(&staged_at, &shown);
             p.message = p.message.replace(&staged_at, &shown);
             p
@@ -209,13 +229,14 @@ impl Installer<'_> {
             replaces,
             unused_files,
             market: None,
-            endorsement: None,
+            claim: claim.cloned(),
+            seeded: false,
         })
     }
 
     /// Every plugin already there except the one being replaced.
     fn others(&self, new: &Inspected) -> Vec<LoadedPlugin> {
-        let (mut others, _) = load_user_plugins(self.data_dir, self.builtins);
+        let (mut others, _) = load_user_plugins(self.data_dir, self.builtins, self.pinned_roots);
         others.retain(|p| p.manifest.id != new.manifest.id);
         others.extend_from_slice(self.builtins);
         others
@@ -246,7 +267,7 @@ impl Installer<'_> {
             )
         };
         let _lock = self.lock()?;
-        let found = inspect_plugin(&copy)?;
+        let found = self.inspect(&copy, staged.claim.as_ref())?;
         if found.digest != approved_digest {
             return Err(changed());
         }
@@ -273,7 +294,9 @@ impl Installer<'_> {
         fs::create_dir_all(&store).map_err(|e| self.unwritable(&store, e))?;
         let dest = store.join(&name);
         // The same content already there is kept (it may be running); anything else is stale.
-        let reused = inspect_plugin(&dest).is_ok_and(|d| d.digest == found.digest);
+        let reused = self
+            .inspect(&dest, staged.claim.as_ref())
+            .is_ok_and(|d| d.digest == found.digest);
         self.check_cancelled(&id)?;
         if !reused {
             if dest.exists() {
@@ -293,8 +316,14 @@ impl Installer<'_> {
             source: staged.source.clone(),
             market: staged.market.clone(),
             withdrawals: Default::default(),
-            endorsement: staged.endorsement.as_ref().map(|e| e.signed.clone()),
+            // One that did not hold is not kept: it would only ever say so.
+            endorsement: staged
+                .claim
+                .clone()
+                .filter(|_| found.endorsement.tier != EndorsementTier::Unverified),
+            seeded: staged.seeded,
         };
+        state.removed.remove(&id);
         state.plugins.insert(id, record.clone());
         if let Err(problem) = self.write_state(&state) {
             if !reused {
@@ -337,7 +366,7 @@ impl Installer<'_> {
         if enabled {
             // Something installed while it was off may have taken its name.
             let dir = plugins_dir.join("store").join(&record.dir);
-            let found = inspect_plugin(&dir)?;
+            let found = self.inspect(&dir, record.endorsement.as_ref())?;
             if let Some((_, message)) = conflict(&found.manifest, &self.others(&found)) {
                 return Err(problem(
                     display_path(&dir),
@@ -378,6 +407,7 @@ impl Installer<'_> {
         let _lock = self.lock()?;
         let mut state = read_state(&self.plugins_dir())?;
         let record = state.plugins.remove(id).ok_or_else(|| not_installed(id))?;
+        state.removed.insert(id.to_owned());
         self.write_state(&state)?;
         let dir = self.plugins_dir().join("store").join(record.dir);
         // The record may have been edited by hand; only ever delete inside the store.
@@ -493,9 +523,14 @@ impl Installer<'_> {
         Ok(())
     }
 
-    fn copy_folder(&self, from: &Path, copy: &Path) -> Result<(Source, usize)> {
+    fn copy_folder(
+        &self,
+        from: &Path,
+        claim: Option<&SignedEndorsement>,
+        copy: &Path,
+    ) -> Result<(Source, usize)> {
         // Check in place first: it refuses links and oversized files, and names real paths.
-        let first = inspect_plugin(from)?;
+        let first = self.inspect(from, claim)?;
         self.copy_listed(copy, &mut |rel, limit| {
             let path = from.join(rel);
             let mut file = File::open(&path).map_err(|e| {
@@ -507,7 +542,7 @@ impl Installer<'_> {
             })?;
             self.write_file(copy, rel, &mut file, limit)
         })?;
-        if inspect_plugin(copy)?.digest != first.digest {
+        if self.inspect(copy, claim)?.digest != first.digest {
             return Err(problem(
                 display_path(from),
                 "复制的时候文件在变",

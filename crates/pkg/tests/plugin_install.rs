@@ -118,7 +118,7 @@ fn install(data: &Path, source: &str) -> Result<(), Box<PluginProblem>> {
 }
 
 fn loaded(data: &Path) -> Vec<String> {
-    let (plugins, problems) = load_user_plugins(data, &[]);
+    let (plugins, problems) = load_user_plugins(data, &[], &[]);
     assert!(problems.is_empty(), "{problems:?}");
     plugins.into_iter().map(|p| p.manifest.id).collect()
 }

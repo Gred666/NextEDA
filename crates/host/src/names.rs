@@ -30,14 +30,21 @@ pub fn skeleton(text: &str) -> String {
 
 /// Whether `text` says it comes from us or is official.
 pub(crate) fn claims_to_be_official(text: &str) -> bool {
+    claims(text, &["nexteda", "官方", "official"])
+}
+
+/// Whether `text` says it comes from us, whoever else it may officially be from.
+pub(crate) fn claims_to_be_nexteda(text: &str) -> bool {
+    claims(text, &["nexteda"])
+}
+
+fn claims(text: &str, any_of: &[&str]) -> bool {
     let mut seen = skeleton(text);
     // Saying it is not official is the opposite claim.
     for denial in ["非官方", "unofficial"] {
         seen = seen.replace(&skeleton(denial), " ");
     }
-    ["nexteda", "官方", "official"]
-        .iter()
-        .any(|claim| seen.contains(&skeleton(claim)))
+    any_of.iter().any(|claim| seen.contains(&skeleton(claim)))
 }
 
 #[cfg(test)]

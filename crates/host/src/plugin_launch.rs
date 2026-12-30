@@ -817,6 +817,7 @@ mod tests {
         LoadedPlugin {
             dir: dir.to_path_buf(),
             manifest,
+            endorsement: None,
         }
     }
 

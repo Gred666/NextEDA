@@ -1,19 +1,20 @@
 //! A signed market on a plain website (#579): whoever controls the website, but not the keys, can
 //! neither change what is listed nor drop the signature, and a revoked key counts for nothing.
 
+mod common;
+
 use anyhow::{Context, Result, anyhow};
+use common::{Keepers, zipped};
 use nexteda_crypto_ed25519::Ed25519Signer;
-use nexteda_host::user_plugins::{PluginProblem, inspect_plugin, load_user_plugins, read_state};
-use nexteda_pkg::endorsement::{sign_endorsement, sign_trust_roots};
+use nexteda_host::user_plugins::{PluginProblem, load_user_plugins, read_state};
 use nexteda_pkg::market::{self, Market, sign_index};
 use nexteda_pkg::plugin_install::Installer;
 use nexteda_pkg::plugin_manager::PluginManager;
-use nexteda_plugin_sdk::endorsement::{EndorsementClaim, EndorsementTier};
+use nexteda_plugin_sdk::endorsement::EndorsementTier;
 use rmcp::ServiceExt;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::{BufRead, BufReader, Cursor, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -96,55 +97,7 @@ impl Website {
     }
 }
 
-/// The people behind an honest market, and the keys they hold.
-struct Keepers {
-    root: Ed25519Signer,
-    index: Ed25519Signer,
-    vendor: Ed25519Signer,
-    auditor: Ed25519Signer,
-}
-
 impl Keepers {
-    fn new() -> Keepers {
-        let key = || Ed25519Signer::generate().unwrap().0;
-        Keepers {
-            root: key(),
-            index: key(),
-            vendor: key(),
-            auditor: key(),
-        }
-    }
-
-    /// Trust roots number `version`, valid until `expires`, with these keys revoked.
-    fn roots(&self, version: u64, expires: &str, revoked: &[&Ed25519Signer]) -> Vec<u8> {
-        let body = json!({
-            "schemaVersion": 1, "version": version, "expires": expires,
-            "indexPubkeys": [self.index.pubkey_hex()],
-            "revokedPubkeys": revoked.iter().map(|k| k.pubkey_hex()).collect::<Vec<_>>(),
-            "delegations": [
-                { "role": "jlceda-official", "badge": "嘉立创官方", "tier": "verified-vendor",
-                  "idPrefixes": ["jlceda."], "pubkeys": [self.vendor.pubkey_hex()] },
-                { "role": "community-audit", "badge": "社区已审", "tier": "audited",
-                  "idPrefixes": ["*"], "countersignOnly": true,
-                  "pubkeys": [self.auditor.pubkey_hex()] }
-            ]
-        });
-        let signed = sign_trust_roots(serde_json::from_value(body).unwrap(), &self.root).unwrap();
-        serde_json::to_vec(&signed).unwrap()
-    }
-
-    fn endorse(&self, role: &str, key: &Ed25519Signer, entry: &mut Value) {
-        let text = |field: &str| entry[field].as_str().unwrap().to_owned();
-        let claim = EndorsementClaim {
-            id: text("id"),
-            version: text("version"),
-            digest: text("digest"),
-            role: role.to_owned(),
-            published: None,
-        };
-        entry["endorsement"] = json!(sign_endorsement(claim, key).unwrap());
-    }
-
     /// Put `entries` on the website as file number `sequence` (2 or more: signing adds one).
     fn publish(&self, site: &Website, sequence: u64, entries: &[Value]) {
         self.publish_until(site, sequence, LATER, entries, json!([]));
@@ -167,29 +120,10 @@ impl Keepers {
 
 /// A zipped pack on the website at `path`, and how a market lists it.
 fn pack(site: &Website, path: &str, id: &str, name: &str, text: &str) -> Value {
-    let dir = tempdir().unwrap();
-    let manifest = json!({
-        "schemaVersion": 1, "id": id, "name": name, "version": "1.0.0", "kind": "pack",
-        "license": "MIT", "files": ["guide.md"], "description": "参考资料",
-        "permissions": { "filesystem": "none", "network": "none" },
-        "signature": { "publisher": "someone", "status": "unsigned" }
-    })
-    .to_string();
-    fs::write(dir.path().join("guide.md"), text).unwrap();
-    fs::write(dir.path().join("nexteda-plugin.json"), &manifest).unwrap();
-    let found = inspect_plugin(dir.path()).unwrap();
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (file, body) in [
-        ("nexteda-plugin.json", manifest.as_str()),
-        ("guide.md", text),
-    ] {
-        zip.start_file(file, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(body.as_bytes()).unwrap();
-    }
-    site.put(path, zip.finish().unwrap().into_inner());
-    json!({ "id": id, "name": name, "version": "1.0.0", "digest": found.digest,
-        "permissions": found.manifest.permissions, "source": &path[1..] })
+    let (zip, mut entry) = zipped(id, name, "1.0.0", text);
+    site.put(path, zip);
+    entry["source"] = json!(&path[1..]);
+    entry
 }
 
 fn installer<'a>(data: &'a Path, roots: &'a [&'a str]) -> Installer<'a> {
@@ -263,7 +197,7 @@ fn a_signed_web_market_is_fetched_once_and_installs_from_a_mirror() -> Result<()
     let state = read_state(&data.path().join("plugins")).unwrap();
     let record = &state.plugins["jlceda.parts"];
     assert_eq!(record.endorsement.as_ref().unwrap().claim.digest, digest);
-    assert_eq!(load_user_plugins(data.path(), &[]).0.len(), 1);
+    assert_eq!(load_user_plugins(data.path(), &[], &pinned).0.len(), 1);
 
     site.files.lock().unwrap().remove("/a/parts.zip");
     let refused = again
@@ -441,7 +375,7 @@ fn a_revoked_publisher_loses_the_badge_everywhere_and_the_market_goes_on() -> Re
         .stage(&installer, "jlceda.parts")
         .map_err(|p| anyhow!("{p}"))?;
     assert!(
-        staged.endorsement.is_none(),
+        staged.inspected.endorsement.tier == EndorsementTier::Unverified,
         "it can be installed, by nobody in particular"
     );
 
@@ -573,7 +507,60 @@ fn a_program_without_root_keys_calls_nothing_signed() -> Result<()> {
     let staged = market
         .stage(&installer, "jlceda.parts")
         .map_err(|p| anyhow!("{p}"))?;
-    assert!(staged.endorsement.is_none());
+    assert!(staged.inspected.endorsement.tier == EndorsementTier::Unverified);
+    Ok(())
+}
+
+#[test]
+fn our_own_plugins_install_from_a_market_like_any_other() -> Result<()> {
+    let (site, keepers, data) = (Website::open(), Keepers::new(), tempdir()?);
+    let mut ours = pack(
+        &site,
+        "/ours.zip",
+        "nexteda.basics",
+        "NextEDA 基础资料",
+        "# ours\n",
+    );
+    let fake = pack(
+        &site,
+        "/fake.zip",
+        "nexteda.fake",
+        "NextEDA 假的",
+        "# fake\n",
+    );
+    keepers.endorse("nexteda-official", &keepers.ours, &mut ours);
+    site.put("/trust-roots.json", keepers.roots(1, LATER, &[]));
+    keepers.publish(&site, 2, &[ours, fake]);
+    let pinned = [keepers.root.pubkey_hex()];
+    let installer = installer(data.path(), &pinned);
+    let market = load(&installer, &site.address())?;
+    let refused = market.stage(&installer, "nexteda.fake").unwrap_err();
+    assert!(refused.message.contains("留给 NextEDA"), "{refused}");
+    let staged = market
+        .stage(&installer, "nexteda.basics")
+        .map_err(|p| anyhow!("{p}"))?;
+    let digest = staged.inspected.digest.clone();
+    installer
+        .commit(staged, &digest)
+        .map_err(|p| anyhow!("{p}"))?;
+    let loaded = |roots: &[&str]| load_user_plugins(data.path(), &[], roots);
+    let (plugins, problems) = loaded(&pinned);
+    assert!(problems.is_empty(), "{problems:?}");
+    let tier = plugins[0].endorsement.as_ref().unwrap().tier;
+    assert_eq!(tier, EndorsementTier::Official);
+    // Switched off and on again, it is still held to its signature.
+    installer.set_enabled("nexteda.basics", false).unwrap();
+    installer.set_enabled("nexteda.basics", true).unwrap();
+    assert!(loaded(&[]).0.is_empty(), "nobody to vouch for it");
+
+    site.put(
+        "/trust-roots.json",
+        keepers.roots(2, LATER, &[&keepers.ours]),
+    );
+    load(&installer, &site.address())?;
+    let (plugins, problems) = loaded(&pinned);
+    assert!(plugins.is_empty());
+    assert!(problems[0].message.contains("不算数了"), "{}", problems[0]);
     Ok(())
 }
 

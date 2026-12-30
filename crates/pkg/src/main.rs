@@ -52,6 +52,10 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        ["plugin", "seed", dir] => seed_plugins(&PathBuf::from(dir), None),
+        ["plugin", "seed", dir, "--plugins", builtin] => {
+            seed_plugins(&PathBuf::from(dir), Some(PathBuf::from(builtin)))
+        }
         ["plugin", "test", dir] => test_plugin(&PathBuf::from(dir), 60),
         ["plugin", "test", dir, "--timeout-secs", secs] => {
             let secs = secs.parse().ok().filter(|s| *s > 0);
@@ -60,7 +64,7 @@ fn main() -> Result<()> {
         }
         ["plugin", rest @ ..] if let Some(done) = nexteda_pkg::endorsement::cli::run(rest) => done,
         _ => bail!(
-            "usage: nexteda-pkg --version | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> [--root-pubkey <hex>] | market-refresh | fetch-check <url> | fetch-https --url <url> --max-bytes <n> --timeout-secs <n> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | {}",
+            "usage: nexteda-pkg --version | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> [--root-pubkey <hex>] | market-refresh | plugin seed <seed-cache-dir> [--plugins <dir>] | fetch-check <url> | fetch-https --url <url> --max-bytes <n> --timeout-secs <n> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | {}",
             nexteda_pkg::endorsement::cli::USAGE
         ),
     }
@@ -82,6 +86,28 @@ fn manage_plugins(builtin_dir: Option<PathBuf>) -> Result<()> {
         user_data_dir()?,
         nexteda_host::DEFAULT_REVIEW_TIMEOUT,
     )
+}
+
+/// Install what the application's installer brought along, and print what became of each package.
+fn seed_plugins(seed_dir: &std::path::Path, builtin_dir: Option<PathBuf>) -> Result<()> {
+    let data_dir = user_data_dir()?;
+    let builtins = match builtin_dir {
+        Some(dir) => nexteda_host::plugins::load_plugins(&dir)?,
+        None => Vec::new(),
+    };
+    let installer = nexteda_pkg::plugin_install::Installer {
+        data_dir: &data_dir,
+        builtins: &builtins,
+        cancelled: &|| false,
+        allow_local_git: false,
+        pinned_roots: PINNED_ROOTS,
+    };
+    let report = nexteda_pkg::seed_cache::seed(&installer, seed_dir)?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    if !report.failed.is_empty() {
+        bail!("{} package(s) were not installed", report.failed.len());
+    }
+    Ok(())
 }
 
 /// Conformance check for plugin authors; exits non-zero when a check fails.

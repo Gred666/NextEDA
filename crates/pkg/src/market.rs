@@ -10,10 +10,12 @@
 
 use crate::endorsement::{parse_rfc3339_ms, sign_domain_value};
 use crate::net_fetch::{self, Fetched};
-use crate::plugin_install::{Endorsed, Installer, Staged, is_zip_address};
+use crate::plugin_install::{Installer, Staged, is_zip_address};
 use crate::trust::{self, Roots, TRUST_ROOTS_FILE};
 use nexteda_crypto_ed25519::Ed25519Signer;
-use nexteda_host::user_plugins::{PluginProblem, Withdrawal, bad_path, inspect_plugin, read_state};
+use nexteda_host::user_plugins::{
+    PluginProblem, Withdrawal, bad_path, inspect_installed, read_state,
+};
 use nexteda_host::workspace::{display_path, write_json_atomic};
 use nexteda_plugin_sdk::PluginPermissions;
 use nexteda_plugin_sdk::endorsement::{
@@ -315,7 +317,7 @@ fn beside(base: &str, relative: &str) -> Result<String> {
 }
 
 /// Per listed plugin: who vouches for it, or why the endorsement it lists does not count.
-type Vouched = BTreeMap<String, std::result::Result<Endorsed, String>>;
+type Vouched = BTreeMap<String, std::result::Result<VerifiedEndorsement, String>>;
 
 /// What the signatures in a market file come to.
 #[derive(Debug, Default)]
@@ -391,7 +393,7 @@ impl Market {
     /// Who vouches for the listed `id`, for people to see.
     pub fn endorsement(&self, id: &str) -> VerifiedEndorsement {
         match self.vouched.get(id) {
-            Some(Ok(endorsed)) => endorsed.verified.clone(),
+            Some(Ok(endorsement)) => endorsement.clone(),
             _ => VerifiedEndorsement::unverified(),
         }
     }
@@ -417,12 +419,13 @@ impl Market {
         let _lock = installer.lock()?;
         let plugins_dir = installer.data_dir.join("plugins");
         let mut state = read_state(&plugins_dir)?;
+        let roots = trust::known(&plugins_dir, installer.pinned_roots)?;
         let mut changed = false;
         for (id, record) in &mut state.plugins {
             let mut taken = by_content(&self.entries, &self.withdrawn, &record.digest);
             if record.market.as_ref() == Some(&self.location) {
                 // Files that cannot be read are not loaded anyway.
-                let Ok(found) = inspect_plugin(&plugins_dir.join("store").join(&record.dir)) else {
+                let Ok(found) = inspect_installed(&plugins_dir, record, roots.as_ref()) else {
                     continue;
                 };
                 let named = by_version(&self.withdrawn, id, &found.manifest.version);
@@ -503,10 +506,6 @@ impl Market {
             match self.stage_from(installer, entry, source) {
                 Ok(mut staged) => {
                     staged.market = Some(self.location.clone());
-                    staged.endorsement = self
-                        .vouched
-                        .get(id)
-                        .and_then(|vouched| vouched.as_ref().ok().cloned());
                     return Ok(staged);
                 }
                 Err(why) => failed.push(why),
@@ -530,12 +529,16 @@ impl Market {
     }
 
     fn stage_from(&self, installer: &Installer, entry: &Entry, source: &str) -> Result<Staged> {
+        let holds = matches!(self.vouched.get(&entry.id), Some(Ok(_)));
+        let claim = entry.endorsement.as_ref().filter(|_| holds);
         let staged = match &self.root {
-            _ if is_address(source) => installer.stage(source)?,
-            Root::Folder(folder) => installer.stage(&display_path(&folder.join(source)))?,
-            Root::Git(address) => installer.stage_from_repo(address, source)?,
+            _ if is_address(source) => installer.stage_vouched(source, claim)?,
+            Root::Folder(folder) => {
+                installer.stage_vouched(&display_path(&folder.join(source)), claim)?
+            }
+            Root::Git(address) => installer.stage_from_repo(address, source, claim)?,
             Root::Web(index) => match beside(index, source)? {
-                address if is_zip_address(&address) => installer.stage(&address)?,
+                address if is_zip_address(&address) => installer.stage_vouched(&address, claim)?,
                 _ => {
                     return Err(problem(
                         source,
@@ -740,7 +743,7 @@ fn judge(
     let wait = "先别从这里装；等目录的维护者修好，或问他是怎么回事";
     let signed = match (&index.pubkey, &index.sig, &roots) {
         (Some(pubkey), Some(sig), Some(roots)) => {
-            if roots.expired() {
+            if trust::expired(roots) {
                 return refused("信任名单过期了，核不了签名".to_owned(), wait);
             }
             let mut unsigned = value.clone();
@@ -766,16 +769,12 @@ fn judge(
             let claim = entry.endorsement.as_ref()?;
             let verified = match &roots {
                 None => Err("没有信任名单，核不了".to_owned()),
-                Some(roots) if roots.expired() => Err("信任名单过期了，核不了".to_owned()),
+                Some(roots) if trust::expired(roots) => Err("信任名单过期了，核不了".to_owned()),
                 Some(roots) => roots
                     .endorsement(claim, &entry.id, &entry.version, &entry.digest)
                     .map_err(|e| format!("{e:#}")),
             };
-            let endorsed = verified.map(|verified| Endorsed {
-                signed: claim.clone(),
-                verified,
-            });
-            Some((entry.id.clone(), endorsed))
+            Some((entry.id.clone(), verified))
         })
         .collect();
     Ok(Judged { signed, vouched })
