@@ -345,7 +345,6 @@ for line in sys.stdin:
             market: None,
             withdrawals: Default::default(),
             endorsement: None,
-            origin: None,
             seeded: false,
         },
     );
