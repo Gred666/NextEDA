@@ -61,6 +61,10 @@ const FETCH_TOOL: &str = "datasheet_fetch";
 /// Tool `_meta` key telling clients the host asks the human itself, so a client-side
 /// approval card for the same call would be a second prompt for one decision.
 pub const HUMAN_CONFIRMATION_META_KEY: &str = "io.nexteda/humanConfirmation";
+/// Tool `_meta` key telling clients to look for an independent review of the project before the
+/// call, because there is no easy way back from it. The host's own tools and a plugin's
+/// `reviewFirstTools` carry it, so no client needs a list of names.
+pub const REVIEW_FIRST_META_KEY: &str = "io.nexteda/reviewFirst";
 
 /// The review this request says it is the result of, with the client's name filled in by the host.
 fn review_of(context: &RequestContext<RoleServer>) -> Result<Option<Review>> {
@@ -307,7 +311,7 @@ impl HostMcpServer {
                 true,
                 false,
             ),
-            human_confirmed(tool_def(
+            review_first(human_confirmed(tool_def(
                 PROMOTE_TOOL,
                 "Verify (HostControlled, expectedEpoch, zero source drift) and promote a workcopy back into the workspace. The host itself asks the user to approve the exact change set through MCP elicitation (form) and writes only if the files still match what was approved; clients without elicitation support get an error and nothing is written. Allow the call up to 10 minutes for the human review.",
                 object!({
@@ -321,7 +325,7 @@ impl HostMcpServer {
                 }),
                 false,
                 true,
-            )),
+            ))),
             tool_def(
                 "workspace_discard_workcopy",
                 "Discard an unused or rejected isolated workcopy and its metadata.",
@@ -334,7 +338,7 @@ impl HostMcpServer {
                 false,
                 true,
             ),
-            tool_def(
+            review_first(tool_def(
                 "workspace_export_bundle",
                 "Export a self-contained delivery ZIP (the whole project, the files plugins left for the evidence, and SHA-256 MANIFEST.json), signed by this computer, with a `verify.py` the receiver runs without NextEDA. Hidden files and references/ stay out unless `include` names them; `exclude` names what else stays out. Tell the user four things: `leftOut`, what of the project is not in it and why; `keyId`, which they should give the receiver by another way than the package, or it proves only that nothing was damaged; `namesLocalFolders`, the files in it that name folders of this computer; `originalsNotIncluded`, plugin files that are gone or were changed. Replaces any existing regular file at outputPath.",
                 object!({
@@ -349,7 +353,7 @@ impl HostMcpServer {
                 }),
                 false,
                 true,
-            ),
+            )),
             human_confirmed(tool_def(
                 "workspace_record_evidence",
                 "Record engineering check conclusions with mandatory 6-grade provenance (stored in .nexteda/ or readonly app cache). `measurement` and `user` are written only after the person confirms a card the host shows, so put a whole session of readings, or one round of the person's decisions, into one call with `also`.",
@@ -1779,11 +1783,18 @@ pub(crate) fn tool_def(
 }
 
 /// Mark a tool whose call the host confirms with the human itself (see `confirm`).
-pub(crate) fn human_confirmed(mut tool: Tool) -> Tool {
-    let mut meta = MetaObject::default();
-    meta.0
-        .insert(HUMAN_CONFIRMATION_META_KEY.to_owned(), json!("elicitation"));
-    tool.meta = Some(meta);
+pub(crate) fn human_confirmed(tool: Tool) -> Tool {
+    marked(tool, HUMAN_CONFIRMATION_META_KEY, json!("elicitation"))
+}
+
+/// Mark a tool that should rest on a review of the project as it stands.
+pub(crate) fn review_first(tool: Tool) -> Tool {
+    marked(tool, REVIEW_FIRST_META_KEY, json!(true))
+}
+
+fn marked(mut tool: Tool, key: &str, value: Value) -> Tool {
+    let meta = tool.meta.get_or_insert_default();
+    meta.0.insert(key.to_owned(), value);
     tool
 }
 

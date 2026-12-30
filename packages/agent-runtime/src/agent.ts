@@ -173,7 +173,7 @@ export type AgentEvent =
     }
   | { type: "subagent_started"; name: string; depth: number }
   /**
-   * The lead is about to run an irreversible step (`REVIEW_GATED_TOOLS`) and no read-only subagent has
+   * The lead is about to run an irreversible step (`wantsReviewFirst`) and no read-only subagent has
    * reviewed the current project files in this session (`no_review`), the files changed since
    * (`changed_since_review`, with the paths), or the host couldn't list them (`fingerprints_unavailable`).
    */
@@ -248,17 +248,6 @@ const REVIEWER_PROMPT_ALLOWANCE_TOKENS = 3_000;
 const MAX_INLINE_ARTIFACT_BYTES = 16 * 1024;
 /** A spilled read result over this many bytes gets a line pointing at a read-only subagent (#238). */
 const LARGE_PAYLOAD_HINT_BYTES = 24 * 1024;
-/**
- * Irreversible steps that should rest on an independent review of the current files (#238): before the
- * lead calls one, the runtime checks that a read-only subagent reviewed these very files, and reminds it
- * (and the desktop) if not. It never blocks: approvals stay as they are.
- */
-export const REVIEW_GATED_TOOLS: ReadonlySet<string> = new Set([
-  "jlceda_export_manufacturing",
-  "workspace_export_bundle",
-  "workspace_promote_workcopy",
-]);
-
 const DELEGATE_SUBAGENT_TOOL_SPEC: ToolSpec = {
   name: DELEGATE_SUBAGENT_TOOL_NAME,
   description: [
@@ -372,7 +361,7 @@ export class LeadEngineerAgent {
   private readonly maxSubagentDepth: number;
   private readonly maxConcurrentSubagents: number;
   private routeWarned = false;
-  /** The project files as the last read-only delegation with findings saw them, for `REVIEW_GATED_TOOLS`. */
+  /** The project files as the last read-only delegation with findings saw them, to compare before the next such step. */
   private lastReview?: { files: Record<string, string> };
   private readonly doomLoopThreshold: number;
   private readonly sessionStore?: JsonlSessionStore;
@@ -1284,7 +1273,8 @@ export class LeadEngineerAgent {
       return this.handleDelegation(call, of.callId, signal);
     }
 
-    const reminder = REVIEW_GATED_TOOLS.has(call.name) ? await this.reviewReminder(call) : undefined;
+    // It reminds, and never blocks: approvals stay as they are (#238).
+    const reminder = this.host?.wantsReviewFirst?.(call.name) ? await this.reviewReminder(call) : undefined;
     const result = await dispatchToolCall({
       of,
       call,
