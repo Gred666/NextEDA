@@ -543,12 +543,10 @@ async fn without_the_key_the_site_is_not_asked_and_the_reason_is_given() {
 
 #[tokio::test]
 async fn a_failed_connection_does_not_quote_the_key() {
-    // Bound and dropped: nobody listens there.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // Hangs up without an answer. A port nobody listens on takes Windows two seconds to refuse.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || listener.incoming().for_each(drop));
     let names: [(&str, &[&str]); 1] = [("parts.example", &["127.0.0.1"])];
     let rig = local(&["parts.example"], &names).with_key(QUERY, Ok("ab+/cd=="));
     let url = format!("http://parts.example:{port}/?q=1");
