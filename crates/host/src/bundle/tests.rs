@@ -79,10 +79,96 @@ fn a_delivery_is_checked_with_python_alone() -> Result<()> {
         );
         // The package is sound; the board is not.
         assert_eq!(said["conclusions"]["fail"], 1, "{said}");
+        assert_eq!(said["leftOut"], json!([]), "{said}");
         let (ok, said) = sent.check(&package, &["--expect-key", key])?;
         assert!(ok && said["signerConfirmed"] == true, "{said}");
         let (ok, said) = sent.check(&package, &["--expect-key", "0123456789abcdef"])?;
         assert!(!ok && said["problems"].to_string().contains(key), "{said}");
+    }
+    Ok(())
+}
+
+/// A delivery used to take four folders and say nothing of the rest: the firmware stayed behind.
+#[test]
+fn the_whole_project_goes_in_and_what_does_not_is_told() -> Result<()> {
+    let project = tempdir()?;
+    let data = tempdir()?;
+    let out = tempdir()?;
+    for file in [
+        "project.md",
+        "hardware/a.sch",
+        "firmware/build/app.hex",
+        "simulation/ldo.cir",
+        "README",
+        "drafts/old.sch",
+        "drafts/older.sch",
+        "references/ds.pdf",
+        ".env",
+        "firmware/.cache/x/y",
+        "firmware/.clang-format",
+        "manifest.json",
+    ] {
+        let path = project.path().join(file);
+        fs::create_dir_all(path.parent().context("folder")?)?;
+        fs::write(path, file)?;
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(data.path(), project.path().join("firmware/lib"))?;
+    let mut session = WorkspaceSession::open(project.path(), false, data.path())?;
+    let mut export = |include: &[&str], exclude: &[&str]| -> Result<(Vec<String>, Vec<String>)> {
+        let named = |paths: &[&str]| paths.iter().map(|p| (*p).to_owned()).collect();
+        let options = BundleExportOptions {
+            include: named(include),
+            exclude: named(exclude),
+        };
+        let zip = out.path().join("delivery.zip");
+        let report = export_bundle(&mut session, &zip, &options)?;
+        let mut package = zip::ZipArchive::new(fs::File::open(&zip)?)?;
+        let manifest: Value = serde_json::from_reader(package.by_name(MANIFEST)?)?;
+        // The receiver is told as well.
+        assert_eq!(manifest["leftOut"], json!(report.left_out));
+        let own = [MANIFEST, SIGNED, VERIFY_NAME];
+        let mut files: Vec<_> = (package.file_names().filter(|name| !own.contains(name)))
+            .map(str::to_owned)
+            .collect();
+        files.sort();
+        let left = report.left_out.iter();
+        let left = left.map(|l| format!("{} {} {}", l.path, l.files, l.why));
+        Ok((files, left.collect()))
+    };
+    let mut told = vec![
+        ".env 1 hidden, left out unless included",
+        "firmware/.cache/ 1 hidden, left out unless included",
+        "firmware/.clang-format 1 hidden, left out unless included",
+        "manifest.json 1 the package has a file of this name",
+        "references/ 1 manuals, left out unless included",
+    ];
+    if cfg!(unix) {
+        told.push("firmware/lib 1 a link");
+    }
+    let whole = [
+        "README",
+        "drafts/old.sch",
+        "drafts/older.sch",
+        "firmware/build/app.hex",
+        "hardware/a.sch",
+        "project.md",
+        "simulation/ldo.cir",
+    ];
+    let (files, left) = export(&[], &[])?;
+    assert_eq!(files, whole);
+    assert_eq!(left, told);
+
+    let (files, left) = export(&["references", "firmware/.clang-format"], &["drafts/"])?;
+    assert!(files.contains(&"references/ds.pdf".to_owned()));
+    assert!(files.contains(&"firmware/.clang-format".to_owned()));
+    assert!(!files.iter().any(|f| f.starts_with("drafts")), "{files:?}");
+    assert!(left.contains(&"drafts/ 2 excluded in this call".to_owned()));
+    assert!(left.contains(&".env 1 hidden, left out unless included".to_owned()));
+    // Neither a typo nor the start of a name passes for a folder.
+    for wrong in ["draft", "../x"] {
+        let refused = export(&[], &[wrong]).expect_err(wrong).to_string();
+        assert!(refused.contains(wrong), "{refused}");
     }
     Ok(())
 }

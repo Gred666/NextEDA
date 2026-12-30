@@ -786,7 +786,7 @@ fn mcp_stdio_validates_args_subscriptions_and_destructive_annotations() -> Resul
 
     let bad_bundle_flag = client.call_tool(
         "workspace_export_bundle",
-        json!({ "outputPath": "out.zip", "includeReferences": "true" }),
+        json!({ "outputPath": "out.zip", "include": "references" }),
     )?;
     assert_eq!(bad_bundle_flag["isError"], true);
 

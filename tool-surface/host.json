@@ -261,7 +261,7 @@
     },
     {
       "name": "workspace_export_bundle",
-      "description": "Export a self-contained delivery ZIP (hardware, docs, optional artifacts/references, the files plugins left for the evidence, and SHA-256 MANIFEST.json), signed by this computer, with a `verify.py` the receiver runs without NextEDA. Tell the user three things: `keyId`, which they should give the receiver by another way than the package, or it proves only that nothing was damaged; `namesLocalFolders`, the files in it that name folders of this computer; `originalsNotIncluded`, plugin files that are gone or were changed. Replaces any existing regular file at outputPath.",
+      "description": "Export a self-contained delivery ZIP (the whole project, the files plugins left for the evidence, and SHA-256 MANIFEST.json), signed by this computer, with a `verify.py` the receiver runs without NextEDA. Hidden files and references/ stay out unless `include` names them; `exclude` names what else stays out. Tell the user four things: `leftOut`, what of the project is not in it and why; `keyId`, which they should give the receiver by another way than the package, or it proves only that nothing was damaged; `namesLocalFolders`, the files in it that name folders of this computer; `originalsNotIncluded`, plugin files that are gone or were changed. Replaces any existing regular file at outputPath.",
       "annotations": {
         "destructiveHint": true,
         "openWorldHint": false,
@@ -270,17 +270,19 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "includeArtifacts": {
-            "type": "boolean"
+          "exclude": {
+            "description": "Project files or folders to leave out, such as build caches or drafts.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
-          "includeDocs": {
-            "type": "boolean"
-          },
-          "includeHardware": {
-            "type": "boolean"
-          },
-          "includeReferences": {
-            "type": "boolean"
+          "include": {
+            "description": "Project files or folders to put in although they are hidden or under references/.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "outputPath": {
             "type": "string"

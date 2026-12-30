@@ -206,7 +206,8 @@ def main():
     counts = summary(manifest) if manifest else None
     if asked.json:
         said = {"ok": not problems, "problems": problems, "keyId": key_id,
-                "signerConfirmed": bool(asked.expect_key and not problems), "conclusions": counts}
+                "signerConfirmed": bool(asked.expect_key and not problems), "conclusions": counts,
+                "leftOut": manifest.get("leftOut", []) if manifest else None}
         print(json.dumps(said, ensure_ascii=False, indent=2))
         return 1 if problems else 0
     if problems:
@@ -219,6 +220,8 @@ def main():
         print("是约定的密钥签的：%s" % key_id)
     else:
         print("签名的密钥编号：%s。没有和对方对过，只能说明包没坏，不能说明是谁给的。" % key_id)
+    for left in manifest.get("leftOut", []):
+        print("工程里有，包里没有：%s（%s 个文件）" % (left.get("path"), left.get("files")))
     print("里面的检查结论：通过 {pass}，没过 {fail}，没定论 {open}，过期 {stale}，已代替或作废 {archived}。".format(**counts))
     return 0
 

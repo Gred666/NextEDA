@@ -10,7 +10,7 @@
 
 use crate::pkg_helper::{clean_stderr, pkg_exe};
 use crate::workspace::{
-    EvidenceList, PROJECT_DOCS, WorkspaceSession, display_path, is_link_or_reparse, is_zero,
+    EvidenceList, WorkspaceSession, display_path, is_link_or_reparse, is_zero, normalize_rel_path,
     path_is_within, validate_no_symlink_components,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -24,44 +24,37 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+/// The whole project goes in but for hidden files, `references/` (manuals are their makers' to hand
+/// out) and what `exclude` names. `include` puts back what the first two leave out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BundleExportOptions {
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+}
+
+/// A file or folder of the project that is not in the package.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BundleExportOptions {
-    #[serde(default = "default_true")]
-    pub include_hardware: bool,
-    #[serde(default = "default_true")]
-    pub include_docs: bool,
-    #[serde(default)]
-    pub include_references: bool,
-    #[serde(default = "default_true")]
-    pub include_artifacts: bool,
+pub struct LeftOut {
+    /// Folders end with `/`.
+    pub path: String,
+    pub files: usize,
+    pub why: String,
 }
 
-impl Default for BundleExportOptions {
-    fn default() -> Self {
-        Self {
-            include_hardware: true,
-            include_docs: true,
-            include_references: false,
-            include_artifacts: true,
-        }
-    }
-}
-
+const REFERENCES: &str = "references";
 const MANIFEST: &str = "MANIFEST.json";
 const SIGNED: &str = "MANIFEST.dsse.json";
 const VERIFY_NAME: &str = "verify.py";
 const VERIFY: &str = include_str!("bundle/verify.py");
-
-fn default_true() -> bool {
-    true
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BundleReport {
     pub output_path: String,
     pub file_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<LeftOut>,
     pub total_bytes: u64,
     pub manifest_sha256: String,
     /// Short id of the key this computer signed the package with. Whoever receives it has to hear
@@ -93,6 +86,8 @@ struct BundleManifest {
     mode: String,
     approval_epoch: u64,
     files: BTreeMap<String, String>,
+    /// Whoever receives the package has to see that it is not all there is.
+    left_out: Vec<LeftOut>,
     #[serde(flatten)]
     evidence: EvidenceList,
 }
@@ -193,25 +188,35 @@ pub fn export_bundle(
         None
     };
 
+    let is_self = |rel: &str| self_output_rel.as_deref().is_some_and(|out| same(rel, out));
+    let of_the_package = |rel: &str| {
+        let own = [MANIFEST, SIGNED, VERIFY_NAME];
+        own.iter().any(|name| rel.eq_ignore_ascii_case(name)) || originals.contains_key(rel)
+    };
+    let choice = Choice::of(options, &all_fp)?;
     let mut selected: BTreeMap<String, String> = BTreeMap::new();
-    for (rel, sha) in &all_fp {
-        if let Some(self_rel) = self_output_rel.as_deref() {
-            #[cfg(windows)]
-            let is_self = rel.eq_ignore_ascii_case(self_rel);
-            #[cfg(not(windows))]
-            let is_self = rel == self_rel;
-            if is_self {
-                continue;
+    let mut left_out: BTreeMap<String, LeftOut> = BTreeMap::new();
+    for (rel, sha) in all_fp.iter().filter(|(rel, _)| !is_self(rel)) {
+        let left = match choice.leaves_out(rel) {
+            None if of_the_package(rel) => {
+                Some((rel.clone(), "the package has a file of this name"))
+            }
+            left => left,
+        };
+        match left {
+            None => _ = selected.insert(rel.clone(), sha.clone()),
+            Some((path, why)) => {
+                let entry = left_out.entry(path.clone()).or_insert_with(|| LeftOut {
+                    path,
+                    files: 0,
+                    why: why.to_owned(),
+                });
+                entry.files += 1;
             }
         }
-        let keep = (options.include_docs && PROJECT_DOCS.contains(&rel.as_str()))
-            || (options.include_hardware && rel.starts_with("hardware/"))
-            || (options.include_references && rel.starts_with("references/"))
-            || (options.include_artifacts && rel.starts_with("artifacts/"));
-        if keep {
-            selected.insert(rel.clone(), sha.clone());
-        }
     }
+    let mut left_out: Vec<LeftOut> = left_out.into_values().collect();
+    links_under(session.root(), "", &mut left_out)?;
 
     let manifest = BundleManifest {
         schema_version: 2,
@@ -224,6 +229,7 @@ pub fn export_bundle(
             .chain(originals.iter().map(|(name, (_, sha256))| (name, sha256)))
             .map(|(name, sha256)| (name.clone(), sha256.clone()))
             .collect(),
+        left_out,
         evidence,
     };
     let mut manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
@@ -293,6 +299,7 @@ pub fn export_bundle(
     Ok(BundleReport {
         output_path: display_path(&final_path),
         file_count: selected.len() + originals.len(),
+        left_out: manifest.left_out,
         original_files: originals.len(),
         originals_not_included: originals_not_included.into_iter().collect(),
         total_bytes,
@@ -305,6 +312,94 @@ pub fn export_bundle(
             .count(),
         log_problems: manifest.evidence.log_problems,
     })
+}
+
+fn same(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+/// Whether `rel` is `entry` or lies in it.
+fn within(rel: &str, entry: &str) -> bool {
+    rel.get(..entry.len()).is_some_and(|head| same(head, entry))
+        && matches!(rel.as_bytes().get(entry.len()), None | Some(b'/'))
+}
+
+/// [`BundleExportOptions`], with its paths checked.
+struct Choice {
+    include: Vec<String>,
+    exclude: Vec<String>,
+}
+
+impl Choice {
+    fn of(options: &BundleExportOptions, files: &BTreeMap<String, String>) -> Result<Self> {
+        let checked = |entries: &[String]| -> Result<Vec<String>> {
+            let entries = entries.iter().map(|e| normalize_rel_path(e));
+            let entries = entries.collect::<Result<Vec<_>>>()?;
+            for entry in &entries {
+                ensure!(
+                    files.keys().any(|rel| within(rel, entry)),
+                    "the project has no file {entry}, nor any in a folder of that name"
+                );
+            }
+            Ok(entries)
+        };
+        Ok(Self {
+            include: checked(&options.include)?,
+            exclude: checked(&options.exclude)?,
+        })
+    }
+
+    /// The file or folder on account of which `rel` stays out, and why.
+    fn leaves_out(&self, rel: &str) -> Option<(String, &'static str)> {
+        let folder = |path: &str| match path.len() < rel.len() {
+            true => format!("{path}/"),
+            false => path.to_owned(),
+        };
+        if let Some(entry) = self.exclude.iter().find(|e| within(rel, e)) {
+            return Some((folder(entry), "excluded in this call"));
+        }
+        if self.include.iter().any(|e| within(rel, e)) {
+            return None;
+        }
+        if within(rel, REFERENCES) {
+            return Some((folder(REFERENCES), "manuals, left out unless included"));
+        }
+        let hidden = rel.split('/').scan(0, |end, part| {
+            let start = *end;
+            *end = start + part.len() + 1;
+            Some((start, part))
+        });
+        let (start, part) = hidden.into_iter().find(|(_, part)| part.starts_with('.'))?;
+        let path = &rel[..start + part.len()];
+        Some((folder(path), "hidden, left out unless included"))
+    }
+}
+
+/// Links are never followed, so what they lead to is not in the package either.
+fn links_under(root: &Path, rel: &str, left_out: &mut Vec<LeftOut>) -> Result<()> {
+    for entry in fs::read_dir(root.join(rel))? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let meta = fs::symlink_metadata(entry.path())?;
+        let path = format!("{rel}{name}");
+        if is_link_or_reparse(&meta) {
+            left_out.push(LeftOut {
+                path,
+                files: 1,
+                why: "a link".to_owned(),
+            });
+        } else if meta.is_dir() {
+            links_under(root, &format!("{path}/"), left_out)?;
+        }
+    }
+    Ok(())
 }
 
 /// Nothing beyond the list of files: what there is to say stands in the manifest, which is on it.

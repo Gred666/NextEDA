@@ -442,6 +442,8 @@ export type ExportStatus =
       keyId?: string;
       /** 包里提到本机文件夹的文件 */
       namesLocalFolders?: string[];
+      /** 工程里有、没放进包的文件和文件夹 */
+      leftOut?: string[];
     }
   | { state: "failed"; path: string; message: string };
 
