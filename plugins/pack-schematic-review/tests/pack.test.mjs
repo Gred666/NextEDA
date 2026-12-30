@@ -67,7 +67,6 @@ test("the manifest is a Layer 1 pack that lists every data file and nothing else
     filesystem: "none",
     output: "none",
     network: "none",
-    credentials: [],
     externalBinary: [],
   });
   assert.equal(m.entry, undefined, "a pack has no entry point");

@@ -383,13 +383,6 @@ fn broken_rule(
             "换个标题",
         ));
     }
-    if !p.credentials.is_empty() {
-        return Some((
-            "credentials",
-            "自己装的插件拿不到密钥",
-            "改成 []；要用用户在网站上的密钥，写 siteAuth，由 NextEDA 代填",
-        ));
-    }
     match allowed_sites(&p.network) {
         Err(fix) => return Some(("network", "要联网的网站写得不对", fix)),
         // Together they are a way out for the whole project.

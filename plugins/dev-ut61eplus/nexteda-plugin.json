@@ -14,7 +14,6 @@
     "filesystem": "none",
     "output": "run-dir",
     "network": "none",
-    "credentials": [],
     "externalBinary": [],
     "devices": [
       "hid:10c4:ea80"

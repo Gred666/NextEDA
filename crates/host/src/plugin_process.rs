@@ -23,9 +23,8 @@ use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
 
 /// Async callback invoked when a `permissions.confirm = true` plugin sends `elicitation/create`.
@@ -67,70 +66,6 @@ pub fn plugin_env(lookup: impl Fn(&str) -> Option<OsString>) -> Vec<(&'static st
             (!value.to_string_lossy().starts_with("()")).then_some((key, value))
         })
         .collect()
-}
-
-/// Removes secrets a credentialed plugin was given from what it writes to stderr.
-#[derive(Clone)]
-pub(crate) struct Redactor {
-    /// Filled by the proxy before the call that hands the secret over.
-    pub(crate) secrets: Arc<Mutex<Vec<String>>>,
-    pub(crate) sink: Arc<dyn Fn(&str) + Send + Sync>,
-}
-
-/// A line without a newline is cut here, keeping enough back that no secret spans the cut.
-const STDERR_CHUNK: usize = 64 * 1024;
-const STDERR_HOLD_BACK: usize = 512;
-
-impl Redactor {
-    pub(crate) fn to_host_stderr() -> Self {
-        Self {
-            secrets: Arc::default(),
-            sink: Arc::new(|text| eprint!("{text}")),
-        }
-    }
-
-    fn clean(&self, bytes: &[u8]) -> Vec<u8> {
-        let mut out = bytes.to_vec();
-        let secrets = self
-            .secrets
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for secret in secrets.iter().filter(|s| !s.is_empty()) {
-            let secret = secret.as_bytes();
-            let mut from = 0;
-            while let Some(at) = out[from..].windows(secret.len()).position(|w| w == secret) {
-                out.splice(from + at..from + at + secret.len(), *b"[redacted]");
-                from += at + b"[redacted]".len();
-            }
-        }
-        out
-    }
-
-    pub(crate) async fn forward(self, mut stderr: impl AsyncRead + Unpin) {
-        let mut pending = Vec::new();
-        let mut buffer = [0u8; 4096];
-        loop {
-            let read = stderr.read(&mut buffer).await.unwrap_or(0);
-            pending.extend_from_slice(&buffer[..read]);
-            let newline = pending.iter().rposition(|&b| b == b'\n').map(|i| i + 1);
-            let cut = match newline {
-                _ if read == 0 => pending.len(),
-                Some(end) => end,
-                None if pending.len() > STDERR_CHUNK => {
-                    pending = self.clean(&pending);
-                    pending.len().saturating_sub(STDERR_HOLD_BACK)
-                }
-                None => 0,
-            };
-            if cut > 0 {
-                let line: Vec<u8> = pending.drain(..cut).collect();
-                (self.sink)(&String::from_utf8_lossy(&self.clean(&line)));
-            }
-            if read == 0 {
-                return;
-            }
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -224,7 +159,7 @@ impl PluginProcess {
         env: &[(&str, OsString)],
         handshake: Duration,
     ) -> Result<Self> {
-        Self::start_redacted(
+        Self::start_asking(
             plugin_id,
             program,
             args,
@@ -233,26 +168,22 @@ impl PluginProcess {
             handshake,
             None,
             None,
-            None,
             #[cfg(windows)]
             None,
         )
         .await
     }
 
-    /// Like [`Self::start`]. With a redactor the plugin's stderr (logs, panic messages) goes
-    /// through it instead of straight to the host's stderr. With `confirm`, the MCP client
-    /// advertises form elicitation and routes incoming requests to that handler; with `web` the
-    /// plugin may ask for web pages.
+    /// Like [`Self::start`]. With `confirm`, the MCP client advertises form elicitation and routes
+    /// incoming requests to that handler; with `web` the plugin may ask for the web.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn start_redacted(
+    pub(crate) async fn start_asking(
         plugin_id: &str,
         program: &Path,
         args: &[OsString],
         cwd: &Path,
         env: &[(&str, OsString)],
         handshake: Duration,
-        redactor: Option<Redactor>,
         confirm: Option<PluginConfirmHandler>,
         web: Option<Arc<PluginWeb>>,
         #[cfg(windows)] container: Option<crate::sandbox::Container>,
@@ -264,10 +195,7 @@ impl PluginProcess {
             .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(match redactor {
-                Some(_) => Stdio::piped(),
-                None => Stdio::inherit(),
-            })
+            .stderr(Stdio::inherit())
             .kill_on_drop(true);
         tree::prepare(&mut cmd);
         let mut child = cmd
@@ -278,10 +206,6 @@ impl PluginProcess {
         let pid = child.id().context("plugin exited before it started")?;
         let stdin = child.stdin.take().context("plugin stdin")?;
         let stdout = child.stdout.take().context("plugin stdout")?;
-        if let Some(redactor) = redactor {
-            let stderr = child.stderr.take().context("plugin stderr")?;
-            tokio::spawn(redactor.forward(stderr));
-        }
         let (exit_tx, exit) = watch::channel(None);
         tokio::spawn(async move {
             let reason = match child.wait().await {

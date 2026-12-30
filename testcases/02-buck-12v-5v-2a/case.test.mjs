@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { buildPlugins } from '../../scripts/build-plugins.mjs';
 import {
   evaluateDegradedBuck,
   evaluateEncryptedModel,
@@ -117,6 +118,8 @@ test('Missing ngspice (stripped PATH) is reported as not run with install instru
     env[k] = v;
   }
   env.PATH = emptyDir;
+  // Without PATH there is no cargo either.
+  env.NEXTEDA_PLUGINS_DIR = buildPlugins();
   if (process.platform === 'win32') {
     env.PROGRAMFILES = emptyDir;
     env.LOCALAPPDATA = emptyDir;

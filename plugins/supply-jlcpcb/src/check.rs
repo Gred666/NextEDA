@@ -3,14 +3,9 @@
 
 use crate::bom::Line;
 use crate::source::{Part, PriceRange};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::Path;
-
-/// Earlier reports looked at for a price to compare with.
-const MAX_EARLIER_REPORTS: usize = 200;
-const MAX_REPORT_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,66 +88,14 @@ fn unit_price(ranges: &[PriceRange], quantity: u64) -> Option<f64> {
         .map(|r| r.unit_price)
 }
 
-/// What an earlier report recorded for one code.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Earlier {
-    price_ranges: Vec<PriceRange>,
-    #[serde(skip)]
-    pub checked_at: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EarlierReport {
-    source: String,
-    checked_at: String,
-    checked_at_unix: u64,
-    #[serde(default)]
-    quotes: BTreeMap<String, Earlier>,
-}
-
-/// The newest earlier price of each code, from the reports of the sibling run directories that
-/// used the same source. Stock is never taken from them.
-pub fn earlier_prices(run_dir: &Path, source: &str) -> BTreeMap<String, Earlier> {
-    let mut reports: Vec<EarlierReport> = run_dir
-        .parent()
-        .and_then(|parent| std::fs::read_dir(parent).ok())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            entry.path() != run_dir && entry.file_type().is_ok_and(|kind| kind.is_dir())
-        })
-        .take(MAX_EARLIER_REPORTS)
-        .filter_map(|entry| {
-            let path = entry.path().join("report.json");
-            let meta = std::fs::symlink_metadata(&path).ok()?;
-            if !meta.is_file() || meta.len() > MAX_REPORT_BYTES {
-                return None;
-            }
-            serde_json::from_slice::<EarlierReport>(&std::fs::read(path).ok()?).ok()
-        })
-        .filter(|report| report.source == source)
-        .collect();
-    reports.sort_by_key(|r| r.checked_at_unix);
-    let mut newest = BTreeMap::new();
-    for report in reports {
-        for (code, mut quote) in report.quotes {
-            quote.checked_at.clone_from(&report.checked_at);
-            newest.insert(code, quote);
-        }
-    }
-    newest
-}
-
-/// `boards` of the order, checked against `found`. `asked` also holds the candidate codes.
+/// `boards` of the order, checked against `found`. `asked` also holds the candidate codes,
+/// `previous` the unit prices of an earlier check.
 pub fn report(
     order: &Order,
     boards: u64,
     found: &BTreeMap<String, Part>,
     asked: &[String],
-    earlier: &BTreeMap<String, Earlier>,
+    previous: &BTreeMap<String, f64>,
 ) -> Value {
     let mut items = Vec::new();
     let mut out_of_stock = Vec::new();
@@ -189,18 +132,14 @@ pub fn report(
         } else if wanted.per_board.is_none() {
             item["reason"] = json!("a BOM line of this code has no readable quantity");
         }
-        if let (Some(price), Some(need), Some(before)) = (price, need, earlier.get(&wanted.code))
-            && let Some(previous) = unit_price(&before.price_ranges, need)
+        if let (Some(price), Some(previous)) = (price, previous.get(&wanted.code))
+            && price > previous * (1.0 + 1e-9)
         {
-            item["previous"] = json!({ "unitPriceUsd": previous, "checkedAt": before.checked_at });
-            if price > previous * (1.0 + 1e-9) {
-                price_increased.push(json!({
-                    "lcsc": wanted.code,
-                    "previousUnitPriceUsd": previous,
-                    "unitPriceUsd": price,
-                    "previousCheckedAt": before.checked_at,
-                }));
-            }
+            price_increased.push(json!({
+                "lcsc": wanted.code,
+                "previousUnitPriceUsd": previous,
+                "unitPriceUsd": price,
+            }));
         }
         match status {
             Status::Ok => {}
@@ -213,11 +152,6 @@ pub fn report(
         }
         items.push(item);
     }
-    let quotes: BTreeMap<&String, Value> = found
-        .iter()
-        .filter(|(_, p)| !p.price_ranges.is_empty())
-        .map(|(code, p)| (code, json!({ "priceRanges": p.price_ranges })))
-        .collect();
     json!({
         "items": items,
         "outOfStock": out_of_stock,
@@ -226,7 +160,6 @@ pub fn report(
         "unknown": unknown,
         "linesWithoutLcscCode": order.without_code,
         "alternatives": alternatives,
-        "quotes": quotes,
     })
 }
 

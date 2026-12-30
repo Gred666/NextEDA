@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -26,6 +27,11 @@ const REPO = join(__dirname, "..", "..", "..");
 const HOST_BIN =
   process.env.NEXTEDA_HOST_BIN ??
   join(REPO, "target", "debug", process.platform === "win32" ? "nexteda-host.exe" : "nexteda-host");
+
+/** 随程序带的插件，按发布时的样子拼好（有的要编译，仓库里没有） */
+const PLUGINS = existsSync(HOST_BIN)
+  ? execFileSync(process.execPath, [join(REPO, "scripts", "build-plugins.mjs")], { encoding: "utf8" }).trim()
+  : "";
 
 test.skip(!existsSync(HOST_BIN), `没有宿主程序 ${HOST_BIN}：先 cargo build -p nexteda-host`);
 
@@ -77,7 +83,7 @@ async function launch(
     ANTHROPIC_API_KEY: "sk-ant-e2e-host-0123456789",
     NEXTEDA_BASE_URL: gateway.url,
     NEXTEDA_HOST_BIN: HOST_BIN,
-    NEXTEDA_PLUGINS_DIR: join(REPO, "plugins"),
+    NEXTEDA_PLUGINS_DIR: PLUGINS,
     ...extraEnv,
   } as Record<string, string>;
   delete env.NEXTEDA_PROJECT_DIR;
@@ -1645,7 +1651,7 @@ test("经验库插件：在项目菜单里授权；记下、导出、作废各�
     "没有经验库程序：先 cargo build -p nexteda-experience",
   );
   const pluginsDir = join(userData, "plugins");
-  const plugin = join(REPO, "plugins", "experience-library");
+  const plugin = join(PLUGINS, "experience-library");
   mkdirSync(join(pluginsDir, "experience-library"), { recursive: true });
   for (const file of ["nexteda-plugin.json", "README.md"])
     copyFileSync(join(plugin, file), join(pluginsDir, "experience-library", file));

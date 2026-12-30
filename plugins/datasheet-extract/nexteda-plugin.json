@@ -9,12 +9,11 @@
   "files": [
     "README.md"
   ],
-  "contentSha256": "96ce79d4c8b860ca9d7d76fcdc81d29a86834a23c4233151dbd0badd7711ca7c",
+  "contentSha256": "9415660cfdf67362224f9cc55d340a02a3f8df8330b4859bcdffe1bf1b60c3be",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",
     "network": "none",
-    "credentials": [],
     "externalBinary": []
   },
   "observationTools": [

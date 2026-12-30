@@ -366,7 +366,10 @@ fn what_a_user_plugin_may_not_be() {
         "只能声明 node",
     );
     refused(&process("externalBinary", json!([])), "只能声明 node");
-    refused(&process("credentials", json!(["jlcpcb-openapi"])), "密钥");
+    refused(
+        &process("credentials", json!(["a-key"])),
+        "credentials 写得不对",
+    );
     // Sites are named one by one, and a plugin that has them reads nothing of the project.
     let online = |network: &'static str, filesystem: &'static str| {
         move |m: &mut Value| {

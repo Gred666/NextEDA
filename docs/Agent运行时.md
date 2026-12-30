@@ -596,12 +596,7 @@ Claude 另有 [Resumable Messages](https://platform.claude.com/docs/en/build-wit
 - 翻页用的 `nextPageToken` 一类不藏，模型要原样传回去。
 - 签过名的思考块里有密钥时整块不发，改了会被厂商拒绝；没签名的思考文字（`reasoning_content`）原地换成占位符。
 
-**实测**：`tests/redact.test.ts`，看传输层收到的请求和会话文件、落盘文件里的内容。仓库里 git 跟踪的 `plugins`、`testcases`、`docs`、`packages/*/src` 扫一遍只换掉 3 处，都是故意写成密钥样子的测试值，测试固定住这个清单：
-
-| 位置 | 是什么 |
-|---|---|
-| `plugins/supply-jlcpcb/tests/stock_check.rs` 两行 | 嘉立创签名文档公开示例里的 AccessKey、SecretKey |
-| `testcases/lib/records.test.mjs` 一行 | 检查运行记录不泄露密钥用的哨兵值 |
+**实测**：`tests/redact.test.ts`，看传输层收到的请求和会话文件、落盘文件里的内容。仓库里 git 跟踪的 `plugins`、`testcases`、`docs`、`packages/*/src` 扫一遍只换掉 1 处：`testcases/lib/records.test.mjs` 里检查运行记录不泄露密钥用的哨兵值，故意写成密钥样子，测试固定住这个清单。
 
 2 MB 输入的耗时（i9-13980HX，Node 24.10.0，各跑 3 次取最慢）：单行 JSON 49 ms，一串 `a` 31 ms，base64 19 ms，反复的 PEM 头 48 ms，反复的 `token:` 56 ms，反复的 JWT 头 137 ms，都在 200 ms 内。测试里的上限放宽到 2 s，只防正则退化成平方级。
 

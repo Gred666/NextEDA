@@ -199,7 +199,7 @@ mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机�
 
 ## 测试里再调 cargo，`-p` 会把依赖重编一遍（2026-12-25）
 
-`quotes_stdio`、`supply_stdio` 要先编出插件。用 `cargo build -p <插件>` 时只选了一个包，依赖的特性集合和外面的 `cargo test` 不同，tokio、rmcp 等全部重编：CI 上一个 76 秒、一个 40 秒，`core (windows-latest)` 因此撞上 15 分钟上限（测试本身全过）。改成 `cargo build --workspace --bin <插件>`，特性一致，直接用编好的。
+`quotes_stdio`、`supply_stdio` 要先编出宿主旁边的程序。用 `cargo build -p <插件>` 时只选了一个包，依赖的特性集合和外面的 `cargo test` 不同，tokio、rmcp 等全部重编：CI 上一个 76 秒、一个 40 秒，`core (windows-latest)` 因此撞上 15 分钟上限（测试本身全过）。改成 `cargo build --workspace --bin <插件>`，特性一致，直接用编好的。
 
 没有测试守：只影响 CI 耗时，超时上限会显出来。
 

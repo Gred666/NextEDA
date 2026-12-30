@@ -2,22 +2,37 @@
   "schemaVersion": 1,
   "id": "nexteda.supply-jlcpcb",
   "name": "库存和价格（JLCPCB 官方接口）",
-  "version": "0.1.0",
-  "kind": "process",
+  "description": "按立创编号查 JLCPCB 的贴片库存和美元单价，要用你自己申请的接口密钥",
+  "version": "0.2.0",
+  "kind": "wasm",
   "license": "Apache-2.0",
-  "entry": "nexteda-supply-jlcpcb",
+  "entry": "nexteda-supply-jlcpcb.wasm",
   "files": [
-    "README.md"
+    "README.md",
+    "THIRD-PARTY-NOTICES.txt",
+    "nexteda-supply-jlcpcb.wasm"
   ],
-  "contentSha256": "5a65bd7c144cda5a1b984fa4adf03f8545721d8b415c073195edb65b03d86072",
   "permissions": {
-    "filesystem": "project-readonly",
+    "filesystem": "none",
     "output": "run-dir",
     "network": "allowlist:open.jlcpcb.com",
-    "credentials": [
-      "jlcpcb-openapi"
+    "submit": [
+      "POST /overseas/openapi/component/getComponentDetailByCode"
     ],
-    "externalBinary": []
+    "siteAuth": {
+      "ask": [
+        "appId",
+        "accessKey",
+        "secretKey"
+      ],
+      "sign": {
+        "hmacSha256": "{secretKey}",
+        "over": "{method}\n{path}\n{timestamp}\n{nonce}\n{body}\n"
+      },
+      "headers": {
+        "Authorization": "JOP appid=\"{appId}\",accesskey=\"{accessKey}\",nonce=\"{nonce}\",timestamp=\"{timestamp}\",signature=\"{signature}\""
+      }
+    }
   },
   "observationTools": [],
   "signature": {

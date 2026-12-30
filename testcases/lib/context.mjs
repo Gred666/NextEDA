@@ -3,13 +3,23 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { buildPlugins } from '../../scripts/build-plugins.mjs';
 import { HostSession, hostEnv, pluginSlug } from './host.mjs';
 
 export const STATUSES = ['pass', 'fail', 'unverified'];
 
-/** Plugin manifests under plugins/, keyed by id: version and the content hash the host verifies. */
+const built = new Map();
+
+/** Our plugins as they are shipped; put together once per run, or taken from NEXTEDA_PLUGINS_DIR. */
+export function pluginsRoot(repoRoot) {
+  if (process.env.NEXTEDA_PLUGINS_DIR) return path.resolve(process.env.NEXTEDA_PLUGINS_DIR);
+  if (!built.has(repoRoot)) built.set(repoRoot, buildPlugins({ repoRoot }));
+  return built.get(repoRoot);
+}
+
+/** The manifests of our plugins, keyed by id: version and the content hash the host verifies. */
 export function readPluginManifests(repoRoot) {
-  const root = path.join(repoRoot, 'plugins');
+  const root = pluginsRoot(repoRoot);
   const out = new Map();
   for (const name of fs.readdirSync(root)) {
     const file = path.join(root, name, 'nexteda-plugin.json');
@@ -105,7 +115,7 @@ export function createContext({ caseId, mode, caseDir, repoRoot, outDir, hostBin
     /** Command line that starts the host on `project`, for clients that spawn it themselves (the agent runtime). */
     hostCommand: project => ({
       command: hostBin,
-      args: ['mcp', '--project', project, '--plugins', path.join(repoRoot, 'plugins')],
+      args: ['mcp', '--project', project, '--plugins', pluginsRoot(repoRoot)],
       env: hostEnv(env),
     }),
 
@@ -126,7 +136,7 @@ export function createContext({ caseId, mode, caseDir, repoRoot, outDir, hostBin
      * absolute source files, or `{ content }` for generated files; `pin` lists plugin ids whose tools get pinned through the host's own
      * confirmation. Returns `{ host, project }`; the session is closed by the runner.
      */
-    async startHost({ seed = {}, pin = [], pluginsDir = path.join(repoRoot, 'plugins') } = {}) {
+    async startHost({ seed = {}, pin = [], pluginsDir = pluginsRoot(repoRoot) } = {}) {
       const project = ctx.seedProject(seed);
       const host = await HostSession.start({
         hostBin,
@@ -136,7 +146,7 @@ export function createContext({ caseId, mode, caseDir, repoRoot, outDir, hostBin
       });
       sessions.push(host);
       for (const id of pin) {
-        if (pluginsDir === path.join(repoRoot, 'plugins') && !plugins.has(id)) throw new Error(`unknown plugin ${id}`);
+        if (pluginsDir === pluginsRoot(repoRoot) && !plugins.has(id)) throw new Error(`unknown plugin ${id}`);
         const pinned = await host.pin(id);
         if (!['pinned', 'verified'].includes(pinned?.status)) {
           throw new Error(`plugin ${id} was not pinned: ${JSON.stringify(pinned)}`);

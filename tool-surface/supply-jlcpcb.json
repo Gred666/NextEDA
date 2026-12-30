@@ -3,12 +3,12 @@
   "tools": [
     {
       "name": "stock_check",
-      "description": "Stock and USD unit price of LCSC parts at JLCPCB, for single codes or a whole BOM. Run it before an order. Lists short, out-of-stock, price-increased and unknown parts; never read unknown or sample data as in stock. A live answer also writes supply.json (`supplyFile`), which datasheet_check_selection takes as supplyPath: pass that file (under a host, its nexteda://run/ link from the result), never retype stock numbers.",
+      "title": "查库存和价格",
+      "description": "Stock and USD unit price of LCSC parts at JLCPCB, for single codes or a whole BOM. Run it before an order. Lists short, out-of-stock, price-increased and unknown parts; never read unknown as in stock. It also writes supply.json (`supplyFile`), which datasheet_check_selection takes as supplyPath: pass that file (under a host, its nexteda://run/ link from the result), never retype stock numbers.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": true,
-        "readOnlyHint": true,
-        "title": "查库存和价格"
+        "readOnlyHint": true
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -17,8 +17,8 @@
             "minimum": 1,
             "type": "integer"
           },
-          "bomFile": {
-            "description": "absolute path of an exported BOM (CSV/TSV), instead of items",
+          "bomText": {
+            "description": "the text of an exported BOM (CSV/TSV) with its header row, instead of items; this plugin reads no files",
             "type": "string"
           },
           "candidates": {
@@ -48,6 +48,13 @@
             },
             "maxItems": 1000,
             "type": "array"
+          },
+          "previousUnitPricesUsd": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "description": "unit prices of an earlier check by LCSC code; higher ones now are listed",
+            "type": "object"
           }
         },
         "type": "object"

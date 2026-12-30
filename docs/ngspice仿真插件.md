@@ -69,7 +69,6 @@
     - `filesystem`: `"project-readonly"`（读取用户工程中的 `.cir`/`.lib`/PADS `.asc`）
     - `output`: `"run-dir"`（写入网表副本、日志、波形 CSV/SVG 与结构化报告）
     - `network`: `"none"`
-    - `credentials`: `[]`
     - `externalBinary`: `["ngspice"]`
 - **`ngspice_con.exe` 定位优先级**（兼容宿主 12 变量白名单，绝不信任工程目录内的同名 exe 防目录劫持）：
   1. 宿主同目录随带路径：`<host_exe_dir>/ngspice/bin/ngspice_con.exe`（若 #259 安装包选择内置 19.23 MB 最小运行集，开箱即用）；

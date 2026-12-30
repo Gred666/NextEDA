@@ -160,7 +160,7 @@ fn write(root: &Path, knowledge: &Value) -> Result<()> {
         "license": "LicenseRef-Proprietary",
         "files": files,
         "contentSha256": compute_pack_content_sha256(root, &files)?,
-        "permissions": { "filesystem": "none", "network": "none", "credentials": [], "externalBinary": [] },
+        "permissions": { "filesystem": "none", "network": "none", "externalBinary": [] },
         "signature": { "publisher": "local", "status": "unsigned-local" },
     });
     fs::write(

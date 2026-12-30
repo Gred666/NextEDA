@@ -20,7 +20,7 @@ test("manifest conforms to Layer 1 pack + views spec, offline CSP rules, and exa
   assert.equal(m.entry, undefined);
   assert.deepEqual(m.files, ["NOTICE", "board.html"]);
   assert.deepEqual(m.views, [{ id: "board3d", title: "3D", file: "board.html" }]);
-  assert.deepEqual(m.permissions, { filesystem: "none", output: "none", network: "none", credentials: [], externalBinary: [] });
+  assert.deepEqual(m.permissions, { filesystem: "none", output: "none", network: "none", externalBinary: [] });
   assert.equal(computeContentSha256(DIR, m.files), m.contentSha256);
 
   const html = fs.readFileSync(path.join(DIR, "board.html"), "utf8");

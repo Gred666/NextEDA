@@ -11,7 +11,7 @@ Layer 2 standard MCP process plugin (`kind: "process"`, `license: "Apache-2.0"`,
 
 - **Zero Silent Errors**: a parameter receives `evidenceSource: "datasheet"` only when `textLayer == "ok"`, `agreement == "agreed"`, and `textCheck == "match"`. Any disagreement, missing glyph, garbled glyph (`\uFFFD`/`\uFFFE`/PUA), or image-only scanned page is marked `evidenceSource: "unverified"` with an automatic 200 DPI PNG crop written into the host-assigned run directory (`_meta["io.nexteda/runDir"]`).
 - **SHA-256 Byte Binding**: reads the PDF once into memory (capped at 50 MiB / 500 pages, rejecting symlinks and encrypted files) and binds every output fact to the exact file SHA-256.
-- **Zero Network & Minimal Permissions**: `filesystem: "project-readonly"`, `output: "run-dir"`, `network: "none"`, `credentials: []`, `externalBinary: []`.
+- **Zero Network & Minimal Permissions**: `filesystem: "project-readonly"`, `output: "run-dir"`, `network: "none"`, `externalBinary: []`.
 
 ## Part Selection Check
 

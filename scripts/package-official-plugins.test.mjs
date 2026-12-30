@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
+import { buildPlugins } from "./build-plugins.mjs";
 import {
   buildDeterministicZip,
   crc32,
@@ -17,7 +18,7 @@ import {
 } from "./package-official-plugins.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const PLUGINS_ROOT = path.join(REPO_ROOT, "plugins");
+const PLUGINS_ROOT = buildPlugins();
 
 /** Minimal ZIP reader to verify every emitted archive's central directory, CRC-32, and bytes. */
 function readZipEntries(buf) {
@@ -144,7 +145,7 @@ test("inspectPortablePlugin refuses tampered contentSha256 and symlinks", () => 
         license: "Apache-2.0",
         files: ["a.txt"],
         contentSha256: "0".repeat(64),
-        permissions: { filesystem: "none", network: "none", credentials: [], externalBinary: [] },
+        permissions: { filesystem: "none", network: "none", externalBinary: [] },
         signature: { publisher: "official", status: "unsigned-local" },
       }),
     );
@@ -188,4 +189,14 @@ test("a signed index needs its sequence and expiry said out loud", () => {
   const signed = ["--out", "x", "--index-key", "k"];
   assert.throws(() => parseCliArgs(signed), /requires --sequence and --expires/);
   parseCliArgs([...signed, "--sequence", "2", "--expires", "2027-03-31T00:00:00Z"]);
+});
+
+test("a compiled plugin brings its licences and does not name the computer it was built on", () => {
+  const dir = path.join(PLUGINS_ROOT, "supply-jlcpcb");
+  const wasm = fs.readFileSync(path.join(dir, "nexteda-supply-jlcpcb.wasm"));
+  assert.equal(wasm.subarray(0, 4).toString("latin1"), "\0asm");
+  for (const place of [os.homedir(), REPO_ROOT]) {
+    assert.ok(!wasm.includes(place), `${place} is in the program`);
+  }
+  assert.match(fs.readFileSync(path.join(dir, "THIRD-PARTY-NOTICES.txt"), "utf8"), /- serde_json .* License: MIT/);
 });

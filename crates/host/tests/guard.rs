@@ -548,9 +548,11 @@ fn the_credential_helper_refuses_a_command() -> Result<()> {
     assert!(cargo.status()?.success(), "cannot build nexteda-cred");
 
     let f = Fixture::new()?;
-    let on_host = |action: &str, input: &str| -> Result<Output> {
-        let mut child = Command::new(HOST)
-            .args(["credentials", action, "jlcpcb-openapi"])
+    let helper = Path::new(HOST).with_file_name("nexteda-cred.exe");
+    let purpose = "a".repeat(64);
+    let on_host = |args: &[&str], input: &str| -> Result<Output> {
+        let mut child = Command::new(&helper)
+            .args(args)
             .env("NEXTEDA_DATA_DIR", &f.data)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -559,16 +561,15 @@ fn the_credential_helper_refuses_a_command() -> Result<()> {
         child.stdin.take().unwrap().write_all(input.as_bytes())?;
         Ok(child.wait_with_output()?)
     };
-    let helper = Path::new(HOST).with_file_name("nexteda-cred.exe");
-    let get = format!("\"{}\" get jlcpcb-openapi", helper.display());
-    let remove = format!("\"{HOST}\" credentials remove jlcpcb-openapi");
+    let get = format!("\"{}\" get li.stock {purpose}", helper.display());
+    let remove = format!("\"{HOST}\" credentials remove li.stock");
 
-    let saved = on_host("set", "app\naccess\nmade-up-secret\n")?;
+    let saved = on_host(&["set", "li.stock", &purpose, "key"], "made-up-secret\n")?;
     // Nothing may fail between here and the last `remove`, or the key stays behind.
     let plain = f.plain_with_data(&get);
     let tried = [f.guarded(&get), f.guarded(&remove)];
-    let status = on_host("status", "");
-    let cleaned = on_host("remove", "")?;
+    let status = on_host(&["status", "li.stock", &purpose], "");
+    let cleaned = on_host(&["remove", "li.stock"], "")?;
 
     assert!(saved.status.success(), "{}", text(&saved));
     assert!(text(&plain?).contains("made-up-secret"));
@@ -580,8 +581,8 @@ fn the_credential_helper_refuses_a_command() -> Result<()> {
         assert!(!said.contains("made-up-secret"), "{said}");
     }
     let status = text(&status?);
-    assert!(status.contains("a key is saved"), "{status}");
-    assert!(text(&cleaned).contains("removed"), "{}", text(&cleaned));
+    assert!(status.contains("录入过了"), "{status}");
+    assert!(text(&cleaned).contains("删掉了"), "{}", text(&cleaned));
     Ok(())
 }
 

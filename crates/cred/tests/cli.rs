@@ -1,6 +1,5 @@
 //! Standalone `nexteda-cred` CLI & helper protocol tests (#595).
 
-use serde_json::Value;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -29,40 +28,34 @@ fn run(data_dir: &Path, args: &[&str], stdin: &str) -> (bool, String) {
 }
 
 #[test]
-fn version_sample_status_and_get_protocol_work_end_to_end() {
+fn what_it_refuses_it_refuses_without_printing_secrets() {
     let dir = tempfile::tempdir().unwrap();
-    let (ok, ver) = run(dir.path(), &["--version"], "");
-    assert!(ok && ver.contains("nexteda-cred"), "{ver}");
-
-    let (ok, text) = run(dir.path(), &["sample", "jlcpcb-openapi"], "");
-    assert!(ok && text.contains("not live data"), "{text}");
-    let (ok, text) = run(dir.path(), &["status", "jlcpcb-openapi"], "");
-    assert!(ok && text.contains("sample mode"), "{text}");
-
-    let (ok, json_out) = run(dir.path(), &["get", "jlcpcb-openapi"], "");
-    assert!(ok, "{json_out}");
-    let parsed: Value = serde_json::from_str(json_out.trim()).unwrap();
-    assert_eq!(parsed["mode"], "sample");
-}
-
-#[test]
-fn bad_keys_and_extra_args_are_refused_without_printing_secrets() {
-    let dir = tempfile::tempdir().unwrap();
+    let purpose = "a".repeat(64);
+    let (ok, text) = run(dir.path(), &["--version"], "");
+    assert!(ok && text.contains("nexteda-cred"), "{text}");
     let (ok, text) = run(
         dir.path(),
-        &["set", "jlcpcb-openapi"],
-        "app-1\nACCESS-VALUE\nSECRET VALUE\n",
+        &["set", "li.stock", &purpose, "id", "secret"],
+        "SHOWN-NOWHERE\nSECRET VALUE\n",
     );
-    assert!(!ok && text.contains("SecretKey"), "{text}");
     assert!(
-        !text.contains("ACCESS-VALUE") && !text.contains("SECRET VALUE"),
+        !ok && text.contains("secret 是 1 到 512 个英文字符"),
         "{text}"
     );
-    let (ok, text) = run(dir.path(), &["sample", "other"], "");
-    assert!(!ok && text.contains("unknown credential"), "{text}");
-    let (ok, _) = run(dir.path(), &["set", "jlcpcb-openapi", "a-key"], "");
-    assert!(!ok);
+    assert!(
+        !text.contains("SHOWN-NOWHERE") && !text.contains("SECRET VALUE"),
+        "{text}"
+    );
+    for bad in [
+        &["set", "li.stock", &purpose][..],
+        &["get", "li.stock"],
+        &["remove", "li.stock", &purpose],
+        &["list"],
+    ] {
+        let (ok, text) = run(dir.path(), bad, "");
+        assert!(!ok && text.contains("usage"), "{bad:?}: {text}");
+    }
     // Without the data directory it would look under another account name.
-    let (ok, text) = run(Path::new(""), &["status", "jlcpcb-openapi"], "");
+    let (ok, text) = run(Path::new(""), &["status", "li.stock", &purpose], "");
     assert!(!ok && text.contains("nexteda-host credentials"), "{text}");
 }

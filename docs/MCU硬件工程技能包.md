@@ -88,7 +88,6 @@ plugins/pack-mcu-hardware-skills/
     "filesystem": "none",
     "output": "none",
     "network": "none",
-    "credentials": [],
     "externalBinary": []
   },
   "signature": {

@@ -16,13 +16,18 @@
 //     crates compiled into the staged executables (`third-party.mjs`)
 //   - Hard build gate: executes `<out>/nexteda-host[.exe] plugins <out>/plugins`
 import { spawnSync } from "node:child_process";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { buildPlugins } from "../../../scripts/build-plugins.mjs";
+import {
+  computePluginContentSha256,
+  resolveSafePluginFile,
+  sha256File,
+} from "../../../scripts/plugin-files.mjs";
 import { collectThirdParty, renderPackages } from "./third-party.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -33,7 +38,6 @@ const BARE_ENTRY_RE = /^[A-Za-z0-9_-]+$/;
 const NODE_SCRIPT_EXTS = [".mjs", ".cjs", ".js"];
 const EXE_SUFFIX = process.platform === "win32" ? ".exe" : "";
 const SUBPROCESS_TIMEOUT_MS = 30_000;
-const HASH_CHUNK_BYTES = 256 * 1024;
 const KNOWN_CLI_FLAGS = new Set([
   "--target-dir",
   "--out",
@@ -54,75 +58,12 @@ const KNOWN_CLI_FLAGS = new Set([
 export const NET_PROBE_SCRIPT =
   "try { const s = require('net').connect(9, '127.0.0.1'); s.on('connect', () => { s.destroy(); console.log('ALLOWED'); }); s.on('error', (e) => console.log(e.code || e.message)); } catch (e) { console.log(e.code || e.message); }";
 
-/** Stream-hash a file with a fixed 256 KiB buffer (avoids 100 MiB RAM spikes on node.exe). */
-export function sha256File(filePath) {
-  const hash = crypto.createHash("sha256");
-  const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
-  const fd = fs.openSync(filePath, "r");
-  try {
-    while (true) {
-      const bytesRead = fs.readSync(fd, buf, 0, buf.length, null);
-      if (bytesRead === 0) break;
-      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
-    }
-  } finally {
-    fs.closeSync(fd);
-  }
-  return hash.digest("hex");
-}
-
 /** Match crates/host/src/plugins.rs `plugin_tool_slug`. */
 export function pluginToolSlug(pluginId) {
   if (typeof pluginId !== "string" || !/^[a-z0-9](?:[a-z0-9]|[.-](?=[a-z0-9]))*$/.test(pluginId)) {
     throw new Error(`invalid plugin id for tool namespacing: ${JSON.stringify(pluginId)}`);
   }
   return pluginId.replace(/[.-]/g, "_");
-}
-
-/** Match crates/host/src/plugins.rs `compute_plugin_content_sha256` byte-for-byte. */
-export function computePluginContentSha256(pluginDir, files) {
-  const sorted = [...new Set(files)].sort();
-  const hash = crypto.createHash("sha256");
-  for (const rel of sorted) {
-    const safePath = resolveSafePluginFile(pluginDir, rel);
-    const digest = sha256File(safePath);
-    hash.update(`${rel}\0${digest}\n`);
-  }
-  return hash.digest("hex");
-}
-
-export function resolveSafePluginFile(rootDir, relPath) {
-  if (typeof relPath !== "string" || !relPath.length) {
-    throw new Error("empty relative path in plugin manifest");
-  }
-  if (relPath.includes("\0") || relPath.includes("\\")) {
-    throw new Error(`unsafe relative path in manifest: ${relPath}`);
-  }
-  if (relPath.startsWith("/") || /^[A-Za-z]:/.test(relPath)) {
-    throw new Error(`absolute path rejected in manifest: ${relPath}`);
-  }
-  const parts = relPath.split("/");
-  for (const p of parts) {
-    if (!p || p === "." || p === "..") {
-      throw new Error(`path traversal or empty segment rejected in manifest: ${relPath}`);
-    }
-  }
-  // Check every path component for symlinks/reparse points.
-  let cur = rootDir;
-  for (let i = 0; i < parts.length; i++) {
-    cur = path.join(cur, parts[i]);
-    const st = fs.lstatSync(cur);
-    if (st.isSymbolicLink()) {
-      throw new Error(`symbolic link rejected in plugin tree: ${relPath}`);
-    }
-    if (i < parts.length - 1 && !st.isDirectory()) {
-      throw new Error(`expected directory along path: ${relPath}`);
-    }
-    if (i === parts.length - 1 && !st.isFile()) {
-      throw new Error(`expected regular file in manifest: ${relPath}`);
-    }
-  }
-  return cur;
 }
 
 function lstatOrNull(filePath) {
@@ -482,7 +423,7 @@ function checkSeedCache(outDir, exeSuffix, seeded) {
 
 export async function stageResources(opts) {
   const repoRoot = path.resolve(opts.repoRoot ?? DEFAULT_REPO_ROOT);
-  const pluginsSrcRoot = path.resolve(opts.pluginsDir ?? path.join(repoRoot, "plugins"));
+  const pluginsSrcRoot = path.resolve(opts.pluginsDir ?? buildPlugins({ repoRoot }));
   const targetDir = path.resolve(opts.targetDir);
   const outDir = path.resolve(opts.outDir);
   const exeSuffix = opts.exeSuffix ?? EXE_SUFFIX;
@@ -600,9 +541,6 @@ export async function stageResources(opts) {
     const manifest = JSON.parse(fs.readFileSync(manifestSrc, "utf8"));
     if (!manifest.id || !Array.isArray(manifest.files) || typeof manifest.contentSha256 !== "string") {
       throw new Error(`invalid plugin manifest at ${manifestSrc}`);
-    }
-    if (manifest.kind === "wasm") {
-      throw new Error(`plugin ${manifest.id} uses reserved kind="wasm", unsupported in NextEDA v2`);
     }
     if (seenIds.has(manifest.id)) {
       throw new Error(`duplicate plugin id: ${manifest.id}`);

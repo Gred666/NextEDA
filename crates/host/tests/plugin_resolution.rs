@@ -101,7 +101,7 @@ fn lay_out(root: &Path, plugins: &Path, entry: &str, extra: Value) -> PathBuf {
         .parent()
         .unwrap()
         .join("examples")
-        .join(exe("credential_probe"));
+        .join(exe("plugin_probe"));
     assert!(
         probe.is_file(),
         "build it first: cargo build -p nexteda-host --examples"
@@ -159,25 +159,14 @@ fn a_development_build_runs_only_the_executable_next_to_the_host() {
 }
 
 #[test]
-fn an_installed_layout_gives_the_credentialed_entry_the_same_rule() {
+fn an_installed_layout_has_the_same_rule() {
     let dir = tempfile::tempdir().unwrap();
     let resources = dir.path().join("resources");
     let plugins = resources.join("plugins");
     fs::create_dir_all(&resources).unwrap();
     let host = resources.join(exe("nexteda-host"));
     fs::copy(env!("CARGO_BIN_EXE_nexteda-host"), &host).unwrap();
-    let entry = "nexteda-supply-jlcpcb";
-    let probe = lay_out(
-        dir.path(),
-        &plugins,
-        entry,
-        json!({
-            "id": "nexteda.supply-jlcpcb",
-            "permissions": {
-                "filesystem": "none", "network": "allowlist:open.jlcpcb.com",
-                "credentials": ["jlcpcb-openapi"], "externalBinary": [],
-            },
-        }),
-    );
-    assert_only_next_to_host(&host, dir.path(), &plugins, entry, &probe);
+    let entry = format!("probe-{}", std::process::id());
+    let probe = lay_out(dir.path(), &plugins, &entry, json!({}));
+    assert_only_next_to_host(&host, dir.path(), &plugins, &entry, &probe);
 }
