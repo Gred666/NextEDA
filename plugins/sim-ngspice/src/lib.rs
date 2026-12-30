@@ -1,24 +1,21 @@
-//! Layer 2 standard MCP process plugin (`nexteda.sim-ngspice`) for supervised external
-//! `ngspice` batch circuit simulation, static SPICE security pre-checks, honest model-tier
-//! verdicts, and Buck transient/AC stability analysis.
+//! `nexteda.sim-ngspice`: batch circuit simulation with the user's ngspice, static checks of what
+//! is given to it, honest model-tier verdicts, and Buck transient and AC stability analysis.
+//! The plugin is WebAssembly; the host runs ngspice for it.
 
 pub mod buck;
-pub mod discover;
-pub mod mcp;
 pub mod netlist;
 pub mod runner;
 pub mod security;
+pub mod sim;
+pub mod tools;
 pub mod waveform;
 
 pub use buck::{BuckAnalyzeParams, BuckAnalyzeReport, BuckThresholds, analyze_buck};
-pub use discover::{DiscoverySource, ProbeReport, discover_ngspice, probe_ngspice};
-pub use mcp::{NgspiceMcpServer, serve_stdio};
 pub use netlist::{ComponentModelStatus, NetlistModelReport, check_netlist_models};
 pub use runner::{AnalysisType, ModelTier, RunParams, RunReport, run_ngspice};
-pub use security::{
-    SecurityError, SecurityErrorKind, check_encrypted_content, check_spice_security,
-    validate_run_dir,
-};
+pub use security::{SecurityError, SecurityErrorKind};
+pub use sim::{NotRun, ProbeReport, Sim, probe};
+pub use tools::serve_stdio;
 pub use waveform::{WaveformSeries, downsample_min_max, parse_wrdata, render_svg, write_csv};
 
 pub const DEFAULT_TIMEOUT_SECS: u64 = 30;

@@ -6,32 +6,120 @@
 
 use anyhow::Result;
 use nexteda_plugin_sdk::EvidenceSource;
+use nexteda_plugin_sdk::programs::{ProgramEnd, ProgramWant};
 use nexteda_sim_ngspice::buck::{BuckAnalyzeParams, BuckThresholds, analyze_buck};
-use nexteda_sim_ngspice::discover::{discover_ngspice, probe_ngspice};
 use nexteda_sim_ngspice::runner::{AnalysisType, ModelTier, RunParams, run_ngspice};
+use nexteda_sim_ngspice::security::Models;
+use nexteda_sim_ngspice::sim::{Sim, probe};
+use nexteda_sim_ngspice::{BuckAnalyzeReport, RunReport};
 use std::fs;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-fn live_ngspice_or_skip() -> Option<PathBuf> {
-    if let Some(found) = discover_ngspice(&[]) {
-        return Some(found.path);
+/// Runs ngspice from `PATH`, as the host's `nexteda-run` does for the plugin; that one, its search
+/// and its limits are tested in `crates/run`, and both together by test case 2.
+fn ngspice(run_dir: &Path, want: &ProgramWant) -> Result<ProgramEnd, String> {
+    let name = if cfg!(windows) {
+        "ngspice_con"
+    } else {
+        "ngspice"
+    };
+    let began = Instant::now();
+    let mut child = Command::new(name)
+        .args(&want.args)
+        .current_dir(run_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{name}: {e}"))?;
+    fn all(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            let _ = pipe.read_to_end(&mut said);
+            String::from_utf8_lossy(&said).into_owned()
+        })
+    }
+    let (out, err) = (
+        all(child.stdout.take().unwrap()),
+        all(child.stderr.take().unwrap()),
+    );
+    let limit = Duration::from_secs(want.timeout_secs.unwrap());
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if began.elapsed() > limit {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    Ok(ProgramEnd {
+        exit_code: status.and_then(|status| status.code()),
+        timed_out: status.is_none(),
+        duration_ms: began.elapsed().as_millis() as u64,
+        stdout: out.join().unwrap(),
+        stderr: err.join().unwrap(),
+        cut: false,
+        path: name.to_owned(),
+    })
+}
+
+fn with_sim<T>(run_dir: &Path, work: impl FnOnce(&mut Sim) -> T) -> T {
+    work(&mut Sim {
+        run_dir,
+        host: &mut |want| ngspice(run_dir, want),
+        files: Vec::new(),
+    })
+}
+
+fn run(run_dir: &Path, params: &RunParams) -> Result<RunReport> {
+    with_sim(run_dir, |sim| run_ngspice(sim, params))
+}
+
+fn analyze(run_dir: &Path, params: &BuckAnalyzeParams) -> Result<BuckAnalyzeReport> {
+    with_sim(run_dir, |sim| analyze_buck(sim, params))
+}
+
+fn params(
+    netlist: &str,
+    model_tier: ModelTier,
+    analysis_type: AnalysisType,
+    timeout_secs: u64,
+) -> RunParams {
+    RunParams {
+        netlist_path: None,
+        inline_netlist: Some(netlist.to_owned()),
+        model_paths: Vec::new(),
+        model_tier,
+        analysis_type,
+        timeout_secs: Some(timeout_secs),
+        max_points: Some(1000),
+    }
+}
+
+/// Whether ngspice is here; CI says that it has to be.
+fn live() -> bool {
+    let probe = with_sim(Path::new("."), probe);
+    if probe.found {
+        return true;
     }
     if std::env::var_os("NEXTEDA_REQUIRE_LIVE_NGSPICE").is_some() {
-        panic!("NEXTEDA_REQUIRE_LIVE_NGSPICE=1 is set, but ngspice was not found");
+        panic!("NEXTEDA_REQUIRE_LIVE_NGSPICE=1 is set, but ngspice does not work: {probe:?}");
     }
-    eprintln!("skipping live_ngspice test: ngspice not installed on PATH or standard directories");
-    None
+    eprintln!("skipping live_ngspice test: no ngspice on PATH");
+    false
 }
 
 #[test]
 fn live_first_order_rc_lowpass_verifies_3db_and_minus_45_deg_units() -> Result<()> {
-    let Some(bin) = live_ngspice_or_skip() else {
+    if !live() {
         return Ok(());
-    };
-    let probe = probe_ngspice(&[]);
-    assert!(probe.found, "probe must succeed: {probe:?}");
-    assert_eq!(probe.evidence_source, EvidenceSource::Tool);
-
+    }
     // f_c = 1 / (2*pi*1k*159.1549n) = 1000.0 Hz -> |H(fc)| = -3.0103 dB, phase = -45.0 deg
     let rc_cir = r#"* First-order RC low-pass filter benchmark (fc = 1.000 kHz)
 Vin in 0 DC 0 AC 1
@@ -56,17 +144,9 @@ quit
     let run_dir = tmp.path().join("run-rc");
     fs::create_dir(&run_dir)?;
 
-    let report = run_ngspice(
+    let report = run(
         &run_dir,
-        &RunParams {
-            inline_netlist: Some(rc_cir.to_owned()),
-            model_tier: ModelTier::BehavioralAverage,
-            analysis_type: AnalysisType::Ac,
-            timeout_secs: 30,
-            max_points: 1000,
-            binary_override: Some(bin),
-            ..Default::default()
-        },
+        &params(rc_cir, ModelTier::BehavioralAverage, AnalysisType::Ac, 30),
     )?;
 
     assert_eq!(report.status, "ok", "RC sim failed: {report:?}");
@@ -93,9 +173,9 @@ quit
 
 #[test]
 fn live_case2_buck_12v_to_5v_2a_transient_ac_and_honest_unverified_verdict() -> Result<()> {
-    let Some(bin) = live_ngspice_or_skip() else {
+    if !live() {
         return Ok(());
-    };
+    }
     let tmp = tempfile::tempdir()?;
     let run_dir = tmp.path().join("run-buck");
     fs::create_dir(&run_dir)?;
@@ -104,7 +184,7 @@ fn live_case2_buck_12v_to_5v_2a_transient_ac_and_honest_unverified_verdict() -> 
         vin_v: 12.0,
         vout_target_v: 5.0,
         iout_nominal_a: 2.0,
-        iout_step_from_a: 1.0,
+        iout_step_from_a: Some(1.0),
         fsw_hz: 580_000.0,
         l_uh: 4.7,
         l_dcr_ohm: 0.03,
@@ -123,11 +203,9 @@ fn live_case2_buck_12v_to_5v_2a_transient_ac_and_honest_unverified_verdict() -> 
             min_efficiency: Some(0.80),
             min_phase_margin_deg: Some(45.0),
         }),
-        max_points: 2000,
-        binary_override: Some(bin),
     };
 
-    let rep = analyze_buck(&run_dir, &params)?;
+    let rep = analyze(&run_dir, &params)?;
     eprintln!(
         "[live Buck] version={:?} verdict={} vout_2a={:.4}V ripple={:.2}mVpp eff={:.4} f_cross={:.1}Hz pm={:.2}deg corners={}",
         rep.ngspice_version,
@@ -214,9 +292,9 @@ fn live_case2_buck_12v_to_5v_2a_transient_ac_and_honest_unverified_verdict() -> 
 
 #[test]
 fn live_timeout_kills_ngspice_and_releases_run_directory() -> Result<()> {
-    let Some(bin) = live_ngspice_or_skip() else {
+    if !live() {
         return Ok(());
-    };
+    }
     let tmp = tempfile::tempdir()?;
     let run_dir = tmp.path().join("run-timeout");
     fs::create_dir(&run_dir)?;
@@ -246,24 +324,21 @@ fn live_timeout_kills_ngspice_and_releases_run_directory() -> Result<()> {
          .end\n",
     );
 
-    let rep = run_ngspice(
+    let rep = run(
         &run_dir,
-        &RunParams {
-            inline_netlist: Some(slow_cir.to_owned()),
-            model_tier: ModelTier::BehavioralSwitching,
-            analysis_type: AnalysisType::Tran,
-            timeout_secs: 1,
-            max_points: 1000,
-            binary_override: Some(bin),
-            ..Default::default()
-        },
+        &params(
+            &slow_cir,
+            ModelTier::BehavioralSwitching,
+            AnalysisType::Tran,
+            1,
+        ),
     )?;
     eprintln!(
         "[live Timeout] status={} elapsed_ms={} evidence={:?}",
         rep.status, rep.elapsed_ms, rep.evidence_source
     );
     assert_eq!(rep.status, "timed_out");
-    assert_eq!(rep.error_kind.as_deref(), Some("timed_out"));
+    assert_eq!(rep.error_kind, Some("timed_out"));
     assert_eq!(rep.evidence_source, EvidenceSource::Unverified);
 
     // Must immediately unlock and delete run_dir on Windows (no WinError 32)
@@ -274,148 +349,34 @@ fn live_timeout_kills_ngspice_and_releases_run_directory() -> Result<()> {
 
 #[test]
 fn live_convergence_failure_reports_unverified() -> Result<()> {
-    let Some(bin) = live_ngspice_or_skip() else {
+    if !live() {
         return Ok(());
-    };
+    }
     let tmp = tempfile::tempdir()?;
     let run_dir = tmp.path().join("run-short");
     fs::create_dir(&run_dir)?;
 
     // Two conflicting ideal voltage sources in parallel create a singular matrix / fatal error
     let bad_cir = "* Shorted ideal voltage sources\nV1 n1 0 DC 5\nV2 n1 0 DC 12\n.op\n.control\nset noaskquit\nrun\nquit\n.endc\n.end\n";
-    let rep = run_ngspice(
+    let rep = run(
         &run_dir,
-        &RunParams {
-            inline_netlist: Some(bad_cir.to_owned()),
-            model_tier: ModelTier::BehavioralAverage,
-            analysis_type: AnalysisType::Op,
-            timeout_secs: 10,
-            max_points: 100,
-            binary_override: Some(bin),
-            ..Default::default()
-        },
+        &params(bad_cir, ModelTier::BehavioralAverage, AnalysisType::Op, 10),
     )?;
     eprintln!(
         "[live ConvergenceFail] status={} issues={:?}",
         rep.status, rep.convergence_issues
     );
     assert_eq!(rep.status, "convergence_failed");
-    assert_eq!(rep.error_kind.as_deref(), Some("convergence_failed"));
+    assert_eq!(rep.error_kind, Some("convergence_failed"));
     assert_eq!(rep.evidence_source, EvidenceSource::Unverified);
     Ok(())
 }
 
 #[test]
-fn live_cross_process_mcp_stdio_rc_and_run_dir() -> Result<()> {
-    let Some(_bin) = live_ngspice_or_skip() else {
-        return Ok(());
-    };
-    use serde_json::{Value, json};
-    use std::io::{BufRead, BufReader, Write};
-    use std::process::{Command, Stdio};
-
-    let tmp = tempfile::tempdir()?;
-    let run_rc = tmp.path().join("mcp-rc");
-    fs::create_dir(&run_rc)?;
-
-    let exe = env!("CARGO_BIN_EXE_nexteda-ngspice");
-    let mut child = Command::new(exe)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    fn call_rpc(
-        stdin: &mut std::process::ChildStdin,
-        stdout: &mut BufReader<std::process::ChildStdout>,
-        req: Value,
-    ) -> Result<Value> {
-        writeln!(stdin, "{}", serde_json::to_string(&req)?)?;
-        stdin.flush()?;
-        let mut line = String::new();
-        stdout.read_line(&mut line)?;
-        Ok(serde_json::from_str(&line)?)
-    }
-
-    let _init = call_rpc(
-        &mut stdin,
-        &mut stdout,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {},
-                "clientInfo": { "name": "live-test", "version": "0.1.0" }
-            }
-        }),
-    )?;
-    writeln!(
-        stdin,
-        "{}",
-        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })
-    )?;
-    stdin.flush()?;
-
-    let probe = call_rpc(
-        &mut stdin,
-        &mut stdout,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": { "name": "ngspice_probe", "arguments": {} }
-        }),
-    )?;
-    assert_eq!(probe["result"]["isError"], false);
-    assert_eq!(probe["result"]["structuredContent"]["found"], true);
-
-    let rc_cir = "* RC MCP\nVin in 0 DC 0 AC 1\nR1 in out 1k\nC1 out 0 159.1549n\n.control\nset noaskquit\nset units=degrees\nac dec 100 10 100k\nlet mag_db = db(v(out))\nlet ph_deg = cph(v(out))\nmeas ac gain_1k FIND mag_db AT=1000\nmeas ac phase_1k FIND ph_deg AT=1000\nwrdata raw_wave.txt mag_db\nquit\n.endc\n.end\n";
-    let run_resp = call_rpc(
-        &mut stdin,
-        &mut stdout,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "ngspice_run",
-                "arguments": {
-                    "inlineNetlist": rc_cir,
-                    "modelTier": "behavioral_average",
-                    "analysisType": "ac",
-                    "timeoutSecs": 20
-                },
-                "_meta": { "io.nexteda/runDir": run_rc.to_string_lossy().replace('\\', "/") }
-            }
-        }),
-    )?;
-    assert_eq!(run_resp["result"]["isError"], false, "resp={run_resp}");
-    let sc = &run_resp["result"]["structuredContent"];
-    assert_eq!(sc["status"], "ok");
-    assert_eq!(sc["pathsRelativeToRunDir"], true);
-    let g = sc["measurements"]["gain_1k"].as_f64().unwrap();
-    let p = sc["measurements"]["phase_1k"].as_f64().unwrap();
-    assert!((g - (-3.0103)).abs() <= 0.05, "gain={g}");
-    assert!((p - (-45.0)).abs() <= 0.5, "phase={p}");
-    assert!(run_rc.join("result.json").is_file());
-    assert!(run_rc.join("waveform.svg").is_file());
-
-    drop(stdin);
-    let status = child.wait()?;
-    assert!(status.success());
-    Ok(())
-}
-
-#[test]
 fn live_failed_meas_and_non_utf8_log_are_parsed_reliably() -> Result<()> {
-    let Some(bin) = live_ngspice_or_skip() else {
+    if !live() {
         return Ok(());
-    };
+    }
     let tmp = tempfile::tempdir()?;
     let run_dir = tmp.path().join("run-meas-fail");
     fs::create_dir(&run_dir)?;
@@ -434,17 +395,9 @@ fn live_failed_meas_and_non_utf8_log_are_parsed_reliably() -> Result<()> {
                .endc\n\
                .end\n";
 
-    let rep = run_ngspice(
+    let rep = run(
         &run_dir,
-        &RunParams {
-            inline_netlist: Some(cir.to_owned()),
-            model_tier: ModelTier::BehavioralAverage,
-            analysis_type: AnalysisType::Tran,
-            timeout_secs: 15,
-            max_points: 100,
-            binary_override: Some(bin),
-            ..Default::default()
-        },
+        &params(cir, ModelTier::BehavioralAverage, AnalysisType::Tran, 15),
     )?;
     assert_eq!(rep.status, "ok");
     assert!(
@@ -458,16 +411,12 @@ fn live_failed_meas_and_non_utf8_log_are_parsed_reliably() -> Result<()> {
 
 /// Review 2026-12-20: run each escape the checker used to miss through real ngspice, without
 /// the checker, and show that it reaches a shell or writes outside the run directory; then show
-/// that `check_spice_security` now rejects it.
+/// that `Models::check` now rejects it.
 #[test]
 fn live_review_escapes_really_execute_in_ngspice_and_are_now_rejected() -> Result<()> {
-    use nexteda_sim_ngspice::runner::execute_child_with_timeout;
-    use nexteda_sim_ngspice::security::check_spice_security;
-    use std::time::Duration;
-
-    let Some(bin) = live_ngspice_or_skip() else {
+    if !live() {
         return Ok(());
-    };
+    }
     let tmp = tempfile::tempdir()?;
     let outside = tmp.path().join("outside");
     fs::create_dir(&outside)?;
@@ -512,14 +461,15 @@ fn live_review_escapes_really_execute_in_ngspice_and_are_now_rejected() -> Resul
     for (i, (name, cir, marker, must_act)) in cases.iter().enumerate() {
         let run_dir = tmp.path().join(format!("run-{i}"));
         fs::create_dir(&run_dir)?;
-        let rejected = check_spice_security(cir, &[], &run_dir).is_err();
+        let rejected = Models::default().check(cir, "netlist").is_err();
         fs::write(run_dir.join("attack.cir"), cir)?;
-        let outcome = execute_child_with_timeout(
-            &bin,
-            &["-b", "-n", "-o", "attack.log", "attack.cir"],
-            &run_dir,
-            Duration::from_secs(20),
-        )?;
+        let args = ["-b", "-n", "-o", "attack.log", "attack.cir"];
+        let want = ProgramWant {
+            program: "ngspice".to_owned(),
+            args: args.map(str::to_owned).to_vec(),
+            timeout_secs: Some(20),
+        };
+        let outcome = ngspice(&run_dir, &want).unwrap();
         let marker_path = if marker.is_absolute() {
             marker.clone()
         } else {

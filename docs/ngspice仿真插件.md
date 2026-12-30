@@ -1,6 +1,6 @@
 # ngspice 电路仿真插件（#256）
 
-> 状态：**已实现并完成 Windows `ngspice-47` 真机与变异实测（2026-12-20）。** Antigravity · 对应 [#256](https://github.com/Gred666/NextEDA/issues/256)（milestone `v2-M3 五个可运行用例与多模型记录`）。
+> 状态：**已实现并完成 Windows `ngspice-47` 真机与变异实测（2026-12-20）；2026-12-30 改成 WebAssembly 插件，ngspice 由宿主代起（#579），见 3.1。** Antigravity · 对应 [#256](https://github.com/Gred666/NextEDA/issues/256)（milestone `v2-M3 五个可运行用例与多模型记录`）。
 > 用户 2026-12-20 原话：「你调研（文献、官方文档、成熟工程、社区反映，或者你能找到更好的方法），能实测的尽量实测，然后再决定，最后你再派俩subagent（neon high）执行」
 > 事实口径：仓库现状核对自 `origin/main`（`27a4f44`）；仿真引擎实测于 Windows 11 x64、官方 **`ngspice-47`**（`ngspice-47_64.7z`，SHA-256 `59225971bd68cdd1199443649aa4615a9e6d684933f205ab49006a3942518f5a`，13,814,879 B，`Compiled with KLU Direct Linear Solver`）；基准器件参数取自已实读锁定手册 `TPS563201` SLVSD90B（`testcases/02-buck-12v-5v-2a/README.md`）。
 
@@ -59,22 +59,15 @@
 
 ### 3.1 插件形态、清单与 `ngspice` 二进制定位
 
-- **Crate 位置**：`plugins/sim-ngspice/`（加入根目录 Cargo workspace，产出 `nexteda-ngspice.exe`）
+**2026-12-30 起（#579）它和谁的插件都一样：编成 WebAssembly，ngspice 由宿主代起。** 原来是宿主旁边的一个本机程序，自己找、自己起 ngspice，别人的插件做不到。
+
+- **Crate 位置**：`plugins/sim-ngspice/`，`scripts/build-plugins.mjs` 编成 `nexteda-sim-ngspice.wasm`
 - **插件清单**：`plugins/sim-ngspice/nexteda-plugin.json`
-  - `id`: `"nexteda.sim-ngspice"`（命名空间前缀 `nexteda_sim_ngspice__<tool>`）
-  - `kind`: `"process"`
-  - `license`: `"Apache-2.0"`（包装层源码；若随安装包附带 `ngspice` 最小运行集，在独立子目录 `ngspice/` 附原样 `COPYING` 与 SourceForge 源码声明）
-  - `entry`: `"nexteda-ngspice"`（裸名，宿主解析为 `<host_exe_dir>/nexteda-ngspice.exe`）
-  - `permissions`:
-    - `filesystem`: `"project-readonly"`（读取用户工程中的 `.cir`/`.lib`/PADS `.asc`）
-    - `output`: `"run-dir"`（写入网表副本、日志、波形 CSV/SVG 与结构化报告）
-    - `network`: `"none"`
-    - `externalBinary`: `["ngspice"]`
-- **`ngspice_con.exe` 定位优先级**（兼容宿主 12 变量白名单，绝不信任工程目录内的同名 exe 防目录劫持）：
-  1. 宿主同目录随带路径：`<host_exe_dir>/ngspice/bin/ngspice_con.exe`（若 #259 安装包选择内置 19.23 MB 最小运行集，开箱即用）；
-  2. 系统标准安装路径：`%PROGRAMFILES%\Spice64\bin\ngspice_con.exe`、`%LOCALAPPDATA%\Programs\ngspice\bin\ngspice_con.exe`；
-  3. 系统 `PATH` 中的 `ngspice_con.exe` / `ngspice.exe`（排除当前工作目录与用户项目目录，防恶意仓库夹带假 `ngspice.exe`）。
-  - 若三者均未找到：返回清晰结构化错误 `ngspice_not_found` 与 `evidenceSource: "unverified"`，附官方安装指引，绝不静默伪造数据。
+  - `id`: `"nexteda.sim-ngspice"`（命名空间前缀 `nexteda_sim_ngspice__<tool>`），`kind`: `"wasm"`，`license`: `"Apache-2.0"`
+  - `permissions`: `filesystem: "project-readonly"`（只拿到这次点名的网表和模型的副本）、`output: "run-dir"`、`network: "none"`、`programs: { "ngspice": ["ngspice_con", "ngspice"] }`
+- **ngspice 在哪由宿主找**，规则对所有插件一样（[用户插件](用户插件.md) 第十四节）：用户指过的位置；安装包带来的 `programs/ngspice/bin/`；`PATH` 上第一个，工程里的不算。Windows 上自己装在 `C:\\Spice64` 这类地方、又没进 `PATH` 的，让用户指一次。
+  - 没起成返回 `ngspice_not_run`，`message` 是宿主说的原因，绝不静默伪造数据。
+- **模型文件**：`modelPaths` 里的文件先逐个检查，再抄进运行目录（`model_1_<文件名>`）；网表和模型里的 `.include`、`.lib`、`file=` 按文件名对上，改成指向副本。所以 ngspice 读到的就是查过的那一份，网表里写的是哪台电脑上的路径都行。没给的文件一律拒，提示加进 `modelPaths`；两个同名的模型也拒。
 
 ### 3.2 标准 MCP 工具面（发 PR 前定死 Schema）
 
@@ -82,17 +75,17 @@
 
 | 工具名（代理后带 `nexteda_sim_ngspice__`） | 入参 | 核心返回（`structuredContent`）与 `run-dir` 产物 |
 |---|---|---|
-| `ngspice_probe` | `{}` | 探测本机 `ngspice_con.exe` 路径、版本号（如 `ngspice-47`）、KLU/XSPICE 可用状态与定位来源（`bundled` / `program_files` / `path` / `missing`）。不写文件。 |
+| `ngspice_probe` | `{}` | 探测本机 `ngspice_con.exe` 路径、版本号（如 `ngspice-47`）、KLU 可用状态。不写文件。 |
 | `ngspice_run` | `{ netlistPath?: string, inlineNetlist?: string, modelPaths?: string[], modelTier: "vendor_unencrypted_model" \| "behavioral_switching" \| "behavioral_average", analysisType: "tran" \| "ac" \| "dc" \| "op", timeoutSecs?: number (1..=120, 默认 30), maxPoints?: number (默认 4000) }` | 先扫描网表与 `modelPaths`：**拦截加密模型标记（`*BEGIN_ENCRYPT` / `.prot`）**、**拦截危险控制语句（`shell`、`!`、`system`、指向 `run-dir` 外的 `.include` / `wrdata` 路径穿越）**；写入 `input.cir` 并在 `run-dir` 跑 `ngspice_con.exe -b -o sim.log input.cir`；解析 `.meas` 键值与错误/收敛告警；输出 `result.json`、`sim.log`、降采样 `waveform.csv` 与离线 `waveform.svg`。返回 `{ status, ngspiceVersion, modelTier, evidenceSource, measurements: Record<string, number>, warnings, convergenceIssues, files, pathsRelativeToRunDir: true }`。 |
 | `ngspice_buck_analyze` | `{ vinV, voutTargetV, ioutNominalA, ioutStepFromA?, fswHz, lUh, lDcrOhm, coutUf, coutEsrOhm, rdsOnHighOhm?, rdsOnLowOhm?, fbR1Ohm?, fbR2Ohm?, toleranceCorners?: boolean, vendorModelPath?: string, thresholds?: { voutMinV?, voutMaxV?, maxRippleMvpp?, minEfficiency?, minPhaseMarginDeg? } }` | 面向用例 2 的高可信封装：自动生成瞬态开关测试台（含稳态纹波、负载阶跃、导通效率）+ 平均小信号 AC 环路测试台（相位/增益裕度，验证已知极点单位制），可选跑最坏情况 RLC 容差角点（最多 4 角点，总预算 ≤ 120 s）。**严格裁决规则**：① 缺 `vendorModelPath` 时 `modelTier` 自动标 `behavioral_switching` / `behavioral_average` 并附 `limitations[]`；② 任一需求阈值未由调用方显式传入（即用户未在 `design.md` 拍板）或模型非完整原厂模型时，该项裁决**必须为 `unverified`**（绝不标 `pass`），同时如实给出 `tool` 级仿真测量值与出处。 |
 | `ngspice_check_netlist_models` | `{ netlistPath: string, modelLibraryPaths?: string[] }` | 解析 PADS `.asc` 或 SPICE `.cir` 网表，盘点全部器件位号与型号，标出哪些有可用未加密模型、哪些缺失或加密（`missing_model` / `encrypted_vendor_model` → `unverified`），帮助主程在仿真前先发现缺口。 |
 
 ### 3.3 安全边界与防命令注入护栏（关键！）
 `ngspice` 的 `.control` 块原生支持 **`shell <cmd>`** 与 **`! <cmd>`** 执行任意本机系统命令，且 `.include` / `wrdata` 支持任意路径读写！如果直接把模型或第三方仓库里的 `.cir` 喂给 `ngspice_con.exe`，将形成严重的命令执行与任意文件写漏洞！
-因此 `nexteda-ngspice` 强制实施四道防线：
-1. **SPICE 安全静态预检（执行前白名单/阻断）**：拒绝任何包含 `.control` 内 `shell`、`!`、`rusage` 外部调用、`sysinfo`、`system`、`cd`、`source`（外部绝对路径）的输入网表；所有 `.include` / `.lib` 仅允许解析到已声明的只读 `modelPaths`（校验非符号链接、非路径穿越）或本次 `run-dir` 内文件；`wrdata` / `write` 输出路径强制限定在本次 `run-dir` 子目录内。
+因此插件强制实施四道防线（ngspice 本身不在插件的笼子里，以用户的身份运行，所以这几道仍然要紧）：
+1. **SPICE 安全静态预检（执行前白名单/阻断）**：拒绝任何包含 `.control` 内 `shell`、`!`、`rusage` 外部调用、`sysinfo`、`system`、`cd`、`source`（外部绝对路径）的输入网表；所有 `.include` / `.lib` / `file=` 只能指到 `modelPaths` 里查过的文件，换成运行目录里的副本；`wrdata` / `write` 输出路径强制限定在本次 `run-dir` 子目录内。
 2. **`ngspice` 安全模式开关**：启动时传入 `-r` / `-b` 并显式关闭交互与外部脚本自动加载（`-n` 跳过用户主目录 `.spiceinit`，避免宿主外不可控配置污染仿真结果；使用随附或显式可控的初始化脚本）。
-3. **进程树与超时预算**：受宿主 `KILL_ON_JOB_CLOSE` Job Object 托管；单次仿真默认 30 s（最大 120 s），多角点总预算最多 4 角点 / 120 s，超时立即 `kill` 并标记 `timed_out`（禁止自动无限重试，遵循 D20）。
+3. **进程树与超时预算**：由 `nexteda-run` 起，调用结束就连同子进程一起结束；单次仿真默认 30 s（最大 120 s），多角点总预算最多 4 角点 / 120 s，超时立即 `kill` 并标记 `timed_out`（禁止自动无限重试，遵循 D20）。
 4. **零联网**：Rust crate 不引入任何网络库，`ngspice_con.exe` 本身无联网功能。
 
 ### 3.4 ≤ 400 行 PR 拆分计划
@@ -125,21 +118,20 @@
 
 | # | 取舍点 | 最终决定 | 依据与合规边界 |
 |---|---|---|---|
-| 1 | `ngspice_con.exe` 分发方式（对齐 #259 安装包） | **采用备选 A（随带最小运行集 + 同 Release 源码伴随分发）**：#259 Windows 安装包在 `resources/ngspice/` 随带 `ngspice-47` 最小运行集（54 文件，19.23 MB 未压 / ~6 MB LZMA，剔除 CC-BY-SA 手册与示例，附原样 `COPYING`），并在同一 GitHub Release 同步上传对应上游源码归档 `ngspice-47.tar.gz`（SHA-256 `894e649651f1838a14095e5a5439e7d3aa63e87ede14d283173fda4fcdef675f`）；插件定位同时支持回退发现用户系统标准目录与安全绝对 `PATH` | 满足 GPLv2+/LGPLv2/MPLv2.0 对应源码分发义务（不依赖外部第三方链接长期有效），同时实现用例 2 开箱即用 |
+| 1 | `ngspice_con.exe` 分发方式（对齐 #259 安装包） | **采用备选 A（随带最小运行集 + 同 Release 源码伴随分发）**：#259 Windows 安装包在 `resources/programs/ngspice/` 随带 `ngspice-47` 最小运行集（54 文件，19.23 MB 未压 / ~6 MB LZMA，剔除 CC-BY-SA 手册与示例，附原样 `COPYING`），并在同一 GitHub Release 同步上传对应上游源码归档 `ngspice-47.tar.gz`（SHA-256 `894e649651f1838a14095e5a5439e7d3aa63e87ede14d283173fda4fcdef675f`）；没有随带时用 `PATH` 上的 | 满足 GPLv2+/LGPLv2/MPLv2.0 对应源码分发义务（不依赖外部第三方链接长期有效），同时实现用例 2 开箱即用 |
 | 2 | 用例 2 模型分级策略 | **采用行为模型可运行 + 严格诚实裁决**：内置 Apache-2.0 参数化平均电流模开关瞬态 + 平均小信号 AC 模型（可代入锁定手册 `TPS563201` 参数），同时允许用户挂载本地未加密 `.lib`；行为模型或缺失用户阈值一律返回 `verdict: "unverified"` 与 `limitations[]`，**绝不标 `pass`** | 契合 `testcases/02-buck-12v-5v-2a/README.md` 判据与六级证据规范 |
 | 3 | PADS 网表到 SPICE 转换边界 | **聚焦垂直闭环**：交付 `ngspice_probe`、`ngspice_run`、`ngspice_buck_analyze`、`ngspice_check_netlist_models`（PADS `.asc` / SPICE `.cir` 器件与加密模型盘点），不自研全通用原理图自动转 SPICE 翻译器 | 复杂电源/模拟测试台本身需要显式激励、Middlebrook 注入点与寄生假设 |
 
 ## 6. 实现记录（2026-12-20）
 
-- **Crate 与清单**：新增 `plugins/sim-ngspice/`（加入根目录 `Cargo.toml` 与 `Cargo.lock`，产出 `nexteda-ngspice` 可执行文件），清单 `plugins/sim-ngspice/nexteda-plugin.json` 声明 `id: "nexteda.sim-ngspice"`、`kind: "process"`、`license: "Apache-2.0"`、`entry: "nexteda-ngspice"`、`filesystem: "project-readonly"`、`output: "run-dir"`、`network: "none"`、`externalBinary: ["ngspice"]`，已通过 `nexteda-host plugins plugins` SHA-256 校验。
-- **核心模块**：
-  - `src/discover.rs`：按 `<exe_dir>/ngspice/bin` → Windows 标准安装目录 → 绝对 `PATH` 顺序发现 `ngspice`，严格拒绝相对 `PATH`、`cwd` 与项目目录；仅匹配 `ngspice-<数字>` 避免误解析报错文本；通过并发管道抽空与超时护栏执行 `-n --version`。
-  - `src/security.rs`：静态 SPICE 安全预检拦截 `.control` 命令注入（`shell`、`!`、`system`、`sysinfo`、`cd`、`rusage`、`codeload`、`osdi` 等）、路径穿越（`.include`/`.lib`/`wrdata`/`write`/`source`/重定向）、加密原厂模型（`*BEGIN_ENCRYPT`/`.prot`/`$CDNENCSTART` → `encrypted_vendor_model`），以及 `_meta["io.nexteda/runDir"]` 绝对路径/空目录/符号链接与 Windows 联接点（含祖先路径）校验。
-  - `src/runner.rs`：以 `ngspice -b -n -o sim.log input.cir` 独立子进程执行，后台双线程并发抽空 `stdout`/`stderr` 防管道死锁，超时立即 `kill` + `wait` 释放目录句柄；解析 `.meas` 键值、失败项、告警与收敛错误。
+- **核心模块**（2026-12-30 改成 WASM 后的样子；下面的实测记录是当时原生程序的）：
+  - `src/sim.rs`：请宿主起 ngspice、读回日志、探活、版本号解析。
+  - `src/security.rs`：静态 SPICE 安全预检拦截 `.control` 命令注入（`shell`、`!`、`system`、`sysinfo`、`cd`、`rusage`、`codeload`、`osdi` 等）、路径穿越（`.include`/`.lib`/`wrdata`/`write`/重定向）、加密原厂模型（`*BEGIN_ENCRYPT`/`.prot`/`$CDNENCSTART` → `encrypted_vendor_model`）；模型文件抄进运行目录并改写引用。
+  - `src/runner.rs`：一份网表从检查到结果；解析 `.meas` 键值、失败项、告警与收敛错误。
   - `src/waveform.rs`：解析 `wrdata`，min-max 包络降采样严格保留首尾与全局峰谷（纹波与下冲不失真），写出 `waveform.csv` 与零外链离线 `waveform.svg`。
   - `src/buck.rs`：生成平均电流模阻尼同步 Buck 瞬态测试台（0 V `Vout_sense` / `Vin_sense` / `Vl_sense`，`.control` 内 `let pin_w`/`pout_w` 计算导通效率）与配套平均电流模 Middlebrook AC 环路测试台（`set units=degrees` + 直接 `cph(t_loop)`），支持最多 4 个容差角点（总预算 ≤ 120 s），并强制守住行为模型或缺阈值绝不输出 `pass` 的裁决底线。
   - `src/netlist.rs`：支持 PADS `.asc` 与 SPICE `.cir` 器件模型盘点（`available` / `missing_model` / `encrypted_vendor_model`）。
-  - `src/mcp.rs`：基于 `rmcp` 的标准 MCP stdio 服务端（单线程 Tokio runtime + `spawn_blocking` 执行仿真），全部 4 个工具声明 `readOnlyHint: true`、`destructiveHint: false`、`openWorldHint: false`、`additionalProperties: false`。
+  - `src/tools.rs`：4 个工具，用插件 SDK 的服务循环；全部声明 `readOnlyHint: true`、`destructiveHint: false`、`openWorldHint: false`、`additionalProperties: false`。
 - **离线与真机实测结果（Windows 11 x64 + `ngspice-47`，含 5 轮 Verifier 打磨复验）**：
   - `offline_tests`（9/9 通过，0.26 s）：命令注入/路径穿越/加密模型拦截（含 Verifier 补齐的 `.control\t`/`;`、`\shell`/引号命令、反引号替换、`alias`、`$var`、`set rawfile`、`.inc`、引号绕过重定向、`load`/`wrs2p`/XSPICE `filesource`、已审批 `modelPaths` 内嵌 `.control` 递归扫描）、安全二进制发现优先级与防劫持（含 bundled 目录联接点校验、Linux `ngspice revision <N>` 版本解析与非零退出拒载）、`.meas`（含 `ngspice-47` 真实 `meas ... failed!` 与 `warning,` 格式）与收敛日志解析、Latin-1 非 UTF-8 日志/管道容错恢复、降采样峰谷保真 + SVG（`log_x` 过滤轴范围准确）+ 诚实裁决（区分缺阈值与缺测值、单边越界判 `fail`、参数/阈值范围校验）、PADS/SPICE 模型盘点（修正 `LED1`/`REG1`/`CR1`/`CN1`/`RL1` 非无源判定、SPICE `+` 续行/Tab `.SUBCKT`/行内注释/`PARAMS:`/嵌套 `.subckt`、空网表强制 `unverified`）、子进程超时强杀与目录解锁、`run-dir` 缺失/相对/非空/联接点/祖先联接点拒载与跨进程 MCP stdio 往返。
   - `live_ngspice`（6/6 通过，1.22 s，`NEXTEDA_REQUIRE_LIVE_NGSPICE=1`）：
@@ -168,10 +160,9 @@
 
 测试：`offline_tests.rs` 新增 1 项（15 个写法全拒、正常写法不误拒）；`live_ngspice.rs` 新增 1 项（5 个写法在真 ngspice 上的效果加上预检全拒）。8 处修改（`*ng_script`、`pre_`、`source`、`.controls`、文件名字符、`input_file=`、`altermod file`、`snsave`）逐一改回，都有测试失败。
 
-**仍是黑名单**：预检靠认出危险写法，ngspice 控制语言里没想到的写法仍可能漏过；进程插件也没有操作系统级沙箱（宿主只对 Node 插件加 `--permission`）。要彻底挡住，得把 `.control` 改成白名单（只放行仿真与测量所需的命令）或给 `ngspice` 进程加系统级限制，留作后续。
+**仍是黑名单**：预检靠认出危险写法，ngspice 控制语言里没想到的写法仍可能漏过；ngspice 以用户的身份运行，没有系统级限制。要彻底挡住，得把 `.control` 改成白名单（只放行仿真与测量所需的命令）或给 `ngspice` 进程加系统级限制，留作后续。
 
 ## 7. 未验证项
 
-- **宿主代理端到端（`nexteda-host` → `nexteda-ngspice.exe` → `ngspice_con.exe` 嵌套 Job Object 回收）**：#294 已完成 `nexteda-ngspice` 独立跨进程 MCP stdio 与 `ngspice_con.exe` 超时强杀/目录解锁实测；经 `nexteda-host` 代理钉住并跨两级子进程回收与 `nexteda://run/...` 读取的联调留待后续全栈联调验证，当前标记为 `未验证`。
 - **真实用户本地未加密原厂 Buck SPICE 模型（`set ngbehavior=psa`）**：因 TI `TPS563201` 官方模型加密且不可再分发，本次实测使用的是原创 Apache-2.0 行为模型，未加密原厂复杂 `.subckt` 在 `ngspice-47` 下的收敛表现标记为 `未验证`。
-- **macOS 下的 `ngspice` 发现与进程组回收**：本机实测 Windows 11 x64，CI 覆盖 Ubuntu 与 Windows，macOS 标记为 `未验证`。
+- **macOS**：CI 只覆盖 Ubuntu 与 Windows。

@@ -35,6 +35,7 @@ export const PORTABLE_OFFICIAL_PLUGINS = Object.freeze([
   "pack-stackup-jlcpcb",
   "review-schematic",
   "script-check",
+  "sim-ngspice",
   "supply-jlcpcb",
   "view-3d",
 ]);
@@ -48,7 +49,6 @@ export const HOST_PAIRED_NATIVE_PLUGINS = Object.freeze([
   "dev-ut61eplus",
   "eda-jlceda",
   "experience-library",
-  "sim-ngspice",
 ]);
 
 export const DEFAULT_RELEASE_BASE_URL =

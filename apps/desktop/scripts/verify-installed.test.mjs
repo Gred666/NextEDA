@@ -37,8 +37,8 @@ function makeFakeInstall({ includeNgspice = false, extraPlugins = [] } = {}) {
   }
 
   if (includeNgspice) {
-    writeFile(path.join(resourcesDir, "ngspice", "bin", "ngspice_con.exe"), "fake-ngspice");
-    writeFile(path.join(resourcesDir, "ngspice", "docs", "COPYING"), "BSD/LGPL/GPL");
+    writeFile(path.join(resourcesDir, "programs", "ngspice", "bin", "ngspice_con.exe"), "fake-ngspice");
+    writeFile(path.join(resourcesDir, "programs", "ngspice", "docs", "COPYING"), "BSD/LGPL/GPL");
   }
 
   const hostScript = path.join(base, "fake-host.mjs");

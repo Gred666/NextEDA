@@ -144,7 +144,7 @@
     },
     {
       "name": "ngspice_probe",
-      "description": "Probe external ngspice installation (bundled, standard install dir, or safe absolute PATH excluding cwd/project) and report version and KLU status without writing files.",
+      "description": "Say whether this computer has an ngspice that works, which one the host runs, its version and KLU status, without writing files.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -187,6 +187,7 @@
             "type": "integer"
           },
           "modelPaths": {
+            "description": "Every file the netlist or these files .include, .lib or read with file=. ngspice gets copies; a line that names one is matched by file name.",
             "items": {
               "type": "string"
             },

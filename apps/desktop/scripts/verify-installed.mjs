@@ -252,8 +252,11 @@ export async function verifyInstalled(opts) {
   assertFileAsset(noticesFile, "THIRD-PARTY-NOTICES.txt");
 
   if (opts.expectNgspice) {
-    assertFileAsset(path.join(resourcesDir, "ngspice", "bin", "ngspice_con.exe"), "ngspice_con.exe");
-    assertFileAsset(path.join(resourcesDir, "ngspice", "docs", "COPYING"), "ngspice COPYING");
+    assertFileAsset(
+      path.join(resourcesDir, "programs", "ngspice", "bin", "ngspice_con.exe"),
+      "ngspice_con.exe",
+    );
+    assertFileAsset(path.join(resourcesDir, "programs", "ngspice", "docs", "COPYING"), "ngspice COPYING");
   }
 
   const expectedInstalled = readExpectedInstalledPlugins(pluginsDir);

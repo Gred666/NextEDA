@@ -382,12 +382,14 @@ test("minimal ngspice-47 staging keeps batch runtime + COPYING, excludes CC-BY-S
       thirdParty: NO_THIRD_PARTY,
     });
     assert.equal(res.ngspiceFileCount, 7);
-    assert.ok(fs.existsSync(path.join(box.outDir, "ngspice/bin/ngspice_con.exe")));
-    assert.ok(fs.existsSync(path.join(box.outDir, "ngspice/docs/COPYING")));
-    assert.ok(!fs.existsSync(path.join(box.outDir, "ngspice/bin/ngspice.exe")));
-    assert.ok(!fs.existsSync(path.join(box.outDir, "ngspice/docs/ngspice-47-manual.pdf")));
-    assert.ok(!fs.existsSync(path.join(box.outDir, "ngspice/share/ngspice/scripts/extra-manual.pdf")));
-    assert.ok(!fs.existsSync(path.join(box.outDir, "ngspice/examples/test.cir")));
+    assert.ok(fs.existsSync(path.join(box.outDir, "programs/ngspice/bin/ngspice_con.exe")));
+    assert.ok(fs.existsSync(path.join(box.outDir, "programs/ngspice/docs/COPYING")));
+    assert.ok(!fs.existsSync(path.join(box.outDir, "programs/ngspice/bin/ngspice.exe")));
+    assert.ok(!fs.existsSync(path.join(box.outDir, "programs/ngspice/docs/ngspice-47-manual.pdf")));
+    assert.ok(
+      !fs.existsSync(path.join(box.outDir, "programs/ngspice/share/ngspice/scripts/extra-manual.pdf")),
+    );
+    assert.ok(!fs.existsSync(path.join(box.outDir, "programs/ngspice/examples/test.cir")));
 
     const notices = fs.readFileSync(path.join(box.outDir, "THIRD-PARTY-NOTICES.txt"), "utf8");
     assert.match(notices, /ngspice-47\.tar\.gz/);
