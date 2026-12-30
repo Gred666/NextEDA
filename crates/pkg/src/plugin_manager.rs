@@ -4,6 +4,7 @@
 
 use crate::market::{self, Market};
 use crate::plugin_install::{Installer, Staged};
+use crate::trust::{self, PINNED_ROOTS};
 use crate::vendors::mentioned_vendors;
 use anyhow::{Result, anyhow};
 use nexteda_host::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
@@ -13,6 +14,7 @@ use nexteda_host::user_plugins::{
     Installed, MANIFEST_FILE, PluginProblem, Source, inspect_plugin, load_user_plugins, read_state,
 };
 use nexteda_host::workspace::display_path;
+use nexteda_plugin_sdk::endorsement::{EndorsementTier, VerifiedEndorsement};
 use nexteda_plugin_sdk::{DataScope, FilesystemScope, OutputScope, PluginKind, PluginManifest};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
@@ -174,6 +176,7 @@ pub struct PluginManager {
     data_dir: PathBuf,
     confirmer: Arc<HumanConfirmer>,
     allow_local_git: bool,
+    pinned_roots: &'static [&'static str],
 }
 
 impl PluginManager {
@@ -187,7 +190,16 @@ impl PluginManager {
             data_dir,
             confirmer: Arc::new(HumanConfirmer::new(review_timeout)?),
             allow_local_git: false,
+            pinned_roots: PINNED_ROOTS,
         })
+    }
+
+    /// Tests only: go by other root keys, and by servers on this computer.
+    #[doc(hidden)]
+    pub fn for_tests(mut self, roots: &'static [&'static str]) -> Self {
+        self.pinned_roots = roots;
+        self.allow_local_git = true;
+        self
     }
 
     fn builtins(&self) -> Result<Vec<LoadedPlugin>> {
@@ -222,9 +234,18 @@ impl PluginManager {
             .collect();
         let (_, problems) = load_user_plugins(&self.data_dir, &builtins);
         let plugins_dir = self.data_dir.join("plugins");
+        // Expired ones still say who vouched, and what has been revoked; unreadable ones nothing.
+        let roots = trust::known(&plugins_dir, self.pinned_roots).unwrap_or_default();
         // An unreadable record is already the one problem reported above.
         for (id, record) in read_state(&plugins_dir).unwrap_or_default().plugins {
             let found = inspect_plugin(&plugins_dir.join("store").join(&record.dir));
+            let vouched = found.as_ref().ok().and_then(|found| {
+                let (claim, roots) = (record.endorsement.as_ref()?, roots.as_ref()?);
+                let m = &found.manifest;
+                roots
+                    .endorsement(claim, &m.id, &m.version, &found.digest)
+                    .ok()
+            });
             let mut row = match found {
                 Ok(found) => Self::row(
                     &found.manifest,
@@ -237,6 +258,7 @@ impl PluginManager {
                     "enabled": record.enabled, "source": record.source }),
             };
             row["market"] = json!(record.market);
+            row["endorsement"] = json!(vouched.unwrap_or_else(VerifiedEndorsement::unverified));
             if let Some((market, taken)) = record.withdrawal() {
                 row["withdrawn"] = json!(taken);
                 row["withdrawn"]["market"] = json!(market);
@@ -361,13 +383,16 @@ impl PluginManager {
                         json!({ "id": entry.id, "name": entry.name,
                             "description": entry.description, "version": entry.version,
                             "permissions": entry.permissions, "published": entry.published,
+                            "endorsement": market.endorsement(&entry.id),
+                            "endorsementProblem": market.endorsement_problem(&entry.id),
                             "justReleased": entry.just_released(market::now_ms()),
                             "withdrawn": taken.map(|w| json!({ "reason": w.reason,
                                 "malicious": w.malicious, "replacement": w.replacement })),
                             "installed": version, "update": update && taken.is_none() })
                     })
                     .collect();
-                let mut listed = json!({ "location": location, "plugins": rows });
+                let mut listed = json!({ "location": location, "plugins": rows,
+                    "signed": market.signed, "blocked": market.blocked });
                 if let Some(stale) = &market.stale {
                     listed["problem"] = json!(stale.problem);
                     listed["asOfMs"] = json!(stale.fetched_at_ms);
@@ -410,24 +435,29 @@ impl PluginManager {
                     match market.stale {
                         // Adding takes what is there now, not what was kept from before.
                         Some(stale) => Err(stale.problem),
-                        None => Ok(market.entries.len()),
+                        None => Ok((market.entries.len(), market.signed)),
                     }
                 })
             })
             .await?;
-            let count = match loaded {
-                Ok(count) => count,
+            let (count, signed) = match loaded {
+                Ok(loaded) => loaded,
                 Err(problem) => return Ok(done(refused(&problem))),
             };
             let digest = nexteda_plugin_sdk::hex_sha256(location.as_bytes());
+            // A signature says whose list it is, not that anyone looked at what is on it.
+            let checked = match signed {
+                true => "签名核对过，里面的插件有没有人审过看各自的标记",
+                false => "里面的插件没有人审过",
+            };
             let prompt = ConfirmationPrompt {
                 message: format!(
                     "添加插件目录？\n现在里面有 {count} 个插件，装每一个之前还会再问你\n\
-                     地址：{}，里面的插件没有人审过",
+                     地址：{}，{checked}",
                     escape_for_prompt(&location)
                 ),
                 card: Some(json!({ "change": "addMarket", "location": location,
-                    "plugins": count, "reviewed": false })),
+                    "plugins": count, "signed": signed, "reviewed": false })),
                 digest,
             };
             let approved = match request_state.as_deref() {
@@ -478,6 +508,7 @@ impl PluginManager {
             builtins,
             cancelled,
             allow_local_git: self.allow_local_git,
+            pinned_roots: self.pinned_roots,
         }
     }
 
@@ -495,6 +526,12 @@ impl PluginManager {
             _ => Vec::new(),
         };
         let update = staged.replaces.is_some();
+        let endorsement = match &staged.endorsement {
+            Some(endorsed) => endorsed.verified.clone(),
+            None => VerifiedEndorsement::unverified(),
+        };
+        // A maker vouching for their own plugin is not somebody else having looked at it.
+        let reviewed = endorsement.tier == EndorsementTier::Audited;
         let description = m.description.clone().unwrap_or_default();
         let mut card = json!({
             "change": if update { "update" } else { "install" },
@@ -502,11 +539,19 @@ impl PluginManager {
             "previousVersion": old.as_ref().map(|o| o.version.clone()),
             "reads": reads, "wont": wont, "also": also, "adds": adds,
             "views": m.views.iter().map(|v| v.title.as_str()).collect::<Vec<_>>(),
-            "source": staged.source, "market": staged.market, "reviewed": false, "digest": staged.inspected.digest,
+            "source": staged.source, "market": staged.market, "digest": staged.inspected.digest,
+            "endorsement": endorsement, "reviewed": reviewed,
             "unusedFiles": staged.unused_files,
         });
-        // Nothing installed this way has been reviewed.
-        let brands = mentioned_vendors(&[&m.name, &m.signature.publisher]);
+        // The brand that vouches for it needs no warning; any other it mentions does.
+        let own = match endorsement.tier {
+            EndorsementTier::Official | EndorsementTier::VerifiedVendor => {
+                mentioned_vendors(&[&endorsement.badge])
+            }
+            EndorsementTier::Audited | EndorsementTier::Unverified => Vec::new(),
+        };
+        let mut brands = mentioned_vendors(&[&m.name, &m.signature.publisher]);
+        brands.retain(|brand| !own.contains(brand));
         card["brands"] = json!(brands);
         let title = if update { "更新" } else { "加上" };
         let mut message = format!(
@@ -548,8 +593,16 @@ impl PluginManager {
                 brands.join("、")
             ));
         }
+        let badge = escape_for_prompt(&endorsement.badge);
+        let who = match endorsement.tier {
+            EndorsementTier::Official | EndorsementTier::VerifiedVendor => {
+                format!("{badge}出的（签名核对过）")
+            }
+            EndorsementTier::Audited => format!("{badge}（签名核对过）"),
+            EndorsementTier::Unverified => "没有人审过".to_owned(),
+        };
         message.push_str(&format!(
-            "来源：{}，没有人审过",
+            "来源：{}，{who}",
             escape_for_prompt(&source_line(&staged.source))
         ));
         ConfirmationPrompt {

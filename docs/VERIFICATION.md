@@ -38,6 +38,8 @@ cargo test --locked -p nexteda-pkg --test install_and_run
 cargo test --locked -p nexteda-host --test mcp_stdio plugin_manager
 # 插件市场：目录格式、钉住、旧目录和断网（#449；真管理进程里装、更新、回放见上一行）：
 cargo test --locked -p nexteda-pkg --test market
+# 签了名的目录：去掉、改掉、换掉签名都不采用，吊销的密钥不再算数：
+cargo test --locked -p nexteda-pkg --test market_signed
 # 插件背书的格式、签名和离线命令（#579）：
 cargo test --locked -p nexteda-plugin-sdk endorsement
 cargo test --locked -p nexteda-pkg --lib endorsement

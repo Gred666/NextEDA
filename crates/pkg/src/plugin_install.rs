@@ -5,6 +5,7 @@
 //! (anything else would be outside the digest), nothing from the source is ever run, and a
 //! staging directory is removed however the install ends.
 
+use crate::net_fetch::{self, NetFetcher};
 use nexteda_host::data_dir::rename_failed;
 use nexteda_host::plugins::LoadedPlugin;
 use nexteda_host::user_plugins::{
@@ -15,6 +16,7 @@ use nexteda_host::user_plugins::{
 use nexteda_host::workspace::{
     display_path, hash_file_streaming, is_link_or_reparse, write_json_atomic,
 };
+use nexteda_plugin_sdk::endorsement::{SignedEndorsement, VerifiedEndorsement};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -24,6 +26,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Archives and repository downloads above this are refused.
 const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
+/// Release pages can be slow from here; the person can cancel.
+const ZIP_TIMEOUT: Duration = Duration::from_secs(600);
 /// Staging directories a crashed host left behind are removed after this long.
 const STALE_STAGING: Duration = Duration::from_secs(24 * 60 * 60);
 /// Counting the files a folder holds beyond the listed ones stops here.
@@ -59,6 +63,9 @@ pub struct Installer<'a> {
     pub cancelled: &'a dyn Fn() -> bool,
     /// Tests only: also fetch from a local path or a plain `http://` server.
     pub allow_local_git: bool,
+    /// The root keys signatures are checked against: `trust::PINNED_ROOTS`, except in tests and
+    /// for a market's maintainer checking their own.
+    pub pinned_roots: &'a [&'a str],
 }
 
 /// A checked copy waiting for a person's answer. Dropping it removes the copy.
@@ -73,6 +80,15 @@ pub struct Staged {
     pub unused_files: usize,
     /// The market it was chosen from; updates then follow that market.
     pub market: Option<String>,
+    /// Who vouches for it, if the market it was chosen from says so and the signature holds.
+    pub endorsement: Option<Endorsed>,
+}
+
+/// An endorsement that held when it was checked, with the signed claim it rests on.
+#[derive(Debug, Clone)]
+pub struct Endorsed {
+    pub signed: SignedEndorsement,
+    pub verified: VerifiedEndorsement,
 }
 
 impl Staged {
@@ -104,19 +120,47 @@ impl Installer<'_> {
         }
     }
 
-    /// `source`: a folder, a `.zip`, or an `https://` repository address with an optional
-    /// `#branch`, `#tag` or `#<full commit>`.
+    /// `source`: a folder, a `.zip`, the `https://` address of a `.zip`, or an `https://`
+    /// repository address with an optional `#branch`, `#tag` or `#<full commit>`.
     pub fn stage(&self, source: &str) -> Result<Staged> {
         let path = Path::new(source);
         self.stage_with(|staging, copy| {
-            if source.contains("://") || source.starts_with("git@") {
+            if is_zip_address(source) {
+                self.fetch_zip(source, staging, copy)
+            } else if source.contains("://") || source.starts_with("git@") {
                 self.fetch_git(source, "", staging, copy)
             } else if path.is_dir() {
                 self.copy_folder(path, copy)
             } else {
-                self.extract_zip(path, copy)
+                let location = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+                self.extract_zip(path, display_path(&location), copy)
             }
         })
+    }
+
+    /// What downloads for this installer go through.
+    pub(crate) fn fetcher(&self) -> NetFetcher {
+        match self.allow_local_git {
+            true => NetFetcher::reaching_this_computer(),
+            false => NetFetcher::new(),
+        }
+    }
+
+    /// The zip at `address`, a file on a website.
+    fn fetch_zip(&self, address: &str, staging: &Path, copy: &Path) -> Result<(Source, usize)> {
+        let path = staging.join("download.zip");
+        let mut file = File::create_new(&path).map_err(|e| self.unwritable(&path, e))?;
+        let fetcher = self
+            .fetcher()
+            .with_max_bytes(MAX_PACKAGE_BYTES)
+            .with_timeout(ZIP_TIMEOUT);
+        let fetched = fetcher
+            .check_url(address)
+            .and_then(|url| net_fetch::wait(self.cancelled, fetcher.fetch_into(&url, &mut file)));
+        self.check_cancelled(address)?;
+        fetched.map_err(|e| problem(address, format!("{e:#}"), "检查地址和网络"))?;
+        drop(file);
+        self.extract_zip(&path, address.to_owned(), copy)
     }
 
     /// The plugin in folder `dir` of the repository at `address`.
@@ -165,6 +209,7 @@ impl Installer<'_> {
             replaces,
             unused_files,
             market: None,
+            endorsement: None,
         })
     }
 
@@ -248,6 +293,7 @@ impl Installer<'_> {
             source: staged.source.clone(),
             market: staged.market.clone(),
             withdrawals: Default::default(),
+            endorsement: staged.endorsement.as_ref().map(|e| e.signed.clone()),
         };
         state.plugins.insert(id, record.clone());
         if let Err(problem) = self.write_state(&state) {
@@ -499,8 +545,9 @@ impl Installer<'_> {
         Ok(count)
     }
 
-    fn extract_zip(&self, path: &Path, copy: &Path) -> Result<(Source, usize)> {
-        let shown = file_name(&display_path(path));
+    /// `location`: where the person knows the zip at `path` from.
+    fn extract_zip(&self, path: &Path, location: String, copy: &Path) -> Result<(Source, usize)> {
+        let shown = file_name(&location);
         let bad = |message: String, fix: &str| problem(shown.clone(), message, fix);
         let meta = fs::symlink_metadata(path)
             .map_err(|_| problem(display_path(path), "找不到这个文件夹或压缩包", "检查路径"))?;
@@ -609,11 +656,7 @@ impl Installer<'_> {
                     p
                 })
         })?;
-        let location = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        let source = Source::Archive {
-            location: display_path(&location),
-            sha256,
-        };
+        let source = Source::Archive { location, sha256 };
         Ok((source, entries.len()))
     }
 
@@ -799,6 +842,13 @@ impl Installer<'_> {
 }
 
 /// The last part of a `/`-separated path.
+/// A `.zip` on a website, as release pages and static hosts serve them; any other address is a
+/// repository.
+pub(crate) fn is_zip_address(source: &str) -> bool {
+    let path = source.split(['?', '#']).next().unwrap_or(source);
+    path.contains("://") && path.to_ascii_lowercase().ends_with(".zip")
+}
+
 fn file_name(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_owned()
 }

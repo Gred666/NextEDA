@@ -8,8 +8,8 @@
 //!                                  `[嘉立创官方]`, `[社区已审]`) sign `(id, version, digest)`.
 //!
 //! The formats are in `nexteda_plugin_sdk::endorsement`, keys and raw signatures in
-//! `nexteda-crypto-ed25519`. Nothing here is reached from the host yet: installing and listing do
-//! not look at endorsements until markets are signed.
+//! `nexteda-crypto-ed25519`. Which roots count on this computer is `trust`'s to say; markets are
+//! checked in `market`.
 
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::Engine as _;

@@ -12,6 +12,7 @@ pub mod plugin_import;
 pub mod plugin_install;
 pub mod plugin_manager;
 pub mod plugin_test;
+pub mod trust;
 pub(crate) mod vendors;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

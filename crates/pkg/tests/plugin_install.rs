@@ -106,6 +106,7 @@ fn installer<'a>(data: &'a Path, cancelled: &'a dyn Fn() -> bool) -> Installer<'
         builtins: &[],
         cancelled,
         allow_local_git: true,
+        pinned_roots: &[],
     }
 }
 
@@ -371,6 +372,7 @@ fn repository_addresses_and_contents_that_are_refused() {
     // Without the test switch only https is taken, and a password is not echoed back.
     let strict = Installer {
         allow_local_git: false,
+        pinned_roots: &[],
         ..installer(&data, &never)
     };
     for address in [

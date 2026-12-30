@@ -287,3 +287,12 @@ mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机�
 工作副本改过的东西在提升之前不在工程里，按工程文件判，复核过旧内容的记录一条都不过期，提醒永远不出；反过来，在副本上记的结论按工程判全是过期的。做法：带 `runId` 列证据，用副本顶替工程里的同名文件（记证据时用的同一个 `checked_tree`），电路对象的指纹也要从副本读。
 
 守它的测试：`crates/host/src/workspace/carry/tests.rs` 的 `listing_on_a_copy_judges_what_a_promote_of_it_would_leave_valid`
+
+## 核签名时，最该防的是没有签名（#579，#581）
+
+- **只在「文件里有签名」时才核，等于没核**：占了网站的人把签名去掉就行。要记住这个来源签过名，之后没签名的一律不收。\
+  守它的测试：`crates/pkg/tests/market_signed.rs` 的 `a_market_once_signed_is_never_taken_without_its_signature`
+- **吊销要先单独存下，再核别的**。头一版先核整份目录，不过就退回上次存的那份，而那份用当时的旧名单核：密钥刚被吊销，标记反而一直在。名单也不能按目录各存一份，不然换个目录拿旧名单来就又认了。\
+  守它的测试：`crates/pkg/tests/market_signed.rs` 的 `a_revoked_publisher_loses_the_badge_everywhere_and_the_market_goes_on`
+- **版本号只许变大，偷了密钥的人就能写一个最大的把维护者锁在外面**。签它的密钥被吊销后，那份不再拿来比。\
+  守它的测试：`crates/pkg/tests/market_signed.rs` 的 `nothing_is_installed_from_a_copy_whose_signing_key_was_revoked`

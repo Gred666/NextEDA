@@ -9,15 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const PAYLOAD: &[u8] = b"%PDF-1.7\n1 0 obj << \x00\x1a\r\n >> endobj\n%%EOF\n";
 
 fn local() -> NetFetcher {
-    NetFetcher {
-        acl: Acl::new()
-            .deny_local_network()
-            .allow_cidr("127.0.0.1/32".parse().unwrap()),
-        https_only: false,
-        max_bytes: 4096,
-        timeout: Duration::from_secs(2),
-        check_names: true,
-    }
+    NetFetcher::reaching_this_computer()
+        .with_max_bytes(4096)
+        .with_timeout(Duration::from_secs(2))
 }
 
 fn serve(
@@ -185,4 +179,47 @@ async fn production_refuses_plain_http_and_every_address_that_is_not_public() {
     let mut out = Vec::new();
     let err = fetcher.fetch_into(&url, &mut out).await.unwrap_err();
     assert!(format!("{err:#}").contains("denied by ACL"), "{err:#}");
+}
+
+#[test]
+fn a_copy_that_is_still_current_is_not_fetched_again() -> Result<()> {
+    let (base, _) = serve(|path, s| match path {
+        "/same" => reply(s, "304 Not Modified", "", b""),
+        _ => reply(s, "200 OK", "ETag: \"v1\"\r\n", b"{}"),
+    });
+    let fetcher = local();
+    let fetch = |path: &str, etag: Option<&str>| {
+        let url = fetcher.check_url(&format!("{base}{path}"))?;
+        let mut body = Vec::new();
+        let fetched = wait(&|| false, fetcher.fetch_if_changed(&url, etag, &mut body))?;
+        anyhow::Ok((fetched, body))
+    };
+    let etag = Some("\"v1\"".to_owned());
+    assert_eq!(
+        fetch("/new", None)?,
+        (Fetched::New { etag }, b"{}".to_vec())
+    );
+    assert_eq!(
+        fetch("/same", Some("\"v1\""))?,
+        (Fetched::Unchanged, Vec::new())
+    );
+    // Nothing was said about a copy, so there is none this could mean.
+    assert!(fetch("/same", None).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_download_nobody_waits_for_any_more_is_dropped() -> Result<()> {
+    let (base, hits) = serve(|_, s| {
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc");
+        std::thread::sleep(Duration::from_secs(30));
+    });
+    let fetcher = local().with_timeout(Duration::from_secs(20));
+    let url = fetcher.check_url(&base)?;
+    let started = std::time::Instant::now();
+    let asked = || hits.load(Ordering::SeqCst) > 0;
+    let refused = wait(&asked, fetcher.fetch_into(&url, &mut Vec::new())).unwrap_err();
+    assert!(refused.to_string().contains("取消"), "{refused}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    Ok(())
 }

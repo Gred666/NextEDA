@@ -10,6 +10,7 @@ use crate::plugins::{
     verify_regular_plugin_file,
 };
 use crate::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
+use nexteda_plugin_sdk::endorsement::SignedEndorsement;
 use nexteda_plugin_sdk::{FilesystemScope, PluginKind, PluginManifest, hex_sha256};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,6 +82,10 @@ pub struct Installed {
     /// What has been taken back, keyed by the market that said so (#449).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub withdrawals: BTreeMap<String, Withdrawal>,
+    /// Who vouched for this version when it was installed (#579). Only the signed claim is kept:
+    /// whether it still holds is worked out each time, because a key can be revoked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endorsement: Option<SignedEndorsement>,
 }
 
 impl Installed {

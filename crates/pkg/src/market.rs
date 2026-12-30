@@ -1,25 +1,39 @@
-//! A plugin market (#449) is one file, `marketplace.json`, in a folder or a git repository: no
-//! server. Each entry pins the version, the permissions and the content digest, so a source that
-//! changes after it was listed is refused. The file carries a number that only goes up, and the
-//! last good copy of each market is kept: an older file cannot be passed off as current, and what
-//! a market listed can still be seen when it cannot be reached. See `docs/插件市场.md`.
+//! A plugin market (#449) is one file, `marketplace.json`, in a folder, a git repository or on a
+//! plain website: no server of its own. Each entry pins the version, the permissions and the
+//! content digest, so a source that changes after it was listed is refused. The file carries a
+//! number that only goes up, and the last good copy of each market is kept: an older file cannot
+//! be passed off as current, and what a market listed can still be seen when it cannot be
+//! reached.
+//!
+//! It may also be signed (#579). A market seen signed once is never taken unsigned again, and
+//! nothing is installed from a copy whose signature no longer holds. See `docs/插件市场.md`.
 
-use crate::plugin_install::{Installer, Staged};
+use crate::endorsement::{parse_rfc3339_ms, sign_domain_value};
+use crate::net_fetch::{self, Fetched};
+use crate::plugin_install::{Endorsed, Installer, Staged, is_zip_address};
+use crate::trust::{self, Roots, TRUST_ROOTS_FILE};
+use nexteda_crypto_ed25519::Ed25519Signer;
 use nexteda_host::user_plugins::{PluginProblem, Withdrawal, bad_path, inspect_plugin, read_state};
 use nexteda_host::workspace::{display_path, write_json_atomic};
 use nexteda_plugin_sdk::PluginPermissions;
+use nexteda_plugin_sdk::endorsement::{
+    MARKET_INDEX_DOMAIN, SignedEndorsement, VerifiedEndorsement,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const MARKET_FILE: &str = "marketplace.json";
-const MARKET_VERSION: u32 = 2;
+/// 3 added signatures, mirrors and endorsements; 2 is still read.
+const MARKET_VERSIONS: [u64; 2] = [2, 3];
 const MAX_INDEX_BYTES: u64 = 1 << 20;
 const MAX_LISTED: usize = 500;
+const MAX_MIRRORS: usize = 8;
+const INDEX_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The markets the person added, in `<data dir>/plugins/`.
 const ADDED_FILE: &str = "markets.json";
@@ -35,11 +49,17 @@ struct Seen {
     markets: BTreeMap<String, LastGood>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LastGood {
     fetched_at_ms: u64,
     index: Value,
+    /// What the website called this copy, to be told when it has not changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    etag: Option<String>,
+    /// Its signature was checked and held. From then on this market has to be signed.
+    #[serde(default)]
+    signed: bool,
 }
 
 type Result<T> = std::result::Result<T, Box<PluginProblem>>;
@@ -119,10 +139,21 @@ fn write_seen(installer: &Installer, seen: &Seen) -> Result<()> {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Index {
-    #[serde(rename = "schemaVersion")]
-    _schema_version: u32,
+    schema_version: u64,
     /// Goes up every time the file changes.
     sequence: u64,
+    /// Nothing is installed from this copy after that; a signed file always says when. Without
+    /// it, someone in between could go on serving a file from before a withdrawal.
+    #[serde(default)]
+    expires: Option<String>,
+    /// Where the trust roots are, if not next to this file: a relative path or an address.
+    #[serde(default)]
+    trust_roots: Option<String>,
+    /// Who signed the rest of this file, and the signature (`plugin sign-index`).
+    #[serde(default)]
+    pubkey: Option<String>,
+    #[serde(default)]
+    sig: Option<String>,
     plugins: Vec<Entry>,
     #[serde(default)]
     withdrawn: Vec<Withdrawn>,
@@ -156,8 +187,15 @@ pub struct Entry {
     /// Content digest of the package, as `nexteda-host market-check` prints it.
     pub digest: String,
     pub permissions: PluginPermissions,
-    /// A folder or zip relative to the index, or an `https://…#<commit>` repository.
+    /// A folder or zip relative to the index, the `https://` address of a zip, or an
+    /// `https://…#<commit>` repository.
     pub source: String,
+    /// Other places to get the same package from, tried in order when `source` will not do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<String>,
+    /// Who vouches for this exact version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endorsement: Option<SignedEndorsement>,
     /// When the market listed this version, as `2026-12-25T08:00:00Z`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published: Option<String>,
@@ -201,16 +239,43 @@ pub fn now_ms() -> i64 {
 enum Root {
     Folder(PathBuf),
     Git(String),
+    /// The address of the index file itself; what it lists is found from there.
+    Web(String),
+}
+
+impl Root {
+    fn of(location: &str) -> Root {
+        if is_index_address(location) {
+            return Root::Web(location.to_owned());
+        }
+        if is_address(location) {
+            return Root::Git(location.to_owned());
+        }
+        let path = Path::new(location);
+        let names_file = path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(MARKET_FILE));
+        let folder = match names_file {
+            true => path.parent().unwrap_or(path),
+            false => path,
+        };
+        Root::Folder(folder.to_path_buf())
+    }
 }
 
 #[derive(Debug)]
 pub struct Market {
-    /// What the person added: a folder, the index file, or a repository address.
+    /// What the person added: a folder, the index file, its address, or a repository address.
     pub location: String,
     root: Root,
     pub entries: Vec<Entry>,
     sequence: u64,
     withdrawn: Vec<Withdrawn>,
+    /// The file is signed by a key that may sign markets, and has not expired.
+    pub signed: bool,
+    vouched: Vouched,
+    /// Why nothing is installed from this copy, though it is shown and what it withdraws holds.
+    pub blocked: Option<Box<PluginProblem>>,
     /// Set when this is the copy kept from an earlier read, because the market could not be
     /// read now or what it serves now was refused.
     pub stale: Option<Stale>,
@@ -235,6 +300,30 @@ fn is_address(text: &str) -> bool {
     text.contains("://") || text.starts_with("git@")
 }
 
+/// The index as a file on a website; any other address is a repository.
+fn is_index_address(text: &str) -> bool {
+    let path = text.split(['?', '#']).next().unwrap_or(text);
+    path.contains("://") && path.to_ascii_lowercase().ends_with(".json")
+}
+
+/// What `relative` names next to the file at `base`. The caller has made sure it stays below.
+fn beside(base: &str, relative: &str) -> Result<String> {
+    reqwest::Url::parse(base)
+        .and_then(|base| base.join(relative))
+        .map(String::from)
+        .map_err(|e| problem(relative, format!("拼不出网址：{e}"), "检查目录里的路径"))
+}
+
+/// Per listed plugin: who vouches for it, or why the endorsement it lists does not count.
+type Vouched = BTreeMap<String, std::result::Result<Endorsed, String>>;
+
+/// What the signatures in a market file come to.
+#[derive(Debug, Default)]
+struct Judged {
+    signed: bool,
+    vouched: Vouched,
+}
+
 impl Market {
     /// Read the index at `location`. It is fetched each time, and kept: when it cannot be
     /// fetched, or what comes back is refused, the kept copy is returned with the reason.
@@ -246,46 +335,70 @@ impl Market {
     }
 
     fn read(installer: &Installer, location: &str) -> Result<Market> {
-        let fresh = fetch(installer, location).and_then(|raw| accept(installer, location, &raw));
+        let plugins_dir = installer.data_dir.join("plugins");
+        let etag = read_seen(&plugins_dir)?
+            .markets
+            .remove(location)
+            .and_then(|kept| kept.etag);
+        let fresh = fetch(installer, location, etag.as_deref())
+            .and_then(|fetched| accept(installer, location, fetched));
         let problem = match fresh {
-            Ok(index) => return Ok(Market::new(location, index, None)),
+            Ok((index, judged)) => return Ok(Market::new(location, index, judged, None, None)),
             Err(problem) => problem,
         };
-        let seen = read_seen(&installer.data_dir.join("plugins"))?;
+        let seen = read_seen(&plugins_dir)?;
         let Some(kept) = seen.markets.get(location) else {
             return Err(problem);
         };
-        // What was accepted once is still checked: the file on disk may have been edited.
+        // What was accepted once is still checked: the file on disk may have been edited, a key
+        // that signed it may have been revoked since, and it may have expired.
         let index = parse(location, &kept.index)?;
+        let judged = trust::known(&plugins_dir, installer.pinned_roots).and_then(|roots| {
+            let judged = judge(installer, location, &index, &kept.index, roots, kept.signed)?;
+            not_expired(location, &index).map(|()| judged)
+        });
+        let (judged, blocked) = match judged {
+            Ok(judged) => (judged, None),
+            Err(why) => (Judged::default(), Some(why)),
+        };
         let stale = Stale {
             fetched_at_ms: kept.fetched_at_ms,
             problem,
         };
-        Ok(Market::new(location, index, Some(stale)))
+        Ok(Market::new(location, index, judged, blocked, Some(stale)))
     }
 
-    fn new(location: &str, index: Index, stale: Option<Stale>) -> Market {
-        let root = if is_address(location) {
-            Root::Git(location.to_owned())
-        } else {
-            let path = Path::new(location);
-            let names_file = path
-                .file_name()
-                .is_some_and(|name| name.eq_ignore_ascii_case(MARKET_FILE));
-            let folder = match names_file {
-                true => path.parent().unwrap_or(path),
-                false => path,
-            };
-            Root::Folder(folder.to_path_buf())
-        };
+    fn new(
+        location: &str,
+        index: Index,
+        judged: Judged,
+        blocked: Option<Box<PluginProblem>>,
+        stale: Option<Stale>,
+    ) -> Market {
         Market {
             location: location.to_owned(),
-            root,
+            root: Root::of(location),
             entries: index.plugins,
             sequence: index.sequence,
             withdrawn: index.withdrawn,
+            signed: judged.signed,
+            vouched: judged.vouched,
+            blocked,
             stale,
         }
+    }
+
+    /// Who vouches for the listed `id`, for people to see.
+    pub fn endorsement(&self, id: &str) -> VerifiedEndorsement {
+        match self.vouched.get(id) {
+            Some(Ok(endorsed)) => endorsed.verified.clone(),
+            _ => VerifiedEndorsement::unverified(),
+        }
+    }
+
+    /// Why the endorsement listed for `id` does not count.
+    pub fn endorsement_problem(&self, id: &str) -> Option<&str> {
+        self.vouched.get(id)?.as_ref().err().map(String::as_str)
     }
 
     /// What says the listed `entry` is taken back, by its version or by its content.
@@ -365,7 +478,8 @@ impl Market {
         })
     }
 
-    /// Fetch and check the listed plugin, and refuse it unless it is what the entry says.
+    /// Fetch and check the listed plugin, and refuse it unless it is what the entry says. Its
+    /// mirrors are tried in turn when `source` cannot be had or is something else.
     pub fn stage(&self, installer: &Installer, id: &str) -> Result<Staged> {
         let entry = self.entries.iter().find(|e| e.id == id).ok_or_else(|| {
             problem(
@@ -374,6 +488,9 @@ impl Market {
                 "刷新插件列表",
             )
         })?;
+        if let Some(why) = &self.blocked {
+            return Err(why.clone());
+        }
         if let Some(taken) = self.withdrawal(entry) {
             return Err(problem(
                 &self.location,
@@ -381,10 +498,52 @@ impl Market {
                 "等目录列出没撤下的版本",
             ));
         }
-        let mut staged = match &self.root {
-            _ if is_address(&entry.source) => installer.stage(&entry.source)?,
-            Root::Folder(folder) => installer.stage(&display_path(&folder.join(&entry.source)))?,
-            Root::Git(address) => installer.stage_from_repo(address, &entry.source)?,
+        let mut failed = Vec::new();
+        for source in std::iter::once(&entry.source).chain(&entry.mirrors) {
+            match self.stage_from(installer, entry, source) {
+                Ok(mut staged) => {
+                    staged.market = Some(self.location.clone());
+                    staged.endorsement = self
+                        .vouched
+                        .get(id)
+                        .and_then(|vouched| vouched.as_ref().ok().cloned());
+                    return Ok(staged);
+                }
+                Err(why) => failed.push(why),
+            }
+            if (installer.cancelled)() {
+                break;
+            }
+        }
+        if failed.len() == 1 {
+            return Err(failed.remove(0));
+        }
+        let each: Vec<String> = failed
+            .iter()
+            .map(|p| format!("{}：{}", p.file, p.message))
+            .collect();
+        Err(problem(
+            &self.location,
+            format!("{} 个下载地址都不行：{}", each.len(), each.join("；")),
+            "检查网络；都打得开的话，让目录的维护者核对地址和摘要",
+        ))
+    }
+
+    fn stage_from(&self, installer: &Installer, entry: &Entry, source: &str) -> Result<Staged> {
+        let staged = match &self.root {
+            _ if is_address(source) => installer.stage(source)?,
+            Root::Folder(folder) => installer.stage(&display_path(&folder.join(source)))?,
+            Root::Git(address) => installer.stage_from_repo(address, source)?,
+            Root::Web(index) => match beside(index, source)? {
+                address if is_zip_address(&address) => installer.stage(&address)?,
+                _ => {
+                    return Err(problem(
+                        source,
+                        "网站上的目录只能列 zip",
+                        "让目录的维护者把插件打成 zip",
+                    ));
+                }
+            },
         };
         let found = &staged.inspected.manifest;
         let differs = [
@@ -398,7 +557,7 @@ impl Market {
         .collect::<Vec<_>>();
         if !differs.is_empty() {
             return Err(problem(
-                &entry.source,
+                source,
                 format!(
                     "下载到的和目录里记的不一样：{}（实际摘要 {}）",
                     differs.join("、"),
@@ -407,7 +566,6 @@ impl Market {
                 "先别装，让目录的维护者核对后更新这一条",
             ));
         }
-        staged.market = Some(self.location.clone());
         Ok(staged)
     }
 }
@@ -464,17 +622,54 @@ pub(crate) fn withdrawn_content(
     Ok(found)
 }
 
-/// The bytes of the index at `location`.
-fn fetch(installer: &Installer, location: &str) -> Result<Vec<u8>> {
-    if is_address(location) {
-        return installer.read_from_repo(location, MARKET_FILE, MAX_INDEX_BYTES);
-    }
-    let path = Path::new(location);
-    let file = match path.is_dir() {
-        true => path.join(MARKET_FILE),
-        false => path.to_path_buf(),
+/// What `fetch` got.
+enum IndexBytes {
+    /// The website says the copy with the given tag is still the current one.
+    Unchanged,
+    New {
+        raw: Vec<u8>,
+        etag: Option<String>,
+    },
+}
+
+/// The index at `location`, unless it is still the copy `etag` belongs to.
+fn fetch(installer: &Installer, location: &str, etag: Option<&str>) -> Result<IndexBytes> {
+    let raw = match Root::of(location) {
+        Root::Web(address) => return fetch_web(installer, &address, etag),
+        Root::Git(address) => installer.read_from_repo(&address, MARKET_FILE, MAX_INDEX_BYTES)?,
+        Root::Folder(_) => {
+            let path = Path::new(location);
+            read_index_file(&match path.is_dir() {
+                true => path.join(MARKET_FILE),
+                false => path.to_path_buf(),
+            })?
+        }
     };
-    let shown = display_path(&file);
+    Ok(IndexBytes::New { raw, etag: None })
+}
+
+fn fetch_web(installer: &Installer, address: &str, etag: Option<&str>) -> Result<IndexBytes> {
+    let fetcher = installer
+        .fetcher()
+        .with_max_bytes(MAX_INDEX_BYTES)
+        .with_timeout(INDEX_TIMEOUT);
+    let mut raw = Vec::new();
+    let fetched = fetcher.check_url(address).and_then(|url| {
+        net_fetch::wait(
+            installer.cancelled,
+            fetcher.fetch_if_changed(&url, etag, &mut raw),
+        )
+    });
+    match fetched {
+        Ok(Fetched::Unchanged) => Ok(IndexBytes::Unchanged),
+        Ok(Fetched::New { etag }) => Ok(IndexBytes::New { raw, etag }),
+        Err(e) => Err(problem(address, format!("{e:#}"), "检查地址和网络")),
+    }
+}
+
+/// A market file in a folder, up to the size one may have.
+fn read_index_file(file: &Path) -> Result<Vec<u8>> {
+    let shown = display_path(file);
     let unread = |e: std::io::Error| {
         problem(
             &shown,
@@ -483,19 +678,122 @@ fn fetch(installer: &Installer, location: &str) -> Result<Vec<u8>> {
         )
     };
     let mut raw = Vec::new();
-    fs::File::open(&file)
+    fs::File::open(file)
         .map_err(unread)?
         .take(MAX_INDEX_BYTES + 1)
         .read_to_end(&mut raw)
         .map_err(unread)?;
     if raw.len() as u64 > MAX_INDEX_BYTES {
-        return Err(problem(
-            location,
-            format!("{MARKET_FILE} 超过 1 MB"),
-            "拆成几个目录",
-        ));
+        return Err(problem(&shown, "文件超过 1 MB", "拆成几个目录"));
     }
     Ok(raw)
+}
+
+/// The trust roots to judge `index` by: the newest of what the market serves and what this
+/// computer has seen. A market that cannot serve them is judged by the ones already here.
+fn roots_for(installer: &Installer, location: &str, index: &Index) -> Result<Option<Roots>> {
+    let plugins_dir = installer.data_dir.join("plugins");
+    if installer.pinned_roots.is_empty() || !index.needs_roots() {
+        return Ok(None);
+    }
+    let path = index.trust_roots.as_deref().unwrap_or(TRUST_ROOTS_FILE);
+    let web = |address: &str| match fetch_web(installer, address, None)? {
+        IndexBytes::New { raw, .. } => Ok((address.to_owned(), raw)),
+        IndexBytes::Unchanged => unreachable!("no tag was sent"),
+    };
+    let served = match Root::of(location) {
+        _ if is_address(path) => web(path),
+        Root::Web(base) => beside(&base, path).and_then(|address| web(&address)),
+        Root::Git(address) => installer
+            .read_from_repo(&address, path, MAX_INDEX_BYTES)
+            .map(|raw| (format!("{address} 里的 {path}"), raw)),
+        Root::Folder(folder) => {
+            let file = folder.join(path);
+            read_index_file(&file).map(|raw| (display_path(&file), raw))
+        }
+    };
+    match served.and_then(|(from, raw)| trust::learn(installer, &from, &raw)) {
+        Ok(roots) => Ok(Some(roots)),
+        Err(why) => match trust::known(&plugins_dir, installer.pinned_roots)? {
+            Some(roots) => Ok(Some(roots)),
+            // An endorsement nobody can check is no reason to refuse the market.
+            None if index.sig.is_none() => Ok(None),
+            None => Err(why),
+        },
+    }
+}
+
+/// What the signatures in `index` (as written: `value`) come to under `roots`. Refused when the
+/// file's own signature does not hold, or is missing though the market was signed before.
+fn judge(
+    installer: &Installer,
+    location: &str,
+    index: &Index,
+    value: &Value,
+    roots: Option<Roots>,
+    signed_before: bool,
+) -> Result<Judged> {
+    if installer.pinned_roots.is_empty() {
+        return Ok(Judged::default());
+    }
+    let refused = |why: String, fix: &str| Err(problem(&shown(location), why, fix));
+    let wait = "先别从这里装；等目录的维护者修好，或问他是怎么回事";
+    let signed = match (&index.pubkey, &index.sig, &roots) {
+        (Some(pubkey), Some(sig), Some(roots)) => {
+            if roots.expired() {
+                return refused("信任名单过期了，核不了签名".to_owned(), wait);
+            }
+            let mut unsigned = value.clone();
+            if let Some(fields) = unsigned.as_object_mut() {
+                fields.remove("pubkey");
+                fields.remove("sig");
+            }
+            if let Err(e) = roots.check_index(&unsigned, pubkey, sig) {
+                return refused(format!("签名不对，没有采用：{e:#}"), wait);
+            }
+            true
+        }
+        (_, Some(_), None) => return refused("没有信任名单，核不了签名".to_owned(), wait),
+        _ if signed_before => {
+            return refused("这个目录一直有签名，现在没有了，没有采用".to_owned(), wait);
+        }
+        _ => false,
+    };
+    let vouched = index
+        .plugins
+        .iter()
+        .filter_map(|entry| {
+            let claim = entry.endorsement.as_ref()?;
+            let verified = match &roots {
+                None => Err("没有信任名单，核不了".to_owned()),
+                Some(roots) if roots.expired() => Err("信任名单过期了，核不了".to_owned()),
+                Some(roots) => roots
+                    .endorsement(claim, &entry.id, &entry.version, &entry.digest)
+                    .map_err(|e| format!("{e:#}")),
+            };
+            let endorsed = verified.map(|verified| Endorsed {
+                signed: claim.clone(),
+                verified,
+            });
+            Some((entry.id.clone(), endorsed))
+        })
+        .collect();
+    Ok(Judged { signed, vouched })
+}
+
+fn not_expired(location: &str, index: &Index) -> Result<()> {
+    let Some(expires) = &index.expires else {
+        return Ok(());
+    };
+    // `parse` has checked how it is written.
+    if parse_rfc3339_ms(expires).is_ok_and(|at| now_ms() <= at) {
+        return Ok(());
+    }
+    Err(problem(
+        &shown(location),
+        format!("这份目录 {expires} 就过期了，后来的改动可能没送到这里"),
+        "检查系统时间和网络；都没问题就问目录的维护者",
+    ))
 }
 
 fn shown(location: &str) -> String {
@@ -508,11 +806,11 @@ fn parse(location: &str, value: &Value) -> Result<Index> {
     let shown = shown(location);
     let unknown = |why: &str, fix: &str| Err(problem(&shown, why, fix));
     match value["schemaVersion"].as_u64() {
-        Some(v) if v == u64::from(MARKET_VERSION) => {}
+        Some(v) if MARKET_VERSIONS.contains(&v) => {}
         Some(1) => {
             return unknown(
                 "是旧格式（schemaVersion 1），没有版本号，防不了拿旧目录冒充",
-                "让目录的维护者照 docs/插件市场.md 改成 2",
+                "让目录的维护者照 docs/插件市场.md 改成 3",
             );
         }
         _ => return unknown("schemaVersion 这个程序不认识", "升级 NextEDA"),
@@ -522,14 +820,17 @@ fn parse(location: &str, value: &Value) -> Result<Index> {
     if index.sequence == 0 {
         return unknown("sequence 要从 1 开始", "让目录的维护者改");
     }
+    if let Err((why, fix)) = check_v3(&index) {
+        return unknown(why, fix);
+    }
     check(&index.plugins)
         .and_then(|()| check_withdrawn(&index.withdrawn))
         .map_err(|why| problem(&shown, why, "让目录的维护者改这一条"))?;
     Ok(index)
 }
 
-/// Check `raw` against what was accepted from `location` before, and keep it.
-fn accept(installer: &Installer, location: &str, raw: &[u8]) -> Result<Index> {
+/// The index in `raw`, as written and as understood.
+fn read_index(location: &str, raw: &[u8]) -> Result<(Value, Index)> {
     let shown = shown(location);
     if raw.starts_with(b"\xEF\xBB\xBF") {
         let mut p = problem(
@@ -546,9 +847,53 @@ fn accept(installer: &Installer, location: &str, raw: &[u8]) -> Result<Index> {
         p
     })?;
     let index = parse(location, &value)?;
+    Ok((value, index))
+}
+
+/// Check what was fetched against what was accepted from `location` before, and keep it.
+fn accept(installer: &Installer, location: &str, fetched: IndexBytes) -> Result<(Index, Judged)> {
+    let shown = shown(location);
+    let plugins_dir = installer.data_dir.join("plugins");
+    let (value, index, etag) = match fetched {
+        IndexBytes::New { raw, etag } => {
+            let (value, index) = read_index(location, &raw)?;
+            (value, index, etag)
+        }
+        // Read again: another window may have kept a newer one since the question was asked.
+        IndexBytes::Unchanged => {
+            let kept = read_seen(&plugins_dir)?.markets.remove(location);
+            let kept = kept
+                .ok_or_else(|| problem(&shown, "网站说没有变化，可是这里没有存过", "再刷新一次"))?;
+            let index = parse(location, &kept.index)?;
+            (kept.index, index, kept.etag)
+        }
+    };
+    // Fetched before taking the lock: other windows need it to switch a plugin off.
+    let roots = roots_for(installer, location, &index)?;
     let _lock = installer.lock()?;
-    let mut seen = read_seen(&installer.data_dir.join("plugins"))?;
-    if let Some(kept) = seen.markets.get(location) {
+    let mut seen = read_seen(&plugins_dir)?;
+    let kept = seen.markets.get(location);
+    let signed_before = kept.is_some_and(|kept| kept.signed);
+    // Whoever stole the key a kept copy was signed with could have given it any number, so once
+    // that key is revoked the copy is nothing to compare with.
+    let kept = kept.filter(|kept| {
+        let still_holds = |index| {
+            judge(
+                installer,
+                location,
+                &index,
+                &kept.index,
+                roots.clone(),
+                true,
+            )
+        };
+        !kept.signed
+            || roots.is_none()
+            || parse(location, &kept.index).and_then(still_holds).is_ok()
+    });
+    let judged = judge(installer, location, &index, &value, roots, signed_before)?;
+    not_expired(location, &index)?;
+    if let Some(kept) = kept {
         let before = kept.index["sequence"].as_u64().unwrap_or(0);
         if index.sequence < before {
             return Err(problem(
@@ -574,10 +919,40 @@ fn accept(installer: &Installer, location: &str, raw: &[u8]) -> Result<Index> {
         LastGood {
             fetched_at_ms: now_ms().unsigned_abs(),
             index: value,
+            etag,
+            // A program without root keys (an older one) checks nothing, and forgets nothing.
+            signed: judged.signed || signed_before,
         },
     );
     write_seen(installer, &seen)?;
-    Ok(index)
+    Ok((index, judged))
+}
+
+/// Sign the index in `raw` for publishing until `expires`. Its number goes up by one, because
+/// programs that have seen the old file refuse a changed one with the same number.
+pub fn sign_index(raw: &[u8], signer: &Ed25519Signer, expires: &str) -> Result<(u64, String)> {
+    let failed = |e: anyhow::Error| problem(MARKET_FILE, format!("签不了：{e:#}"), "检查这个文件");
+    let (mut value, index) = read_index(".", raw)?;
+    let sequence = index.sequence.checked_add(1).ok_or_else(|| {
+        problem(
+            MARKET_FILE,
+            "sequence 到头了，不能再加",
+            "换一个目录地址重新开始",
+        )
+    })?;
+    value["sequence"] = sequence.into();
+    value["expires"] = expires.into();
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("pubkey");
+        fields.remove("sig");
+    }
+    let sig = sign_domain_value(MARKET_INDEX_DOMAIN, &value, signer).map_err(failed)?;
+    value["pubkey"] = signer.pubkey_hex().into();
+    value["sig"] = sig.into();
+    // What is about to be published is read the way everyone else will read it.
+    not_expired(".", &parse(".", &value)?)?;
+    let text = serde_json::to_string_pretty(&value).map_err(|e| failed(e.into()))? + "\n";
+    Ok((sequence, text))
 }
 
 /// Text that reaches a person as it was written, and is not too long to show.
@@ -627,6 +1002,7 @@ pub fn refresh(data_dir: &Path) {
         builtins: &[],
         cancelled: &|| false,
         allow_local_git: false,
+        pinned_roots: trust::PINNED_ROOTS,
     };
     let locations = added(&data_dir.join("plugins")).unwrap_or_else(|problem| {
         eprintln!("nexteda-pkg warning: {problem}");
@@ -641,6 +1017,53 @@ pub fn refresh(data_dir: &Path) {
             eprintln!("nexteda-pkg warning: plugin market: {problem}");
         }
     }
+}
+
+impl Index {
+    /// Whether anything in the file is signed.
+    fn needs_roots(&self) -> bool {
+        self.sig.is_some() || self.plugins.iter().any(|e| e.endorsement.is_some())
+    }
+}
+
+/// `(what is wrong, how to fix)` with what version 3 added.
+fn check_v3(index: &Index) -> std::result::Result<(), (&'static str, &'static str)> {
+    let signed = (index.pubkey.is_some(), index.sig.is_some());
+    let expires = index.expires.as_deref();
+    let used = signed != (false, false)
+        || expires.is_some()
+        || index.trust_roots.is_some()
+        || index
+            .plugins
+            .iter()
+            .any(|e| !e.mirrors.is_empty() || e.endorsement.is_some());
+    if used && index.schema_version < 3 {
+        return Err((
+            "用了 3 版才有的字段（expires、trustRoots、pubkey、sig、mirrors、endorsement）",
+            "把 schemaVersion 改成 3",
+        ));
+    }
+    let sign = "用 nexteda-pkg plugin sign-index 签";
+    if signed.0 != signed.1 {
+        return Err(("pubkey 和 sig 要么都有，要么都没有", sign));
+    }
+    if signed.1 && expires.is_none() {
+        return Err(("签了名的目录要写 expires", sign));
+    }
+    if expires.is_some_and(|at| parse_rfc3339_ms(at).is_err()) {
+        return Err((
+            "expires 要写成 2027-01-31T00:00:00Z 这样",
+            "让目录的维护者改",
+        ));
+    }
+    let roots = index.trust_roots.as_deref();
+    if roots.is_some_and(|path| !is_address(path) && bad_path(path).is_some()) {
+        return Err((
+            "trustRoots 要是目录里的相对路径或 https 地址",
+            "让目录的维护者改",
+        ));
+    }
+    Ok(())
 }
 
 /// Rules that need no download.
@@ -672,11 +1095,15 @@ fn check(entries: &[Entry]) -> std::result::Result<(), String> {
                 "{id} 的 published 要写成 2026-12-25T08:00:00Z 这样"
             ));
         }
-        let relative = !is_address(&entry.source);
-        if relative && bad_path(&entry.source).is_some() {
-            return Err(format!(
-                "{id} 的 source 要是目录里的相对路径或 https 仓库地址"
-            ));
+        if entry.mirrors.len() > MAX_MIRRORS {
+            return Err(format!("{id} 的 mirrors 超过 {MAX_MIRRORS} 个"));
+        }
+        for source in std::iter::once(&entry.source).chain(&entry.mirrors) {
+            if !is_address(source) && bad_path(source).is_some() {
+                return Err(format!(
+                    "{id} 的 source 和 mirrors 要是目录里的相对路径、https 仓库地址或 https 的 zip 地址"
+                ));
+            }
         }
     }
     Ok(())

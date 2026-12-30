@@ -800,6 +800,7 @@ fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
             },
             market: None,
             withdrawals: Default::default(),
+            endorsement: None,
         },
     );
     nexteda_host::workspace::write_json_atomic(

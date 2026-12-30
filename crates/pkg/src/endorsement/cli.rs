@@ -1,4 +1,4 @@
-//! `nexteda-pkg plugin keygen | sign-roots | sign-endorsement | verify-endorsement`: what the
+//! `nexteda-pkg plugin keygen | sign-roots | sign-index | sign-endorsement | verify-endorsement`: what the
 //! keepers of a key run, on the computer the key is on. None of it uses the network.
 
 use super::{inspect_package, sign_endorsement, sign_trust_roots};
@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-pub const USAGE: &str = "plugin keygen <key-file> | plugin sign-roots <body.json> --key <key-file> --out <trust-roots.json> | plugin sign-endorsement <dir> --role <role> --key <key-file> [--published <rfc3339>] [--out <file>] | plugin verify-endorsement <dir> --endorsement <file> --roots <trust-roots.json> --root-pubkey <hex>";
+pub const USAGE: &str = "plugin keygen <key-file> | plugin sign-roots <body.json> --key <key-file> --out <trust-roots.json> | plugin sign-index <marketplace.json> --key <key-file> --expires <rfc3339> | plugin sign-endorsement <dir> --role <role> --key <key-file> [--published <rfc3339>] [--out <file>] | plugin verify-endorsement <dir> --endorsement <file> --roots <trust-roots.json> --root-pubkey <hex>";
 
 /// `None` when `args` is not one of these commands.
 pub fn run(args: &[&str]) -> Option<Result<()>> {
@@ -22,6 +22,7 @@ pub fn run(args: &[&str]) -> Option<Result<()>> {
     Some(match *command {
         "keygen" if flags.is_empty() => keygen(Path::new(target)),
         "sign-roots" => sign_roots(target, flags),
+        "sign-index" => sign_index(target, flags),
         "sign-endorsement" => sign(Path::new(target), flags),
         "verify-endorsement" => verify(Path::new(target), flags),
         _ => return None,
@@ -42,6 +43,18 @@ fn sign_roots(body: &str, flags: &[&str]) -> Result<()> {
     let signed = sign_trust_roots(read_json(body)?, &signer)?;
     fs::write(out, pretty(&signed)?).with_context(|| format!("write {out}"))?;
     println!("signed trust-roots v{} -> {out}", signed.body.version);
+    Ok(())
+}
+
+/// Signs the file in place: what is published next has to go on from this number.
+fn sign_index(file: &str, flags: &[&str]) -> Result<()> {
+    let flags = Flags::parse(flags, &["--key", "--expires"])?;
+    let raw = fs::read(file).with_context(|| format!("read {file}"))?;
+    let (sequence, text) =
+        crate::market::sign_index(&raw, &flags.signer()?, flags.required("--expires")?)
+            .map_err(|problem| anyhow!("{problem}"))?;
+    fs::write(file, text).with_context(|| format!("write {file}"))?;
+    println!("signed sequence {sequence} -> {file}");
     Ok(())
 }
 

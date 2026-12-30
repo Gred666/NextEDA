@@ -1,5 +1,6 @@
 use anyhow::{Result, bail};
 use nexteda_host::plugin_launch::ALLOW_UNCONTAINED_PYTHON_ENV;
+use nexteda_pkg::trust::PINNED_ROOTS;
 use std::env;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -18,7 +19,8 @@ fn main() -> Result<()> {
         }
         ["pack-zip"] => nexteda_pkg::bundle_zip::pack_zip_from_stdin(),
         ["plugin-check", source] => check_plugin(source),
-        ["market-check", market] => check_market(market),
+        ["market-check", market] => check_market(market, None),
+        ["market-check", market, "--root-pubkey", root] => check_market(market, Some(root)),
         ["fetch-check", raw_url] => fetch_check(raw_url),
         [
             "fetch-https",
@@ -58,7 +60,7 @@ fn main() -> Result<()> {
         }
         ["plugin", rest @ ..] if let Some(done) = nexteda_pkg::endorsement::cli::run(rest) => done,
         _ => bail!(
-            "usage: nexteda-pkg --version | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> | market-refresh | fetch-check <url> | fetch-https --url <url> --max-bytes <n> --timeout-secs <n> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | {}",
+            "usage: nexteda-pkg --version | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> [--root-pubkey <hex>] | market-refresh | fetch-check <url> | fetch-https --url <url> --max-bytes <n> --timeout-secs <n> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | {}",
             nexteda_pkg::endorsement::cli::USAGE
         ),
     }
@@ -104,6 +106,7 @@ fn check_plugin(source: &str) -> Result<()> {
         builtins: &[],
         cancelled: &|| false,
         allow_local_git: false,
+        pinned_roots: PINNED_ROOTS,
     };
     match installer.stage(source) {
         Ok(staged) => {
@@ -119,7 +122,8 @@ fn check_plugin(source: &str) -> Result<()> {
 }
 
 /// What a market's maintainer and its CI run: every entry must be what it says. Installs nothing.
-fn check_market(location: &str) -> Result<()> {
+/// Given the root key, the market has to be signed, and every endorsement in it has to hold.
+fn check_market(location: &str, root: Option<&str>) -> Result<()> {
     use nexteda_pkg::market::Market;
     // Its own empty directory: checking a market must not be held against what this person's
     // program has seen of it, nor change that.
@@ -129,8 +133,14 @@ fn check_market(location: &str) -> Result<()> {
         builtins: &[],
         cancelled: &|| false,
         allow_local_git: false,
+        pinned_roots: root.as_slice(),
     };
     let market = Market::load(&installer, location).map_err(|p| anyhow::anyhow!("{p}"))?;
+    match root {
+        Some(_) if !market.signed => bail!("the market is not signed"),
+        Some(_) => eprintln!("signed"),
+        None => eprintln!("signatures not checked: no --root-pubkey"),
+    }
     let runtime = tokio::runtime::Runtime::new()?;
     let mut failed = 0;
     for entry in &market.entries {
@@ -145,9 +155,18 @@ fn check_market(location: &str) -> Result<()> {
         let checked = market
             .stage(&installer, &entry.id)
             .map_err(|p| p.to_string())
-            .and_then(|staged| listable(&runtime, &staged));
+            .and_then(|staged| listable(&runtime, &staged))
+            .and_then(|license| match market.endorsement_problem(&entry.id) {
+                Some(why) if root.is_some() => Err(format!("背书不对：{why}")),
+                _ => Ok(license),
+            });
         match checked {
-            Ok(license) => println!("ok\t{}\t{}\t{license}", entry.id, entry.version),
+            Ok(license) => println!(
+                "ok\t{}\t{}\t{license}\t{}",
+                entry.id,
+                entry.version,
+                market.endorsement(&entry.id).badge
+            ),
             Err(problem) => {
                 failed += 1;
                 println!("FAIL\t{}\t{problem}", entry.id);

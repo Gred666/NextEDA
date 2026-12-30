@@ -4,7 +4,8 @@
 //! HTTPS. Proxies are disabled so DNS resolution never bypasses the ACL.
 
 use anyhow::{Context, Result, anyhow, ensure};
-use reqwest::Url;
+use reqwest::header::{ETAG, IF_NONE_MATCH};
+use reqwest::{Response, StatusCode, Url};
 use reqwest_ssrf_guard::Acl;
 use serde::{Deserialize, Serialize};
 use std::error::Error as _;
@@ -16,6 +17,10 @@ use std::time::Duration;
 pub const DEFAULT_MAX_BYTES: u64 = 50 * 1024 * 1024;
 /// Hard ceiling accepted by the CLI helper so a caller cannot ask for unbounded memory/disk.
 pub const MAX_ALLOWED_BYTES: u64 = 50 * 1024 * 1024;
+/// How often a running download looks whether it is still wanted.
+const CANCEL_POLL: Duration = Duration::from_millis(100);
+/// An `ETag` longer than this is not worth keeping: the file is fetched whole next time.
+const MAX_ETAG_CHARS: usize = 256;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 pub const MAX_ALLOWED_TIMEOUT_SECS: u64 = 600;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -46,6 +51,40 @@ const PRIVATE_SUFFIXES: [&str; 9] = [
 pub struct CheckedUrl {
     pub url: String,
     pub host: String,
+}
+
+/// What came back for a file that may have been fetched before.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Fetched {
+    /// The copy the given `ETag` belongs to is still the current one.
+    Unchanged,
+    New {
+        etag: Option<String>,
+    },
+}
+
+/// Run a download from ordinary code (never from inside a runtime), and drop it as soon as
+/// `cancelled` says nobody is waiting for it any more.
+pub fn wait<T>(
+    cancelled: &dyn Fn() -> bool,
+    download: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("建立下载连接")?;
+    runtime.block_on(async {
+        let gave_up = async {
+            while !cancelled() {
+                tokio::time::sleep(CANCEL_POLL).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = gave_up => Err(anyhow!("下载取消了")),
+            done = download => done,
+        }
+    })
 }
 
 /// Configurable public-HTTPS fetcher with SSRF ACL, redirect re-checking, and size/time limits.
@@ -88,6 +127,17 @@ impl NetFetcher {
         }
     }
 
+    /// Tests only: also a plain `http://` server on this computer.
+    #[doc(hidden)]
+    pub fn reaching_this_computer() -> Self {
+        let this_computer = "127.0.0.1/32".parse().expect("a valid range");
+        Self {
+            acl: Acl::new().deny_local_network().allow_cidr(this_computer),
+            https_only: false,
+            ..Self::new()
+        }
+    }
+
     pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
         self.max_bytes = max_bytes;
         self
@@ -108,7 +158,7 @@ impl NetFetcher {
         let url = Url::parse(raw.trim()).with_context(|| format!("不是网址：{raw:?}"))?;
         ensure!(
             url.scheme() == "https" || (!self.https_only && url.scheme() == "http"),
-            "只从 https 网址下载手册：{url}"
+            "只从 https 网址下载：{url}"
         );
         ensure!(url.host().is_some(), "网址里没有主机名：{url}");
         ensure!(
@@ -137,6 +187,33 @@ impl NetFetcher {
 
     /// Stream the validated URL body into `out`, enforcing status, redirect ACL, size, and timeout.
     pub async fn fetch_into<W: Write>(&self, url: &Url, out: &mut W) -> Result<u64> {
+        let response = self.request(url, None).await?;
+        self.copy_body(response, out).await
+    }
+
+    /// The same, unless the server says the copy that `etag` belongs to is still the current one.
+    pub async fn fetch_if_changed<W: Write>(
+        &self,
+        url: &Url,
+        etag: Option<&str>,
+        out: &mut W,
+    ) -> Result<Fetched> {
+        let response = self.request(url, etag).await?;
+        if response.status() == StatusCode::NOT_MODIFIED {
+            return Ok(Fetched::Unchanged);
+        }
+        let etag = response
+            .headers()
+            .get(ETAG)
+            .and_then(|tag| tag.to_str().ok())
+            .filter(|tag| !tag.is_empty() && tag.len() <= MAX_ETAG_CHARS)
+            .map(str::to_owned);
+        self.copy_body(response, out).await?;
+        Ok(Fetched::New { etag })
+    }
+
+    /// A successful answer, or "not modified" when `etag` was given.
+    async fn request(&self, url: &Url, etag: Option<&str>) -> Result<Response> {
         let client = reqwest::Client::builder()
             .user_agent(concat!("NextEDA/", env!("CARGO_PKG_VERSION")))
             // A proxy would resolve names itself, out of the address check's sight.
@@ -148,26 +225,20 @@ impl NetFetcher {
             .timeout(self.timeout)
             .build()
             .context("建立下载连接")?;
-        let failed = |e: reqwest::Error| {
-            let why = if e.is_timeout() {
-                "超时".to_owned()
-            } else {
-                let mut why = e.to_string();
-                let mut source = e.source();
-                while let Some(cause) = source {
-                    why = format!("{why}：{cause}");
-                    source = cause.source();
-                }
-                why
-            };
-            anyhow!("下载失败：{why}")
-        };
-        let mut response = client.get(url.clone()).send().await.map_err(failed)?;
+        let mut request = client.get(url.clone());
+        if let Some(etag) = etag {
+            request = request.header(IF_NONE_MATCH, etag);
+        }
+        let response = request.send().await.map_err(failed)?;
+        let status = response.status();
         ensure!(
-            response.status().is_success(),
-            "下载失败：服务器回应 {}",
-            response.status()
+            status.is_success() || (etag.is_some() && status == StatusCode::NOT_MODIFIED),
+            "下载失败：服务器回应 {status}"
         );
+        Ok(response)
+    }
+
+    async fn copy_body<W: Write>(&self, mut response: Response, out: &mut W) -> Result<u64> {
         let too_big = || anyhow!("文件超过 {} MB 上限", self.max_bytes / 1024 / 1024);
         ensure!(
             response
@@ -203,6 +274,19 @@ impl NetFetcher {
             }
         })
     }
+}
+
+fn failed(e: reqwest::Error) -> anyhow::Error {
+    if e.is_timeout() {
+        return anyhow!("下载失败：超时");
+    }
+    let mut why = e.to_string();
+    let mut source = e.source();
+    while let Some(cause) = source {
+        why = format!("{why}：{cause}");
+        source = cause.source();
+    }
+    anyhow!("下载失败：{why}")
 }
 
 #[cfg(test)]
