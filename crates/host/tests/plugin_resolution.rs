@@ -101,7 +101,7 @@ fn lay_out(root: &Path, plugins: &Path, entry: &str, extra: Value) -> PathBuf {
         .parent()
         .unwrap()
         .join("examples")
-        .join(exe("credential_probe"));
+        .join(exe("plugin_probe"));
     assert!(
         probe.is_file(),
         "build it first: cargo build -p nexteda-host --examples"
