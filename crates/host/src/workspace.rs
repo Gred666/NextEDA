@@ -2080,7 +2080,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// Copy `src` over `dst` atomically, refusing to rename unless the copied bytes hash to
 /// `expected_sha256`; the source may change (or be swapped for a link) after it was fingerprinted.
-fn copy_file_atomic_verified(src: &Path, dst: &Path, expected_sha256: &str) -> Result<()> {
+fn copy_file_atomic_verified(mut src: File, dst: &Path, expected_sha256: &str) -> Result<()> {
     let parent = dst.parent().context("atomic copy target has no parent")?;
     let name = dst
         .file_name()
@@ -2088,11 +2088,11 @@ fn copy_file_atomic_verified(src: &Path, dst: &Path, expected_sha256: &str) -> R
         .to_string_lossy();
     let (tmp, mut writer) = create_unique_temp_file(parent, name.as_ref())?;
     let res = (|| -> Result<()> {
-        let copied_sha256 = copy_hashing(&mut File::open(src)?, &mut writer)?;
+        let copied_sha256 = copy_hashing(&mut src, &mut writer)?;
         ensure!(
             copied_sha256 == expected_sha256,
-            "source changed after it was fingerprinted: {}",
-            src.display()
+            "the source of {} changed after it was fingerprinted",
+            dst.display()
         );
         writer.sync_data()?;
         drop(writer);
@@ -2134,7 +2134,7 @@ fn put_files(
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent)?;
         }
-        copy_file_atomic_verified(&from.join(rel), &dst, &sha256[rel])?;
+        copy_file_atomic_verified(File::open(from.join(rel))?, &dst, &sha256[rel])?;
         *mutated = true;
     }
     Ok(())
@@ -2904,7 +2904,7 @@ mod tests {
         fs::write(&dst, "original\n")?;
         let reviewed = hex_sha256(b"reviewed content\n");
 
-        assert!(copy_file_atomic_verified(&src, &dst, &reviewed).is_err());
+        assert!(copy_file_atomic_verified(File::open(&src)?, &dst, &reviewed).is_err());
         assert_eq!(fs::read_to_string(&dst)?, "original\n");
         let leftovers: Vec<_> = fs::read_dir(dir.path())?
             .filter_map(|e| e.ok())
@@ -2913,7 +2913,7 @@ mod tests {
         assert!(leftovers.is_empty(), "temp file left behind: {leftovers:?}");
 
         let actual = hex_sha256(b"swapped after review\n");
-        copy_file_atomic_verified(&src, &dst, &actual)?;
+        copy_file_atomic_verified(File::open(&src)?, &dst, &actual)?;
         assert_eq!(fs::read_to_string(&dst)?, "swapped after review\n");
         Ok(())
     }

@@ -3,11 +3,15 @@
 //! what the plugin says it changed into the work copy, all of it or nothing.
 
 use super::*;
+use crate::runs::open_contained;
 use crate::sandbox::Inputs;
 
 /// What a call was given to change.
 pub(crate) struct Edit {
     run_id: String,
+    /// The copy, as the plugin was given it.
+    given: String,
+    /// The same without a link on the way.
     copy: PathBuf,
     before: BTreeMap<String, String>,
 }
@@ -18,9 +22,12 @@ impl Edit {
         let Some((run_id, copy)) = inputs.workcopy() else {
             return Ok(None);
         };
+        let given = display_path(&copy);
+        let copy = copy.canonicalize()?;
         let (before, _, _) = scan_fingerprints_strict(&copy)?;
         Ok(Some(Self {
             run_id: run_id.to_owned(),
+            given,
             copy,
             before,
         }))
@@ -29,11 +36,10 @@ impl Edit {
     /// The files below `changed`, paths as the plugin was given them, that differ now; and every
     /// file of the work copy as it will be.
     fn made(&self, changed: &[String]) -> Result<(FingerprintDiff, BTreeMap<String, String>)> {
-        let copy = display_path(&self.copy);
         let mut named = Vec::new();
         for path in changed {
             let path = path.replace('\\', "/");
-            let rest = (path.strip_prefix(&copy))
+            let rest = (path.strip_prefix(&self.given))
                 .filter(|rest| rest.is_empty() || rest.starts_with('/'))
                 .with_context(|| format!("{path} 不在给它的那份工作副本里"))?;
             named.push(match rest.trim_matches('/') {
@@ -87,16 +93,34 @@ impl ManagedWorkspace {
         if diff.is_empty() {
             return Ok(diff);
         }
-        // Kept until all is in place, to go back to.
-        let kept = tempfile::Builder::new()
-            .prefix(".before-")
+        // Until all is in place: what is to come, and what was, to go back to.
+        let aside = tempfile::Builder::new()
+            .prefix(".edit-")
             .tempdir_in(self.runtime_dir.join("workcopy"))?;
-        for rel in diff.removed.iter().chain(&diff.modified) {
-            let copy = kept.path().join(rel);
+        let (new, old) = (aside.path().join("new"), aside.path().join("old"));
+        let keep = |file: File, copy: PathBuf, sha256: &str| {
             fs::create_dir_all(copy.parent().context("a file has a folder")?)?;
-            copy_file_atomic_verified(&dest.join(rel), &copy, &edit.before[rel])?;
+            copy_file_atomic_verified(file, &copy, sha256)
+        };
+        for rel in diff.added.iter().chain(&diff.modified) {
+            // The plugin still runs. It may put a link in the way, to what only the host may read.
+            let theirs = rel
+                .split('/')
+                .fold(edit.copy.clone(), |p, part| p.join(part));
+            keep(
+                open_contained(&theirs, &theirs)?,
+                new.join(rel),
+                &after[rel],
+            )?;
         }
-        let put = put_files(&edit.copy, &dest, &diff, &after, &dest, &mut false);
+        for rel in diff.removed.iter().chain(&diff.modified) {
+            keep(
+                File::open(dest.join(rel))?,
+                old.join(rel),
+                &edit.before[rel],
+            )?;
+        }
+        let put = put_files(&new, &dest, &diff, &after, &dest, &mut false);
         if let Err(error) = put {
             let back = FingerprintDiff {
                 added: diff.removed,
@@ -104,11 +128,11 @@ impl ManagedWorkspace {
                 removed: diff.added,
             };
             return Err(
-                match put_files(kept.path(), &dest, &back, &edit.before, &dest, &mut false) {
+                match put_files(&old, &dest, &back, &edit.before, &dest, &mut false) {
                     Ok(()) => error,
                     Err(also) => {
-                        let kept = display_path(&kept.keep());
-                        error.context(format!("也没能退回原样（{also:#}），原来的文件在 {kept}"))
+                        let old = display_path(&aside.keep().join("old"));
+                        error.context(format!("也没能退回原样（{also:#}），原来的文件在 {old}"))
                     }
                 },
             );
@@ -193,7 +217,7 @@ mod tests {
             let beside = fs::read_dir(self.copy.parent().unwrap()).unwrap();
             for entry in beside {
                 let name = entry.unwrap().file_name().into_string().unwrap();
-                assert!(!name.starts_with(".before-"), "{name}");
+                assert!(!name.starts_with(".edit-"), "{name}");
             }
             format!("{error:#}")
         }
@@ -209,12 +233,24 @@ mod tests {
         let why = rig.refuses(&edit, given.parent().unwrap());
         assert!(why.contains("scope"), "{why}");
         // Not below what it was given.
-        let next = format!("{}-next", edit.copy.display());
+        let next = format!("{}-next", edit.given);
         assert!(rig.refuses(&edit, Path::new(&next)).contains("不在"));
         assert!(
             rig.refuses(&edit, &given.join("..").join(".."))
                 .contains("..")
         );
+
+        // The plugin put a link where its copy was, to what only the host may read.
+        #[cfg(unix)]
+        {
+            let (_inputs, edit, given) = rig.call();
+            let private = rig.runs.join("private");
+            fs::create_dir_all(private.join("hw")).unwrap();
+            fs::write(private.join("hw/key.txt"), "secret").unwrap();
+            fs::rename(&edit.copy, rig.runs.join("moved")).unwrap();
+            std::os::unix::fs::symlink(&private, &edit.copy).unwrap();
+            assert!(rig.refuses(&edit, &given).contains("link"));
+        }
 
         // It fails halfway: one file is gone by then.
         let (_inputs, edit, given) = rig.call();

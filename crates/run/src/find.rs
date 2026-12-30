@@ -1,7 +1,7 @@
 //! Where a program is.
 
 use nexteda_plugin_sdk::programs::ProgramScope;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -59,15 +59,17 @@ pub fn find(
         return Ok(found);
     }
     let (folders, images) = installed(std::env::consts::OS, &var, Path::new("/"), commands);
-    let found: BTreeSet<PathBuf> = (folders.iter())
+    // By what they lead to: two names of one program are not two programs. It is started by the
+    // name, which some programs go by.
+    let found: BTreeMap<PathBuf, PathBuf> = (folders.iter())
         .filter_map(|dir| in_folder(dir))
         .chain(images.into_iter().filter(|file| is_program(file)))
         .filter(|file| allowed(file))
-        .filter_map(|file| file.canonicalize().ok())
+        .filter_map(|file| Some((file.canonicalize().ok()?, file)))
         .collect();
-    let mut found = found.into_iter();
+    let mut found = found.into_values();
     match (found.next(), found.next()) {
-        (Some(only), None) => Ok(without_prefix(only)),
+        (Some(only), None) => Ok(only),
         (Some(one), Some(other)) => Err(format!(
             "这台电脑上有不止一个 {name}：{}、{}；请用户指给 NextEDA 用哪个",
             one.display(),
@@ -77,15 +79,6 @@ pub fn find(
             "这台电脑上没找到 {name}（找过 {}）；装上它，或者请用户指给 NextEDA 它在哪",
             commands.join("、")
         )),
-    }
-}
-
-/// `canonicalize` on Windows answers with `\\?\`, which some programs cannot start from.
-fn without_prefix(path: PathBuf) -> PathBuf {
-    let text = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"));
-    match text.filter(|rest| rest.as_bytes().get(1) == Some(&b':')) {
-        Some(rest) => PathBuf::from(rest),
-        None => path,
     }
 }
 

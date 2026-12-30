@@ -286,8 +286,12 @@ impl Inputs {
         self.bytes += copied;
         ensure!(
             self.files <= MAX_INPUT_FILES && self.bytes <= MAX_INPUT_BYTES,
-            "交给插件的文件太多（上限 {MAX_INPUT_FILES} 个、{} MB）。把参数指到需要的文件或子文件夹",
-            MAX_INPUT_BYTES / (1024 * 1024)
+            "交给插件的文件太多（上限 {MAX_INPUT_FILES} 个、{} MB）。{}",
+            MAX_INPUT_BYTES / (1024 * 1024),
+            match self.changes {
+                true => "工作副本是整份交的：用 scope 只拷需要的子文件夹，另建一份",
+                false => "把参数指到需要的文件或子文件夹",
+            }
         );
         Ok(())
     }
