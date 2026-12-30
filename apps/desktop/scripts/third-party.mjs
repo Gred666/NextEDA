@@ -105,7 +105,7 @@ export function licenseFiles(dir) {
 }
 
 /**
- * License files in a crate's subdirectories: the code it vendors (libgit2 inside libgit2-sys, zlib inside
+ * License files in a crate's subdirectories: the code it vendors (zlib inside
  * libz-sys, Unicode tables inside regex-syntax) keeps its license next to itself. Named by relative path.
  */
 function vendoredLicenseFiles(dir, prefix = "") {

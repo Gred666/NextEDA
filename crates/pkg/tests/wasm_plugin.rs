@@ -170,7 +170,7 @@ fn install(data: &Path, source: &Path) -> Result<()> {
         data_dir: data,
         builtins: &[],
         cancelled: &|| false,
-        allow_local_git: false,
+        allow_this_computer: false,
         pinned_roots: &[],
         official: &[],
     };

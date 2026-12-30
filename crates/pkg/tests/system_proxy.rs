@@ -1,9 +1,10 @@
-//! Downloads go through the computer's proxy, and what is still refused there. The setting is
-//! given by environment variable; the system's own settings are read by the same library call.
+//! Downloads, and what a plugin asks for, go through the computer's proxy, and what is still
+//! refused there. The setting is given by environment variable; the system's own settings are read
+//! by the same library call.
 
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -40,17 +41,40 @@ fn proxy() -> (u16, Arc<Mutex<Vec<Vec<u8>>>>) {
 
 fn pkg(args: &[&str], https_proxy: &str, no_proxy: &str) -> Output {
     let home = tempfile::tempdir().unwrap();
+    let mut command = command(https_proxy, no_proxy);
+    let command = command.args(args).env("NEXTEDA_DATA_DIR", home.path());
+    command.output().unwrap()
+}
+
+fn command(https_proxy: &str, no_proxy: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_nexteda-pkg"));
     for name in ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"] {
         command.env_remove(name).env_remove(name.to_lowercase());
     }
     command
-        .args(args)
-        .env("NEXTEDA_DATA_DIR", home.path())
         .env("HTTPS_PROXY", https_proxy)
-        .env("NO_PROXY", no_proxy)
-        .output()
-        .unwrap()
+        .env("NO_PROXY", no_proxy);
+    command
+}
+
+/// What a plugin that may use `example.com` and submit there is told, line by line.
+fn plugin_asks(want: &str, https_proxy: &str) -> String {
+    let scope = r#"{"sites":["example.com"],"submit":["POST /v1/find"]}"#;
+    let mut child = command(https_proxy, "")
+        .args(["web-call", scope])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Closing it would break off what is under way.
+    let mut input = child.stdin.take().unwrap();
+    writeln!(input, r#"{{"id":1,"want":{want}}}"#).unwrap();
+    let mut told = String::new();
+    let mut lines = BufReader::new(child.stdout.take().unwrap());
+    while !told.contains(r#""refused""#) && lines.read_line(&mut told).unwrap() > 0 {}
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    told
 }
 
 fn fetch(url: &str, https_proxy: &str, no_proxy: &str) -> Output {
@@ -95,19 +119,23 @@ fn a_download_goes_through_the_proxy_and_still_needs_the_sites_certificate() {
 }
 
 #[test]
-fn a_repository_is_fetched_through_the_proxy_too() {
+fn what_a_plugin_asks_for_goes_through_the_proxy_and_needs_the_sites_certificate() {
     let (port, seen) = proxy();
-    let address = format!("http://127.0.0.1:{port}");
-    let got = pkg(
-        &["plugin-check", "https://example.com/some/plugin.git"],
-        &address,
-        "",
-    );
-    assert!(!got.status.success());
-    let seen = seen.lock().unwrap();
-    let said = String::from_utf8_lossy(&got.stderr);
-    assert!(!seen.is_empty(), "{said}");
-    only_a_tunnel(&seen[0], "example.com:443");
+    let address = format!("http://someone:p%40ss@127.0.0.1:{port}");
+    for want in [
+        r#"{"url":"https://example.com/stock?part=C1"}"#,
+        r#"{"url":"https://example.com/v1/find","method":"POST","body":"{\"part\":\"C1\"}"}"#,
+    ] {
+        let told = plugin_asks(want, &address);
+        assert!(told.contains("连不上") && !told.contains("ss@"), "{told}");
+        let heard = seen.lock().unwrap().pop().expect(&told);
+        only_a_tunnel(&heard, "example.com:443");
+        assert!(!String::from_utf8_lossy(&heard).contains("C1"));
+    }
+    // A site it did not declare is refused before the proxy hears of it.
+    let told = plugin_asks(r#"{"url":"https://other.example/"}"#, &address);
+    assert!(told.contains("other.example"), "{told}");
+    assert!(seen.lock().unwrap().is_empty());
 }
 
 #[test]

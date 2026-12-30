@@ -56,7 +56,7 @@ impl<'a> Computer<'a> {
             data_dir: self.data.path(),
             builtins: &self.builtins,
             cancelled: &|| false,
-            allow_local_git: false,
+            allow_this_computer: false,
             pinned_roots: &self.pinned,
             official: &[],
         }

@@ -32,7 +32,7 @@ cargo test --locked -p nexteda-host --test experience_stdio -- --nocapture
 
 # 用户装的插件：两个来源、坏一个只停它自己、限制规则（#447，跑真宿主）：
 cargo test --locked -p nexteda-host --test user_plugins
-# 从文件夹、zip、git 仓库安装（拒绝项、取消、重复、同时装两个；装好的经真宿主调用要 node 22.13+）：
+# 从文件夹、zip（本机的和网址）安装（拒绝项、取消、重复、同时装两个；装好的经真宿主调用要 node 22.13+）：
 cargo test --locked -p nexteda-pkg --test plugin_install
 cargo test --locked -p nexteda-pkg --test install_and_run
 # WASM 插件（#585）：运行时给什么、不给什么，样例从打包到经宿主回答（要 rustup target add wasm32-wasip1）：
@@ -81,7 +81,7 @@ cargo test --locked -p nexteda-host --lib runs
 cargo test --locked -p nexteda-host --lib datasheets      # 宿主本地手册缓存、并发锁、子进程流式与取消清理（零网络依赖）
 cargo test --locked -p nexteda-pkg --lib net_fetch        # SSRF/重定向/超时/大小上限（本机假服务器，不访问外网）
 cargo test --locked -p nexteda-pkg --lib web_call         # 代插件联网：名单、跳转、内网、上限、代填密钥和签名、只向写明的地址提交（同上；真的网页在 CI 用 mcp_stdio gets_a_page_from_the_web -- --ignored，带密钥的用 with_its_users_key，会在系统凭据库里存一把假密钥再删掉）
-cargo test --locked -p nexteda-pkg --test system_proxy   # 下载走系统代理：账号、按名字和 IP 拒内网、没有证书不发请求（本机假代理，不联网）
+cargo test --locked -p nexteda-pkg --test system_proxy   # 下载和插件联网走系统代理：账号、按名字和 IP 拒内网、没有证书不发请求（本机假代理，不联网）
 cargo test --locked -p nexteda-pkg --test fetch_cli       # nexteda-pkg fetch-check / fetch-https 真实 CLI
 cargo test --locked -p nexteda-host --test architecture_guard # 宿主内核依赖白名单与源码架构红线（#595）
 cargo test --locked -p nexteda-host --test mcp_stdio datasheet

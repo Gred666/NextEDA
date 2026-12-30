@@ -27,7 +27,7 @@ fn installer<'a>(data: &'a Path) -> Installer<'a> {
         data_dir: data,
         builtins: &[],
         cancelled: &|| false,
-        allow_local_git: true,
+        allow_this_computer: true,
         pinned_roots: &[],
         official: &[],
     }
@@ -175,37 +175,6 @@ fn a_bad_index_says_what_is_wrong() -> Result<()> {
     }
     fs::write(market.join("marketplace.json"), " ".repeat((1 << 20) + 1))?;
     assert!(refusal(load()).contains("超过 1 MB"));
-    Ok(())
-}
-
-#[test]
-fn a_repository_market_reads_its_own_folders() -> Result<()> {
-    let scratch = tempdir()?;
-    let (data, repo_dir) = (scratch.path().join("data"), scratch.path().join("repo"));
-    let plugin = repo_dir.join("plugins/parts");
-    pack(&plugin, "1.0.0")?;
-    let installer = installer(&data);
-    write_index(&repo_dir, &[entry(&installer, &plugin, "plugins/parts")?])?;
-    let repo = git2::Repository::init(&repo_dir)?;
-    let mut index = repo.index()?;
-    index.add_all(["*"], git2::IndexAddOption::DEFAULT, None)?;
-    let tree = repo.find_tree(index.write_tree()?)?;
-    let me = git2::Signature::now("t", "t@example.invalid")?;
-    repo.commit(Some("HEAD"), &me, &me, "market", &tree, &[])?;
-
-    let path = repo_dir.to_str().context("path")?.replace('\\', "/");
-    let address = format!("file:///{}", path.trim_start_matches('/'));
-    let market = Market::load(&installer, &address).map_err(|p| anyhow::anyhow!("{p}"))?;
-    let staged = market
-        .stage(&installer, "liwei.parts")
-        .map_err(|p| anyhow::anyhow!("{p}"))?;
-    let digest = staged.inspected.digest.clone();
-    installer
-        .commit(staged, &digest)
-        .map_err(|p| anyhow::anyhow!("{p}"))?;
-    let state = fs::read_to_string(data.join("plugins/state.json"))?;
-    let state: Value = serde_json::from_str(&state)?;
-    assert_eq!(state["plugins"]["liwei.parts"]["market"], json!(address));
     Ok(())
 }
 

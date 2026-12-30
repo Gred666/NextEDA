@@ -2,6 +2,8 @@
 //! Each refusal is paired with the same request under looser rules, which does get through.
 
 use super::*;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use reqwest_ssrf_guard::Acl;
 use std::collections::BTreeMap;
 use std::io::{BufRead, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
@@ -41,11 +43,10 @@ fn local(domains: &[&str], names: &[(&'static str, &[&str])]) -> Rig {
         },
         login: None,
         limits: Limits {
-            acl: Acl::new()
-                .deny_local_network()
-                .allow_cidr("127.0.0.1/32".parse().unwrap()),
-            lookup: Arc::new(Names(std::sync::Mutex::new(names))),
-            https_only: false,
+            reach: Reach {
+                lookup: Arc::new(Names(std::sync::Mutex::new(names))),
+                ..Reach::with_this_computer()
+            },
             max_body_bytes: 4096,
             timeout: Duration::from_secs(2),
         },
@@ -91,7 +92,7 @@ impl Rig {
 
     /// The control: no address is refused.
     fn any_address(mut self) -> Self {
-        self.limits.acl = Acl::new();
+        self.limits.reach.acl = Acl::new();
         self
     }
 }

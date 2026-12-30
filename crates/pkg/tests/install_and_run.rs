@@ -1,4 +1,4 @@
-//! Installing from folder, zip, and git via `nexteda-pkg` and running each plugin through the
+//! Installing from a folder and a zip via `nexteda-pkg` and running each plugin through the
 //! real `nexteda-host` binary in a data directory with Chinese and spaces (#447, #595).
 
 use anyhow::{Context, Result};
@@ -123,7 +123,7 @@ impl Client {
 }
 
 #[test]
-fn pkg_installs_from_folder_zip_and_git_and_host_runs_all_three() -> Result<()> {
+fn pkg_installs_from_folder_and_zip_and_host_runs_both() -> Result<()> {
     let Some((node, major)) = node_with_permission() else {
         eprintln!("skipped: needs node 22.13+ on PATH");
         return Ok(());
@@ -160,35 +160,17 @@ fn pkg_installs_from_folder_zip_and_git_and_host_runs_all_three() -> Result<()> 
         zip.write_all(&bytes)?;
     }
     zip.finish()?;
-    let repo = git2::Repository::init(scratch.path().join("repo"))?;
-    let mut index = repo.index()?;
-    for (name, bytes) in files("c.git") {
-        fs::create_dir_all(scratch.path().join("repo/脚本 目录"))?;
-        fs::write(scratch.path().join("repo").join(name), bytes)?;
-        index.add_path(Path::new(name))?;
-    }
-    let who = git2::Signature::now("t", "t@example.invalid")?;
-    let tree = repo.find_tree(index.write_tree()?)?;
-    repo.commit(Some("HEAD"), &who, &who, "c", &tree, &[])?;
-    let repo_path = scratch
-        .path()
-        .join("repo")
-        .to_string_lossy()
-        .replace('\\', "/");
-    let url = format!("file:///{}", repo_path.trim_start_matches('/'));
-
     let installer = Installer {
         data_dir: &data,
         builtins: &[],
         cancelled: &|| false,
-        allow_local_git: true,
+        allow_this_computer: true,
         pinned_roots: &[],
         official: &[],
     };
     for source in [
         folder.to_str().context("folder")?,
         archive.to_str().context("zip")?,
-        &url,
     ] {
         let staged = installer
             .stage(source)
@@ -223,11 +205,7 @@ fn pkg_installs_from_folder_zip_and_git_and_host_runs_all_three() -> Result<()> 
         anyhow::ensure!(Instant::now() < deadline, "still starting");
         std::thread::sleep(Duration::from_millis(50));
     }
-    for (id, tool) in [
-        ("c.folder", "c_folder__probe"),
-        ("c.zip", "c_zip__probe"),
-        ("c.git", "c_git__probe"),
-    ] {
+    for (id, tool) in [("c.folder", "c_folder__probe"), ("c.zip", "c_zip__probe")] {
         let pinned = client.call("plugins_verify_tool_pins", json!({ "pluginId": id }))?;
         assert_eq!(pinned["structuredContent"]["status"], "pinned", "{pinned}");
         let call = client.call(tool, json!({}))?;

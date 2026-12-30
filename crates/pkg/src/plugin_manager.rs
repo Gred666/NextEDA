@@ -3,7 +3,7 @@
 //! person through MCP elicitation, with the card's fields in `_meta` (`docs/用户插件.md`).
 
 use crate::market::{self, Market};
-use crate::plugin_install::{Installer, Staged};
+use crate::plugin_install::{Installer, Staged, is_address};
 use crate::trust::{self, PINNED_ROOTS};
 use crate::vendors::mentioned_vendors;
 use anyhow::{Result, anyhow};
@@ -65,9 +65,9 @@ fn not_added(market: &str) -> Refused {
 
 /// Normalize a local market folder/file path to the same canonical string across `market_add`,
 /// `market_remove`, and `plugin_install` (e.g. Windows backslashes and `.` segments), while
-/// leaving repository URLs untouched.
+/// leaving web addresses untouched.
 fn normalize_market_location(given: &str) -> String {
-    if given.contains("://") || given.starts_with("git@") {
+    if is_address(given) {
         return given.to_owned();
     }
     let abs = std::path::absolute(given).unwrap_or_else(|_| PathBuf::from(given));
@@ -192,16 +192,8 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<String> {
 }
 
 fn source_line(source: &Source) -> String {
-    match source {
-        Source::Folder { location } | Source::Archive { location, .. } => shortened(location),
-        Source::Git {
-            location, commit, ..
-        } => format!(
-            "{}（提交 {}）",
-            shortened(location),
-            &commit[..commit.len().min(12)]
-        ),
-    }
+    let (Source::Folder { location } | Source::Archive { location, .. }) = source;
+    shortened(location)
 }
 
 /// A very long path or address keeps both ends: the drive or host, and the last folder.
@@ -220,7 +212,7 @@ pub struct PluginManager {
     builtin_dir: Option<PathBuf>,
     data_dir: PathBuf,
     confirmer: Arc<HumanConfirmer>,
-    allow_local_git: bool,
+    allow_this_computer: bool,
     pinned_roots: &'static [&'static str],
     official: Arc<[String]>,
 }
@@ -235,7 +227,7 @@ impl PluginManager {
             builtin_dir,
             data_dir,
             confirmer: Arc::new(HumanConfirmer::new(review_timeout)?),
-            allow_local_git: false,
+            allow_this_computer: false,
             pinned_roots: PINNED_ROOTS,
             official: market::official().into(),
         })
@@ -247,7 +239,7 @@ impl PluginManager {
     pub fn for_tests(mut self, roots: &'static [&'static str], official: &[String]) -> Self {
         self.pinned_roots = roots;
         self.official = official.into();
-        self.allow_local_git = true;
+        self.allow_this_computer = true;
         self
     }
 
@@ -557,7 +549,7 @@ impl PluginManager {
             data_dir: &self.data_dir,
             builtins,
             cancelled,
-            allow_local_git: self.allow_local_git,
+            allow_this_computer: self.allow_this_computer,
             pinned_roots: self.pinned_roots,
             official: &self.official,
         }
@@ -674,17 +666,8 @@ impl PluginManager {
                 ..Default::default()
             })
         })?;
-        Ok(match record.source {
-            Source::Folder { location } | Source::Archive { location, .. } => location,
-            Source::Git {
-                location,
-                reference,
-                ..
-            } => match reference {
-                Some(reference) => format!("{location}#{reference}"),
-                None => location,
-            },
-        })
+        let (Source::Folder { location } | Source::Archive { location, .. }) = record.source;
+        Ok(location)
     }
 
     /// `plugin_install` and `plugin_update`: stage, ask the person, install what they saw.
@@ -847,7 +830,7 @@ impl PluginManager {
             ),
             (
                 INSTALL,
-                "Install a plugin from a source (a folder, a zip or an https repository), or one listed by an added market, after the person agrees.",
+                "Install a plugin from a source (a folder, a zip or the https address of a zip), or one listed by an added market, after the person agrees.",
                 install,
             ),
             (
@@ -865,7 +848,7 @@ impl PluginManager {
             ),
             (
                 MARKET_ADD,
-                "Add a plugin market (a folder or repository holding marketplace.json), after the person agrees.",
+                "Add a plugin market (a folder holding marketplace.json, or the https address of that file), after the person agrees.",
                 text("location"),
             ),
             (

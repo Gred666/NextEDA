@@ -1,18 +1,11 @@
-//! Domain-agnostic SSRF-guarded public HTTPS fetcher (`nexteda-pkg` helper, #595).
-//!
-//! The initial URL and every redirect target must be public HTTPS by name and by literal address.
-//! On a direct connection every resolved address is checked too. Behind the computer's proxy the
-//! proxy looks names up, so a public name that leads to the intranet is only stopped by the
-//! certificate: the server there has to prove it holds that name (`docs/手册下载.md`).
+//! What `nexteda-pkg` downloads itself: packages, market files, datasheets. Where it may go is in
+//! `public_web`; redirects are followed there and no further.
 
-use crate::system_proxy::ProxyNames;
+use crate::public_web::{MAX_REDIRECTS, Reach, why};
 use anyhow::{Context, Result, anyhow, ensure};
-use nexteda_plugin_sdk::web::is_private_name;
 use reqwest::header::{ETAG, IF_NONE_MATCH};
 use reqwest::{Response, StatusCode, Url};
-use reqwest_ssrf_guard::Acl;
 use serde::{Deserialize, Serialize};
-use std::error::Error as _;
 use std::io::Write;
 use std::time::Duration;
 
@@ -26,10 +19,6 @@ const CANCEL_POLL: Duration = Duration::from_millis(100);
 const MAX_ETAG_CHARS: usize = 256;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 pub const MAX_ALLOWED_TIMEOUT_SECS: u64 = 600;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_REDIRECTS: usize = 5;
-/// Longer URLs push the purpose off the human confirmation card.
-pub const MAX_URL_CHARS: usize = 2048;
 
 /// Validated canonical URL and host returned by `nexteda-pkg fetch-check`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,14 +64,9 @@ pub fn wait<T>(
 
 /// Configurable public-HTTPS fetcher with SSRF ACL, redirect re-checking, and size/time limits.
 pub struct NetFetcher {
-    acl: Acl,
-    https_only: bool,
+    reach: Reach,
     max_bytes: u64,
     timeout: Duration,
-    /// Only a test of the DNS resolver switches this off.
-    check_names: bool,
-    /// Go through the computer's proxy when it has one.
-    system_proxy: bool,
 }
 
 impl Default for NetFetcher {
@@ -91,31 +75,20 @@ impl Default for NetFetcher {
     }
 }
 
-/// Addresses written as numbers are judged as addresses.
-fn has_private_name(url: &Url) -> bool {
-    url.domain().is_some_and(is_private_name)
-}
-
 impl NetFetcher {
     pub fn new() -> Self {
         Self {
-            acl: Acl::new().deny_local_network(),
-            https_only: true,
+            reach: Reach::default(),
             max_bytes: DEFAULT_MAX_BYTES,
             timeout: DEFAULT_TIMEOUT,
-            check_names: true,
-            system_proxy: true,
         }
     }
 
     /// Tests only: also a plain `http://` server on this computer.
     #[doc(hidden)]
     pub fn reaching_this_computer() -> Self {
-        let this_computer = "127.0.0.1/32".parse().expect("a valid range");
         Self {
-            acl: Acl::new().deny_local_network().allow_cidr(this_computer),
-            https_only: false,
-            system_proxy: false,
+            reach: Reach::with_this_computer(),
             ..Self::new()
         }
     }
@@ -130,31 +103,9 @@ impl NetFetcher {
         self
     }
 
-    /// Refuses an address before anyone is asked about it. A name is checked again when it
-    /// resolves.
+    /// Refuses an address before anyone is asked about it.
     pub fn check_url(&self, raw: &str) -> Result<Url> {
-        ensure!(
-            raw.len() <= MAX_URL_CHARS,
-            "网址超过 {MAX_URL_CHARS} 个字符"
-        );
-        let url = Url::parse(raw.trim()).with_context(|| format!("不是网址：{raw:?}"))?;
-        ensure!(
-            url.scheme() == "https" || (!self.https_only && url.scheme() == "http"),
-            "只从 https 网址下载：{url}"
-        );
-        ensure!(url.host().is_some(), "网址里没有主机名：{url}");
-        ensure!(
-            url.username().is_empty() && url.password().is_none(),
-            "网址里不能带账号或密码"
-        );
-        ensure!(
-            !(self.check_names && has_private_name(&url)),
-            "拒绝访问本机和内网地址：{url} 的主机名只在本机或内网里有意义"
-        );
-        self.acl
-            .validate_url(&url)
-            .map_err(|e| anyhow!("拒绝访问本机和内网地址：{e}"))?;
-        Ok(url)
+        self.reach.parse(raw).map_err(|why| anyhow!(why))
     }
 
     /// Validate a URL and return its canonical string and host for host-side confirmation cards.
@@ -196,18 +147,9 @@ impl NetFetcher {
 
     /// A successful answer, or "not modified" when `etag` was given.
     async fn request(&self, url: &Url, etag: Option<&str>) -> Result<Response> {
-        let proxies = ProxyNames::default();
-        let client = reqwest::Client::builder();
-        let client = match self.system_proxy {
-            true => client.proxy(proxies.proxy()),
-            false => client.no_proxy(),
-        };
-        let client = client
+        let client = (self.reach.client())
             .user_agent(concat!("NextEDA/", env!("CARGO_PKG_VERSION")))
-            .dns_resolver(proxies.resolver(self.acl.clone()))
             .redirect(self.redirect_policy())
-            .https_only(self.https_only)
-            .connect_timeout(CONNECT_TIMEOUT)
             .timeout(self.timeout)
             .build()
             .context("建立下载连接")?;
@@ -243,36 +185,21 @@ impl NetFetcher {
     }
 
     fn redirect_policy(&self) -> reqwest::redirect::Policy {
-        let (acl, https_only) = (self.acl.clone(), self.https_only);
-        let check_names = self.check_names;
+        let reach = self.reach.clone();
         reqwest::redirect::Policy::custom(move |attempt| {
-            let url = attempt.url();
             if attempt.previous().len() > MAX_REDIRECTS {
-                attempt.error("跳转次数太多")
-            } else if https_only && url.scheme() != "https" {
-                attempt.error("跳转到了非 https 地址")
-            } else if check_names && has_private_name(url) {
-                attempt.error("跳转到了本机或内网地址")
-            } else if let Err(e) = acl.validate_url(url) {
-                attempt.error(format!("跳转到了本机或内网地址：{e}"))
-            } else {
-                attempt.follow()
+                return attempt.error("跳转次数太多");
+            }
+            match reach.check(attempt.url()) {
+                Ok(()) => attempt.follow(),
+                Err(why) => attempt.error(format!("要跳到的地址不行：{why}")),
             }
         })
     }
 }
 
 fn failed(e: reqwest::Error) -> anyhow::Error {
-    if e.is_timeout() {
-        return anyhow!("下载失败：超时");
-    }
-    let mut why = e.to_string();
-    let mut source = e.source();
-    while let Some(cause) = source {
-        why = format!("{why}：{cause}");
-        source = cause.source();
-    }
-    anyhow!("下载失败：{why}")
+    anyhow!("下载失败：{}", why(&e))
 }
 
 #[cfg(test)]

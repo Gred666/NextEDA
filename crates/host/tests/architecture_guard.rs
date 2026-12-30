@@ -20,7 +20,7 @@ const FORBIDDEN_DIRECT_DEPS: &[&str] = &[
     "rustls",
     "h2",
     "curl",
-    // Git / VCS libraries (belong in `nexteda-pkg`)
+    // Git / VCS libraries
     "git2",
     "libgit2-sys",
     "gix",
