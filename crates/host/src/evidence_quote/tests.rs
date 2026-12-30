@@ -3,6 +3,7 @@ use crate::receipts::{CallEnd, ReceiptBook};
 use crate::runs::{new_run_id, resolve_links, run_index_uri};
 use nexteda_evidence::{Identity, Notary};
 use nexteda_plugin_sdk::PluginManifest;
+use nexteda_plugin_sdk::web::WebRequest;
 use rmcp::model::CallToolResult;
 use serde_json::json;
 use std::fs;
@@ -45,7 +46,7 @@ impl Lab {
 
     /// A call of anyone's tool that only reads.
     fn read(&self, arguments: Value, answer: Value) -> String {
-        self.call(arguments, CallToolResult::structured(answer), |_| {})
+        self.call(arguments, CallToolResult::structured(answer), |_, _| {})
     }
 
     /// The same for a file it was given beside other arguments.
@@ -57,7 +58,7 @@ impl Lab {
         &self,
         arguments: Value,
         answer: CallToolResult,
-        change: impl FnOnce(&mut PluginManifest),
+        change: impl FnOnce(&mut PluginManifest, &mut Vec<WebRequest>),
     ) -> String {
         let mut plugin: PluginManifest = serde_json::from_value(json!({
             "schemaVersion": 1, "id": "someone.reads", "name": "n", "version": "1.0.0",
@@ -66,18 +67,21 @@ impl Lab {
             "signature": { "publisher": "someone", "status": "unsigned" }
         }))
         .unwrap();
-        change(&mut plugin);
+        let mut web = Vec::new();
+        change(&mut plugin, &mut web);
         let runs = self.receipts.runs_root();
         let asked = arguments.as_object().unwrap();
         let links = resolve_links(runs, &self.cache, &mut asked.clone()).unwrap();
         let uri = run_index_uri("someone_reads", &new_run_id().unwrap());
         let book = ReceiptBook::new(&self.root, self.receipts.clone());
         let open = book.open(uri.clone(), &plugin, "read", true, Some(asked), &links);
+        let mut open = open.unwrap();
+        open.set_web_requests(web);
         let end = CallEnd::Answered {
             result: &answer,
             files: None,
         };
-        book.close(open.unwrap(), end).unwrap();
+        book.close(open, end).unwrap();
         uri
     }
 
@@ -209,7 +213,7 @@ fn an_answer_that_may_not_be_the_datasheets_words_shows_nothing() -> Result<()> 
     let unread = "no tool here has read datasheet";
     let link = |lab: &Lab| lab.sheet.link.clone();
     type Call = fn(&Lab, String);
-    let cases: [(&str, Call); 8] = [
+    let cases: [(&str, Call); 9] = [
         ("the caller's words", |lab, link| {
             lab.read(json!({ "file": link, "find": ROW }), page(1, ROW));
         }),
@@ -240,13 +244,20 @@ fn an_answer_that_may_not_be_the_datasheets_words_shows_nothing() -> Result<()> 
         }),
         ("a script of the caller's", |lab, link| {
             let answer = CallToolResult::structured(page(1, ROW));
-            lab.call(json!({ "file": link }), answer, |plugin| {
+            lab.call(json!({ "file": link }), answer, |plugin, _| {
                 plugin.script_tools = vec!["read".into()];
             });
         }),
         ("a call that failed", |lab, link| {
             let answer = CallToolResult::structured_error(page(1, ROW));
-            lab.call(json!({ "file": link }), answer, |_| {});
+            lab.call(json!({ "file": link }), answer, |_, _| {});
+        }),
+        ("a call that reached the web", |lab, link| {
+            let answer = CallToolResult::structured(page(1, ROW));
+            lab.call(json!({ "file": link }), answer, |_, web| {
+                let page = json!({ "url": "https://example.com/", "sent": true, "durationMs": 1 });
+                web.push(serde_json::from_value(page).unwrap());
+            });
         }),
     ];
     for (what, call) in cases {
