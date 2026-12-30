@@ -1,5 +1,5 @@
-// 找工程宿主程序和插件目录。开发时在仓库的 target/debug 和 plugins 下；安装包把它们放进 resources
-// （打包宿主还没做，docs/桌面端.md「留给后续」）。NEXTEDA_HOST_BIN / NEXTEDA_PLUGINS_DIR / NEXTEDA_DATA_DIR 能覆盖，给测试用。
+// 找工程宿主程序和插件目录。开发时在仓库的 target/debug 和 plugins 下；安装包把它们放进 resources。
+// NEXTEDA_HOST_BIN / NEXTEDA_PLUGINS_DIR / NEXTEDA_DATA_DIR 能覆盖，给测试用。
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 

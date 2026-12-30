@@ -1,4 +1,4 @@
-//! Shared v2 types for the 2-layer plugin host (`pack` + `process`; `wasm` reserved in schema)
+//! Shared v2 types for the plugin host (`pack`, `process` and `wasm` plugins)
 //! and 6-grade evidence provenance.
 //! No global IR and no EDA-specific domain types: EDA adapters own their own domain models.
 

@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tempfile::NamedTempFile;
 use tokio::io::AsyncReadExt;
 
-/// `docs/手册解析.md` 8.4.
+/// `docs/手册下载.md`.
 pub const MAX_PDF_BYTES: u64 = 50 * 1024 * 1024;
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// `%PDF-` may follow a byte-order mark or a few stray bytes.

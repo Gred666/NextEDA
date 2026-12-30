@@ -14,7 +14,7 @@ use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Default maximum payload size (`docs/手册解析.md` 8.4).
+/// Default maximum payload size (`docs/手册下载.md`).
 pub const DEFAULT_MAX_BYTES: u64 = 50 * 1024 * 1024;
 /// Hard ceiling accepted by the CLI helper so a caller cannot ask for unbounded memory/disk.
 pub const MAX_ALLOWED_BYTES: u64 = 50 * 1024 * 1024;
