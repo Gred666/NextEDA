@@ -8,7 +8,7 @@ use common::{Keepers, zipped, zipped_by};
 use nexteda_host::plugins::LoadedPlugin;
 use nexteda_host::user_plugins::{Vouch, inspect_vouched, load_installed, read_state};
 use nexteda_pkg::plugin_install::Installer;
-use nexteda_pkg::seed_cache::{SeedReport, seed};
+use nexteda_pkg::seed_cache::{SeedReport, collect, seed};
 use nexteda_pkg::trust::{Roots, learn};
 use nexteda_plugin_sdk::endorsement::{EndorsementTier, SignedEndorsement};
 use serde_json::{Value, json};
@@ -158,7 +158,8 @@ fn signed_packages_go_in_and_nothing_else_does() -> Result<()> {
 }
 
 /// From this repository's own plugins to a computer that has never been online: packaged and signed
-/// by the release script, installed the way the application does it.
+/// by the release script, collected for the installer from the market that makes, installed the way
+/// the application does it.
 #[test]
 fn our_portable_plugins_go_from_the_release_script_to_an_offline_computer() -> Result<()> {
     if Command::new("node").arg("--version").output().is_err() {
@@ -193,8 +194,7 @@ fn our_portable_plugins_go_from_the_release_script_to_an_offline_computer() -> R
         .arg(at("official.key"))
         .arg("--index-key")
         .arg(at("index.key"))
-        .arg("--trust-roots")
-        .arg(at("trust-roots.json"))
+        .args(["--release-base-url", "assets"])
         .output()?;
     assert!(
         out.status.success(),
@@ -205,8 +205,13 @@ fn our_portable_plugins_go_from_the_release_script_to_an_offline_computer() -> R
     let index: Value = serde_json::from_slice(&fs::read(at("out/marketplace.json"))?)?;
     let packaged = index["plugins"].as_array().map_or(0, Vec::len);
     assert!(packaged >= 10, "{index}");
+    fs::copy(at("trust-roots.json"), at("out/trust-roots.json"))?;
+    let place = at("out").display().to_string();
+    let builder = Computer::new(&keepers);
+    let collected = collect(&builder.installer(), &place, &at("seed-cache"))?;
+    assert_eq!(collected.len(), packaged);
     let computer = Computer::new(&keepers);
-    let report = computer.seed(&at("out/seed-cache"))?;
+    let report = computer.seed(&at("seed-cache"))?;
     assert_eq!(
         (report.installed.len(), report.failed.len()),
         (packaged, 0),
@@ -220,8 +225,6 @@ fn our_portable_plugins_go_from_the_release_script_to_an_offline_computer() -> R
 
     // The market file signed in the same run is one a program would take, with the number asked for.
     assert_eq!(index["sequence"], 3);
-    fs::copy(at("trust-roots.json"), at("out/trust-roots.json"))?;
-    let place = at("out").display().to_string();
     let market = nexteda_pkg::market::Market::load(&computer.installer(), &place).unwrap();
     assert!(market.signed);
     let badge = |id: &str| market.endorsement(id).tier;

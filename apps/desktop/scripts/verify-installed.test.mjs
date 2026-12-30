@@ -11,7 +11,7 @@ function writeFile(filePath, content) {
   fs.writeFileSync(filePath, content, "utf8");
 }
 
-function makeFakeInstall({ includeNgspice = false, extraPlugins = [] } = {}) {
+function makeFakeInstall({ includeNgspice = false } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "nexteda-verify-test-"));
   const installDir = path.join(base, "install");
   const resourcesDir = path.join(installDir, "resources");
@@ -23,16 +23,10 @@ function makeFakeInstall({ includeNgspice = false, extraPlugins = [] } = {}) {
   writeFile(path.join(resourcesDir, nodeName), "fake-node-binary");
   writeFile(path.join(resourcesDir, "THIRD-PARTY-NOTICES.txt"), "Notices\n");
 
-  const defaultPlugins = [
-    { dir: "eda-jlceda", id: "nexteda.eda-jlceda", kind: "process" },
-    { dir: "review-schematic", id: "nexteda.review-schematic", kind: "process" },
-    { dir: "pack-jlceda-basics", id: "nexteda.pack-jlceda-basics", kind: "pack" },
-    ...extraPlugins,
-  ];
-  for (const p of defaultPlugins) {
+  for (const id of ["nexteda.eda-jlceda", "nexteda.review-schematic", "nexteda.pack-jlceda-basics"]) {
     writeFile(
-      path.join(resourcesDir, "plugins", p.dir, "nexteda-plugin.json"),
-      JSON.stringify({ id: p.id, kind: p.kind, version: "0.1.0", files: [] }),
+      path.join(resourcesDir, "seed-cache/packages", `${id}.endorsement.json`),
+      JSON.stringify({ claim: { id, version: "0.1.0" } }),
     );
   }
 
@@ -61,12 +55,16 @@ if (!process.argv.includes("--eager-plugins")) {
   process.stderr.write("verify-installed must pass --eager-plugins so every bundled plugin is smoke-tested\\n");
   process.exit(44);
 }
+const mode = ${JSON.stringify(mode)};
+if (process.argv.includes("--plugins") !== (mode === "folder")) {
+  process.stderr.write("only the installer's own plugins count, unless a folder was given\\n");
+  process.exit(45);
+}
 if (process.env.NEXTEDA_DATA_DIR !== path.join(path.dirname(project), "data")) {
   process.stderr.write("the user's own data folder would be used\\n");
   process.exit(43);
 }
 
-const mode = ${JSON.stringify(mode)};
 let callCount = 0;
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -90,30 +88,30 @@ rl.on("line", (line) => {
     if (mode === "starting-then-running") {
       const state = callCount < 3 ? "starting" : "running";
       plugins = [
-        { id: "nexteda.eda-jlceda", kind: "process", process: state === "starting" ? { state: "starting" } : { state: "running", pid: 101, tools: 8, warning: null } },
+        { id: "nexteda.eda-jlceda", kind: "wasm", process: state === "starting" ? { state: "starting" } : { state: "running", pid: 101, tools: 8, warning: null } },
         { id: "nexteda.review-schematic", kind: "process", process: state === "starting" ? { state: "starting" } : { state: "running", pid: 102, tools: 1, warning: null } },
         { id: "nexteda.pack-jlceda-basics", kind: "pack", process: null },
       ];
     } else if (mode === "failed-plugin") {
       plugins = [
-        { id: "nexteda.eda-jlceda", kind: "process", process: { state: "running", pid: 101, tools: 8, warning: null } },
+        { id: "nexteda.eda-jlceda", kind: "wasm", process: { state: "running", pid: 101, tools: 8, warning: null } },
         { id: "nexteda.review-schematic", kind: "process", process: { state: "failed", reason: "Node 24 cannot block network" } },
         { id: "nexteda.pack-jlceda-basics", kind: "pack", process: null },
       ];
     } else if (mode === "warning-plugin") {
       plugins = [
-        { id: "nexteda.eda-jlceda", kind: "process", process: { state: "running", pid: 101, tools: 8, warning: null } },
+        { id: "nexteda.eda-jlceda", kind: "wasm", process: { state: "running", pid: 101, tools: 8, warning: null } },
         { id: "nexteda.review-schematic", kind: "process", process: { state: "running", pid: 102, tools: 1, warning: "NEXTEDA_ALLOW_NODE_NETWORK=1" } },
         { id: "nexteda.pack-jlceda-basics", kind: "pack", process: null },
       ];
     } else if (mode === "missing-plugin") {
       plugins = [
-        { id: "nexteda.eda-jlceda", kind: "process", process: { state: "running", pid: 101, tools: 8, warning: null } },
+        { id: "nexteda.eda-jlceda", kind: "wasm", process: { state: "running", pid: 101, tools: 8, warning: null } },
         { id: "nexteda.pack-jlceda-basics", kind: "pack", process: null },
       ];
     } else {
       plugins = [
-        { id: "nexteda.eda-jlceda", kind: "process", process: { state: "running", pid: 101, tools: 8, warning: null } },
+        { id: "nexteda.eda-jlceda", kind: "wasm", process: { state: "running", pid: 101, tools: 8, warning: null } },
         { id: "nexteda.review-schematic", kind: "process", process: { state: "running", pid: 102, tools: 1, warning: null } },
         { id: "nexteda.pack-jlceda-basics", kind: "pack", process: null },
       ];
@@ -200,11 +198,11 @@ test("verifyInstalled rejects failed plugin, warning plugin, and missing staged 
       () =>
         verifyInstalled({
           installDir: box.installDir,
-          timeoutMs: 5_000,
+          timeoutMs: 1_500,
           expectNgspice: false,
           hostCommand: { command: process.execPath, argsPrefix: [box.hostScript] },
         }),
-      /missing expected installed plugin.*nexteda\.review-schematic/,
+      /did not appear: nexteda\.review-schematic/,
     );
   } finally {
     box.cleanup();
@@ -271,7 +269,28 @@ test("verifyInstalled waits for what the installer brings in seed-cache, and say
     writeFakeHost(box.hostScript, "seeds");
     assert.equal((await verify(20_000)).totalPlugins, 4);
     writeFakeHost(box.hostScript, "ok");
-    await assert.rejects(() => verify(1_500), /did not install from seed-cache: nexteda\.pack-brought-along/);
+    await assert.rejects(() => verify(1_500), /did not appear: nexteda\.pack-brought-along/);
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("an installer without plugins is tried with those in a folder, never with none", async () => {
+  const box = makeFakeInstall();
+  try {
+    fs.rmSync(path.join(box.resourcesDir, "seed-cache"), { recursive: true });
+    const verify = (pluginsDir) =>
+      verifyInstalled({
+        installDir: box.installDir,
+        timeoutMs: 5_000,
+        pluginsDir,
+        hostCommand: { command: process.execPath, argsPrefix: [box.hostScript] },
+      });
+    await assert.rejects(() => verify(), /brings no plugins/);
+    const folder = path.join(box.base, "plugins");
+    writeFile(path.join(folder, "x/nexteda-plugin.json"), JSON.stringify({ id: "nexteda.eda-jlceda" }));
+    writeFakeHost(box.hostScript, "folder");
+    assert.equal((await verify(folder)).totalPlugins, 3);
   } finally {
     box.cleanup();
   }

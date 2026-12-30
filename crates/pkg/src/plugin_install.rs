@@ -317,7 +317,11 @@ impl Installer<'_> {
                 .claim
                 .clone()
                 .filter(|_| found.endorsement.tier != EndorsementTier::Unverified),
-            seeded: staged.seeded,
+            // An update from the same market does not make it one the person picked.
+            seeded: staged.seeded
+                || state.plugins.get(&id).is_some_and(|before| {
+                    before.seeded && before.market.is_some() && before.market == staged.market
+                }),
         };
         state.removed.remove(&id);
         state.plugins.insert(id, record.clone());

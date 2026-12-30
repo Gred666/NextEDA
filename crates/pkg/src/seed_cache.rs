@@ -1,16 +1,20 @@
 //! Installing the packages an installer brings along (#579), for computers that never go online.
 //!
-//! The folder holds `trust-roots.json` and `packages/<name>.zip` (or a folder), each with a signed
-//! `<name>.endorsement.json`. Nobody is asked, because the person chose the installer; so only
-//! what the pinned root key's delegates signed is taken. After that such a plugin is like any
-//! other: it can be switched off, updated from a market or uninstalled, and stays that way.
+//! The folder holds `trust-roots.json` and `packages/<name>/` (or a `.zip`), each with a signed
+//! `<name>.endorsement.json`. [`collect`] makes it, out of what NextEDA's own market lists. Nobody
+//! is asked, because the person chose the installer; so only what the pinned root key's delegates
+//! signed is taken. After that such a plugin is like any other from that market: it can be switched
+//! off, updated from there or uninstalled, and stays that way.
 
+use crate::market::Market;
 use crate::plugin_install::Installer;
 use crate::trust::{self, Roots, TRUST_ROOTS_FILE};
 use anyhow::{Context, Result, anyhow, ensure};
-use nexteda_host::user_plugins::{MAX_MANIFEST_BYTES, inspect_installed, read_state};
+use nexteda_host::user_plugins::{
+    MANIFEST_FILE, MAX_MANIFEST_BYTES, inspect_installed, read_state,
+};
 use nexteda_host::workspace::{display_path, is_link_or_reparse};
-use nexteda_plugin_sdk::endorsement::{SignedEndorsement, VerifiedEndorsement};
+use nexteda_plugin_sdk::endorsement::{EndorsementTier, SignedEndorsement, VerifiedEndorsement};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,6 +41,52 @@ pub struct Seeded {
 pub struct NotSeeded {
     pub package: String,
     pub reason: String,
+}
+
+/// Fetch everything NextEDA itself signed that the market at `location` lists, each checked as for
+/// installing, into the new folder `out`. `installer` works in an empty data directory. All of it
+/// or an error: an installer that lacks one without a word helps nobody.
+pub fn collect(installer: &Installer, location: &str, out: &Path) -> Result<Vec<Seeded>> {
+    let market = Market::load(installer, location).map_err(|problem| anyhow!("{problem}"))?;
+    ensure!(market.signed, "{location} is not signed");
+    let packages = out.join(PACKAGES_DIR);
+    fs::create_dir(out).with_context(|| format!("create {}", out.display()))?;
+    fs::create_dir(&packages)?;
+    let roots = installer.data_dir.join("plugins").join(TRUST_ROOTS_FILE);
+    fs::copy(&roots, out.join(TRUST_ROOTS_FILE))
+        .with_context(|| format!("copy {}", roots.display()))?;
+    let mut collected = Vec::new();
+    for entry in &market.entries {
+        let endorsement = market.endorsement(&entry.id);
+        if endorsement.tier != EndorsementTier::Official {
+            continue;
+        }
+        let staged = market
+            .stage(installer, &entry.id)
+            .map_err(|problem| anyhow!("{}: {problem}", entry.id))?;
+        let (from, to) = (staged.dir(), packages.join(&entry.id));
+        let listed = staged.inspected.file_hashes.keys().map(String::as_str);
+        for file in listed.chain([MANIFEST_FILE]) {
+            let to = to.join(file);
+            fs::create_dir_all(to.parent().context("a file has a folder")?)?;
+            fs::copy(from.join(file), &to).with_context(|| format!("write {}", to.display()))?;
+        }
+        let claim = serde_json::to_vec_pretty(&entry.endorsement)?;
+        fs::write(
+            packages.join(format!("{}{ENDORSEMENT_SUFFIX}", entry.id)),
+            claim,
+        )?;
+        collected.push(Seeded {
+            id: entry.id.clone(),
+            version: entry.version.clone(),
+            endorsement,
+        });
+    }
+    ensure!(
+        !collected.is_empty(),
+        "{location} lists nothing signed by NextEDA"
+    );
+    Ok(collected)
 }
 
 /// Install what `seed_dir` holds and this computer has not had. One bad package does not stop
@@ -106,6 +156,8 @@ fn seed_one(
         claim.digest
     );
     staged.seeded = true;
+    // Updates, and word of a version taken back, then come from where it was collected.
+    staged.market = installer.official.first().cloned();
     let endorsement = staged.inspected.endorsement.clone();
     installer
         .commit(staged, &digest)
