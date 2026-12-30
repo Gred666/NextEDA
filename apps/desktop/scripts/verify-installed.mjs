@@ -271,6 +271,7 @@ export async function verifyInstalled(opts) {
   const client = startHostMcp(spawnCmd, spawnArgsPrefix, tmpProject, pluginsDir, path.join(tmp, "data"));
   const deadline = Date.now() + opts.timeoutMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
+  const POLL_MS = 250;
 
   try {
     const init = await client.request(
@@ -294,7 +295,8 @@ export async function verifyInstalled(opts) {
       const anyStarting = processPlugins.some((p) => !p.process || p.process.state === "starting");
       const missing = seededIds.filter((id) => !plugins.some((p) => p.id === id));
       if (!anyStarting && missing.length === 0) break;
-      if (Date.now() >= deadline) {
+      // Time for one more look has to be left, or a late answer would hide what is missing.
+      if (deadline - Date.now() < 2 * POLL_MS) {
         if (missing.length > 0) {
           throw new Error(`the host did not install from seed-cache: ${missing.join(", ")}`);
         }
@@ -302,7 +304,7 @@ export async function verifyInstalled(opts) {
           `timed out waiting for process plugins to finish starting: ${JSON.stringify(processPlugins)}`,
         );
       }
-      await sleep(Math.min(250, remainingMs()));
+      await sleep(POLL_MS);
     }
     const pluginsStartedMs = sinceSpawn();
 
