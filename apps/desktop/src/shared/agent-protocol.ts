@@ -294,9 +294,12 @@ export interface BoardStatus {
   approvalEpoch: number;
   docsPresent: string[];
   fileCount: number;
-  /** 绑定的文件改了而失效的证据条数 */
+  /** 绑定的文件改了而失效的证据条数，不算已经代替、作废的 */
   staleEvidenceCount: number;
 }
+
+/** 宿主能不能担保这条记录：`unconfirmed`、`otherKey`、`newer`、`altered` 都不算数 */
+export type BoardIntegrity = "sound" | "beforeMarks" | "unconfirmed" | "otherKey" | "newer" | "altered";
 
 export interface BoardEvidence {
   id: number;
@@ -307,6 +310,37 @@ export interface BoardEvidence {
   reference: string;
   stale: boolean;
   staleReasons: string[];
+  /** 唯一的名字；`id` 只是给人看的序号，两个分支合到一起时会重 */
+  key: string;
+  /** 不写就是 `sound` */
+  integrity?: BoardIntegrity;
+  /** 不是本机签的时，是哪把密钥；`name` 是用户确认过的叫法 */
+  signer?: { keyId: string; name?: string };
+  /** 被新的代替了，或者所在的工作副本扔掉了：原因，宿主的原话 */
+  archived?: string;
+  /** 说是工具或手册，但宿主没见过那次运行或那句原文 */
+  sourceUnverified?: boolean;
+  /** 实测是在改版之前的样机上量的 */
+  fromEarlierDesign?: boolean;
+  /** 设计改过，但重新导出的内容没变，所以还有效 */
+  madeAgain?: boolean;
+  /** 涉及哪些需求、取舍、器件，如 `req:R-1` */
+  dependsOn?: string[];
+  instrument?: string;
+  reading?: string;
+  /** 宿主在手册那一页上核对过的原文 */
+  quotes?: { page: number; text: string }[];
+  review?: { independent: boolean; outcome: string; model: string };
+  /** 插件当时留下的文件不在了或被改过：宿主的中文说明 */
+  originalsNote?: string;
+}
+
+/** `project.md` 里一条编号的需求，和谁说它满足没有 */
+export interface BoardRequirement {
+  number: string;
+  title: string;
+  state: "failed" | "passed" | "outdated" | "open" | "unchecked" | "ambiguous";
+  evidenceIds: number[];
 }
 
 export interface BoardPlugin {
@@ -326,6 +360,9 @@ export interface BoardSnapshot {
   status: BoardStatus;
   evidence: BoardEvidence[];
   plugins: BoardPlugin[];
+  requirements: BoardRequirement[];
+  /** 证据文件里对不上的地方，宿主的原话 */
+  logProblems: string[];
 }
 
 /** 界面手里的看板数据：最近一份，连续取不到时带 `error` */
@@ -396,7 +433,16 @@ export interface SelectionFact {
 /** 导出交付包的结果（Worker 调宿主 `workspace_export_bundle` 后发出） */
 export type ExportStatus =
   | { state: "running"; path: string }
-  | { state: "done"; path: string; fileCount: number; totalBytes: number }
+  | {
+      state: "done";
+      path: string;
+      fileCount: number;
+      totalBytes: number;
+      /** 给这个包签名的密钥编号，要用别的途径告诉收的人 */
+      keyId?: string;
+      /** 包里提到本机文件夹的文件 */
+      namesLocalFolders?: string[];
+    }
   | { state: "failed"; path: string; message: string };
 
 /** 主进程 → Worker（utilityProcess 的父端口）：只有主进程能发，渲染进程碰不到 */

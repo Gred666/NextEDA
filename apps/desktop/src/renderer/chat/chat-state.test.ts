@@ -352,6 +352,8 @@ describe("chatReducer", () => {
       },
       evidence: [],
       plugins: [],
+      requirements: [],
+      logProblems: [],
     };
     it("收到就换成最新的；带错误时保留上一份", () => {
       let s = run([{ type: "server", messages: [{ type: "board", snapshot: snap }] }]);

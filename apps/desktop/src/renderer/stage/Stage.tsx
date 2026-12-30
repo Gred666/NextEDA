@@ -10,7 +10,7 @@ import { caveatOf } from "../sheet/pointing";
 import { SheetCanvas } from "../sheet/SheetCanvas";
 import { Bom } from "./Bom";
 import { Checks } from "./Checks";
-import { worstMark } from "./rows";
+import { current, requirementSummary, worstMark } from "./rows";
 import styles from "./Stage.module.css";
 
 const TABS = [
@@ -32,6 +32,7 @@ export function Stage({
   experience,
   onLookup,
   onAuthorize,
+  onRedo,
   offline,
   hasProject,
   actions,
@@ -42,6 +43,8 @@ export function Stage({
   experience: ChatState["experience"];
   onLookup: (query: PartQuery) => void;
   onAuthorize: (pluginId: string) => void;
+  /** 让助手把过期的检查重做一遍；助手没空时不给 */
+  onRedo?: (() => void) | undefined;
   offline: boolean;
   hasProject: boolean;
   actions: ProjectActions;
@@ -62,7 +65,7 @@ export function Stage({
   }
   const evidence = board?.snapshot?.evidence ?? [];
   const runs = facts?.checks ?? [];
-  const worst = worstMark(evidence, runs);
+  const worst = worstMark(board?.snapshot ?? null, runs);
   // 检查页左边还看得见图
   const beside = tab === "chk" && figure !== null;
   const at = TABS.findIndex(([key]) => key === tab);
@@ -161,7 +164,7 @@ export function Stage({
                 onAuthorize={onAuthorize}
               />
             )}
-            {tab === "chk" && <Checks evidence={evidence} runs={runs} />}
+            {tab === "chk" && <Checks board={board?.snapshot ?? null} runs={runs} onRedo={onRedo} />}
           </div>
         )}
       </div>
@@ -250,13 +253,15 @@ function Schematic({
 
 function Foot({ board, runs }: { board: ChatBoard | null; runs: CheckRun[] }) {
   const snapshot = board?.snapshot;
-  const evidence = snapshot?.evidence ?? [];
+  const evidence = current(snapshot?.evidence ?? []);
+  const requirements = snapshot?.requirements ?? [];
   const stale = evidence.filter((e) => e.stale).length;
   const summary =
     [
       runs.length > 0 && `跑过 ${runs.length} 项检查`,
       evidence.length > 0 && `${evidence.length} 条检查记录`,
       stale > 0 && `${stale} 条已失效`,
+      requirements.length > 0 && `需求 ${requirementSummary(requirements)}`,
     ]
       .filter(Boolean)
       .join(" · ") || "检查：没跑";

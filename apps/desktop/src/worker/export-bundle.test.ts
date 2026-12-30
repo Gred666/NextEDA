@@ -34,6 +34,17 @@ describe("导出交付包", () => {
     expect(calls).toEqual([[EXPORT_TOOL, { outputPath: "D:/out/p.zip" }, EXPORT_TIMEOUT_MS]]);
   });
 
+  it("签名的密钥编号、提到本机文件夹的文件一起报", async () => {
+    const structuredContent = {
+      fileCount: 1,
+      totalBytes: 1,
+      keyId: "ab12-cd34",
+      namesLocalFolders: ["docs/a.md", 5],
+    };
+    const { seen } = await run(async () => ({ isError: false, text: "{}", structuredContent }));
+    expect(seen.at(-1)).toMatchObject({ keyId: "ab12-cd34", namesLocalFolders: ["docs/a.md"] });
+  });
+
   it("宿主回错误：报失败并带原话；调用抛错也报失败，不抛出去", async () => {
     expect(
       (await run(async () => ({ isError: true, text: "refused in readonly mode" }))).seen.at(-1),

@@ -22,6 +22,7 @@ const snapshot: BoardSnapshot = {
   evidence: [
     {
       id: 1,
+      key: "a",
       subject: "<b>注入</b>",
       verdict: "pass",
       source: "tool",
@@ -31,6 +32,8 @@ const snapshot: BoardSnapshot = {
     },
   ],
   plugins: [],
+  requirements: [],
+  logProblems: [],
 };
 const menu = (board: ChatBoard | null, host: HostView = { state: "connected", tools: 3 }) =>
   renderToStaticMarkup(

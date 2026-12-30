@@ -402,7 +402,7 @@ test("检查页：用户手改了证据绑定的文件，核对后标黄失效",
   await trustProject(app, page);
   await tool(
     page,
-    `工具 workspace_record_evidence {"subject":"上拉电阻核对","verdict":"fail","source":"tool","reference":"calc-1","files":["hardware/board1/board.txt"]}`,
+    `工具 workspace_record_evidence {"subject":"上拉电阻核对","verdict":"fail","source":"inference","reference":"calc-1","files":["hardware/board1/board.txt"]}`,
   );
   await expect(checks(page)).toContainText("上拉电阻核对");
   await expect(checks(page)).not.toContainText("已失效");
@@ -412,6 +412,31 @@ test("检查页：用户手改了证据绑定的文件，核对后标黄失效",
   await expect(checks(page)).toContainText("已失效：改了 hardware/board1/board.txt");
   await expect(stage(page)).toContainText("1 条检查记录 · 1 条已失效");
   await shot(page, "checks-stale");
+
+  // 需求写进 project.md 就列出来；新结论代替旧的，旧的收起来；依据点开才看
+  writeFileSync(
+    join(project, "project.md"),
+    "# 测试板\n\n## 需求\n\n- [R-1] I2C 上拉合适。\n- [R-2] 能过 EMC。\n",
+  );
+  await expect(checks(page)).toContainText("2 条还没查清");
+  await tool(
+    page,
+    `工具 workspace_record_evidence {"subject":"上拉电阻重新核对","verdict":"fail","source":"inference","reference":"calc-2","files":["hardware/board1/board.txt"],"dependsOn":["req:R-1"],"supersedes":["#1"]}`,
+  );
+  await expect(checks(page)).toContainText("1 条不满足，1 条还没查清");
+  await expect(checks(page)).not.toContainText("上拉电阻核对");
+  await expect(stage(page)).toContainText("1 条检查记录 · 需求 1 条不满足，1 条还没查清");
+  await checks(page).getByRole("button", { name: "第 2 条的依据" }).click();
+  await expect(checks(page)).toContainText("关系到：需求 R-1");
+  await checks(page).getByRole("button", { name: "看已经代替或作废的 1 条" }).click();
+  await expect(checks(page)).toContainText("第 2 条代替了它");
+  await shot(page, "checks-requirements");
+
+  // 需求改了，结论就过期；点「重做」是给助手发一句话
+  writeFileSync(join(project, "project.md"), "# 测试板\n\n## 需求\n\n- [R-1] 上拉改成 2.2k。\n");
+  await expect(checks(page)).toContainText("已失效：需求 R-1 改了");
+  await checks(page).getByRole("button", { name: "重做过期的检查" }).click();
+  await expect(log(page)).toContainText("把过期的检查重做一遍");
 
   // 关掉项目重开应用：首页上打了一半的话，点开这个有检查记录的项目、离开首页以后还在
   await projectAction(page, "关闭这个项目（文件保留）");
