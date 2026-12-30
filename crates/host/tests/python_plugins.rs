@@ -421,6 +421,20 @@ for line in sys.stdin:
     )?;
     sess.notify("notifications/initialized")?;
 
+    // A Python seen for the first time can take longer to start than the host lets a call wait.
+    let begun = std::time::Instant::now();
+    while sess
+        .req(
+            "tools/call",
+            json!({ "name": "plugins_list", "arguments": {} }),
+        )?
+        .to_string()
+        .contains(r#""state":"starting""#)
+    {
+        assert!(begun.elapsed().as_secs() < 30, "still starting after 30 s");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
     // Pin the plugin's tool surface (auto-approved by our elicitation handler).
     let pin = sess.req(
         "tools/call",
