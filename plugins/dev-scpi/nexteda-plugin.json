@@ -1,23 +1,24 @@
 {
   "schemaVersion": 1,
   "id": "nexteda.dev-scpi",
-  "name": "SCPI 仪器（万用表、电源、示波器，真机未验证）",
-  "version": "0.1.0",
-  "kind": "process",
+  "name": "台面仪器（万用表、电源、示波器）",
+  "description": "读网口上的 SCPI 万用表、电源和示波器，改电源输出前先问你。真仪器上还没试过",
+  "version": "0.2.0",
+  "kind": "wasm",
   "license": "Apache-2.0",
-  "entry": "nexteda-dev-scpi",
+  "entry": "nexteda-dev-scpi.wasm",
   "outputTools": [
     "device_apply"
   ],
   "files": [
-    "README.md"
+    "README.md",
+    "THIRD-PARTY-NOTICES.txt",
+    "nexteda-dev-scpi.wasm"
   ],
-  "contentSha256": "d77fb631ab618d6dd7a0cb1d9a3e82a06c73d3372835ccc7ad4f2c3b565b7c69",
   "permissions": {
     "filesystem": "none",
     "output": "run-dir",
     "network": "none",
-    "externalBinary": [],
     "devices": [
       "tcp"
     ]

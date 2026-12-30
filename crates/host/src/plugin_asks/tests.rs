@@ -26,7 +26,7 @@ fn through(program: PathBuf, args: Vec<OsString>) -> PluginAsks {
         method: HTTP_METHOD,
         meta_key: NETWORK_META_KEY,
         program,
-        args: Box::new(move || Ok(args.clone())),
+        args: Box::new(move |_| Ok(Some(args.clone()))),
         bare: false,
         calls: Mutex::default(),
     }
@@ -47,7 +47,7 @@ async fn pages_come_only_while_the_call_lasts() {
         return eprintln!("skipped: no node");
     };
     let web = web(&node);
-    let call = web.open(None).unwrap();
+    let call = web.open(None, None).unwrap().unwrap();
     let page = web.answer(ask(&call, "https://a.example/")).await.unwrap();
     assert_eq!(page["body"], "for-a-call");
     let why = web.answer(ask(&call, "https://a.example/no")).await;
@@ -92,16 +92,33 @@ async fn a_helper_that_is_gone_leaves_nobody_waiting() {
     let web = web(&node);
     // After the second the helper still runs and takes what it is asked, but nobody listens to it.
     for end in ["https://a.example/quit", "https://a.example/babble"] {
-        let call = web.open(None).unwrap();
+        let call = web.open(None, None).unwrap().unwrap();
         for _ in 0..2 {
             let answer = tokio::time::timeout(Duration::from_secs(10), web.answer(ask(&call, end)));
             assert!(answer.await.expect(end).unwrap_err().contains("停了"));
         }
     }
     let missing = Arc::new(through("no-such-program".into(), Vec::new()));
-    let call = missing.open(None).unwrap();
+    let call = missing.open(None, None).unwrap().unwrap();
     let answer = missing.answer(ask(&call, "https://a.example/")).await;
     assert!(answer.unwrap_err().contains("no-such-program"));
+}
+
+/// What starts the connection is told the address of the instrument the call names; a call that
+/// names none gets no token, so nothing can be asked for in it.
+#[test]
+fn only_a_call_that_names_an_instrument_may_speak_with_one() {
+    let devices = Arc::new(PluginAsks::devices("nexteda-device".into()));
+    let dir = Path::new("run");
+    assert!(devices.open(Some(dir), None).unwrap().is_none());
+    let named = InstrumentCall {
+        device: "tcp:10.0.0.9:5025".to_owned(),
+        ..InstrumentCall::default()
+    };
+    let call = devices.open(Some(dir), Some(&named)).unwrap().unwrap();
+    let starts = (vec!["tcp:10.0.0.9:5025".into()], Some(dir.to_path_buf()));
+    assert_eq!(call.traffic.starts, starts);
+    assert_eq!(call.meta().0, "io.nexteda/device");
 }
 
 async fn call(
@@ -152,7 +169,7 @@ async fn a_plugin_asks_over_the_connection_it_has() {
     // Later versions of MCP let no server send its client a request.
     assert_eq!(host["protocolVersion"], "2025-11-25");
 
-    let during = web.open(None).unwrap();
+    let during = web.open(None, None).unwrap().unwrap();
     let urls = json!({ "urls": ["https://a.example/", "https://a.example/no"] });
     let pages = call(&plugin, "pages", urls.clone(), Some(&during)).await;
     assert_eq!(pages[0]["body"], "for-a-call");

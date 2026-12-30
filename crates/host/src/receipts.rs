@@ -17,7 +17,7 @@ use crate::workspace::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_evidence::{Kind, Notary, Standing, Subject};
-use nexteda_plugin_sdk::instrument::InstrumentCall;
+use nexteda_plugin_sdk::instrument::{DEVICE_METHOD, DeviceUse, InstrumentCall};
 use nexteda_plugin_sdk::programs::{ProgramRun, RUN_METHOD};
 use nexteda_plugin_sdk::web::{HTTP_METHOD, WebRequest};
 use nexteda_plugin_sdk::{FILES_READ_META_KEY, PluginManifest, canonical_sha256, hex_sha256};
@@ -99,6 +99,9 @@ pub struct Receipt {
     /// Programs run for the plugin during this call, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub programs: Vec<ProgramRun>,
+    /// The connection to `instrument` during this call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceUse>,
     /// Files the plugin left in its run directory.
     pub outputs: Vec<ReceiptOutput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -291,6 +294,7 @@ impl OpenReceipt {
         match method {
             HTTP_METHOD => self.receipt.web_requests = read(entries),
             RUN_METHOD => self.receipt.programs = read(entries),
+            DEVICE_METHOD => self.receipt.devices = read(entries),
             _ => {}
         }
     }
@@ -385,6 +389,7 @@ impl ReceiptBook {
                 inputs_skipped,
                 web_requests: Vec::new(),
                 programs: Vec::new(),
+                devices: Vec::new(),
                 outputs: Vec::new(),
                 result: None,
                 reported_failures: Vec::new(),

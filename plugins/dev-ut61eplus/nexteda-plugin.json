@@ -1,20 +1,21 @@
 {
   "schemaVersion": 1,
   "id": "nexteda.dev-ut61eplus",
-  "name": "UNI-T UT61E+ 万用表（真机未验证）",
-  "version": "0.1.0",
-  "kind": "process",
+  "name": "UT61E+ 万用表",
+  "description": "用 USB 线读优利德 UT61E+ 万用表。真表上还没试过，读数要和表头对一下",
+  "version": "0.2.0",
+  "kind": "wasm",
   "license": "Apache-2.0",
-  "entry": "nexteda-dev-ut61eplus",
+  "entry": "nexteda-dev-ut61eplus.wasm",
   "files": [
-    "README.md"
+    "README.md",
+    "THIRD-PARTY-NOTICES.txt",
+    "nexteda-dev-ut61eplus.wasm"
   ],
-  "contentSha256": "0f8c531252aba5a4fb69318fa24647b31275bbcf5cfab9a79d62280a9984530f",
   "permissions": {
     "filesystem": "none",
     "output": "run-dir",
     "network": "none",
-    "externalBinary": [],
     "devices": [
       "hid:10c4:ea80"
     ]

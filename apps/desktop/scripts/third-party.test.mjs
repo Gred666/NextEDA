@@ -315,7 +315,7 @@ test("this repository: the crates of every executable the installer stages have 
     .map((f) => JSON.parse(fs.readFileSync(f, "utf8")))
     .filter((m) => m.kind === "process" && /^[A-Za-z0-9_-]+$/.test(m.entry))
     .map((m) => m.entry);
-  assert.ok(pluginBins.length >= 3, `bare-name plugin executables: ${pluginBins}`);
+  assert.deepEqual(pluginBins, ["nexteda-experience"]);
   const crates = cratesFromMetadata(metadata, [...HOST_PROGRAMS, ...pluginBins]);
   const hostOnly = cratesFromMetadata(metadata, ["nexteda-host"]);
   for (const excluded of [

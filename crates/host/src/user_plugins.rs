@@ -380,7 +380,22 @@ fn broken_rule(
                 "只留一样：要查的编号由工具参数给，filesystem 改成 \"none\"；或者 network 改成 \"none\"",
             ));
         }
+        // The host cannot tell which command to an instrument changes its output.
+        Ok(sites) if !sites.is_empty() && !p.devices.is_empty() => {
+            return Some((
+                "devices",
+                "能联网的插件不能同时连仪器：网站能借它动你的电路",
+                "只留一样：devices 改成 []，或者 network 改成 \"none\"",
+            ));
+        }
         Ok(_) => {}
+    }
+    if p.devices.iter().any(|d| d.starts_with("tcp")) && p.filesystem != FilesystemScope::None {
+        return Some((
+            "devices",
+            "能连网口仪器的插件不能同时读项目里的文件",
+            "只留一样：要给仪器的内容由工具参数给，filesystem 改成 \"none\"；或者去掉 devices",
+        ));
     }
     if let Some(fix) = m.programs_problem() {
         return Some(("programs", "要起的程序写得不对", fix));

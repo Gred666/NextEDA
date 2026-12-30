@@ -58,8 +58,7 @@ pub struct ConfirmationPrompt {
     pub card: Option<Value>,
 }
 
-/// The part of the pin card about hardware: what the manifest declares, and that declaring is all
-/// it is.
+/// The part of the pin card about hardware: what the plugin can reach, and what nobody checks.
 pub fn hardware_note(manifest: &PluginManifest) -> Option<String> {
     let devices = &manifest.permissions.devices;
     if devices.is_empty() {
@@ -74,7 +73,7 @@ pub fn hardware_note(manifest: &PluginManifest) -> Option<String> {
         }
     };
     Some(format!(
-        "这个插件声明会访问仪器：{}。这只是声明和审计，不是强制隔离，插件进程能打开什么宿主拦不住。\n它的输出类工具（每次调用宿主核对上限并问你）：{}。",
+        "这个插件能连仪器：{}，只限工作台（workbench.json）里列着、这次调用点名的那台；收发的内容都记下来。\n会改输出的工具（每次调用宿主核对上限并问你）：{}。别的工具也能给仪器发命令，宿主看不出哪条会改输出。",
         shown(devices),
         shown(&manifest.output_tools)
     ))

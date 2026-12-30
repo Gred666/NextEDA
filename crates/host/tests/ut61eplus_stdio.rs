@@ -1,13 +1,16 @@
 //! The UT61E+ driver (#298) behind the real host, against a stand-in for its USB cable on a local
-//! TCP port (the driver's `sim` feature, which release builds do not have). No meter is involved.
+//! TCP port (the `sim` feature of `nexteda-device`, which release builds do not have). No meter is
+//! involved.
 
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
+
+mod built_plugins;
 
 const READ: &str = "nexteda_dev_ut61eplus__meter_read";
 
@@ -196,42 +199,20 @@ struct Rig {
     plugins: PathBuf,
 }
 
-/// `--workspace` for the reason in `supply_stdio.rs`.
-fn build_the_plugin() {
-    static BUILT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    BUILT.get_or_init(|| {
-        let mut cargo = Command::new(env!("CARGO"));
-        cargo
-            .args(["build", "--locked", "--workspace"])
-            .args(["--bin", "nexteda-dev-ut61eplus"])
-            .args(["--features", "nexteda-dev-ut61eplus/sim"])
-            .current_dir(env!("CARGO_MANIFEST_DIR"));
-        if !cfg!(debug_assertions) {
-            cargo.arg("--release");
-        }
-        assert!(cargo.status().unwrap().success(), "cannot build the plugin");
-    });
-}
-
 fn rig(port: u16) -> Rig {
-    build_the_plugin();
+    built_plugins::helpers();
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
-    let plugin = dir.path().join("plugins/dev-ut61eplus");
     fs::create_dir_all(&project).unwrap();
-    fs::create_dir_all(&plugin).unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/dev-ut61eplus");
-    fs::copy(source.join("README.md"), plugin.join("README.md")).unwrap();
-    // The shipped manifest declares the USB cable only; the stand-in is on TCP.
-    let mut manifest: Value =
-        serde_json::from_str(&fs::read_to_string(source.join("nexteda-plugin.json")).unwrap())
-            .unwrap();
-    manifest["permissions"]["devices"] = json!(["hid:10c4:ea80", "tcp"]);
-    fs::write(plugin.join("nexteda-plugin.json"), manifest.to_string()).unwrap();
+    let plugins = built_plugins::alone("dev-ut61eplus", dir.path());
+    // The shipped manifest declares the meter's own cable only.
+    let manifest = plugins.join("dev-ut61eplus/nexteda-plugin.json");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let device = format!("hid:ffff:{port:04x}");
+    fs::write(&manifest, text.replace("hid:10c4:ea80", &device)).unwrap();
     let workbench = json!({ "version": 1, "prototype": "P1", "instruments": {
-        "dmm1": { "device": format!("tcp:127.0.0.1:{port}"), "profile": "ut61eplus" } } });
+        "dmm1": { "device": device, "profile": "ut61eplus" } } });
     fs::write(project.join("workbench.json"), workbench.to_string()).unwrap();
-    let plugins = dir.path().join("plugins");
     Rig {
         dir,
         project,
@@ -263,6 +244,8 @@ fn a_reading_has_its_unit_and_flags_and_stays_unverified() {
     );
     assert_eq!(data["verdict"], "unverified");
     assert_eq!(data["model"], "Ut61E +");
+    let cable = json!({ "manufacturer": "Stand-in", "product": "HID", "serial": "SIM" });
+    assert_eq!(data["cable"], cable);
     assert_eq!(data["stable"], true);
     assert_eq!(data["prototype"], "P1");
     assert_eq!(data["profile"]["verificationStatus"], "simulated");
@@ -286,10 +269,8 @@ fn a_reading_has_its_unit_and_flags_and_stays_unverified() {
         .to_owned();
     let stored = client.request("resources/read", json!({ "uri": uri }));
     let log = stored["contents"][0]["text"].as_str().unwrap();
-    assert_eq!(
-        data["exchange"]["sha256"],
-        nexteda_plugin_sdk::hex_sha256(log.as_bytes())
-    );
+    let asked = "feature 4101\nfeature 500000258000000300\nfeature 4302\n>> 06abcd035f01da\n<< 07007fabcd095574\n<< 0";
+    assert!(log.starts_with(asked), "{log}");
     {
         let meter = meter.lock().unwrap();
         let features: Vec<&[u8]> = meter
@@ -366,7 +347,7 @@ fn a_cable_that_does_not_answer_properly_is_reported() {
     for (fault, why) in [
         (Fault::BadSum, "checksum"),
         (Fault::Silent, "timeout"),
-        (Fault::HangUp, "cable is gone"),
+        (Fault::HangUp, "is gone"),
         (Fault::Restless, "not_settled"),
     ] {
         meter.lock().unwrap().fault = fault;

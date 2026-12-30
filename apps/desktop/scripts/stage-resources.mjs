@@ -7,7 +7,7 @@
 //     (verified non-empty and via `--version`)
 //   - Official Node 26 LTS `node.exe` (verified via pinned SHA-256, OpenJS Authenticode signature,
 //     and `--permission` network-denial probe)
-//   - Auto-discovered bare-name `process` plugin executables from `<target-dir>` (e.g. `nexteda-dev-scpi.exe`)
+//   - Auto-discovered bare-name `process` plugin executables from `<target-dir>` (`nexteda-experience.exe`)
 //   - Whitelist-staged `plugins/<dir>/` (strictly `nexteda-plugin.json` + `manifest.files`, no symlinks/`..`)
 //   - Optional signed `seed-cache/` (`--seed-cache`, from `scripts/package-official-plugins.mjs`): the plugins in it
 //     are left out of `plugins/` and installed on first start like ones from a market
@@ -30,8 +30,15 @@ import {
 } from "../../../scripts/plugin-files.mjs";
 import { collectThirdParty, renderPackages } from "./third-party.mjs";
 
-/** The host and what it starts: keys, installing and the network, WebAssembly plugins, other programs. */
-export const HOST_PROGRAMS = ["nexteda-host", "nexteda-cred", "nexteda-pkg", "nexteda-wasm", "nexteda-run"];
+/** The host and what it starts: keys, installing and the network, WebAssembly plugins, other programs, instruments. */
+export const HOST_PROGRAMS = [
+  "nexteda-host",
+  "nexteda-cred",
+  "nexteda-pkg",
+  "nexteda-wasm",
+  "nexteda-run",
+  "nexteda-device",
+];
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(HERE, "..", "..", "..");

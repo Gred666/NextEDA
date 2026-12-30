@@ -29,9 +29,9 @@
 - 若完全不吃末尾换行，有换行的机型会把残留的 `\n` 留在 TCP 读缓冲里，导致紧接着的 `:SYSTem:ERRor?` 读到空行并误报坏帧；
 - 若按 3 秒长超时阻塞等待换行，省去换行的机型每批次都要白等 3 秒。
 
-做法（`plugins/dev-scpi/src/link.rs`）：精确读满 `<byte_len>` 字节后，先检查 `BufReader` 已有缓冲；缓冲为空时仅用 50 ms 短超时探测一次并立刻恢复 3 秒默认超时，且只消费队首的 `\r`/`\n`（最多 2 字节），绝不误吞后续应答。
+做法（`plugins/dev-scpi/src/link.rs`）：精确读满 `<byte_len>` 字节后，先看已经收到、还没用的字节；一个都没有时只等 50 ms，且只消费队首的 `\r`/`\n`（最多 2 字节），绝不误吞后续应答。
 
-守它的测试：`plugins/dev-scpi/src/link.rs` 的 `query_block_handles_optional_trailing_newline_and_preserves_next_query`
+守它的测试：`plugins/dev-scpi/tests/link.rs` 的 `query_block_handles_optional_trailing_newline_and_preserves_next_query`
 
 ## 示波器探头衰减比须先于垂直档位和触发电平下发（#516）
 
@@ -59,3 +59,15 @@ DS1000Z（p. 2-14、2-163）与 DHO800/DHO900（p. 75–76、306）手册均注�
 - 尽头按 `yreference` 是中间码推（码值 0，和不小于 2×yreference−1），只在模拟器上验过；真机的 12 位 WORD 是否右对齐**未验证**。
 
   没有测试守：要接真示波器才能看到 12 位码值怎么对齐。
+
+## 等回答等到一半，调用已经结束了，仪器还占着（2026-12-30，#579）
+
+很多台式仪器只收一个网口连接。替插件连仪器的程序如果卡在「等 3 秒回答」里，上一次调用结束后它还占着连接，下一次——可能正是要关输出——就连不上。做法：等待切成 50 ms 一段，输入一关就挂断；关输出时先停掉同一个插件正在读的数。
+
+守它的测试：`crates/device/tests/device.rs` 的 `it_hangs_up_at_once_when_the_call_is_over`；`crates/host/tests/scpi_stdio.rs` 的 `switching_off_does_not_wait_for_a_reading`
+
+## 改输出改到一半被取消，打开的输出没人关（2026-12-30，#579）
+
+驱动发现不对时会把自己刚打开的通道关掉。连接归一次调用所有，用户点了停止、调用跟着取消的话，这一步就发不出去了。做法：同意过的改动不再听取消，做完为止，审计里照常记结果。
+
+守它的测试：`crates/host/tests/scpi_stdio.rs` 的 `a_change_that_was_approved_runs_to_its_end_when_the_call_is_cancelled`

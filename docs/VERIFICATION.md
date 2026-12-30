@@ -40,6 +40,7 @@ cargo test --locked -p nexteda-wasm
 cargo test --locked -p nexteda-pkg --test wasm_plugin
 # 插件请宿主起电脑上的程序（#579）：找哪个、怎么结束；经真宿主整条走一遍（要 node）：
 cargo test --locked -p nexteda-run
+cargo test --locked -p nexteda-device
 cargo test --locked -p nexteda-host --test programs_stdio
 cargo test --locked -p nexteda-host --test workcopy_stdio     # 插件改工作副本，做成了才写回
 # 确认卡：插件管理服务只在人同意后安装和更新（新旧两条 elicitation 协议）：

@@ -160,8 +160,8 @@ pub struct PluginPermissions {
     /// may be working in. It is not ended with the tool call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leaves_running: Vec<String>,
-    /// Bench instruments the plugin opens: `tcp`, `hid:10c4:ea80`, `serial:COM5` …. Shown to the
-    /// person and written to the audit log; a process plugin has no sandbox that enforces it.
+    /// Bench instruments the plugin may speak with through the host: `tcp`, `hid:10c4:ea80` ….
+    /// Of these only the one a call names in the project's workbench (see [`instrument`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<String>,
 }
@@ -413,8 +413,8 @@ impl PluginManifest {
 
     fn validate_instruments(&self) -> Result<()> {
         ensure!(
-            self.permissions.devices.is_empty() || self.kind == PluginKind::Process,
-            "plugin {}: only process plugins can declare devices",
+            self.permissions.devices.is_empty() || self.permissions.output == OutputScope::RunDir,
+            "plugin {}: permissions.devices needs \"output\": \"run-dir\", where the exchange is written down",
             self.id
         );
         for device in &self.permissions.devices {
@@ -553,7 +553,7 @@ mod tests {
             change(&mut m);
             m.validate().is_ok()
         };
-        let some: [fn(&mut PluginManifest); 7] = [
+        let some: [fn(&mut PluginManifest); 8] = [
             |m| m.permissions.filesystem = FilesystemScope::ProjectReadonly,
             |m| m.permissions.filesystem = FilesystemScope::WorkcopyOnly,
             |m| m.permissions.output = OutputScope::RunDir,
@@ -561,11 +561,14 @@ mod tests {
             |m| m.permissions.confirm = true,
             |m| m.permissions.packs = vec!["nexteda.pack-a".into()],
             |m| m.permissions.network = "allowlist:example.com".into(),
+            |m| {
+                m.permissions.output = OutputScope::RunDir;
+                m.permissions.devices = vec!["tcp".into()];
+            },
         ];
-        let never: [fn(&mut PluginManifest); 3] = [
+        let never: [fn(&mut PluginManifest); 2] = [
             |m| m.permissions.credentials = vec!["key".into()],
             |m| m.permissions.external_binary = vec!["node".into()],
-            |m| m.permissions.devices = vec!["tcp:5025".into()],
         ];
         for kind in [PluginKind::Pack, PluginKind::Wasm] {
             assert!(ok(&|m| m.kind = kind));
@@ -651,7 +654,7 @@ mod tests {
     }
 
     #[test]
-    fn output_tools_need_a_process_plugin_that_declares_devices() {
+    fn output_tools_need_devices_and_those_a_place_to_write_the_exchange_down() {
         let mut good = process_manifest();
         good.permissions.devices = vec!["tcp".into()];
         good.output_tools = vec!["set_output".into()];
@@ -666,6 +669,7 @@ mod tests {
         assert!(why(&|m| m.output_tools.push("set_output".into())).contains("listed once"));
         assert!(why(&|m| m.output_tools = vec!["Set Output".into()]).contains("tool name"));
         assert!(why(&|m| m.kind = PluginKind::Pack).contains("plugin"));
+        assert!(why(&|m| m.permissions.output = OutputScope::None).contains("run-dir"));
     }
 
     fn process_manifest() -> PluginManifest {

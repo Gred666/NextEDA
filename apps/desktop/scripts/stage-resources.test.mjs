@@ -263,6 +263,7 @@ test("staging fails when the staged program refuses the seed cache", {
     script("nexteda-cred.exe", "exit 0");
     script("nexteda-wasm.exe", "exit 0");
     script("nexteda-run.exe", "exit 0");
+    script("nexteda-device.exe", "exit 0");
     script("nexteda-host.exe", '[ "$1" = plugins ] && printf "nexteda.eda-jlceda\\tProcess\\n"; exit 0');
     script("nexteda-pkg.exe", '[ "$1" = plugin ] && { echo "no root key" >&2; exit 1; }; exit 0');
     await assert.rejects(stage, /does not take this seed cache \(1\): no root key/);

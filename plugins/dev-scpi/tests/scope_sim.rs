@@ -1,47 +1,25 @@
 //! Offline TCP simulated Rigol oscilloscope tests for `nexteda-dev-scpi` (#516).
 //! No real hardware is used; every profile is `simulated`.
 
+mod bench;
+#[path = "../../../crates/host/tests/built_plugins/mod.rs"]
+mod built_plugins;
+
 use nexteda_dev_scpi::{Owned, call_tool};
 use nexteda_plugin_sdk::hex_sha256;
 use nexteda_plugin_sdk::instrument::InstrumentCall;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const DS1054Z_IDN: &str = "RIGOL TECHNOLOGIES,DS1054Z,DS1ZA0000001,00.04.04.SP4";
 const DHO804_IDN: &str = "RIGOL TECHNOLOGIES,DHO804,DHO8A0000001,00.01.02";
 const DHO802_IDN: &str = "RIGOL TECHNOLOGIES,DHO802,DHO8A0000002,00.01.02";
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "nexteda-dev-scpi-{tag}-{}-{id}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[derive(Clone)]
 enum DataFault {
@@ -378,26 +356,39 @@ fn spawn_scope(sim: SimScope) -> (Arc<Mutex<SimScope>>, u16) {
     (state, port)
 }
 
-fn scope_call(profile: &str, port: u16) -> Value {
-    serde_json::to_value(InstrumentCall {
+fn scope_call(profile: &str, port: u16) -> InstrumentCall {
+    InstrumentCall {
         id: "scope1".into(),
         device: format!("tcp:127.0.0.1:{port}"),
         profile: profile.into(),
         prototype: "P1".into(),
         ..InstrumentCall::default()
-    })
-    .unwrap()
+    }
 }
 
-fn args_map(v: Value) -> Map<String, Value> {
-    v.as_object().unwrap().clone()
+struct Answer {
+    said: Result<Value, Value>,
+    dir: tempfile::TempDir,
 }
 
-fn error_kind(res: &rmcp::model::CallToolResult) -> &str {
-    res.structured_content
-        .as_ref()
-        .and_then(|v| v["error"]["kind"].as_str())
-        .unwrap_or_default()
+impl Answer {
+    #[track_caller]
+    fn body(&self) -> &Value {
+        self.said.as_ref().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn error(&self) -> &str {
+        let said = self.said.as_ref().err();
+        said.map_or("", |e| e["error"]["kind"].as_str().unwrap())
+    }
+}
+
+fn ask(tool: &str, arguments: Value, named: &InstrumentCall) -> Answer {
+    let dir = tempfile::tempdir().unwrap();
+    let said = bench::with_call(named, dir.path(), |call| {
+        call_tool(tool, arguments, call, &mut Owned::new())
+    });
+    Answer { said, dir }
 }
 
 /// A signal past the converter's range reads as its last code: flat, and wrong.
@@ -407,24 +398,19 @@ fn a_waveform_at_a_converter_rail_is_marked_clipped_and_not_stable() {
         let mut sim = SimScope::ds1054z_12k();
         sim.raw_samples.iter_mut().for_each(|code| *code = rail);
         let (_state, port) = spawn_scope(sim);
-        let run_dir = TempDir::new("capture-clipped");
         let meta = scope_call("rigol-ds1000z", port);
-        let res = call_tool(
+        let res = ask(
             "device_capture",
-            &args_map(json!({
+            json!({
                 "instrument": "scope1", "channel": "CH1",
                 "timebase_s_per_div": 0.001, "vertical_scale_V_per_div": 0.5,
                 "vertical_offset_V": -2.0, "coupling": "DC", "probe_ratio": 10,
                 "bandwidth_limit": "20M", "trigger_slope": "rising",
                 "trigger_level_V": 3.3, "memory_depth": 12000,
-            })),
-            Some(&meta),
-            Some(run_dir.path()),
-            &Owned::default(),
-        )
-        .unwrap();
-        assert_ne!(res.is_error, Some(true), "{res:?}");
-        let body = res.structured_content.as_ref().unwrap();
+            }),
+            &meta,
+        );
+        let body = res.body();
         assert_eq!(body["clippedSamples"], 12_000, "{body}");
         assert_eq!(
             body["stable"], false,
@@ -442,12 +428,11 @@ fn captures_over_10k_points_scales_accurately_preserves_peaks_and_hashes_raw_fil
     let expected_max = expected.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let expected_mean = expected.iter().sum::<f64>() / expected.len() as f64;
     let (state, port) = spawn_scope(sim);
-    let run_dir = TempDir::new("capture-12k");
     let meta = scope_call("rigol-ds1000z", port);
 
-    let res = call_tool(
+    let res = ask(
         "device_capture",
-        &args_map(json!({
+        json!({
             "instrument": "scope1",
             "channel": "CH1",
             "timebase_s_per_div": 0.001,
@@ -461,15 +446,11 @@ fn captures_over_10k_points_scales_accurately_preserves_peaks_and_hashes_raw_fil
             "memory_depth": 12000,
             "measurements": ["vpp_V", "vrms_V", "vavg_V", "vmax_V", "vmin_V", "frequency_Hz", "rise_time_s"],
             "downsample_points": 200
-        })),
-        Some(&meta),
-        Some(run_dir.path()),
-        &Owned::default(),
-    )
-    .unwrap();
+        }),
+        &meta,
+    );
 
-    assert_ne!(res.is_error, Some(true), "{res:?}");
-    let body = res.structured_content.as_ref().unwrap();
+    let body = res.body();
     assert_eq!(body["profile"]["id"], "rigol-ds1000z");
     assert_eq!(body["profile"]["verificationStatus"], "simulated");
     assert_eq!(body["identity"]["model"], "DS1054Z");
@@ -524,10 +505,9 @@ fn captures_over_10k_points_scales_accurately_preserves_peaks_and_hashes_raw_fil
     );
     assert!(body["measurements"]["rise_time_s"]["value"].is_null());
 
-    // Raw CSV file exists in run_dir, SHA-256 matches, and every point matches simulated signal.
+    // Raw CSV file exists in run_dir, and every point matches simulated signal.
     let raw_file = body["waveform"]["rawFile"].as_str().unwrap();
-    let raw_bytes = fs::read(run_dir.path().join(raw_file)).unwrap();
-    assert_eq!(body["waveform"]["rawSha256"], hex_sha256(&raw_bytes));
+    let raw_bytes = fs::read(res.dir.path().join(raw_file)).unwrap();
     let raw_text = String::from_utf8(raw_bytes).unwrap();
     let rows: Vec<&str> = raw_text
         .lines()
@@ -568,12 +548,11 @@ fn captures_130k_word_points_in_multiple_batches_without_trailing_newline() {
     let expected = sim.expected_volts();
     let expected_max = expected.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let (state, port) = spawn_scope(sim);
-    let run_dir = TempDir::new("capture-130k-word");
     let meta = scope_call("rigol-dho800", port);
 
-    let res = call_tool(
+    let res = ask(
         "device_capture",
-        &args_map(json!({
+        json!({
             "instrument": "scope1",
             "channel": "CH1",
             "timebase_s_per_div": 0.001,
@@ -581,15 +560,11 @@ fn captures_130k_word_points_in_multiple_batches_without_trailing_newline() {
             "probe_ratio": 10,
             "trigger_level_V": 1.8,
             "measurements": ["vpp_V"]
-        })),
-        Some(&meta),
-        Some(run_dir.path()),
-        &Owned::default(),
-    )
-    .unwrap();
+        }),
+        &meta,
+    );
 
-    assert_ne!(res.is_error, Some(true), "{res:?}");
-    let body = res.structured_content.as_ref().unwrap();
+    let body = res.body();
     assert_eq!(body["waveform"]["pointCount"], 130_000);
     assert_eq!(body["waveform"]["format"], "WORD");
     // Spike at index 128,500 (in batch 2!) must be accurately decoded and preserved.
@@ -608,7 +583,6 @@ fn four_error_modes_return_distinct_structured_errors() {
     let mut sim_timeout = SimScope::ds1054z_12k();
     sim_timeout.wait_polls = usize::MAX;
     let (state_timeout, port_timeout) = spawn_scope(sim_timeout);
-    let run_dir = TempDir::new("faults");
     let base_args = json!({
         "instrument": "scope1",
         "channel": "CH1",
@@ -616,68 +590,55 @@ fn four_error_modes_return_distinct_structured_errors() {
         "vertical_scale_V_per_div": 0.5,
         "trigger_timeout_ms": 150
     });
-    let r_trig_timeout = call_tool(
+    let r_trig_timeout = ask(
         "device_capture",
-        &args_map(base_args.clone()),
-        Some(&scope_call("rigol-ds1000z", port_timeout)),
-        Some(run_dir.path()),
-        &Owned::default(),
-    )
-    .unwrap();
-    assert_eq!(r_trig_timeout.is_error, Some(true));
-    assert_eq!(error_kind(&r_trig_timeout), "timeout");
-    assert!(
-        state_timeout
-            .lock()
-            .unwrap()
-            .received
-            .contains(&":STOP".to_owned())
+        base_args.clone(),
+        &scope_call("rigol-ds1000z", port_timeout),
     );
+    assert_eq!(r_trig_timeout.error(), "timeout");
+    // Nobody waits for an answer to it, so the simulator may still be about to read it.
+    let until = Instant::now() + Duration::from_secs(2);
+    let stopped = || {
+        let received = &state_timeout.lock().unwrap().received;
+        received.contains(&":STOP".to_owned())
+    };
+    while !stopped() {
+        assert!(Instant::now() < until, "never stopped");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 
     // 1b. Read timeout (silent on :WAVeform:DATA?) -> "timeout"
     let mut sim_read_timeout = SimScope::ds1054z_12k();
     sim_read_timeout.data_fault = DataFault::Silent;
     let (_st, port_read_timeout) = spawn_scope(sim_read_timeout);
-    let r_read_timeout = call_tool(
+    let r_read_timeout = ask(
         "device_capture",
-        &args_map(base_args.clone()),
-        Some(&scope_call("rigol-ds1000z", port_read_timeout)),
-        Some(run_dir.path()),
-        &Owned::default(),
-    )
-    .unwrap();
-    assert_eq!(r_read_timeout.is_error, Some(true));
-    assert_eq!(error_kind(&r_read_timeout), "timeout");
+        base_args.clone(),
+        &scope_call("rigol-ds1000z", port_read_timeout),
+    );
+    assert_eq!(r_read_timeout.error(), "timeout");
 
     // 2a. Truncated binary block (EOF mid-payload) -> "truncated_waveform"
     let mut sim_trunc_eof = SimScope::ds1054z_12k();
     sim_trunc_eof.data_fault = DataFault::TruncateEof(3000);
     let (_st, port_trunc_eof) = spawn_scope(sim_trunc_eof);
-    let r_trunc_eof = call_tool(
+    let r_trunc_eof = ask(
         "device_capture",
-        &args_map(base_args.clone()),
-        Some(&scope_call("rigol-ds1000z", port_trunc_eof)),
-        Some(run_dir.path()),
-        &Owned::default(),
-    )
-    .unwrap();
-    assert_eq!(r_trunc_eof.is_error, Some(true));
-    assert_eq!(error_kind(&r_trunc_eof), "truncated_waveform");
+        base_args.clone(),
+        &scope_call("rigol-ds1000z", port_trunc_eof),
+    );
+    assert_eq!(r_trunc_eof.error(), "truncated_waveform");
 
     // 2b. Truncated binary block (short header declared < requested points) -> "truncated_waveform"
     let mut sim_short = SimScope::ds1054z_12k();
     sim_short.data_fault = DataFault::ShortBlock(500);
     let (_st, port_short) = spawn_scope(sim_short);
-    let r_short = call_tool(
+    let r_short = ask(
         "device_capture",
-        &args_map(base_args.clone()),
-        Some(&scope_call("rigol-ds1000z", port_short)),
-        Some(run_dir.path()),
-        &Owned::default(),
-    )
-    .unwrap();
-    assert_eq!(r_short.is_error, Some(true));
-    assert_eq!(error_kind(&r_short), "truncated_waveform");
+        base_args.clone(),
+        &scope_call("rigol-ds1000z", port_short),
+    );
+    assert_eq!(r_short.error(), "truncated_waveform");
 
     // 3. Missing / invalid preamble scaling params -> "missing_scaling"
     for bad_preamble in [
@@ -692,19 +653,15 @@ fn four_error_modes_return_distinct_structured_errors() {
         let mut sim_bad_pre = SimScope::ds1054z_12k();
         sim_bad_pre.preamble_override = Some(bad_preamble.to_owned());
         let (_st, port_bad_pre) = spawn_scope(sim_bad_pre);
-        let r_bad_pre = call_tool(
+        let r_bad_pre = ask(
             "device_capture",
-            &args_map(base_args.clone()),
-            Some(&scope_call("rigol-ds1000z", port_bad_pre)),
-            Some(run_dir.path()),
-            &Owned::default(),
-        )
-        .unwrap();
-        assert_eq!(r_bad_pre.is_error, Some(true), "preamble {bad_preamble}");
+            base_args.clone(),
+            &scope_call("rigol-ds1000z", port_bad_pre),
+        );
         assert_eq!(
-            error_kind(&r_bad_pre),
+            r_bad_pre.error(),
             "missing_scaling",
-            "preamble {bad_preamble}: {r_bad_pre:?}"
+            "preamble {bad_preamble}"
         );
     }
 
@@ -712,36 +669,23 @@ fn four_error_modes_return_distinct_structured_errors() {
     let mut sim_bad_hdr = SimScope::ds1054z_12k();
     sim_bad_hdr.data_fault = DataFault::BadHeader;
     let (_st, port_bad_hdr) = spawn_scope(sim_bad_hdr);
-    let r_bad_hdr = call_tool(
+    let r_bad_hdr = ask(
         "device_capture",
-        &args_map(base_args),
-        Some(&scope_call("rigol-ds1000z", port_bad_hdr)),
-        Some(run_dir.path()),
-        &Owned::default(),
-    )
-    .unwrap();
-    assert_eq!(r_bad_hdr.is_error, Some(true));
-    assert_eq!(error_kind(&r_bad_hdr), "bad_reply");
+        base_args,
+        &scope_call("rigol-ds1000z", port_bad_hdr),
+    );
+    assert_eq!(r_bad_hdr.error(), "bad_reply");
 }
 
 #[test]
 fn identify_is_read_only_and_invalid_capture_requests_send_no_writes() {
     let sim = SimScope::from_samples(DHO802_IDN, vec![127; 1000], 1e-6, 0.0, 0.02, 0.0, 127.0);
     let (state, port) = spawn_scope(sim);
-    let run_dir = TempDir::new("scope-guardrails");
     let meta = scope_call("rigol-dho800", port);
 
     // device_identify sends only queries and reports the 2 channels of DHO802.
-    let id_res = call_tool(
-        "device_identify",
-        &args_map(json!({ "instrument": "scope1" })),
-        Some(&meta),
-        Some(run_dir.path()),
-        &Owned::default(),
-    )
-    .unwrap();
-    assert_ne!(id_res.is_error, Some(true), "{id_res:?}");
-    let body = id_res.structured_content.as_ref().unwrap();
+    let id_res = ask("device_identify", json!({ "instrument": "scope1" }), &meta);
+    let body = id_res.body();
     let chs: Vec<&String> = body["channels"].as_object().unwrap().keys().collect();
     assert_eq!(chs, ["CH1", "CH2"]);
     assert!(
@@ -773,15 +717,8 @@ fn identify_is_read_only_and_invalid_capture_requests_send_no_writes() {
         json!({ "instrument": "scope1", "channel": "CH1", "timebase_s_per_div": 0.001, "vertical_scale_V_per_div": 1.0, "memory_depth": 5000000 }),
     ] {
         state.lock().unwrap().received.clear();
-        let res = call_tool(
-            "device_capture",
-            &args_map(bad.clone()),
-            Some(&meta),
-            Some(run_dir.path()),
-            &Owned::default(),
-        )
-        .unwrap();
-        assert_eq!(error_kind(&res), "bad_request", "{bad}: {res:?}");
+        let res = ask("device_capture", bad.clone(), &meta);
+        assert_eq!(res.error(), "bad_request", "{bad}: {:?}", res.said);
         assert!(
             state.lock().unwrap().received.iter().all(|cmd| cmd
                 .split(' ')
@@ -794,15 +731,12 @@ fn identify_is_read_only_and_invalid_capture_requests_send_no_writes() {
     }
 
     // device_read on an oscilloscope fails with bad_request.
-    let read_res = call_tool(
+    let read_res = ask(
         "device_read",
-        &args_map(json!({ "instrument": "scope1", "quantity": "vpp_V" })),
-        Some(&meta),
-        Some(run_dir.path()),
-        &Owned::default(),
-    )
-    .unwrap();
-    assert_eq!(error_kind(&read_res), "bad_request");
+        json!({ "instrument": "scope1", "quantity": "vpp_V" }),
+        &meta,
+    );
+    assert_eq!(read_res.error(), "bad_request");
 }
 
 struct HostClient {
@@ -826,13 +760,15 @@ impl HostClient {
                     "--bin",
                     "nexteda-host",
                     "--bin",
-                    "nexteda-dev-scpi",
+                    "nexteda-wasm",
+                    "--bin",
+                    "nexteda-device",
                 ])
                 .current_dir(env!("CARGO_MANIFEST_DIR"));
             if !cfg!(debug_assertions) {
                 cargo.arg("--release");
             }
-            assert!(cargo.status().unwrap().success(), "build host and plugin");
+            assert!(cargo.status().unwrap().success(), "build the host");
             let profile_dir = if cfg!(debug_assertions) {
                 "debug"
             } else {
@@ -923,7 +859,7 @@ impl Drop for HostClient {
 #[test]
 fn real_host_cites_device_capture_receipt_and_catches_tampered_waveform() {
     let (_state, port) = spawn_scope(SimScope::ds1054z_12k());
-    let dir = TempDir::new("host-e2e");
+    let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     let plugins = dir.path().join("plugins");
     let plugin = plugins.join("dev-scpi");
@@ -931,9 +867,9 @@ fn real_host_cites_device_capture_receipt_and_catches_tampered_waveform() {
     fs::create_dir_all(&project).unwrap();
     fs::create_dir_all(&plugin).unwrap();
 
-    let src = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for name in ["nexteda-plugin.json", "README.md"] {
-        fs::copy(src.join(name), plugin.join(name)).unwrap();
+    for file in fs::read_dir(built_plugins::dir().join("dev-scpi")).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), plugin.join(file.file_name())).unwrap();
     }
     let workbench = json!({
         "version": 1,
@@ -991,11 +927,13 @@ fn real_host_cites_device_capture_receipt_and_catches_tampered_waveform() {
         .clone();
     let run_uri = format!("{}/", wav_uri.strip_suffix("/waveform.csv").unwrap());
 
-    // Read waveform.csv via host resources/read and confirm SHA-256 matches structuredContent.
+    // Read waveform.csv via host resources/read and confirm that it is what the link hashes.
     let read_wav = client.request("resources/read", json!({ "uri": wav_uri }));
     let csv_text = read_wav["contents"][0]["text"].as_str().unwrap();
+    let link = out["content"].as_array().unwrap().iter();
+    let link = link.clone().find(|c| c["uri"] == wav_uri.as_str()).unwrap();
     assert_eq!(
-        out["structuredContent"]["waveform"]["rawSha256"],
+        link["_meta"]["io.nexteda/sha256"],
         hex_sha256(csv_text.as_bytes())
     );
 
@@ -1018,17 +956,14 @@ fn real_host_cites_device_capture_receipt_and_catches_tampered_waveform() {
     assert_eq!(rec["measurement"]["testPoint"], "TP3");
     assert_eq!(rec["measurement"]["prototype"], "REV-A-01");
     assert_eq!(rec["measurement"]["unit"], "V");
-    assert_eq!(
-        rec["measurement"]["exchangeSha256"],
-        out["structuredContent"]["exchange"]["sha256"]
-    );
+    let run_id = run_uri.trim_end_matches('/').rsplit('/').next().unwrap();
+    let runs = project.join(".nexteda/runs/nexteda_dev_scpi").join(run_id);
+    let exchange = fs::read(runs.join("exchange.log")).unwrap();
+    assert_eq!(rec["measurement"]["exchangeSha256"], hex_sha256(&exchange));
+    assert!(String::from_utf8_lossy(&exchange).contains(">> *IDN?\n<< RIGOL"));
 
     // Tamper with 1 byte of waveform.csv inside the run directory -> host MUST reject citing it!
-    let run_id = run_uri.trim_end_matches('/').rsplit('/').next().unwrap();
-    let wav_path = project
-        .join(".nexteda/runs/nexteda_dev_scpi")
-        .join(run_id)
-        .join("waveform.csv");
+    let wav_path = runs.join("waveform.csv");
     assert!(
         wav_path.is_file(),
         "expected waveform at {}",

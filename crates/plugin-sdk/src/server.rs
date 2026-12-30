@@ -1,11 +1,18 @@
 //! The MCP server of a plugin that answers one call at a time: a loop over standard input and
 //! output, without threads or an async runtime, so that it also runs as WebAssembly. A tool may
-//! ask the host for the web while it runs ([`Call::http`]), or to run a program ([`Call::run`]).
+//! ask the host for the web while it runs ([`Call::http`]), to run a program ([`Call::run`]), or to
+//! pass something on to a bench instrument ([`Call::device`]).
 
 use crate::changes::{CHANGES_META_KEY, Changes};
+use crate::instrument::{
+    DEVICE_META_KEY, DEVICE_METHOD, DeviceGot, DeviceWant, INSTRUMENT_META_KEY, InstrumentCall,
+};
 use crate::programs::{PROGRAMS_META_KEY, ProgramEnd, ProgramWant, RUN_METHOD};
 use crate::web::{HTTP_METHOD, NETWORK_META_KEY, WebWant};
-use crate::{DATA_DIR_META_KEY, FILES_CHANGED_META_KEY, FILES_READ_META_KEY, RUN_DIR_META_KEY};
+use crate::{
+    DATA_DIR_META_KEY, FILES_CHANGED_META_KEY, FILES_READ_META_KEY, KEEP_RUNNING_CAPABILITY,
+    RUN_DIR_META_KEY,
+};
 use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -63,6 +70,18 @@ impl<'a> Call<'a> {
         self.meta[DATA_DIR_META_KEY].as_str().map(Path::new)
     }
 
+    /// The instrument this call names, when the manifest declares its address; for a tool in
+    /// `outputTools` with the change that was approved.
+    pub fn instrument(&self) -> Option<InstrumentCall> {
+        serde_json::from_value(self.meta[INSTRUMENT_META_KEY].clone()).ok()
+    }
+
+    /// Speaks with that instrument. The error, such as that nothing answers there, is the host's,
+    /// written for the user.
+    pub fn device(&mut self, want: &DeviceWant) -> Result<DeviceGot, String> {
+        self.ask(DEVICE_METHOD, DEVICE_META_KEY, &[want]).remove(0)
+    }
+
     /// The error is the host's, written for the user.
     pub fn http(&mut self, want: &WebWant) -> Result<WebAnswer, String> {
         self.ask(HTTP_METHOD, NETWORK_META_KEY, &[want]).remove(0)
@@ -101,7 +120,31 @@ impl<'a> Call<'a> {
 /// Serves `tools`, as `tools/list` shows them, until the input ends. `call` gets a tool's name and
 /// arguments; both results are the tool's `structuredContent`, the second marked as an error.
 pub fn serve(
+    who: (&str, &str),
+    tools: &Value,
+    call: impl FnMut(&str, Value, &mut Call) -> Result<Value, Value>,
+    input: impl BufRead,
+    out: impl Write,
+) -> Result<()> {
+    serve_as(who, json!({ "tools": {} }), tools, call, input, out)
+}
+
+/// [`serve`] for a plugin whose `call` remembers something from one call to the next: the host does
+/// not stop it for having nothing to do.
+pub fn serve_and_remember(
+    who: (&str, &str),
+    tools: &Value,
+    call: impl FnMut(&str, Value, &mut Call) -> Result<Value, Value>,
+    input: impl BufRead,
+    out: impl Write,
+) -> Result<()> {
+    let keeps = json!({ "tools": {}, "experimental": { KEEP_RUNNING_CAPABILITY: {} } });
+    serve_as(who, keeps, tools, call, input, out)
+}
+
+fn serve_as(
     (name, version): (&str, &str),
+    capabilities: Value,
     tools: &Value,
     mut call: impl FnMut(&str, Value, &mut Call) -> Result<Value, Value>,
     input: impl BufRead,
@@ -127,7 +170,7 @@ pub fn serve(
         let result = match method {
             "initialize" => Ok(json!({
                 "protocolVersion": PROTOCOL,
-                "capabilities": { "tools": {} },
+                "capabilities": capabilities,
                 "serverInfo": { "name": name, "version": version },
             })),
             "ping" => Ok(json!({})),
@@ -211,6 +254,7 @@ fn parse(line: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instrument::{Bytes, DeviceRead};
 
     /// What the server writes when it is sent `input`; the tool `get` fetches the address it is
     /// given.
@@ -278,6 +322,44 @@ mod tests {
         assert_eq!(out[5]["result"]["isError"], true);
         assert_eq!(out[5]["result"]["structuredContent"]["error"], "没有密钥");
         assert_eq!(out.len(), 6);
+    }
+
+    #[test]
+    fn a_call_speaks_with_the_instrument_it_names_and_the_plugin_says_that_it_remembers() {
+        let input = [
+            json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize" }),
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "x",
+                "_meta": { "io.nexteda/device": { "call": "t" }, "io.nexteda/instrument": {
+                    "id": "dmm1", "device": "tcp:h:1", "profile": "p", "prototype": "P1" } } } }),
+            json!({ "jsonrpc": "2.0", "id": "ask-1", "result": { "data": "Nf8K" } }),
+        ]
+        .map(|line| format!("{line}\n"))
+        .concat();
+        let mut out = Vec::new();
+        let call = |_: &str, _: Value, call: &mut Call| {
+            let want = DeviceWant {
+                write: Some(Bytes(b"*IDN?\n".to_vec())),
+                read: Some(DeviceRead {
+                    max: 64,
+                    wait_ms: 5,
+                }),
+                ..Default::default()
+            };
+            let got = call.device(&want).unwrap();
+            assert_eq!((got.data.0, got.closed), (vec![b'5', 0xFF, b'\n'], false));
+            Ok(json!(call.instrument().unwrap().id))
+        };
+        serve_and_remember(("t", "1"), &json!([]), call, input.as_bytes(), &mut out).unwrap();
+        let lines = std::str::from_utf8(&out).unwrap().lines();
+        let lines: Vec<Value> = lines.map(|l| serde_json::from_str(l).unwrap()).collect();
+        let keeps = &lines[0]["result"]["capabilities"]["experimental"];
+        assert_eq!(keeps, &json!({ "io.nexteda/keepRunning": {} }));
+        assert_eq!(lines[1]["method"], "io.nexteda/device");
+        assert_eq!(
+            lines[1]["params"],
+            json!({ "call": "t", "write": "KklETj8K", "read": { "max": 64, "waitMs": 5 } })
+        );
+        assert_eq!(lines[2]["result"]["structuredContent"], "dmm1");
     }
 
     #[test]

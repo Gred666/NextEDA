@@ -4,10 +4,13 @@
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+mod built_plugins;
 
 const APPLY: &str = "nexteda_dev_scpi__device_apply";
 const READ: &str = "nexteda_dev_scpi__device_read";
@@ -37,10 +40,14 @@ struct State {
     tripped_current: bool,
     /// Takes `:OUTPut … ON` and does nothing.
     stays_off: bool,
+    /// Takes this long for every line.
+    slow: Duration,
     /// Its serial number comes with a byte that is not UTF-8.
     binary_serial: bool,
     /// Once it has hung up it takes no new connection either.
     stays_gone: bool,
+    /// Connections it refused because it had one.
+    turned_away: usize,
     gone: bool,
 }
 
@@ -97,42 +104,58 @@ fn instrument(idn: &str) -> (Arc<Mutex<State>>, u16) {
     let port = listener.local_addr().unwrap().port();
     let shared = state.clone();
     std::thread::spawn(move || {
+        // As many real ones do, it takes one connection and turns the next one away.
+        let mut serving: Option<std::thread::JoinHandle<()>> = None;
         for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            if shared.lock().unwrap().gone {
-                continue;
+            let Ok(stream) = stream else { break };
+            let began = Instant::now();
+            while serving.as_ref().is_some_and(|s| !s.is_finished())
+                && began.elapsed() < Duration::from_millis(50)
+            {
+                std::thread::sleep(Duration::from_millis(1));
             }
-            let reader = BufReader::new(stream.try_clone().unwrap());
-            for line in reader.lines().map_while(Result::ok) {
-                let mut state = shared.lock().unwrap();
-                state.received.push(line.clone());
-                let starts = |p: Option<&str>| p.is_some_and(|p| line.starts_with(p));
-                if starts(state.hang_up) {
-                    state.gone = state.stays_gone;
-                    break;
-                }
-                let reply = state.answer(&line);
-                if starts(state.silent) {
-                    continue;
-                }
-                let reply = if starts(state.garbage) {
-                    Some("\u{1}#@!".to_owned())
-                } else {
-                    reply
-                };
-                if state.binary_serial && line == "*IDN?" {
-                    let _ = stream.write_all(b"Keysight Technologies,34465A,\xff,1\n");
-                    continue;
-                }
-                if let Some(reply) = reply
-                    && writeln!(stream, "{reply}").is_err()
-                {
-                    break;
-                }
+            if serving.as_ref().is_some_and(|s| !s.is_finished()) {
+                shared.lock().unwrap().turned_away += 1;
+            } else if !shared.lock().unwrap().gone {
+                let shared = shared.clone();
+                serving = Some(std::thread::spawn(move || serve(stream, &shared)));
             }
         }
     });
     (state, port)
+}
+
+fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
+    let reader = BufReader::new(stream.try_clone().unwrap());
+    for line in reader.lines().map_while(Result::ok) {
+        let slow = shared.lock().unwrap().slow;
+        std::thread::sleep(slow);
+        let mut state = shared.lock().unwrap();
+        state.received.push(line.clone());
+        let starts = |p: Option<&str>| p.is_some_and(|p| line.starts_with(p));
+        if starts(state.hang_up) {
+            state.gone = state.stays_gone;
+            break;
+        }
+        let reply = state.answer(&line);
+        if starts(state.silent) {
+            continue;
+        }
+        let reply = if starts(state.garbage) {
+            Some("\u{1}#@!".to_owned())
+        } else {
+            reply
+        };
+        if state.binary_serial && line == "*IDN?" {
+            let _ = stream.write_all(b"Keysight Technologies,34465A,\xff,1\n");
+            continue;
+        }
+        if let Some(reply) = reply
+            && writeln!(stream, "{reply}").is_err()
+        {
+            break;
+        }
+    }
 }
 
 struct Client {
@@ -227,41 +250,12 @@ struct Rig {
     plugins: PathBuf,
 }
 
-/// The host starts the plugin from its own directory. `cargo test -p nexteda-host` alone does not
-/// build it there, and an older build would test the wrong program. `--workspace` for the reason in
-/// `supply_stdio.rs`.
-fn build_the_plugin() {
-    static BUILT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    BUILT.get_or_init(|| {
-        let mut cargo = Command::new(env!("CARGO"));
-        cargo
-            .args([
-                "build",
-                "--locked",
-                "--workspace",
-                "--bin",
-                "nexteda-dev-scpi",
-            ])
-            .current_dir(env!("CARGO_MANIFEST_DIR"));
-        if !cfg!(debug_assertions) {
-            cargo.arg("--release");
-        }
-        assert!(cargo.status().unwrap().success(), "cannot build the plugin");
-    });
-}
-
 /// A project whose workbench has a supply on `psu` and a meter on `dmm`.
 fn rig(psu: u16, dmm: u16) -> Rig {
-    build_the_plugin();
+    built_plugins::helpers();
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
-    let plugin = dir.path().join("plugins/dev-scpi");
     fs::create_dir_all(&project).unwrap();
-    fs::create_dir_all(&plugin).unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/dev-scpi");
-    for name in ["nexteda-plugin.json", "README.md"] {
-        fs::copy(source.join(name), plugin.join(name)).unwrap();
-    }
     let workbench = json!({ "version": 1, "prototype": "P1", "instruments": {
         "psu1": { "device": format!("tcp:127.0.0.1:{psu}"), "profile": "rigol-dp800", "channels": {
             "CH1": { "actions": ["set", "output_on", "output_off"],
@@ -271,7 +265,7 @@ fn rig(psu: u16, dmm: u16) -> Rig {
         "dmm1": { "device": format!("tcp:127.0.0.1:{dmm}"), "profile": "scpi-dmm-34465a" }
     } });
     fs::write(project.join("workbench.json"), workbench.to_string()).unwrap();
-    let plugins = dir.path().join("plugins");
+    let plugins = built_plugins::alone("dev-scpi", dir.path());
     Rig {
         dir,
         project,
@@ -334,7 +328,7 @@ fn an_approved_change_is_sent_command_by_command_and_read_back() {
     assert_eq!(client.cards.len(), 1);
     assert_eq!(writes(&psu), [":APPLy CH1,3.300,0.500"]);
 
-    // The exchange is in the run directory, and hashes to what the answer says.
+    // The exchange is in the run directory.
     let uri = out["content"]
         .as_array()
         .unwrap()
@@ -347,10 +341,6 @@ fn an_approved_change_is_sent_command_by_command_and_read_back() {
     let log = stored["contents"][0]["text"].as_str().unwrap();
     assert!(log.contains(">> :APPLy CH1,3.300,0.500\n"), "{log}");
     assert!(log.contains("<< RIGOL TECHNOLOGIES,DP832A"), "{log}");
-    assert_eq!(
-        body["exchange"]["sha256"],
-        nexteda_plugin_sdk::hex_sha256(log.as_bytes())
-    );
 
     let out = client.call(APPLY, set("output_on", 3.3, 0.5));
     assert_eq!(
@@ -638,6 +628,87 @@ fn switching_off_asks_nobody_and_still_goes_out_when_the_instrument_answers_badl
     assert!(psu.lock().unwrap().on && writes(&psu).is_empty());
 }
 
+/// The plugin does one thing at a time, so what it is reading then has to end first.
+#[test]
+fn switching_off_does_not_wait_for_a_reading() {
+    let (psu, port) = instrument(PSU);
+    let rig = rig(port, port);
+    let mut client = Client::start(&rig);
+    client.call(IDENTIFY, json!({ "instrument": "psu1" }));
+    {
+        let mut state = psu.lock().unwrap();
+        (state.on, state.silent) = (true, Some(":MEASure"));
+    }
+    let read = json!({ "instrument": "psu1", "quantity": "voltage_V", "channel": "CH1" });
+    client.send(
+        json!({ "jsonrpc": "2.0", "id": "reading", "method": "tools/call",
+        "params": { "name": READ, "arguments": read } }),
+    );
+    let reads = || {
+        let state = psu.lock().unwrap();
+        state.received.iter().any(|l| l.starts_with(":MEASure"))
+    };
+    while !reads() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let started = Instant::now();
+    let off = json!({ "instrument": "psu1", "channel": "CH1", "action": "output_off" });
+    let out = client.call(APPLY, off);
+    assert_eq!(
+        out["structuredContent"]["readback"]["outputOn"], false,
+        "{out}"
+    );
+    // The reading alone would wait 3 s for its answer.
+    assert!(started.elapsed() < Duration::from_secs(2), "{out}");
+}
+
+/// Broken off halfway, the plugin could not switch off again what it had just switched on, and
+/// nobody would know what became of it.
+#[test]
+fn a_change_that_was_approved_runs_to_its_end_when_the_call_is_cancelled() {
+    let (psu, port) = instrument(PSU);
+    let rig = rig(port, port);
+    let mut client = Client::start(&rig);
+    {
+        let mut state = psu.lock().unwrap();
+        (state.slow, state.tripped) = (Duration::from_millis(30), true);
+    }
+    client.send(
+        json!({ "jsonrpc": "2.0", "id": "change", "method": "tools/call",
+        "params": { "name": APPLY, "arguments": set("output_on", 3.3, 0.5) } }),
+    );
+    let card: Value = serde_json::from_str(&client.lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(card["method"], "elicitation/create");
+    client.send(json!({ "jsonrpc": "2.0", "id": card["id"], "result": yes() }));
+    let wait_for = |what: &str| {
+        let started = Instant::now();
+        while !writes(&psu).iter().any(|w| w == what) {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "never sent {what}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_for(":OUTPut CH1,ON");
+    client.send(
+        json!({ "jsonrpc": "2.0", "method": "notifications/cancelled",
+        "params": { "requestId": "change", "reason": "stop" } }),
+    );
+    // Its protection has tripped, which is found out after the switching.
+    wait_for(":OUTPut CH1,OFF");
+    assert!(!psu.lock().unwrap().on);
+    let started = Instant::now();
+    loop {
+        let log = client.call("workspace_audit_log", json!({})).to_string();
+        if log.contains("failed") {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{log}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn a_reading_asks_nobody_and_says_what_went_wrong() {
     let (dmm, port) = instrument(DMM);
@@ -699,7 +770,7 @@ fn a_reading_asks_nobody_and_says_what_went_wrong() {
     for (args, why) in [
         (
             json!({ "instrument": "dmm1", "quantity": "dc_current_A" }),
-            "not \"dc_current_A\"",
+            "reads ac_voltage_V, dc_voltage_V, not",
         ),
         (
             json!({ "instrument": "dmm1", "quantity": "dc_voltage_V", "samples": 0 }),
@@ -746,4 +817,132 @@ fn identify_lists_the_profile_and_an_absent_instrument_is_said_to_be_absent() {
     let out = client.call(IDENTIFY, json!({ "instrument": "dmm1" }));
     assert_eq!(kind(&out), "disconnected", "{out}");
     assert!(client.cards.is_empty());
+}
+
+/// Commands an instrument got, waiting for one that starts with `what`.
+fn wait_for(instrument: &Mutex<State>, what: &str) {
+    let started = Instant::now();
+    let came = || {
+        let state = instrument.lock().unwrap();
+        state.received.iter().any(|line| line.starts_with(what))
+    };
+    while !came() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "never got {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn call_line(id: &str, tool: &str, arguments: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments } })
+}
+
+/// An oscilloscope waits for its trigger while the supply is switched on, and goes on recording
+/// while it is switched off.
+#[test]
+fn a_reading_goes_on_while_another_instrument_is_switched() {
+    let (psu, port) = instrument(PSU);
+    let (dmm, dmm_port) = instrument(DMM);
+    let rig = rig(port, dmm_port);
+    let mut client = Client::start(&rig);
+    client.call(IDENTIFY, json!({ "instrument": "psu1" }));
+    let off = json!({ "instrument": "psu1", "channel": "CH1", "action": "output_off" });
+    for change in [set("output_on", 3.3, 0.5), off] {
+        {
+            let mut state = dmm.lock().unwrap();
+            state.slow = Duration::from_millis(200);
+            state.received.clear();
+            state.readings = vec!["1.0".into(); 20];
+        }
+        let read = json!({ "instrument": "dmm1", "quantity": "dc_voltage_V", "samples": 20 });
+        client.send(call_line("reading", READ, read));
+        wait_for(&dmm, "MEAS");
+        client.send(call_line("change", APPLY, change));
+        let mut order = Vec::new();
+        while order.len() < 2 {
+            let line = client.lines.next().unwrap().unwrap();
+            let message: Value = serde_json::from_str(&line).unwrap();
+            if message["method"] == "elicitation/create" {
+                client.send(json!({ "jsonrpc": "2.0", "id": message["id"], "result": yes() }));
+            } else if let Some(id) = message["id"].as_str() {
+                assert_ne!(message["result"]["isError"], true, "{message}");
+                order.push(id.to_owned());
+            }
+        }
+        assert_eq!(order, ["change", "reading"]);
+    }
+    assert!(!psu.lock().unwrap().on);
+}
+
+/// A reading that is broken off lets go of the instrument before the off is sent to it.
+#[test]
+fn switching_off_gets_through_to_an_instrument_that_takes_one_connection() {
+    let (psu, port) = instrument(PSU);
+    let rig = rig(port, port);
+    let mut client = Client::start(&rig);
+    client.call(IDENTIFY, json!({ "instrument": "psu1" }));
+    for _ in 0..5 {
+        {
+            let mut state = psu.lock().unwrap();
+            (state.on, state.silent) = (true, Some(":MEASure"));
+            state.received.clear();
+        }
+        let read = json!({ "instrument": "psu1", "quantity": "voltage_V", "channel": "CH1" });
+        client.send(call_line("reading", READ, read.clone()));
+        wait_for(&psu, ":MEASure");
+        // Still waiting for its turn: it does not get in before the off either.
+        client.send(call_line("next", READ, read));
+        let off = json!({ "instrument": "psu1", "channel": "CH1", "action": "output_off" });
+        let out = client.call(APPLY, off);
+        let readback = &out["structuredContent"]["readback"];
+        assert_eq!(readback["outputOn"], false, "{out}");
+        assert!(!psu.lock().unwrap().on);
+    }
+    assert_eq!(psu.lock().unwrap().turned_away, 0);
+}
+
+/// Approved, but it still waited for a reading when the person stopped it.
+#[test]
+fn a_change_called_off_before_its_turn_is_not_made() {
+    let (psu, port) = instrument(PSU);
+    let rig = rig(port, port);
+    let mut client = Client::start(&rig);
+    client.call(IDENTIFY, json!({ "instrument": "psu1" }));
+    psu.lock().unwrap().silent = Some(":MEASure");
+    let read = json!({ "instrument": "psu1", "quantity": "voltage_V", "channel": "CH1" });
+    client.send(call_line("reading", READ, read));
+    wait_for(&psu, ":MEASure");
+    client.send(call_line("change", APPLY, set("output_on", 3.3, 0.5)));
+    let card: Value = serde_json::from_str(&client.lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(card["method"], "elicitation/create", "{card}");
+    client.send(json!({ "jsonrpc": "2.0", "id": card["id"], "result": yes() }));
+    let logged = |client: &mut Client, what: &str| {
+        let started = Instant::now();
+        loop {
+            let log = client.call("workspace_audit_log", json!({}));
+            let entries = log["structuredContent"]["entries"]
+                .as_array()
+                .unwrap()
+                .clone();
+            let of_output = |e: &&Value| e["action"] == "instrument_output";
+            if (entries.iter().filter(of_output)).any(|e| e["status"] == what) {
+                return;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "{log}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    logged(&mut client, "approved");
+    client.send(
+        json!({ "jsonrpc": "2.0", "method": "notifications/cancelled",
+        "params": { "requestId": "change", "reason": "stop" } }),
+    );
+    logged(&mut client, "cancelled");
+    // Longer than the reading waits for its answer.
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(writes(&psu), Vec::<String>::new());
+    assert!(!psu.lock().unwrap().on);
 }
