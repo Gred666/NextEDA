@@ -316,7 +316,7 @@ pub fn with_told(
     let message = &mut prompt.message;
     message.push_str("\n改了什么，插件自己是这样说的，宿主没有核对，以上面的清单为准：");
     for (n, one) in (1..).zip(told) {
-        let _ = write!(message, "\n{}：", escape_for_prompt(&one.by));
+        let _ = write!(message, "\n插件「{}」说：", escape_for_prompt(&one.by));
         // A later change made what an earlier one said of it out of date.
         let now = if n == told.len() {
             &one.changes.now[..]

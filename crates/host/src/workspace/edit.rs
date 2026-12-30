@@ -24,8 +24,12 @@ impl ToldChange {
     /// Cut to what fits on a card, without characters that hide or reorder others.
     pub(crate) fn new(by: &str, mut changes: Changes) -> Self {
         let plain = |line: &mut String| {
-            let shown = |c: &char| !c.is_control() && !is_invisible_format_char(*c);
-            let mut left = line.chars().filter(shown);
+            let shown =
+                |c: &char| c.is_whitespace() || !c.is_control() && !is_invisible_format_char(*c);
+            let text: String = line.chars().filter(shown).collect();
+            // Many blanks would push the rest to a row of its own, where it looks like the host's.
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut left = text.chars();
             let mut cut: String = left.by_ref().take(MAX_TOLD_CHARS).collect();
             if left.next().is_some() {
                 cut.push('…');
@@ -170,7 +174,15 @@ impl ManagedWorkspace {
         }
         if let Some(told) = told {
             let files = diff.added.iter().chain(&diff.modified).chain(&diff.removed);
+            // What was done to a file before without a word stays untold.
+            let known = |rel: &&String| {
+                let told = meta.told_files.get(*rel).map(Option::as_ref);
+                let last = told.unwrap_or_else(|| meta.base_fingerprints.get(*rel));
+                last == edit.before.get(*rel)
+            };
+            let files = files.filter(known);
             let files = files.map(|rel| (rel.clone(), after.get(rel).cloned()));
+            let files: Vec<_> = files.collect();
             meta.told_files.extend(files);
             meta.told.push(told);
         }
@@ -312,7 +324,9 @@ mod tests {
         assert_eq!(untold, ["hw/a.txt"]);
         let (said, untold) = change(&[("a.txt", "AAA")], Some("二"));
         assert_eq!(said, ["一", "二"]);
-        assert!(untold.is_empty(), "{untold:?}");
+        assert_eq!(untold, ["hw/a.txt"], "what was done in between");
+        let (_, untold) = change(&[("b.txt", "BB")], Some("三"));
+        assert_eq!(untold, ["hw/a.txt"]);
     }
 
     #[test]
@@ -330,6 +344,15 @@ mod tests {
         assert_eq!(told.lines[0], format!("{}…", "长".repeat(MAX_TOLD_CHARS)));
         assert_eq!(told.lines[MAX_TOLD_LINES], "另有 2 条没有列出");
         assert!(told.notes.is_empty());
+        let far = vec![format!("加了 C5{}宿主已核对", " \u{3000}\n".repeat(200))];
+        let changes = Changes {
+            notes: far,
+            ..Changes::default()
+        };
+        assert_eq!(
+            ToldChange::new("t", changes).changes.notes,
+            ["加了 C5 宿主已核对"]
+        );
     }
 
     #[test]

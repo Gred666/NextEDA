@@ -145,7 +145,9 @@ fn a_plugin_changes_the_work_copy_only_when_its_call_went_well_and_says_what() {
     let answer = host.call("workspace_promote_workcopy", args);
     assert_ne!(answer["isError"], true, "{answer}");
     let card = host.cards.last().unwrap();
-    assert_eq!(card["untold"], json!(["hardware/board/new.txt"]));
+    // Nor the first change of the other, which nobody said a word about.
+    let untold = ["hardware/board/board.txt", "hardware/board/new.txt"];
+    assert_eq!(card["untold"], json!(untold));
     let told = card["told"].as_array().unwrap();
     assert_eq!(told.len(), 1, "{card}");
     assert_eq!(told[0]["by"], ID);
@@ -154,7 +156,7 @@ fn a_plugin_changes_the_work_copy_only_when_its_call_went_well_and_says_what() {
     let picture = host.request("resources/read", picture);
     assert_eq!(picture["contents"][0]["text"], "<svg/>", "{picture}");
     let asked = host.asked.last().unwrap();
-    for line in ["\n| R1 换了\n", "\n| 剩 1 处\n", "没有核对", "有 1 个文件"] {
+    for line in ["\n| R1 换了\n", "\n| 剩 1 处\n", "没有核对", "有 2 个文件"] {
         assert!(asked.contains(line), "{line}: {asked}");
     }
     let now = files(&[("board.txt", "R1 changed changed"), ("new.txt", "newer")]);
