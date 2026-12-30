@@ -71,6 +71,7 @@ function fakeHost(fingerprints: { files: Record<string, string> | "error" }, big
       return { isError: false, text: JSON.stringify({ ok: true }) };
     },
     hostConfirmsCall: (name) => name === "workspace_export_bundle",
+    wantsReviewFirst: (name) => name === "workspace_export_bundle",
     listResources: async () => [],
     readResource: async () => "",
     close: async () => {},

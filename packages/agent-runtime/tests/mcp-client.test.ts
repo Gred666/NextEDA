@@ -183,7 +183,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       description: "promote",
       inputSchema: { type: "object", properties: {} },
       annotations: { destructiveHint: true },
-      _meta: { "io.nexteda/humanConfirmation": "elicitation" },
+      _meta: { "io.nexteda/humanConfirmation": "elicitation", "io.nexteda/reviewFirst": true },
     },
     { name: "last_call_cancelled", description: "probe", inputSchema: { type: "object", properties: {} } },
   ],
@@ -248,6 +248,8 @@ describe("StdioMcpClient host confirmations (MCP elicitation)", { timeout: 30_00
       await client.listTools();
       expect(client.hostConfirmsCall("workspace_promote_workcopy")).toBe(true);
       expect(client.hostConfirmsCall("last_call_cancelled")).toBe(false);
+      expect(client.wantsReviewFirst("workspace_promote_workcopy")).toBe(true);
+      expect(client.wantsReviewFirst("last_call_cancelled")).toBe(false);
 
       const written = await client.callTool("workspace_promote_workcopy", {});
       expect(written).toMatchObject({ isError: false, text: "written" });
