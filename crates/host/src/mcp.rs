@@ -933,7 +933,11 @@ impl HostMcpServer {
         let message = match &place {
             Some(place) => format!(
                 "NextEDA 宿主请求确认：插件「{name}」要用 {program} 时，运行这个程序。\n程序：{}\n它以你的身份运行，能做你能做的事。确定这是你装的那个再同意。",
-                confirm::escape_for_prompt(place)
+                // Escaping doubles a backslash, and a person has to know the path again.
+                confirm::escape_for_prompt(&match cfg!(windows) {
+                    true => place.replace('\\', "/"),
+                    false => place.clone(),
+                })
             ),
             None => format!(
                 "NextEDA 宿主请求确认：忘掉你给插件「{name}」指的 {program}，以后由 NextEDA 自己找。"
