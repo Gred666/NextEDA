@@ -96,6 +96,14 @@ fn a_plugin_has_a_program_run_that_the_user_pointed_at() {
     let inside = project.join(probe.file_name().unwrap());
     fs::copy(&probe, &inside).unwrap();
     host.asked.clear();
+    #[cfg(unix)]
+    {
+        // The project could make it lead somewhere else later.
+        let link = project.join("link");
+        std::os::unix::fs::symlink(&probe, &link).unwrap();
+        let answer = host.call("plugins_set_program", set(&link));
+        assert!(answer.to_string().contains("工程里"), "{answer}");
+    }
     for (wrong, says) in [
         (set(&inside), "工程里"),
         (set(Path::new("run_probe")), "完整路径"),
@@ -147,6 +155,22 @@ fn a_plugin_has_a_program_run_that_the_user_pointed_at() {
     assert_eq!(on_record[0]["exitCode"], 3);
     let sha256 = nexteda_plugin_sdk::hex_sha256(&fs::read(&probe).unwrap());
     assert_eq!(on_record[0]["sha256"], sha256);
+
+    // What is handed on names no folder of this computer.
+    let here = project.canonicalize().unwrap();
+    let ran = host.call(
+        TOOL,
+        want(json!([
+            "say",
+            format!("-o{}", here.join("a.raw").display())
+        ])),
+    );
+    let uri = ran["content"].as_array().unwrap();
+    let uri = uri.iter().find_map(|c| c["uri"].as_str()).unwrap();
+    let run = host.request("resources/read", json!({ "uri": uri }));
+    let run: Value = serde_json::from_str(run["contents"][0]["text"].as_str().unwrap()).unwrap();
+    let said = run["receipt"]["programs"][0]["args"][1].as_str().unwrap();
+    assert!(said.starts_with("-o<project>"), "{said}");
 
     // A cancelled call takes the program along.
     let file = at("beats");

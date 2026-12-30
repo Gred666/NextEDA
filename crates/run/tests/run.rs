@@ -239,6 +239,10 @@ fn a_program_is_the_users_or_ours_or_the_first_on_the_path() {
     let gone = json!({ "at": { "tool": at("gone") } });
     let why = found(gone, &path).unwrap_err();
     assert!(why.contains("重新指"), "{why}");
+    // It was no project's when they did, or that project was another one.
+    let inside = json!({ "at": { "tool": project.join("bin").join(exe("probe")) } });
+    let why = found(inside, &path).unwrap_err();
+    assert!(why.contains("重新指"), "{why}");
 }
 
 #[cfg(unix)]

@@ -404,6 +404,17 @@ impl ReceiptBook {
                 .unwrap_or_else(|_| REMOVED.to_owned());
             input.sha256_after = (now != input.sha256).then_some(now);
         }
+        // A path may stand anywhere in what a program is told, as in `-o/home/…`.
+        let canonical = self.project_root.to_string_lossy().into_owned();
+        let shown = display_path(&self.project_root);
+        let written = [canonical, shown.replace('/', "\\"), shown];
+        for run in &mut receipt.programs {
+            for text in run.args.iter_mut().chain(&mut run.error) {
+                for root in &written {
+                    *text = text.replace(root, PROJECT);
+                }
+            }
+        }
         let uri = parse_run_uri(&receipt.run)?;
         let dir = plugin_runs_dir(&receipts_root(&self.receipts.runs_root), &uri.slug)?;
         match end {
