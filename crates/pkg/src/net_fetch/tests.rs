@@ -2,12 +2,24 @@
 //! Production refuses loopback and plain HTTP; only these tests allow them.
 
 use super::*;
+use crate::public_web::MAX_URL_CHARS;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::io::{BufRead, BufReader};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const PAYLOAD: &[u8] = b"%PDF-1.7\n1 0 obj << \x00\x1a\r\n >> endobj\n%%EOF\n";
+
+/// Every name is this computer.
+struct ThisComputer;
+
+impl Resolve for ThisComputer {
+    fn resolve(&self, _: Name) -> Resolving {
+        let here = SocketAddr::from(([127, 0, 0, 1], 0));
+        Box::pin(async move { Ok(Box::new(std::iter::once(here)) as Addrs) })
+    }
+}
 
 fn local() -> NetFetcher {
     NetFetcher::reaching_this_computer()
@@ -171,16 +183,20 @@ async fn production_refuses_plain_http_and_every_address_that_is_not_public() {
     let err = fetcher.check_url(&long).unwrap_err();
     assert!(err.to_string().contains("超过"), "{err:#}");
 
-    // A name that passes the suffix filter and resolves inward is stopped when it resolves.
-    let fetcher = NetFetcher {
-        check_names: false,
+    // A public name that leads inward is stopped when it resolves.
+    let reach = Reach {
+        lookup: Arc::new(ThisComputer),
         system_proxy: false,
+        ..Reach::default()
+    };
+    let fetcher = NetFetcher {
+        reach,
         ..NetFetcher::new()
     };
-    let url = fetcher.check_url("https://localhost/a.pdf").unwrap();
+    let url = fetcher.check_url("https://parts.example/a.pdf").unwrap();
     let mut out = Vec::new();
     let err = fetcher.fetch_into(&url, &mut out).await.unwrap_err();
-    assert!(format!("{err:#}").contains("denied by ACL"), "{err:#}");
+    assert!(format!("{err:#}").contains("内网"), "{err:#}");
 }
 
 #[test]

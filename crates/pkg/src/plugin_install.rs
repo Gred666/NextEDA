@@ -1,4 +1,4 @@
-//! Installing a user plugin from a folder, a zip or an https git repository (`docs/用户插件.md`).
+//! Installing a user plugin from a folder or a zip, also one on a website (`docs/用户插件.md`).
 //!
 //! `stage` copies the manifest and the files it lists into `staging/` and checks them; nothing is
 //! installed until `commit` is given the digest a person agreed to. Only listed files are copied
@@ -25,7 +25,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Archives and repository downloads above this are refused.
+/// Archives above this are refused.
 const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Release pages can be slow from here; the person can cancel.
 const ZIP_TIMEOUT: Duration = Duration::from_secs(600);
@@ -62,8 +62,8 @@ pub struct Installer<'a> {
     pub data_dir: &'a Path,
     pub builtins: &'a [LoadedPlugin],
     pub cancelled: &'a dyn Fn() -> bool,
-    /// Tests only: also fetch from a local path or a plain `http://` server.
-    pub allow_local_git: bool,
+    /// Tests only: also fetch from a plain `http://` server on this computer.
+    pub allow_this_computer: bool,
     /// The root keys signatures are checked against: `trust::PINNED_ROOTS`, except in tests and
     /// for a market's maintainer checking their own.
     pub pinned_roots: &'a [&'a str],
@@ -118,8 +118,7 @@ impl Installer<'_> {
         }
     }
 
-    /// `source`: a folder, a `.zip`, the `https://` address of a `.zip`, or an `https://`
-    /// repository address with an optional `#branch`, `#tag` or `#<full commit>`.
+    /// `source`: a folder, a zip, or the `https://` address of a zip.
     pub fn stage(&self, source: &str) -> Result<Staged> {
         self.stage_vouched(source, None)
     }
@@ -129,10 +128,8 @@ impl Installer<'_> {
     pub fn stage_vouched(&self, source: &str, claim: Option<&SignedEndorsement>) -> Result<Staged> {
         let path = Path::new(source);
         self.stage_with(claim, |staging, copy| {
-            if is_zip_address(source) {
+            if is_address(source) {
                 self.fetch_zip(source, staging, copy)
-            } else if source.contains("://") || source.starts_with("git@") {
-                self.fetch_git(source, "", staging, copy)
             } else if path.is_dir() {
                 self.copy_folder(path, claim, copy)
             } else {
@@ -144,7 +141,7 @@ impl Installer<'_> {
 
     /// What downloads for this installer go through.
     pub(crate) fn fetcher(&self) -> NetFetcher {
-        match self.allow_local_git {
+        match self.allow_this_computer {
             true => NetFetcher::reaching_this_computer(),
             false => NetFetcher::new(),
         }
@@ -164,19 +161,16 @@ impl Installer<'_> {
         self.check_cancelled(address)?;
         fetched.map_err(|e| problem(address, format!("{e:#}"), "检查地址和网络"))?;
         drop(file);
+        // A page about the zip, or a repository's own page.
+        if zip::ZipArchive::new(File::open(&path).map_err(|e| self.unwritable(&path, e))?).is_err()
+        {
+            return Err(problem(
+                address,
+                "这个地址下载到的不是 zip",
+                "填 zip 文件本身的地址；代码仓库就用页面上「下载 zip」那个地址，或下载下来从本机装",
+            ));
+        }
         self.extract_zip(&path, address.to_owned(), copy)
-    }
-
-    /// The plugin in folder `dir` of the repository at `address`.
-    pub(crate) fn stage_from_repo(
-        &self,
-        address: &str,
-        dir: &str,
-        claim: Option<&SignedEndorsement>,
-    ) -> Result<Staged> {
-        self.stage_with(claim, |staging, copy| {
-            self.fetch_git(address, dir, staging, copy)
-        })
     }
 
     fn roots(&self) -> Result<Option<Roots>> {
@@ -199,12 +193,11 @@ impl Installer<'_> {
         let copy = staging.0.join("plugin");
         fs::create_dir(&copy).map_err(|e| self.unwritable(&copy, e))?;
         let (origin, found) = fill(&staging.0, &copy)?;
-        // What comes before a file name when pointing at the source: the person knows their zip
-        // or repository, not the staging copy that is about to disappear.
+        // What comes before a file name when pointing at the source: the person knows their zip,
+        // not the staging copy that is about to disappear.
         let shown = match &origin {
             Source::Folder { location } => format!("{location}/"),
             Source::Archive { location, .. } => format!("{} 里的 ", file_name(location)),
-            Source::Git { location, .. } => format!("{location} 里的 "),
         };
         let staged_at = format!("{}/", display_path(&copy));
         let inspected = self.inspect(&copy, claim).map_err(|mut p| {
@@ -698,251 +691,14 @@ impl Installer<'_> {
         let source = Source::Archive { location, sha256 };
         Ok((source, entries.len()))
     }
+}
 
-    /// One file of the repository at `address`, up to `limit` bytes.
-    pub(crate) fn read_from_repo(&self, address: &str, name: &str, limit: u64) -> Result<Vec<u8>> {
-        let staging = self.new_staging()?;
-        let (repo, commit, url) = self.fetch_commit(address, &staging.0)?;
-        let bad = |message: String| problem(url.clone(), message, "检查这个仓库是不是插件目录");
-        let unread = |e: git2::Error| bad(format!("读不出 {name}：{}", e.message()));
-        let tree = repo
-            .find_commit(commit)
-            .and_then(|c| c.tree())
-            .map_err(unread)?;
-        let entry = tree
-            .get_path(Path::new(name))
-            .ok()
-            .filter(|e| matches!(e.filemode(), 0o100644 | 0o100755))
-            .ok_or_else(|| bad(format!("仓库里没有 {name}")))?;
-        let (size, _) = repo
-            .odb()
-            .and_then(|odb| odb.read_header(entry.id()))
-            .map_err(unread)?;
-        if size as u64 > limit {
-            return Err(bad(format!("{name} 太大")));
-        }
-        let blob = repo.find_blob(entry.id()).map_err(unread)?;
-        Ok(blob.content().to_vec())
-    }
-
-    /// Fetch one commit of `address` (`url` or `url#wanted`) into `staging`; also the bare url.
-    fn fetch_commit(
-        &self,
-        address: &str,
-        staging: &Path,
-    ) -> Result<(git2::Repository, git2::Oid, String)> {
-        let (url, wanted) = address.split_once('#').unwrap_or((address, ""));
-        let shown = url.to_owned();
-        let bad = |message: String, fix: &str| problem(shown.clone(), message, fix);
-        let https = url.strip_prefix("https://");
-        if https.is_none() && !self.allow_local_git {
-            return Err(problem(
-                "仓库地址",
-                "只接受 https:// 开头的地址",
-                "用仓库页面上的 HTTPS 地址",
-            ));
-        }
-        if https.is_some_and(|rest| rest.split('/').next().unwrap_or(rest).contains('@')) {
-            // Not echoed: it may hold a password.
-            return Err(problem(
-                "仓库地址",
-                "地址里带了用户名或密码",
-                "只填公开仓库的地址",
-            ));
-        }
-        if let Some(host) = https.map(host_of) {
-            // libgit2 decodes `%` and Windows folds full-width letters, so the name asked for
-            // would not be the one checked here.
-            if !host
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c))
-            {
-                return Err(bad(
-                    "主机名里有不认识的字符".into(),
-                    "只用英文字母、数字、点和横线；中文域名写成 xn-- 开头的样子",
-                ));
-            }
-            if is_this_computer(host) {
-                return Err(bad(
-                    "不能从本机的地址取仓库".into(),
-                    "选本机的文件夹或 zip 来装",
-                ));
-            }
-        }
-        set_timeouts();
-        let network = |e: git2::Error| {
-            bad(
-                format!("取不到仓库：{}", e.message().trim()),
-                "检查地址和网络；只能装公开仓库。也可以在网页上下载 zip 再装",
-            )
-        };
-        let repo = git2::Repository::init_bare(staging.join("repo")).map_err(network)?;
-        let mut remote = repo.remote_anonymous(url).map_err(network)?;
-        let mut proxy = git2::ProxyOptions::new();
-        // libgit2 finds the variables and git's own setting, not the system's proxy.
-        let system = reqwest::Url::parse(url)
-            .ok()
-            .and_then(|url| crate::system_proxy::proxy_for(&url));
-        match &system {
-            Some(system) if system.scheme().starts_with("http") => {
-                proxy.url(system.as_str()).map_err(|e| {
-                    bad(
-                        format!("代理设置用不了：{}", e.message()),
-                        "检查系统的代理设置",
-                    )
-                })?;
-            }
-            _ => {
-                proxy.auto();
-            }
-        }
-        let mut callbacks = git2::RemoteCallbacks::new();
-        // Never the user's credentials: without this libgit2 signs in to intranet hosts with
-        // the Windows login. It does not cover this computer: see `is_this_computer`.
-        callbacks.credentials(|_, _, _| Err(git2::Error::from_str("仓库要求登录")));
-        let too_big = std::cell::Cell::new(false);
-        callbacks.transfer_progress(|p| {
-            too_big.set(p.received_bytes() as u64 > MAX_PACKAGE_BYTES);
-            !too_big.get() && !(self.cancelled)()
-        });
-        let mut options = git2::FetchOptions::new();
-        options
-            .remote_callbacks(callbacks)
-            .proxy_options(proxy)
-            .download_tags(git2::AutotagOption::None)
-            .follow_redirects(git2::RemoteRedirect::None)
-            // The local transport used by tests has no shallow fetch.
-            .depth(i32::from(url.starts_with("http")));
-        let refspec = if wanted.is_empty() { "HEAD" } else { wanted };
-        let fetched = remote.fetch(&[refspec], Some(&mut options), None);
-        self.check_cancelled(&shown)?;
-        if too_big.get() {
-            return Err(bad("仓库太大".into(), "插件仓库下载不超过 64 MB"));
-        }
-        fetched.map_err(network)?;
-        let full_id = (wanted.len() == 40)
-            .then(|| git2::Oid::from_str(wanted).ok())
-            .flatten();
-        let commit = match full_id {
-            Some(id) => repo.find_commit(id),
-            None => repo
-                .find_reference("FETCH_HEAD")
-                .and_then(|r| r.peel_to_commit()),
-        }
-        .map(|c| c.id())
-        .map_err(|_| {
-            bad(
-                format!("仓库里没有 {}", refspec.escape_debug()),
-                "# 后面写存在的分支、标签或完整提交号",
-            )
-        })?;
-        drop(remote);
-        Ok((repo, commit, url.to_owned()))
-    }
-
-    /// Read the listed files straight from the objects of one commit. There is no checkout, so no
-    /// hook, filter or script of the repository has a chance to run.
-    fn fetch_git(
-        &self,
-        address: &str,
-        dir: &str,
-        staging: &Path,
-        copy: &Path,
-    ) -> Result<(Source, usize)> {
-        let (repo, commit, url) = self.fetch_commit(address, staging)?;
-        let wanted = address.split_once('#').map_or("", |(_, wanted)| wanted);
-        let bad = |message: String, fix: &str| problem(url.clone(), message, fix);
-        let network = |e: git2::Error| {
-            bad(
-                format!("取不到仓库：{}", e.message()),
-                "检查地址和网络；只能装公开仓库",
-            )
-        };
-        let commit = repo.find_commit(commit).map_err(network)?;
-        let mut tree = commit.tree().map_err(network)?;
-        if !dir.is_empty() {
-            tree = tree
-                .get_path(Path::new(dir))
-                .and_then(|entry| repo.find_tree(entry.id()))
-                .map_err(|_| bad(format!("仓库里没有文件夹 {dir}"), "检查目录里这一条"))?;
-        }
-        let odb = repo.odb().map_err(network)?;
-        self.copy_listed(copy, &mut |rel, limit| {
-            let Ok(entry) = tree.get_path(Path::new(rel)) else {
-                return Ok(0);
-            };
-            if !matches!(entry.filemode(), 0o100644 | 0o100755) {
-                return Err(bad(format!("{rel} 是链接或子模块"), "换成真正的文件"));
-            }
-            let (size, _) = odb.read_header(entry.id()).map_err(network)?;
-            if size as u64 > MAX_FILE_BYTES {
-                return Err(bad(format!("{rel} 太大"), "单个文件不超过 16 MB"));
-            }
-            let blob = repo.find_blob(entry.id()).map_err(network)?;
-            self.write_file(copy, rel, &mut blob.content(), limit)
-        })?;
-        let mut found = 0;
-        tree.walk(git2::TreeWalkMode::PreOrder, |_, entry| {
-            found += usize::from(entry.kind() != Some(git2::ObjectType::Tree));
-            git2::TreeWalkResult::Ok
-        })
-        .map_err(network)?;
-        let source = Source::Git {
-            location: url.clone(),
-            reference: (!wanted.is_empty()).then(|| wanted.to_owned()),
-            commit: commit.id().to_string(),
-        };
-        Ok((source, found))
-    }
+/// Something to fetch, and not a path on this computer.
+pub(crate) fn is_address(source: &str) -> bool {
+    source.contains("://")
 }
 
 /// The last part of a `/`-separated path.
-/// A `.zip` on a website, as release pages and static hosts serve them; any other address is a
-/// repository.
-pub(crate) fn is_zip_address(source: &str) -> bool {
-    let path = source.split(['?', '#']).next().unwrap_or(source);
-    path.contains("://") && path.to_ascii_lowercase().ends_with(".zip")
-}
-
 fn file_name(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_owned()
-}
-
-/// The host in what follows `https://`, without its port or brackets.
-fn host_of(rest: &str) -> &str {
-    let authority = rest.split(['/', '?']).next().unwrap_or(rest);
-    match authority.strip_prefix('[') {
-        Some(ip) => ip.split(']').next().unwrap_or(ip),
-        None => authority.split(':').next().unwrap_or(authority),
-    }
-}
-
-/// WinHTTP signs in to this computer with the Windows login by itself, before any callback is
-/// asked.
-fn is_this_computer(host: &str) -> bool {
-    let name = host.trim_end_matches('.').to_ascii_lowercase();
-    // `x.localhost` and the short forms of an address (`127.1`, `0x7f000001`) name it too. No
-    // public host name ends in a number, so those are all refused.
-    let last = name.rsplit('.').next().unwrap_or(&name);
-    match name.parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) {
-        Ok(ip) => ip.is_loopback() || ip.is_unspecified(),
-        Err(_) => {
-            matches!(last, "localhost" | "loopback")
-                || last.starts_with("0x")
-                || last.bytes().all(|b| b.is_ascii_digit())
-        }
-    }
-}
-
-/// libgit2 waits for ever by default.
-fn set_timeouts() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        // SAFETY: process-wide libgit2 options, set once before this module's first request and
-        // never changed while one runs.
-        unsafe {
-            let _ = git2::opts::set_server_connect_timeout_in_milliseconds(15_000);
-            let _ = git2::opts::set_server_timeout_in_milliseconds(60_000);
-        }
-    });
 }

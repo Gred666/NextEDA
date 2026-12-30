@@ -100,7 +100,7 @@ fn seed_plugins(seed_dir: &std::path::Path, builtin_dir: Option<PathBuf>) -> Res
         data_dir: &data_dir,
         builtins: &builtins,
         cancelled: &|| false,
-        allow_local_git: false,
+        allow_this_computer: false,
         pinned_roots: PINNED_ROOTS,
         official: &nexteda_pkg::market::official(),
     };
@@ -133,7 +133,7 @@ fn check_plugin(source: &str) -> Result<()> {
         data_dir: &data_dir,
         builtins: &[],
         cancelled: &|| false,
-        allow_local_git: false,
+        allow_this_computer: false,
         pinned_roots: PINNED_ROOTS,
         official: &nexteda_pkg::market::official(),
     };
@@ -161,7 +161,7 @@ fn check_market(location: &str, root: Option<&str>) -> Result<()> {
         data_dir: data_dir.path(),
         builtins: &[],
         cancelled: &|| false,
-        allow_local_git: false,
+        allow_this_computer: false,
         pinned_roots: root.as_slice(),
         official: &[],
     };

@@ -3,7 +3,7 @@
   "tools": [
     {
       "name": "market_add",
-      "description": "Add a plugin market (a folder or repository holding marketplace.json), after the person agrees.",
+      "description": "Add a plugin market (a folder holding marketplace.json, or the https address of that file), after the person agrees.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -44,7 +44,7 @@
     },
     {
       "name": "plugin_install",
-      "description": "Install a plugin from a source (a folder, a zip or an https repository), or one listed by an added market, after the person agrees.",
+      "description": "Install a plugin from a source (a folder, a zip or the https address of a zip), or one listed by an added market, after the person agrees.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

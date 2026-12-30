@@ -1,6 +1,9 @@
-//! Installing from a folder, a zip and a git repository: what is refused, and that nothing is
+//! Installing from a folder and a zip, also one on a website: what is refused, and that nothing is
 //! left half done. The installed result is run by the real host in `install_and_run.rs`.
 
+mod common;
+
+use common::web::Website;
 use nexteda_host::user_plugins::{PluginProblem, Source, load_user_plugins, read_state};
 use nexteda_pkg::plugin_install::{Installer, Staged};
 use serde_json::{Value, json};
@@ -52,50 +55,6 @@ fn zip_file(path: &Path, files: &[(String, Vec<u8>)]) -> PathBuf {
     path.to_path_buf()
 }
 
-/// A repository built without `git`; `modes` overrides the file mode of the named entries.
-/// Returns the `file://` address and the commit.
-fn repository(dir: &Path, files: &[(String, Vec<u8>)], modes: &[(&str, i32)]) -> (String, String) {
-    let repo = git2::Repository::init(dir).unwrap();
-    let mut index = repo.index().unwrap();
-    for (name, data) in files {
-        let mode = modes
-            .iter()
-            .find(|(n, _)| n == name)
-            .map_or(0o100644, |m| m.1);
-        let entry = git2::IndexEntry {
-            ctime: git2::IndexTime::new(0, 0),
-            mtime: git2::IndexTime::new(0, 0),
-            dev: 0,
-            ino: 0,
-            mode: mode as u32,
-            uid: 0,
-            gid: 0,
-            file_size: 0,
-            id: repo.blob(data).unwrap(),
-            flags: 0,
-            flags_extended: 0,
-            path: name.as_bytes().to_vec(),
-        };
-        index.add(&entry).unwrap();
-    }
-    index.write().unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let who = git2::Signature::now("t", "t@example.invalid").unwrap();
-    let parents: Vec<git2::Commit> = repo
-        .head()
-        .ok()
-        .map(|h| h.peel_to_commit().unwrap())
-        .into_iter()
-        .collect();
-    let parents: Vec<&git2::Commit> = parents.iter().collect();
-    let commit = repo
-        .commit(Some("HEAD"), &who, &who, "c", &tree, &parents)
-        .unwrap();
-    let path = dir.to_string_lossy().replace('\\', "/");
-    let url = format!("file:///{}", path.trim_start_matches('/'));
-    (url, commit.to_string())
-}
-
 fn never() -> bool {
     false
 }
@@ -105,7 +64,7 @@ fn installer<'a>(data: &'a Path, cancelled: &'a dyn Fn() -> bool) -> Installer<'
         data_dir: data,
         builtins: &[],
         cancelled,
-        allow_local_git: true,
+        allow_this_computer: true,
         pinned_roots: &[],
         official: &[],
     }
@@ -148,7 +107,7 @@ fn nothing_installed(data: &Path) {
 }
 
 #[test]
-fn folder_zip_and_repository_install_a_copy() {
+fn every_way_in_installs_a_copy() {
     let tmp = tempfile::tempdir().unwrap();
     let (root, data) = (tmp.path(), tmp.path().join("应用 数据"));
     let source = folder(&root.join("我的 插件"), &plugin("a.folder"));
@@ -189,13 +148,21 @@ fn folder_zip_and_repository_install_a_copy() {
     let ps = zip_file(&root.join("ps.zip"), &backslashed);
     install(&data, ps.to_str().unwrap()).unwrap();
 
-    let (url, first) = repository(&root.join("repo"), &plugin("c.git"), &[]);
-    let (_, second) = repository(&root.join("repo"), &[("later.txt".into(), vec![1])], &[]);
-    install(&data, &format!("{url}#{first}")).unwrap();
+    // As a repository's page packs one of its branches: in a folder named after both.
+    let site = Website::open();
+    let packed = |files: Vec<(String, Vec<u8>)>| {
+        let files: Vec<_> = (files.into_iter())
+            .map(|(name, data)| (format!("parts-main/{name}"), data))
+            .collect();
+        fs::read(zip_file(&root.join("packed.zip"), &files)).unwrap()
+    };
+    site.put("/me/parts/main.zip?token=1", packed(plugin("c.web")));
+    let address = format!("{}/me/parts/main.zip?token=1", site.base);
+    install(&data, &address).unwrap();
 
     assert_eq!(
         loaded(&data),
-        ["a.folder", "b.zip", "c.git", "d.gbk", "e.ps"]
+        ["a.folder", "b.zip", "c.web", "d.gbk", "e.ps"]
     );
     let state = read_state(&data.join("plugins")).unwrap();
     for record in state.plugins.values() {
@@ -204,29 +171,26 @@ fn folder_zip_and_repository_install_a_copy() {
         assert_eq!(fs::read_to_string(dir.join(LONG)).unwrap(), "长路径\n");
         assert!(!dir.join("unlisted.txt").exists());
     }
-    match &state.plugins["c.git"].source {
-        Source::Git {
-            commit, location, ..
-        } => {
-            assert_eq!(commit, &first);
-            assert_ne!(commit, &second);
-            assert_eq!(location, &url);
-        }
+    let of = |id: &str| match &state.plugins[id].source {
+        Source::Archive { location, sha256 } => (location.clone(), sha256.clone()),
         other => panic!("{other:?}"),
-    }
-    assert!(
-        matches!(&state.plugins["b.zip"].source, Source::Archive { sha256, .. } if sha256.len() == 64)
-    );
+    };
+    let first = of("c.web");
+    assert_eq!((&first.0, first.1.len()), (&address, 64));
+    assert_eq!(of("b.zip").1.len(), 64);
     assert_eq!(entries(&data.join("plugins/staging")), 0);
 
     // Changing what it was installed from changes nothing that is installed.
     fs::write(source.join("skills/parts.md"), "changed").unwrap();
     assert_eq!(loaded(&data).len(), 5);
-    // Without `#` the default branch is taken.
-    install(&data, &url).unwrap();
+    // The same address again gives what is there now.
+    let mut newer = plugin("c.web");
+    newer[1].1 = "# 新的\n".into();
+    site.put("/me/parts/main.zip?token=1", packed(newer));
+    install(&data, &address).unwrap();
     let state = read_state(&data.join("plugins")).unwrap();
     assert!(
-        matches!(&state.plugins["c.git"].source, Source::Git { commit, .. } if commit == &second)
+        matches!(&state.plugins["c.web"].source, Source::Archive { sha256, .. } if *sha256 != first.1)
     );
 }
 
@@ -240,17 +204,12 @@ fn files_the_manifest_does_not_list_are_counted_and_not_copied() {
     let source = folder(&root.join("src"), &files);
     fs::create_dir_all(source.join(".git")).unwrap();
     fs::write(source.join(".git/config"), "").unwrap();
-    // A zip as macOS makes it, and a repository.
+    // A zip as macOS makes it.
     let mut mac = files.clone();
     mac.push(("__MACOSX/._extra.mjs".into(), vec![0]));
     mac.push((".DS_Store".into(), vec![0]));
     let archive = zip_file(&root.join("mac.zip"), &mac);
-    let (url, _) = repository(&root.join("repo"), &files, &[]);
-    for from in [
-        source.to_str().unwrap(),
-        archive.to_str().unwrap(),
-        url.as_str(),
-    ] {
+    for from in [source.to_str().unwrap(), archive.to_str().unwrap()] {
         let installer = installer(&data, &never);
         let staged = installer.stage(from).unwrap();
         assert_eq!(staged.unused_files, 2, "{from}");
@@ -352,71 +311,36 @@ fn hostile_and_broken_zips_are_refused() {
 }
 
 #[test]
-fn repository_addresses_and_contents_that_are_refused() {
+fn addresses_that_are_refused() {
     let tmp = tempfile::tempdir().unwrap();
-    let (root, data) = (tmp.path(), tmp.path().join("data"));
-    let refused = |source: &str, word: &str| {
-        let problem = install(&data, source).expect_err(word);
-        assert!(problem.to_string().contains(word), "{word}: {problem}");
-        nothing_installed(&data);
-        problem.to_string()
-    };
-    for (i, mode) in [0o120000, 0o160000].into_iter().enumerate() {
-        let dir = root.join(format!("repo{i}"));
-        let (url, _) = repository(&dir, &plugin("a.git"), &[("skills/parts.md", mode)]);
-        refused(&url, "链接或子模块");
-    }
-    let (url, _) = repository(&root.join("repo"), &plugin("a.git"), &[]);
-    refused(&format!("{url}#no-such-branch"), "仓库里没有");
-    refused(&format!("{url}#{}", "0".repeat(40)), "仓库里没有");
+    let data = tmp.path().join("data");
+    // A page about the zip, a repository's own page.
+    let site = Website::open();
+    site.put("/me/parts", "<!doctype html>");
+    let problem = install(&data, &format!("{}/me/parts", site.base)).unwrap_err();
+    assert!(problem.message.contains("不是 zip"), "{problem}");
+    let problem = install(&data, &format!("{}/gone.zip", site.base)).unwrap_err();
+    assert!(problem.message.contains("404"), "{problem}");
 
-    // Without the test switch only https is taken, and a password is not echoed back.
+    // Without the test switch only public https is taken, and a password is not echoed back.
     let strict = Installer {
-        allow_local_git: false,
-        pinned_roots: &[],
-        official: &[],
+        allow_this_computer: false,
         ..installer(&data, &never)
     };
-    for address in [
-        url.as_str(),
-        "http://example.invalid/r",
-        "git@example.invalid:r.git",
-        "ssh://h/r",
+    for (address, word) in [
+        ("http://example.invalid/r.zip", "https"),
+        ("file:///c:/r.zip", "https"),
+        ("ssh://h/r", "https"),
+        ("https://me:hunter2@example.invalid/r.zip", "密码"),
+        ("https://localhost:8443/r.zip", "本机"),
+        ("https://192.168.1.2/r.zip", "本机"),
+        // Both reach localhost.
+        ("https://%6cocalhost/r.zip", "本机"),
+        ("https://\u{ff4c}ocalhost/r.zip", "本机"),
     ] {
         let problem = strict.stage(address).unwrap_err();
-        assert!(problem.message.contains("https"), "{address}: {problem}");
-    }
-    let problem = strict
-        .stage("https://me:hunter2@example.invalid/r.git")
-        .unwrap_err();
-    assert!(!problem.to_string().contains("hunter2"), "{problem}");
-    assert!(problem.message.contains("密码"), "{problem}");
-    // Windows signs in to these with the user's login, whatever we tell it.
-    for host in [
-        "localhost",
-        "LocalHost.:8443",
-        "loopback",
-        "127.0.0.1:8443",
-        "[::1]",
-        "[0:0:0:0:0:0:0:1]:8443",
-        "[::ffff:127.0.0.1]",
-        "0.0.0.0",
-        "127.1",
-        "2130706433",
-        "0x7f.0.0.1",
-        "plugins.localhost",
-    ] {
-        for rest in ["/r.git", "?r", ""] {
-            let problem = strict
-                .stage(&format!("https://{host}{rest}#main"))
-                .unwrap_err();
-            assert!(problem.message.contains("本机"), "{host}{rest}: {problem}");
-        }
-    }
-    // Both reach localhost.
-    for host in ["%6cocalhost", "\u{ff4c}ocalhost"] {
-        let problem = strict.stage(&format!("https://{host}/r.git")).unwrap_err();
-        assert!(problem.message.contains("主机名"), "{host}: {problem}");
+        assert!(problem.message.contains(word), "{address}: {problem}");
+        assert!(!problem.message.contains("hunter2"), "{problem}");
     }
     nothing_installed(&data);
 }

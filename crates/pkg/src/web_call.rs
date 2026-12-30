@@ -8,16 +8,15 @@
 //! comes back: neither the plugin nor the host sees it. What this cannot stop: a plugin putting
 //! what it was given into a request to a site it was allowed.
 
+use crate::public_web::{MAX_REDIRECTS, MAX_URL_CHARS, Reach, why};
 use crate::site_login::{self, Entered};
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use nexteda_plugin_sdk::hex_sha256;
 use nexteda_plugin_sdk::web::{WebAsk, WebLine, WebRequest, WebScope, WebWant};
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue, LOCATION};
 use reqwest::{Method, Url};
-use reqwest_ssrf_guard::Acl;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,23 +25,17 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufRea
 use tokio::sync::{Mutex, OnceCell, Semaphore};
 use tokio::task::JoinSet;
 
-const MAX_URL_CHARS: usize = 2048;
-const MAX_REDIRECTS: usize = 5;
 /// A BOM of 200 different parts, one request each.
 const MAX_REQUESTS_PER_CALL: u64 = 200;
 const MAX_PARALLEL: usize = 4;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SENT_BYTES: usize = 256 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Says nothing about the user, the project or this program.
 const USER_AGENT: &str = "http-client/1.0";
 
-/// What keeps a request on the public web. Only tests loosen it.
 struct Limits {
-    acl: Acl,
-    lookup: Arc<dyn Resolve>,
-    https_only: bool,
+    reach: Reach,
     max_body_bytes: usize,
     timeout: Duration,
 }
@@ -50,36 +43,10 @@ struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            acl: Acl::new().deny_local_network(),
-            // Without a rule of its own this is the system's resolver.
-            lookup: Arc::new(Acl::new()),
-            https_only: true,
+            reach: Reach::default(),
             max_body_bytes: MAX_BODY_BYTES,
             timeout: REQUEST_TIMEOUT,
         }
-    }
-}
-
-/// Hands the connection only addresses the rules allow: what is checked is what is connected to,
-/// however often the name's answer changes.
-struct Checked {
-    acl: Acl,
-    lookup: Arc<dyn Resolve>,
-}
-
-impl Resolve for Checked {
-    fn resolve(&self, name: Name) -> Resolving {
-        let (acl, found) = (self.acl.clone(), self.lookup.resolve(name));
-        Box::pin(async move {
-            let allowed: Vec<_> = found
-                .await?
-                .filter(|address| acl.is_allowed_ip(address.ip()))
-                .collect();
-            if allowed.is_empty() {
-                return Err("域名指向本机或内网地址".into());
-            }
-            Ok(Box::new(allowed.into_iter()) as Addrs)
-        })
     }
 }
 
@@ -162,18 +129,10 @@ struct Web<W> {
 
 impl<W: AsyncWrite + Unpin + Send + 'static> Web<W> {
     fn new(scope: WebScope, login: Option<Login>, limits: Limits, out: W) -> Result<Arc<Self>> {
-        let client = reqwest::Client::builder()
+        let client = (limits.reach.client())
             .user_agent(USER_AGENT)
-            // A proxy would resolve names itself, out of the address check's sight.
-            .no_proxy()
-            .dns_resolver(Arc::new(Checked {
-                acl: limits.acl.clone(),
-                lookup: limits.lookup.clone(),
-            }))
             // Followed in `answer`, where each address is checked and written down.
             .redirect(reqwest::redirect::Policy::none())
-            .https_only(limits.https_only)
-            .connect_timeout(CONNECT_TIMEOUT)
             .timeout(limits.timeout)
             .build()
             .context("建立下载连接")?;
@@ -348,17 +307,8 @@ impl<W: AsyncWrite + Unpin + Send + 'static> Web<W> {
     }
 
     fn check(&self, address: &str) -> Result<Url, String> {
-        if address.len() > MAX_URL_CHARS {
-            return Err(format!("网址超过 {MAX_URL_CHARS} 个字符"));
-        }
-        let url = Url::parse(address).map_err(|e| format!("不是网址：{e}"))?;
-        if url.scheme() != "https" && self.limits.https_only {
-            return Err("只能用 https".to_owned());
-        }
-        if !url.username().is_empty() || url.password().is_some() {
-            return Err("网址里不能带账号或密码".to_owned());
-        }
-        if url.port().is_some() && self.limits.https_only {
+        let url = self.limits.reach.parse(address)?;
+        if url.port().is_some() && self.limits.reach.https_only {
             return Err("不能指定端口".to_owned());
         }
         if !url
@@ -381,17 +331,7 @@ impl<W: AsyncWrite + Unpin + Send + 'static> Web<W> {
         headers: Vec<(HeaderName, HeaderValue)>,
         want: &WebWant,
     ) -> Result<Answer, String> {
-        let failed = |e: reqwest::Error| {
-            if e.is_timeout() {
-                return "超时".to_owned();
-            }
-            // The outer layers only repeat the address.
-            let mut cause: &dyn std::error::Error = &e;
-            while let Some(source) = cause.source() {
-                cause = source;
-            }
-            format!("连不上：{cause}")
-        };
+        let failed = |e: reqwest::Error| format!("连不上：{}", why(&e));
         let method = Method::from_bytes(method.as_bytes()).map_err(|_| "请求方法不对")?;
         let submits = method != Method::GET;
         let mut request = self.client.request(method, url);

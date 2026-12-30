@@ -108,7 +108,6 @@ impl Installed {
             (Some(market), _) => ("market", market),
             (None, Source::Folder { location }) => ("folder", location),
             (None, Source::Archive { location, .. }) => ("archive", location),
-            (None, Source::Git { location, .. }) => ("git", location),
         };
         format!("{kind}:{from}")
     }
@@ -161,20 +160,8 @@ impl Withdrawal {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Source {
-    Folder {
-        location: String,
-    },
-    Archive {
-        location: String,
-        sha256: String,
-    },
-    Git {
-        location: String,
-        commit: String,
-        /// The branch, tag or commit asked for after `#`; absent for the default branch.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reference: Option<String>,
-    },
+    Folder { location: String },
+    Archive { location: String, sha256: String },
 }
 
 /// A plugin directory that passed the rules for user plugins.

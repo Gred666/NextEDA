@@ -325,8 +325,6 @@ test("this repository: the crates of every executable the installer stages have 
   ]);
   const hostOnly = cratesFromMetadata(metadata, ["nexteda-host"]);
   for (const excluded of [
-    "git2",
-    "libgit2-sys",
     "keyring-core",
     "rpassword",
     "reqwest",
@@ -343,7 +341,4 @@ test("this repository: the crates of every executable the installer stages have 
       `${name} missing`,
     );
   for (const c of crates) assert.ok(c.license || c.files.length, `${c.name} ${c.version}`);
-  // libgit2 is GPLv2 with a linking exception; only the file inside the crate says so.
-  const git = crates.find((c) => c.name === "libgit2-sys")?.files.find((f) => f.name === "libgit2/COPYING");
-  assert.match(git?.text ?? "", /LINKING EXCEPTION/);
 });

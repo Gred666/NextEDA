@@ -1,9 +1,8 @@
-//! A plugin market (#449) is one file, `marketplace.json`, in a folder, a git repository or on a
-//! plain website: no server of its own. Each entry pins the version, the permissions and the
-//! content digest, so a source that changes after it was listed is refused. The file carries a
-//! number that only goes up, and the last good copy of each market is kept: an older file cannot
-//! be passed off as current, and what a market listed can still be seen when it cannot be
-//! reached.
+//! A plugin market (#449) is one file, `marketplace.json`, in a folder or on a plain website: no
+//! server of its own. Each entry pins the version, the permissions and the content digest, so a
+//! source that changes after it was listed is refused. The file carries a number that only goes up,
+//! and the last good copy of each market is kept: an older file cannot be passed off as current,
+//! and what a market listed can still be seen when it cannot be reached.
 //!
 //! It may also be signed (#579). A market seen signed once is never taken unsigned again, and
 //! nothing is installed from a copy whose signature no longer holds. NextEDA's own market is there
@@ -11,7 +10,7 @@
 
 use crate::endorsement::{parse_rfc3339_ms, sign_domain_value};
 use crate::net_fetch::{self, Fetched};
-use crate::plugin_install::{Installer, Staged, is_zip_address};
+use crate::plugin_install::{Installer, Staged, is_address};
 use crate::trust::{self, Roots, TRUST_ROOTS_FILE};
 use nexteda_crypto_ed25519::Ed25519Signer;
 use nexteda_host::user_plugins::{
@@ -229,8 +228,7 @@ pub struct Entry {
     /// Content digest of the package, as `nexteda-host market-check` prints it.
     pub digest: String,
     pub permissions: PluginPermissions,
-    /// A folder or zip relative to the index, the `https://` address of a zip, or an
-    /// `https://…#<commit>` repository.
+    /// A folder or zip relative to the index, or the `https://` address of a zip.
     pub source: String,
     /// Other places to get the same package from, tried in order when `source` will not do.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -280,18 +278,14 @@ pub fn now_ms() -> i64 {
 #[derive(Debug)]
 enum Root {
     Folder(PathBuf),
-    Git(String),
     /// The address of the index file itself; what it lists is found from there.
     Web(String),
 }
 
 impl Root {
     fn of(location: &str) -> Root {
-        if is_index_address(location) {
-            return Root::Web(location.to_owned());
-        }
         if is_address(location) {
-            return Root::Git(location.to_owned());
+            return Root::Web(location.to_owned());
         }
         let path = Path::new(location);
         let names_file = path
@@ -307,7 +301,7 @@ impl Root {
 
 #[derive(Debug)]
 pub struct Market {
-    /// What the person added: a folder, the index file, its address, or a repository address.
+    /// What the person added: a folder, the index file, or its address.
     pub location: String,
     root: Root,
     pub entries: Vec<Entry>,
@@ -336,16 +330,6 @@ fn problem(file: &str, message: impl Into<String>, fix: &str) -> Box<PluginProbl
         fix: fix.to_owned(),
         ..Default::default()
     })
-}
-
-fn is_address(text: &str) -> bool {
-    text.contains("://") || text.starts_with("git@")
-}
-
-/// The index as a file on a website; any other address is a repository.
-fn is_index_address(text: &str) -> bool {
-    let path = text.split(['?', '#']).next().unwrap_or(text);
-    path.contains("://") && path.to_ascii_lowercase().ends_with(".json")
 }
 
 /// What `relative` names next to the file at `base`. The caller has made sure it stays below.
@@ -586,17 +570,7 @@ impl Market {
             Root::Folder(folder) => {
                 installer.stage_vouched(&display_path(&folder.join(source)), claim)?
             }
-            Root::Git(address) => installer.stage_from_repo(address, source, claim)?,
-            Root::Web(index) => match beside(index, source)? {
-                address if is_zip_address(&address) => installer.stage_vouched(&address, claim)?,
-                _ => {
-                    return Err(problem(
-                        source,
-                        "网站上的目录只能列 zip",
-                        "让目录的维护者把插件打成 zip",
-                    ));
-                }
-            },
+            Root::Web(index) => installer.stage_vouched(&beside(index, source)?, claim)?,
         };
         let found = &staged.inspected.manifest;
         let differs = [
@@ -705,7 +679,6 @@ enum IndexBytes {
 fn fetch(installer: &Installer, location: &str, etag: Option<&str>) -> Result<IndexBytes> {
     let raw = match Root::of(location) {
         Root::Web(address) => return fetch_web(installer, &address, etag),
-        Root::Git(address) => installer.read_from_repo(&address, MARKET_FILE, MAX_INDEX_BYTES)?,
         Root::Folder(_) => {
             let path = Path::new(location);
             read_index_file(&match path.is_dir() {
@@ -773,9 +746,6 @@ fn roots_for(installer: &Installer, from: &str, index: &Index) -> Result<Option<
     let served = match Root::of(from) {
         _ if is_address(path) => web(path),
         Root::Web(base) => beside(&base, path).and_then(|address| web(&address)),
-        Root::Git(address) => installer
-            .read_from_repo(&address, path, MAX_INDEX_BYTES)
-            .map(|raw| (format!("{address} 里的 {path}"), raw)),
         Root::Folder(folder) => {
             let file = folder.join(path);
             read_index_file(&file).map(|raw| (display_path(&file), raw))
@@ -907,7 +877,8 @@ fn read_index(location: &str, raw: &[u8]) -> Result<(Value, Index)> {
         return Err(p);
     }
     let value: Value = serde_json::from_slice(raw).map_err(|e| {
-        let mut p = problem(&shown, format!("读不懂：{e}"), "照 docs/插件市场.md 改");
+        let fix = "地址要直接指到 marketplace.json；指对了就让目录的维护者照 docs/插件市场.md 改";
+        let mut p = problem(&shown, format!("读不懂：{e}"), fix);
         p.line = Some(e.line());
         p
     })?;
@@ -1074,7 +1045,7 @@ pub fn refresh(data_dir: &Path) {
         data_dir,
         builtins: &[],
         cancelled: &|| false,
-        allow_local_git: false,
+        allow_this_computer: false,
         pinned_roots: trust::PINNED_ROOTS,
         official: &official(),
     };
@@ -1175,7 +1146,7 @@ fn check(entries: &[Entry]) -> std::result::Result<(), String> {
         for source in std::iter::once(&entry.source).chain(&entry.mirrors) {
             if !is_address(source) && bad_path(source).is_some() {
                 return Err(format!(
-                    "{id} 的 source 和 mirrors 要是目录里的相对路径、https 仓库地址或 https 的 zip 地址"
+                    "{id} 的 source 和 mirrors 要是目录里的相对路径，或 https 的 zip 地址"
                 ));
             }
         }

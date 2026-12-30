@@ -55,7 +55,7 @@ fn installer<'a>(data: &'a Path, roots: &'a [&'a str]) -> Installer<'a> {
         data_dir: data,
         builtins: &[],
         cancelled: &|| false,
-        allow_local_git: true,
+        allow_this_computer: true,
         pinned_roots: roots,
         official: &[],
     }
