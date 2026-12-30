@@ -8,7 +8,7 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 
 #205 只在内存副本去掉 R1 第 2 脚，两份网表仍同时写着 R1.2。直接读取和反序列化几种局部类型都能准确复述网表，但不能据此确认连接。核对所需脚是否唯一存在；若芯片有多单元或共享脚，不能套用双电阻的简化条件。反过来，未核的转角不能阻止查看同次采集的独立网表。[三路对照（v0 存档）](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/工程数据模型IR.md#调研查两次再比快照够不够)
 
-以下现象实测于 Windows 国内版 4.1.123.e61f456f。命令、耗时和完整返回见[适配器调研](../嘉立创CLI适配器.md)。
+以下现象实测于 Windows 国内版 4.1.123.e61f456f。命令、耗时和完整返回见 [v0 的适配器调研](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md)。
 
 | 现象 | 复现证据 | 处理 |
 | --- | --- | --- |
@@ -26,9 +26,9 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 | 批次中途报错时，先前的写入仍可能落盘 | `partial_batch_is_reconciled_and_not_replayed` 在第二次放置 R1 时失败，重开只读回第一颗 C25804，日志仅有一次编辑调用。 | 关闭自有会话后重开对账并保留副本，禁止按整批重放。 |
 | 查部分写入时重新打开副本，拿到的是另一次观察 | #202 在重复 R1 的失败用例中，`apply` 已经重开对账。 | 从错误按类型取同一 `Observation`，核对操作号；没有读数就报未知。`Neither` 只说明两张表未列此位号。内容摘要恢复也不恢复旧授权。 |
 | 导出结果需要与新版读回字段一致 | #43 将立创料号统一为 `supplier_part`，迁移 #18 时，BOM 的 `Supplier Part` 列也要与这一字段比较。 | 复用已序列化的动作参数和夹具清理路径，再核对四份落盘文件。 |
-| 同一侧两次导出的网表可以一致，另一侧却多连一脚 | #148 移动原理图 R1 后，`design.asc` 只有 R2.1，PCB 仍连 R1.2、R2.1，旧逻辑仍写了 `exportVerified`。 | [同次对照两端](../嘉立创CLI适配器.md#导出前的原理图和-pcb-对照148)，检查引用唯一存在。导出动作自检不代替独立的制造文件核验。 |
+| 同一侧两次导出的网表可以一致，另一侧却多连一脚 | #148 移动原理图 R1 后，`design.asc` 只有 R2.1，PCB 仍连 R1.2、R2.1，旧逻辑仍写了 `exportVerified`。 | [同次对照两端](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#导出前的原理图和-pcb-对照148)，检查引用唯一存在。导出动作自检不代替独立的制造文件核验。 |
 | 只测少孔会漏掉钻孔数量检查失效 | 少孔还会触发逐个过孔的匹配失败。#18 用保留原孔、额外多出一个孔的 ZIP 捕捉数量检查失效。 | 对数量与坐标分别构造坏文件，断言对应的拒绝原因。 |
-| DSN 导出有业务前置条件和独立的引脚别名 | #59 的双电阻夹具无板框时返回 `undefined`。加入闭合板框后导出成功，关闭重开两份文件哈希相等。两个 DSN 引脚别名与 PCB 焊盘图元 ID 字符串不同。 | 检查导出返回的实际文件，按共同原点、焊盘坐标和精度核对网络。 [DSN 实测](../嘉立创CLI适配器.md#59-pcb-写入实测) |
+| DSN 导出有业务前置条件和独立的引脚别名 | #59 的双电阻夹具无板框时返回 `undefined`。加入闭合板框后导出成功，关闭重开两份文件哈希相等。两个 DSN 引脚别名与 PCB 焊盘图元 ID 字符串不同。 | 检查导出返回的实际文件，按共同原点、焊盘坐标和精度核对网络。 [DSN 实测](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#59-pcb-写入实测) |
 
 `jlceda_apply_changes` 的连线只根据两端引脚坐标生成直线或一个直角（`edit.js`），多器件时可能穿过其他符号或非本网引脚。画原理图用 `jlceda_apply_schematic`，它在写之前检查短路和穿过。
 
@@ -56,13 +56,13 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 
 ## 放件的输入和执行参数
 
-#145：`Change::Place` 接 `PartIdentity`，不能用 `C` 前缀猜测 MPN 或别家料号属于哪家供应商。v1 只验证一个明确的供应商编号。整批先校验，再按实际模板参数计字节；不能按包含中性料号的日志计预算，也不能静默删掉无法复核的约束。[实测与边界](../嘉立创CLI适配器.md#中性料号到模板的映射)
+#145：`Change::Place` 接 `PartIdentity`，不能用 `C` 前缀猜测 MPN 或别家料号属于哪家供应商。v1 只验证一个明确的供应商编号。整批先校验，再按实际模板参数计字节；不能按包含中性料号的日志计预算，也不能静默删掉无法复核的约束。[实测与边界](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#中性料号到模板的映射)
 
 守它的测试：`plugins/eda-jlceda/src/actions.rs` 的 `unsupported_identity_rejects_the_whole_batch_before_dispatch`；`plugins/eda-jlceda/src/actions.rs` 的 `the_code_file_cap_counts_the_bytes_of_the_whole_file`
 
 ## CLI 升级差异
 
-#77：`doc api` 有枚举值是数字，也有字符串。签名不能解成 `Map<String, String>`，也不能把文案改动或隐藏类报告成签名破坏或方法删除。只看 `catalogOnly:true` 的报告无法断言方法没变。[实测与复现](../嘉立创CLI适配器.md#cli-升级时的静态接口差异)
+#77：`doc api` 有枚举值是数字，也有字符串。签名不能解成 `Map<String, String>`，也不能把文案改动或隐藏类报告成签名破坏或方法删除。只看 `catalogOnly:true` 的报告无法断言方法没变。[实测与复现](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#cli-升级时的静态接口差异)
 
 守它的测试：`plugins/eda-jlceda/src/drift.rs` 的 `distinguish_hidden_class_method_list_and_signature_changes`
 
@@ -103,55 +103,55 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 
 ## PCB 封装摆放
 
-同一颗 R0603 在修改返回、画布回读和贴片表中的角度分别可能为 `37.5`、`37.50000000000001` 和 `37.5`。夹具单独换面时，贴片表 `Layer` 由 `T` 变 `B`，角度和锚点一致。应以文档和落盘样本核对单位、正反面与数值精度，关窗重开后再次回读。PADS 的 `*END*` 后还能跟说明文字，按标记解析。 [#59 实测](../嘉立创CLI适配器.md#59-的封装摆放与贴片坐标)
+同一颗 R0603 在修改返回、画布回读和贴片表中的角度分别可能为 `37.5`、`37.50000000000001` 和 `37.5`。夹具单独换面时，贴片表 `Layer` 由 `T` 变 `B`，角度和锚点一致。应以文档和落盘样本核对单位、正反面与数值精度，关窗重开后再次回读。PADS 的 `*END*` 后还能跟说明文字，按标记解析。 [#59 实测](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#59-的封装摆放与贴片坐标)
 
 守它的测试：`plugins/eda-jlceda/src/export.rs` 的 `a_part_angle_matches_whole_turns_apart_and_nothing_else`（只守角度；PADS 的 `*END*` 后的说明文字没有专门的测试）
 
 ## 诊断原理图和 PCB 不一致
 
-#202 在独占夹具仅把原理图 R1 改为 R3，重开后原理图图元 ID、导线、PCB 放置都没变，两份网表却指向不同的位号。只看一侧的读回不知道是哪两个脚；只看两张表也不能断言是谁改了哪一边。比较同一次受检读取的两端，另用写前基线和操作记录还原历史。缺表不是空表。不要为补解释而另开一次读取拼到旧证据里。[真机对照](../嘉立创CLI适配器.md#202-位号不一致时怎么查)
+#202 在独占夹具仅把原理图 R1 改为 R3，重开后原理图图元 ID、导线、PCB 放置都没变，两份网表却指向不同的位号。只看一侧的读回不知道是哪两个脚；只看两张表也不能断言是谁改了哪一边。比较同一次受检读取的两端，另用写前基线和操作记录还原历史。缺表不是空表。不要为补解释而另开一次读取拼到旧证据里。[真机对照](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#202-位号不一致时怎么查)
 
 守它的测试：`plugins/eda-jlceda/src/observation.rs` 的 `inspect_the_two_sides_without_joining_them`；`plugins/eda-jlceda/src/observation.rs` 的 `missing_is_not_empty_and_unreadable_is_not_absent`
 
 ## 工程符号和来源库不能混用
 
-#145：画布实例给出的 16 位符号 ID 属于工程副本，旁边的 `libraryUuid` 却是来源库。要查本工程，用 `lib_Symbol.get(id, "project")` 和同库 `getGeometry`，不要改查当下目录。C25804 实测单单元符号的 `subPartNames` 是单项数组，不是空数组；必须再和实例与引脚相互核对。[实测和反例](../嘉立创CLI适配器.md#单单元符号的工程库证据)
+#145：画布实例给出的 16 位符号 ID 属于工程副本，旁边的 `libraryUuid` 却是来源库。要查本工程，用 `lib_Symbol.get(id, "project")` 和同库 `getGeometry`，不要改查当下目录。C25804 实测单单元符号的 `subPartNames` 是单项数组，不是空数组；必须再和实例与引脚相互核对。[实测和反例](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#单单元符号的工程库证据)
 
 守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `a project library exception is not an empty result or an invitation to query another library`
 
 ## CLI 失败和本地错误链
 
-#77：`EXECUTION_ERROR` 在第二次放 R1 时出现，重开已有第一颗，不能按退出码 1 判定整批未写。`invoke` 的 `REQUEST_TIMEOUT` 也只是调用方不再等。不要用 `bail!("{error:#} …")` 拼两处失败，它会丢掉原错误的类型；给原错误加 `context`，外层附 `PortError`，恢复逻辑按调用阶段判断。[验证](../嘉立创CLI适配器.md#cli-错误和副作用)
+#77：`EXECUTION_ERROR` 在第二次放 R1 时出现，重开已有第一颗，不能按退出码 1 判定整批未写。`invoke` 的 `REQUEST_TIMEOUT` 也只是调用方不再等。不要用 `bail!("{error:#} …")` 拼两处失败，它会丢掉原错误的类型；给原错误加 `context`，外层附 `PortError`，恢复逻辑按调用阶段判断。[验证](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#cli-错误和副作用)
 
 守它的测试：`plugins/eda-jlceda/src/process.rs` 的 `reject_by_operation_not_by_exit_status_or_error_text`；`plugins/eda-jlceda/src/actions.rs` 的 `a_write_error_survives_failed_readback_and_journal`
 
 ## PCB 走线与通孔
 
-#59 实测发现，通孔的盲埋孔规则名在 `create` 返回 `null`，`getAll` 和独立重开返回空字符串。线段端点回读有浮点尾差。探针对照 ID、网络、图层、锁定和尺寸，并以 `1e-9 mil` 容差对比创建与回读坐标。窄线违规同时出现 `ok:true`、`failedItems:0` 与 `state:"failed"`，适配时应保留 `state` 和带坐标的 `violations`。见 [#59 原生走线实测](../嘉立创CLI适配器.md#59-原生走线通孔与线宽-drc)。
+#59 实测发现，通孔的盲埋孔规则名在 `create` 返回 `null`，`getAll` 和独立重开返回空字符串。线段端点回读有浮点尾差。探针对照 ID、网络、图层、锁定和尺寸，并以 `1e-9 mil` 容差对比创建与回读坐标。窄线违规同时出现 `ok:true`、`failedItems:0` 与 `state:"failed"`，适配时应保留 `state` 和带坐标的 `violations`。见 [#59 原生走线实测](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#59-原生走线通孔与线宽-drc)。
 
 没有测试守：通孔规则名、浮点尾差和 DRC 信封都是编辑器的返回，这里记的是当时的探针，要装着嘉立创 EDA 的机器。
 
 ## 方法存在不代表可用
 
-#77：国内版 4.1.123 的 `virtualOpenProject` 是函数；给它有效的半离线临时工程路径仍抛 `SYS_ApiError / UNSUPPORTED`，并不返回声明里的 `NOT_IMPLEMENTED`。别拿捕获异常后的 CLI 成功信封去授予「已核」。[反例和复跑](../嘉立创CLI适配器.md#虚拟打开工程的实机反例)
+#77：国内版 4.1.123 的 `virtualOpenProject` 是函数；给它有效的半离线临时工程路径仍抛 `SYS_ApiError / UNSUPPORTED`，并不返回声明里的 `NOT_IMPLEMENTED`。别拿捕获异常后的 CLI 成功信封去授予「已核」。[反例和复跑](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#虚拟打开工程的实机反例)
 
 没有测试守：要装着嘉立创 EDA 的机器（`virtual_open.rs` 里的探针默认不跑）。
 
 ## 图元标识和连接独立核验
 
-嘉立创EDA 4.1.123 中移动原理图符号后，符号、引脚和导线的 ID 都保留，原连接却断开。写后须回读网络的引脚成员。`getState_Pads()` 返回的焊盘 ID 在不同封装下可重复，映射时同时保留所属封装 ID。[实测](../嘉立创CLI适配器.md#95-编辑后的图元-id)
+嘉立创EDA 4.1.123 中移动原理图符号后，符号、引脚和导线的 ID 都保留，原连接却断开。写后须回读网络的引脚成员。`getState_Pads()` 返回的焊盘 ID 在不同封装下可重复，映射时同时保留所属封装 ID。[实测](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#95-编辑后的图元-id)
 
 守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_drawing_that_cannot_be_right_is_refused_or_taken_back`（写后回读核网络成员）
 
 ## 单元号不是子部件名称后缀
 
-#145：C25804 的 Source 读出 `subPartName=0603WAF1002T5E.1`，这个库名称不等于引脚单元号，尤其不能区分共享引脚。只有同一次读回有该位号的工程符号证据才填 1；缺任一实例的证据仍保留单元字段缺口。不要从 PADS 端点字符串按点拆位号，先用实际引脚建立无歧义的对照表。[实测与覆盖边界](../嘉立创CLI适配器.md#单图页读回转-ir)
+#145：C25804 的 Source 读出 `subPartName=0603WAF1002T5E.1`，这个库名称不等于引脚单元号，尤其不能区分共享引脚。只有同一次读回有该位号的工程符号证据才填 1；缺任一实例的证据仍保留单元字段缺口。不要从 PADS 端点字符串按点拆位号，先用实际引脚建立无歧义的对照表。[实测与覆盖边界](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#单图页读回转-ir)
 
 守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `do not infer unit 1 from a suffix or an incomplete or conflicting record`
 
 ## 端口写入错误和能力来源
 
-#77：4.1.123 的 `doc api` 裸调只列类型。`virtualOpenProject` 搜不到，精查却说明是隐藏的 alpha；`PCB_Document.importChanges` 在 0.4.33 的类型声明比本机帮助少一个 `force`。两侧分开存，查询失败不能报成接口删除，声明更不能冒充行为实测。[复现](../嘉立创CLI适配器.md#调研-1)
+#77：4.1.123 的 `doc api` 裸调只列类型。`virtualOpenProject` 搜不到，精查却说明是隐藏的 alpha；`PCB_Document.importChanges` 在 0.4.33 的类型声明比本机帮助少一个 `force`。两侧分开存，查询失败不能报成接口删除，声明更不能冒充行为实测。[复现](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#调研-1)
 
 通用错误会丢失写入是否已经落地的信息。写入超时、回读失败且工程可能已变时，返回 `unknown_outcome` 并带 `doNotReplay: true`，由调用方先重读，不重放（[插件规范 4.1](../插件规范.md)）。
 

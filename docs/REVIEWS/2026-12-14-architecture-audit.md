@@ -44,7 +44,7 @@
 
 ## 三、落盘文档与后续实现排期
 
-- **规范文档已同步（PR #226）**：[架构设计](../架构设计.md)、[插件规范](../插件规范.md)、[开放工作区](../开放工作区.md)、[架构总图](../NextEDA-architecture.svg)、[README](../../README.md)。
+- **规范文档已同步（PR #226）**：[架构设计](../架构设计.md)、[插件规范](../插件规范.md)、[开放工作区](../开放工作区.md)、[架构总图](https://github.com/Gred666/NextEDA/blob/04c9b90/docs/NextEDA-architecture.svg)、[README](../../README.md)。
 - **代码实现排期（待现有 PR #222、PR #223 合入 `main` 后按模块分小步 PR 实施，不干扰在审分支）**：
 
 | 跟进 Issue | 覆盖模块 | 对应决策 | 核心交付 |
