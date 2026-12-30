@@ -9,17 +9,10 @@ anyhow.workspace = true
 base64.workspace = true
 encoding_rs.workspace = true
 getrandom.workspace = true
-git2.workspace = true
 hmac = "0.13"
-jiff = { version = "1", default-features = false, features = ["std"] }
-# Shared Ed25519 primitives from #598 (zero new third-party crates; reused for #579 endorsement).
-nexteda-crypto-ed25519 = { path = "../crypto-ed25519" }
 nexteda-plugin-sdk = { path = "../plugin-sdk" }
-# TLS by rustls (aws-lc-rs), server certificates verified against the system's roots.
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
-reqwest-ssrf-guard = "0.3"
+nexteda-sandbox = { path = "../sandbox" }
 rmcp.workspace = true
-rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -28,22 +21,14 @@ sha2_011 = { package = "sha2", version = "0.11" }
 tempfile.workspace = true
 tokio.workspace = true
 unicode-normalization.workspace = true
-zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_Security_Isolation",
-    "Win32_System_Console",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
-    "Win32_System_Diagnostics_Debug",
-    "Win32_System_Diagnostics_ProcessSnapshotting",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
-    "Win32_System_Kernel",
     "Win32_System_Threading",
     "Win32_UI_Shell",
 ] }
@@ -52,7 +37,8 @@ windows-sys = { version = "0.61", features = [
 libc = "0.2"
 
 [dev-dependencies]
-ipnet = "2"
+nexteda-sandbox = { path = "../sandbox", features = ["test-hooks"] }
+zip.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = [

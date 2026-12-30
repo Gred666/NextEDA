@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { type Drawing, isGround, pinNets } from "./nets";
+import { type Drawing, isGround, pinNets, readDrawing } from "./nets";
 
 const drawing = (part: Partial<Drawing>): Drawing => ({
   wires: [],
@@ -287,5 +288,23 @@ describe("每只引脚接到哪个网络", () => {
         ],
       ),
     ).toBe(false);
+  });
+});
+
+describe("从导出图里读引脚", () => {
+  it("接线的那头是引脚线的起点，引脚号是线旁边的字，非连接叉读得出", () => {
+    const svg = new DOMParser().parseFromString(
+      '<svg xmlns="http://www.w3.org/2000/svg"><g c_partid="part"><g c_partid="part_pin">' +
+        '<path/><text x="5" y="1">7</text><text x="30" y="0">EN</text><g c_partid="noconnect"/></g></g></svg>',
+      "image/svg+xml",
+    ).documentElement as unknown as SVGSVGElement;
+    // jsdom 没有排版引擎：这根引脚线从 (0, 0) 到 (10, 0)
+    Object.assign(svg.querySelector("path") as object, {
+      getTotalLength: () => 10,
+      getPointAtLength: (x: number) => ({ x, y: 0 }),
+    });
+    const part = { ref: "U1", groups: [svg.querySelector('[c_partid="part"]') as Element] };
+    const read = readDrawing(svg, new Map([["U1", part as never]]), () => (x, y) => [x, y]);
+    expect(read.pins.get("U1")).toEqual([{ at: [0, 0], no: "7", nc: true }]);
   });
 });

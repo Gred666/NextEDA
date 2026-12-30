@@ -1,15 +1,15 @@
-// 物料页点开一颗料时，到宿主的经验库里查它的记录（只读工具 `experience_query`，#390）。
+// 物料页点开一颗料时，到经验库插件里查它的记录（只读工具 `nexteda_experience__experience_query`，#390 / #595）。
 // 库的搜索是关键词匹配，会带出别的料：这里只留料号或完整型号对得上的。
 import type { HostMcpGateway } from "@nexteda/agent-runtime";
 import type { ExperienceAnswer, ExperienceRecord, PartQuery } from "../shared/agent-protocol";
 
-export const EXPERIENCE_TOOL = "experience_query";
+export const EXPERIENCE_TOOL = "nexteda_experience__experience_query";
 
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
-/** 宿主的字段名 → 界面上的叫法（`crates/host/src/experience.rs` 的 `EVIDENCE_COLUMNS`） */
+/** 经验库插件的字段名 → 界面上的叫法（`plugins/experience-library/src/store.rs` 的 `EVIDENCE_COLUMNS`） */
 const DETAILS: [string, string][] = [
   ["symptom", "故障现象"],
   ["cause", "原因"],
@@ -23,7 +23,7 @@ const DETAILS: [string, string][] = [
   ["temperature", "温度"],
 ];
 
-/** 宿主记的是真假（`pinoutChecked`、`footprintChecked`） */
+/** 库里记的是真假（`pinoutChecked`、`footprintChecked`） */
 const CHECKED: [string, string][] = [
   ["pinoutChecked", "引脚定义"],
   ["footprintChecked", "封装尺寸"],
@@ -64,6 +64,12 @@ export async function lookupExperience(
   return answer;
 }
 
+/** 没授权时宿主的原话（`crates/host/src/plugin_proxy.rs`） */
+const failed = (error: string): ExperienceAnswer => ({
+  error,
+  ...(/tools are not pinned/.test(error) ? { unauthorized: true as const } : {}),
+});
+
 async function search(
   host: Pick<HostMcpGateway, "callTool">,
   query: string,
@@ -71,10 +77,10 @@ async function search(
 ): Promise<ExperienceAnswer> {
   try {
     const result = await host.callTool(EXPERIENCE_TOOL, { query, limit: 50 });
-    if (result.isError) return { error: result.text.trim() || "没有说明原因" };
+    if (result.isError) return failed(result.text.trim() || "没有说明原因");
     const payload: unknown = result.structuredContent ?? JSON.parse(result.text);
     const parts = isObject(payload) && Array.isArray(payload.parts) ? payload.parts.filter(isObject) : null;
-    if (!parts) return { error: "宿主返回的内容读不懂" };
+    if (!parts) return { error: "经验库返回的内容读不懂" };
     const wanted = model?.toLowerCase();
     return {
       records: parts
@@ -90,6 +96,6 @@ async function search(
         ),
     };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
+    return failed(err instanceof Error ? err.message : String(err));
   }
 }

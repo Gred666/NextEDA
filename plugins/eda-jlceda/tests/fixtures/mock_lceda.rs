@@ -155,6 +155,8 @@ fn main() {
             "ratlines"
         } else if code.contains("getAllPinsByPrimitiveId") {
             "geometry"
+        } else if code.contains("get3DFile") {
+            "export_3d"
         } else if code.contains("getGerberFile") {
             "export"
         } else if code.contains("getSvgFile") {
@@ -266,6 +268,7 @@ fn main() {
         ["invoke", ..] if action == "target" => ok(r#"{"projectId":"p1","board":"Board1","page":"pg1","pcb":"pcb1","schematic":"sch1","schematicName":"Schematic1","pageName":"Page1"}"#),
         // "<svg></svg>"; the empty board has no outline, so no PCB PDF.
         ["invoke", ..] if action == "render" => ok(r#"{"schematicSvg":{"base64":"PHN2Zz48L3N2Zz4=","size":11},"pcbPdfError":"no board outline"}"#),
+        ["invoke", ..] if action == "export_3d" => ok(r#"{"format":"obj","name":"board-3d.obj","size":35,"durationMs":42,"base64":"diAwIDAgMAp2IDEwIDAgMAp2IDEwIDEwIDAKZiAxIDIgMwo="}"#),
         // Answers the queries `SHT40-AD1B-R2` and `C6186`, in that order unless told otherwise.
         ["invoke", ..] if action == "search" => {
             let loading = format!("{}.loading", r"__LOG__");

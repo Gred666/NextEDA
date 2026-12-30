@@ -11,15 +11,16 @@ use crate::workspace::{display_path, hash_reader, is_link_or_reparse};
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
 use nexteda_plugin_sdk::{OutputScope, PluginManifest, RUN_DIR_META_KEY};
+use nexteda_sandbox::fs_util::{ensure_existing_real_dir, same_path};
+pub(crate) use nexteda_sandbox::fs_util::{new_run_id, open_contained, plugin_runs_dir};
 use rmcp::model::{
     CallToolResult, ContentBlock, JsonObject, MetaObject, Resource, ResourceContents,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const RUN_URI_PREFIX: &str = "nexteda://run/";
 /// RFC 6570 template advertised in `resources/templates/list`.
@@ -118,15 +119,6 @@ pub fn allocate_run_dir(runs_root: &Path, manifest: &PluginManifest) -> Result<R
         run_id,
         path,
     })
-}
-
-/// `runs/<pluginSlug>/`, created if missing; refuses a link or junction at either level, since a
-/// Node plugin is granted write access to this directory.
-pub(crate) fn plugin_runs_dir(runs_root: &Path, slug: &str) -> Result<PathBuf> {
-    ensure_real_dir(runs_root)?;
-    let plugin_runs = runs_root.join(slug);
-    ensure_real_dir(&plugin_runs)?;
-    Ok(plugin_runs)
 }
 
 /// Append the run index link, up to [`MAX_RUN_LINKS`] file links, and a warning about rejected
@@ -412,102 +404,6 @@ fn collect_run_files(
     Ok(())
 }
 
-/// Open `path` for reading and confirm, on the open handle, that it really is the regular file at
-/// `expected` (a path free of links under the canonical runs root). Checking the path first and
-/// reading it afterwards would follow a link a plugin swaps in between the two.
-pub(crate) fn open_contained(path: &Path, expected: &Path) -> Result<File> {
-    #[cfg(test)]
-    tests::before_open();
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
-    let file = options.open(path)?;
-    let real = final_path(&file).context("resolve the opened file")?;
-    ensure!(
-        same_path(&real, expected),
-        "refusing to follow a link or reparse point: opened {} instead of {}",
-        display_path(&real),
-        display_path(expected)
-    );
-    ensure!(
-        file.metadata()?.is_file(),
-        "{} is not a regular file",
-        display_path(expected)
-    );
-    Ok(file)
-}
-
-/// Windows and macOS file systems are case-insensitive by default; the handle reports the case on disk.
-fn same_path(a: &Path, b: &Path) -> bool {
-    if cfg!(any(windows, target_vendor = "apple")) {
-        a.to_string_lossy()
-            .eq_ignore_ascii_case(&b.to_string_lossy())
-    } else {
-        a == b
-    }
-}
-
-#[cfg(windows)]
-fn final_path(file: &File) -> std::io::Result<PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
-    };
-    let mut buf = vec![0u16; 512];
-    loop {
-        // SAFETY: `buf` holds `buf.len()` u16s and the handle stays open for the call.
-        let n = unsafe {
-            GetFinalPathNameByHandleW(
-                file.as_raw_handle(),
-                buf.as_mut_ptr(),
-                buf.len() as u32,
-                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
-            )
-        } as usize;
-        if n == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        if n < buf.len() {
-            return Ok(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])));
-        }
-        buf.resize(n + 1, 0);
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn final_path(file: &File) -> std::io::Result<PathBuf> {
-    use std::os::fd::AsRawFd;
-    fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
-}
-
-#[cfg(target_vendor = "apple")]
-fn final_path(file: &File) -> std::io::Result<PathBuf> {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::ffi::OsStrExt;
-    let mut buf = vec![0u8; libc::PATH_MAX as usize];
-    // SAFETY: F_GETPATH writes a NUL-terminated path of at most PATH_MAX bytes into `buf`.
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } == -1 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len])))
-}
-
-#[cfg(not(any(
-    windows,
-    target_os = "linux",
-    target_os = "android",
-    target_vendor = "apple"
-)))]
-fn final_path(_file: &File) -> std::io::Result<PathBuf> {
-    Err(std::io::Error::new(
-        ErrorKind::Unsupported,
-        "cannot verify an open file's path on this platform",
-    ))
-}
-
 #[derive(Clone)]
 pub(crate) struct RunUri {
     pub(crate) slug: String,
@@ -577,18 +473,6 @@ pub(crate) fn run_index_uri(slug: &str, run_id: &str) -> String {
     format!("{RUN_URI_PREFIX}{slug}/{run_id}/")
 }
 
-/// `<unix ms, 13 digits>-<8 random hex>`: unique without coordination between hosts sharing a
-/// readonly cache, and sorts by creation time, which `kept_runs` relies on.
-pub(crate) fn new_run_id() -> Result<String> {
-    let mut random = [0u8; 4];
-    getrandom::fill(&mut random).map_err(|e| anyhow::anyhow!("draw run id: {e}"))?;
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("system clock is before 1970")?
-        .as_millis();
-    Ok(format!("{millis:013}-{:08x}", u32::from_be_bytes(random)))
-}
-
 pub(crate) fn is_valid_run_id(run_id: &str) -> bool {
     let bytes = run_id.as_bytes();
     bytes.len() == 22
@@ -597,26 +481,6 @@ pub(crate) fn is_valid_run_id(run_id: &str) -> bool {
         && bytes[14..]
             .iter()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
-}
-
-fn ensure_real_dir(path: &Path) -> Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => ensure_existing_real_dir(path),
-        Err(err) if err.kind() == ErrorKind::NotFound => fs::create_dir_all(path)
-            .with_context(|| format!("create {}", path.display()))
-            .and_then(|()| ensure_existing_real_dir(path)),
-        Err(err) => Err(err).with_context(|| format!("inspect {}", path.display())),
-    }
-}
-
-fn ensure_existing_real_dir(path: &Path) -> Result<()> {
-    let meta = fs::symlink_metadata(path)?;
-    ensure!(
-        !is_link_or_reparse(&meta) && meta.is_dir(),
-        "refusing to use symlinked or non-directory run path {}",
-        path.display()
-    );
-    Ok(())
 }
 
 /// The files of a run as they are now; `None` when its directory is gone or never was.
@@ -695,6 +559,7 @@ mod tests {
     use nexteda_plugin_sdk::{
         FilesystemScope, PluginKind, PluginPermissions, PluginSignature, hex_sha256,
     };
+    use nexteda_sandbox::fs_util::test_hooks::set_before_open;
     use tempfile::tempdir;
 
     fn manifest(id: &str, output: OutputScope) -> PluginManifest {
@@ -711,6 +576,9 @@ mod tests {
             permissions: PluginPermissions {
                 filesystem: FilesystemScope::ProjectReadonly,
                 output,
+                data: nexteda_plugin_sdk::DataScope::None,
+                confirm: false,
+                packs: vec![],
                 network: "none".into(),
                 credentials: vec![],
                 external_binary: vec![],
@@ -1042,20 +910,6 @@ mod tests {
         Ok(())
     }
 
-    thread_local! {
-        static BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
-            const { std::cell::RefCell::new(None) };
-    }
-
-    /// Runs between the path checks and the open in [`open_contained`]: the race window.
-    pub(super) fn before_open() {
-        BEFORE_OPEN.with(|hook| {
-            if let Some(hook) = hook.borrow_mut().as_mut() {
-                hook()
-            }
-        });
-    }
-
     /// Another thread (the "plugin") swaps `swap/` from a real directory to a link to a secret
     /// right after the host checked the path and before it opens the file, for a read and for an
     /// index. The host must refuse the read and leave the file out of the index.
@@ -1106,12 +960,10 @@ mod tests {
             }
             Ok(())
         };
-        BEFORE_OPEN.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(move || {
-                go_tx.send(()).unwrap();
-                done_rx.recv().unwrap();
-            }))
-        });
+        set_before_open(Some(Box::new(move || {
+            go_tx.send(()).unwrap();
+            done_rx.recv().unwrap();
+        })));
         let uri = format!("{}swap/f.txt", run.uri());
 
         reset()?;
@@ -1134,7 +986,7 @@ mod tests {
             "{index:?}"
         );
 
-        BEFORE_OPEN.with(|hook| hook.borrow_mut().take());
+        set_before_open(None);
         reset()?;
         assert_eq!(text_of(read_run_resource(&runs, &uri)?.unwrap()), "public");
         plugin.join().unwrap();
