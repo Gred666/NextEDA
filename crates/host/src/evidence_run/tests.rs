@@ -385,6 +385,27 @@ fn a_pass_goes_stale_with_any_file_the_tool_read() -> Result<()> {
     Ok(())
 }
 
+/// A sheet the check read and that is gone since was part of what it said.
+#[test]
+fn a_file_removed_after_the_check_is_not_covered() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let call = lab.start(true, json!({ "project": "hw/a.sch" }))?;
+    let run = lab.answer(call, &says(json!(["hw/b.sch"])))?;
+    let record = lab.pass(&run, &["hw/a.sch"], &[])?;
+    fs::remove_file(lab.root.join("hw/b.sch"))?;
+    let views = lab.ws.list_evidence()?;
+    assert!(views.iter().any(|v| v.record.id == record.id && v.stale));
+    refused(lab.pass(&run, &["hw/a.sch"], &[]), "hw/b.sch");
+    refused(lab.pass(&run, &[], &[]), "hw/b.sch");
+    // Unless the tool took it away: that is how it left the project.
+    fs::write(lab.root.join("hw/b.sch"), "R2 22k")?;
+    let call = lab.start(false, json!({ "project": "hw/a.sch" }))?;
+    fs::remove_file(lab.root.join("hw/b.sch"))?;
+    let run = lab.answer(call, &says(json!(["hw"])))?;
+    lab.pass(&run, &["hw/a.sch"], &[])?;
+    Ok(())
+}
+
 /// #588, 1B: a call that reads the board out or exports it succeeds on any board.
 #[test]
 fn only_a_tool_that_checks_carries_a_pass() -> Result<()> {

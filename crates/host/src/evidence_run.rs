@@ -5,7 +5,7 @@
 //! is recorded without a run too, and shown as not checked.
 
 use crate::evidence_deps::{files_spoken_for, is_label};
-use crate::receipts::{Outcome, PROJECT, Receipt, ReceiptInput, Receipts};
+use crate::receipts::{Outcome, PROJECT, REMOVED, Receipt, ReceiptInput, Receipts};
 use crate::runs::{RunUri, index_run, is_valid_run_id, locate, parse_run_uri};
 use crate::workspace::{EvidenceInput, hash_file_streaming};
 use anyhow::{Context, Result, bail, ensure};
@@ -345,11 +345,15 @@ impl Reads {
     ) -> Result<()> {
         for (path, inputs) in &self.files {
             let Some(now) = current.get(path) else {
-                // Only in a work copy so far, or a file the project's own list leaves out.
-                match inputs.iter().find(|i| i.workcopy.is_some()) {
-                    Some(input) => bail!("{}", self.differs(input, workcopy)),
-                    None => continue,
-                }
+                // The tool itself took it away, or it is gone, or only in a work copy so far.
+                let taken =
+                    |i: &ReceiptInput| i.content_read(self.read_only).is_some_and(|c| c == REMOVED);
+                ensure!(
+                    inputs.iter().any(taken),
+                    "{}",
+                    self.differs(&inputs[0], workcopy)
+                );
+                continue;
             };
             if !inputs
                 .iter()
