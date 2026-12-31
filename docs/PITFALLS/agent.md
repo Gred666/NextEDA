@@ -32,6 +32,14 @@ Node `child_process.spawn` 的 `exit` 在主进程退出时触发，但 `close` 
 
 守它的测试：`packages/agent-runtime/tests/reliability-streaming-sessions.test.ts` 的 `drops an unterminated last line on load and keeps later appends on their own line`；`packages/agent-runtime/tests/reliability-streaming-sessions.test.ts` 的 `still rejects a corrupt record in the middle of the file`
 
+## 宿主按「记的那一刻」绑文件，不是「看的那一刻」（2027-01-01，#546）
+
+`workspace_record_evidence` 把结论绑在收到记录时的文件内容上。复核跑了几分钟，中间用户改了文件，交上来的「没问题」就绑在没人看过的新内容上，宿主也当它有效。开始前记一份 `workspace_fingerprints`，记完和 `boundFiles` 对，不一样就重做。
+
+反过来，一条结论失效也不都是别人改的：流程后面的步骤自己改了文件，前面的复核在宿主那里同样变成失效。只有这次改动碰到了它绑的文件才去问宿主，不然用户随便动一个别的文件，已经做完的步骤会全部重跑。
+
+守它的测试：`packages/agent-runtime/tests/workflow-runner.test.ts` 的 `was made while the file changed, and is made again`；`packages/agent-runtime/tests/workflow-runner.test.ts` 的 `does not have done again what a later step of the workflow outdated itself`
+
 ## 各家 usage 的 token 口径不同
 
 Anthropic 的 `input_tokens` 只算最后一个缓存断点之后的部分，提示总量要加 `cache_read_input_tokens` 和 `cache_creation_input_tokens`；OpenAI 和 Chat Completions 兼容接口的输入数已含缓存命中，输出数已含推理；Gemini 的 `thoughtsTokenCount`、`toolUsePromptTokenCount` 与 `candidatesTokenCount`、`promptTokenCount` 分开报。直接照抄字段，回退到另一家后累计数就是两种口径相加。`codec.ts` 解码时统一成「输入含缓存、输出含推理」。
