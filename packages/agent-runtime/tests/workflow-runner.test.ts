@@ -1,10 +1,11 @@
 // The order of a workflow, its checks and its limits are kept by the program (#546), whatever a model says.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AssistantBlock } from "../src/models/types.js";
 import type { WorkflowFile } from "../src/workflow/discover.js";
 import { WorkflowRunner, type WorkflowRunOptions } from "../src/workflow/runner.js";
 import {
   BATON_REFUSAL,
+  BOARD,
   bed,
   CHECK,
   call,
@@ -13,6 +14,7 @@ import {
   FakeHost,
   STOCK,
   say,
+  sha,
   steps,
   submit,
   type Turn,
@@ -152,6 +154,23 @@ describe("a review that does not count", () => {
   });
 });
 
+describe("a review of a requirement", () => {
+  it("is made again when the requirement changed under it, which the host's record does not show", async () => {
+    const b = bed({
+      script: ({ step, run, request }) => {
+        if (step !== "review" || request !== 1) return undefined;
+        if (run === 1) b.host.edit("p2", "project.md");
+        return [submit({ files: [], dependsOn: ["req:R-1"] })];
+      },
+    });
+    const runner = await open(REVIEWED, b.options);
+    await runner.run();
+    expect(b.started()).toEqual(["make", "review", "review"]);
+    expect(runner.state.rounds.checks.size).toBe(0);
+    expect(runner.state.paused?.reason).toBe("confirm");
+  });
+});
+
 describe("a tool that has to pass", () => {
   const CHECKED = steps([
     `check: { role: mfg-checker, do: 查, pass: ${CHECK} }`,
@@ -215,6 +234,18 @@ describe("a tool that has to pass", () => {
     expect(asks).toBe(2);
     expect(host.calls.filter((c) => c.name === STOCK)).toHaveLength(1);
     expect(runner.state.paused?.message).toContain("没有做成");
+  });
+
+  it("does not show half a key where what it said is cut short", async () => {
+    const key = "Zq7".repeat(40);
+    vi.stubEnv("SOME_API_KEY", key);
+    try {
+      const { runner } = await run(() => ({ isError: true, says: `${"x ".repeat(280)}${key}` }));
+      expect(runner.state.paused?.message).toContain("报错：x x");
+      expect(runner.state.paused?.message).not.toContain("Zq7");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("can be done again by the person's word, with what was wrong", async () => {
@@ -485,6 +516,29 @@ describe("somebody else changing the project", () => {
     expect(b.started()).toEqual(["review", "ship", "review", "ship"]);
   });
 
+  it.each([
+    ["in a work copy", (_: FakeHost) => ({ path: BOARD, sha256: sha("v1"), workcopy: "w1" })],
+    ["by way of an earlier call", ({ lastRun }: FakeHost) => ({ path: "o.json", sha256: "0", run: lastRun })],
+  ])("has an export made again that read the file %s", async (_, input) => {
+    const b = bed({
+      script: ({ step, request }) =>
+        step === "make" && request === 1 ? [call(CHECK), call(EXPORT)] : undefined,
+    });
+    b.host.answers[EXPORT] = () => ({ inputs: [input(b.host)] });
+    const runner = await open(
+      steps([`make: { role: lead, do: 导出, pass: ${EXPORT} }`, "ok: { confirm: 行吗, needs: make }"]),
+      b.options,
+    );
+    await runner.run();
+    b.host.edit("别处", "notes.md");
+    await runner.run();
+    expect(b.started()).toEqual(["make"]);
+    b.host.edit("手改");
+    await runner.run();
+    expect(b.started()).toEqual(["make", "make"]);
+    expect(runner.state.steps.get("ok")).toMatchObject({ status: "asking", runs: 2 });
+  });
+
   it("can't be told without the host, so the run waits", async () => {
     const b = bed();
     const runner = await open(REVIEWED, b.options);
@@ -586,6 +640,22 @@ describe("a step that does not get through", () => {
       },
     });
     runner = await open(REVIEWED, b.options);
+    expect((await runner.run()).status).toBe("cancelled");
+  });
+
+  it("is ended although the host goes at the same moment", async () => {
+    const b = bed({
+      script: () => {
+        b.host.offline = true;
+        return undefined;
+      },
+    });
+    const runner = await open(steps(["a: { role: looker, do: 看 }"]), {
+      ...b.options,
+      onEvent: (event) => {
+        if (event.kind === "run_paused") runner.cancel();
+      },
+    });
     expect((await runner.run()).status).toBe("cancelled");
   });
 

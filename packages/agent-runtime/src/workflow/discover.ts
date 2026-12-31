@@ -149,4 +149,4 @@ function readWorkflow(file: string): ParsedWorkflow & { text?: string } {
   return { text, ...parseWorkflow(text) };
 }
 
-const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+export const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));

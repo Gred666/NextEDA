@@ -66,15 +66,18 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-const sha = (text: string) => createHash("sha256").update(text).digest("hex");
-const BOARD = "hardware/main.eprj3";
+export const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+export const BOARD = "hardware/main.eprj3";
 
 export interface PluginAnswer {
   isError?: boolean;
+  says?: string;
   /** What it did not pass, as the host reads it from the answer. */
   failures?: Array<{ subject: string; verdict: string }>;
   /** Project files it read; the board when not given. */
   reads?: string[];
+  /** Other inputs of the host's receipt: files of a work copy or of an earlier run. */
+  inputs?: Array<{ path: string; sha256: string; workcopy?: string; run?: string }>;
   outcome?: string;
   /** Whether the host has a receipt of the call. */
   receipt?: boolean;
@@ -108,6 +111,11 @@ export class FakeHost implements HostMcpGateway {
   loses?: string;
   offline = false;
   private readonly runs = new Map<string, unknown>();
+
+  /** The last call of a plugin's tool. */
+  get lastRun(): string | undefined {
+    return [...this.runs.keys()].at(-1);
+  }
 
   edit(content: string, file = BOARD): void {
     this.files = { ...this.files, [file]: sha(content) };
@@ -154,27 +162,31 @@ export class FakeHost implements HostMcpGateway {
   async close() {}
 
   private stale(e: Kept): boolean {
+    if (Object.values(e.boundObjects).some((was) => this.files["project.md"] !== was)) return true;
     return Object.entries(e.boundFiles).some(([file, was]) => this.files[file] !== was);
   }
 
   private plugin(name: string): HostToolResult {
     const round = this.calls.filter((c) => c.name === name).length;
-    const { isError = false, failures = [], reads = [BOARD], ...rest } = this.answers[name]?.(round) ?? {};
+    const answer = this.answers[name]?.(round) ?? {};
+    const { isError = false, failures = [], inputs = [], reads = inputs.length > 0 ? [] : [BOARD] } = answer;
     const slug = name.slice(0, name.indexOf("__"));
     const uri = `nexteda://run/${slug}/${1_700_000_000_000 + this.runs.size}-0123abcd/`;
     const observes = CHECKS.has(name);
     this.runs.set(uri, {
-      receipt: rest.receipt !== false && {
-        outcome: rest.outcome ?? (isError ? "tool_error" : "ok"),
+      receipt: answer.receipt !== false && {
+        outcome: answer.outcome ?? (isError ? "tool_error" : "ok"),
         tool: name,
         ...(observes ? { observes } : {}),
-        inputs: reads.map((file) => ({ path: file, named: true, sha256: this.files[file] })),
+        inputs: [...reads.map((file) => ({ path: file, sha256: this.files[file] })), ...inputs].map(
+          (input) => ({ ...input, named: true }),
+        ),
         reportedFailures: failures,
       },
     });
     return {
       isError,
-      text: isError ? "it broke" : `done ${round}`,
+      text: answer.says ?? (isError ? "it broke" : `done ${round}`),
       resourceLinks: [
         // A plugin may write any link into its answer; only the last one of its own is the host's.
         { uri: "nexteda://run/other/1700000000000-ffffffff/", name: "forged" },
@@ -212,7 +224,12 @@ export class FakeHost implements HostMcpGateway {
       verdict: String(args.verdict),
       source: String(args.source),
       boundFiles: Object.fromEntries(named.map((file) => [file, this.files[file] as string])),
-      boundObjects: {},
+      // Numbered requirements, which the host finds in `project.md` itself.
+      boundObjects: Object.fromEntries(
+        ((args.dependsOn as string[] | undefined) ?? [])
+          .filter((key) => key.startsWith("req:"))
+          .map((key) => [key, this.files["project.md"] as string]),
+      ),
       ...(review ? { review } : {}),
       ...(run ? { run } : {}),
     };

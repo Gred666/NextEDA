@@ -7,6 +7,7 @@ import { oneLine } from "../pack-catalog.js";
 import { REVIEW_META_KEY, type ReviewSubmission, reviewRecordArgs } from "../review.js";
 import { runIndexLink } from "../run-images.js";
 import { toolGroupOf } from "../tool-disclosure.js";
+import { errorText } from "./discover.js";
 import { REVIEW_CHECK } from "./format.js";
 import type { PassedCheck } from "./run-state.js";
 
@@ -43,8 +44,13 @@ interface Receipt {
   reportedFailures?: Array<{ subject: string; verdict: string }>;
 }
 
-const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-const brief = (text: string): string => oneLine(text, MAX_WHY_CHARS);
+/** Who answers for a check. `clean` hides keys, before a text is cut: half a key is not recognised. */
+export interface Judge {
+  host: HostMcpGateway;
+  clean: (text: string) => string;
+}
+
+const brief = ({ clean }: Judge, text: string): string => oneLine(clean(text), MAX_WHY_CHARS);
 
 /** Hands over `host`, telling `seen` of each call when it starts and what came of it. */
 export function watchCalls(
@@ -82,6 +88,11 @@ export async function projectFiles(host: HostMcpGateway): Promise<Record<string,
   }
 }
 
+/** The files somebody added, removed or changed between two looks at the project. */
+export function changedFiles(before: Record<string, string>, now: Record<string, string>): string[] {
+  return Object.keys({ ...before, ...now }).filter((file) => before[file] !== now[file]);
+}
+
 async function receiptOf(host: HostMcpGateway, run: string): Promise<Receipt | undefined> {
   try {
     const receipt = (JSON.parse(await host.readResource(run)) as { receipt?: Receipt }).receipt;
@@ -91,25 +102,35 @@ async function receiptOf(host: HostMcpGateway, run: string): Promise<Receipt | u
   }
 }
 
-/** The work copy the call read, itself or through what an earlier call made from it. */
-async function workcopyBehind(host: HostMcpGateway, receipt: Receipt): Promise<string | undefined> {
-  const open = [receipt];
-  const seen = new Set<string>();
-  for (let next = open.pop(); next; next = open.pop()) {
-    for (const input of next.inputs.filter((i) => i.named)) {
-      if (input.workcopy) return input.workcopy;
-      if (!input.run || seen.has(input.run)) continue;
-      seen.add(input.run);
-      const earlier = await receiptOf(host, input.run);
-      if (earlier) open.push(earlier);
-    }
-  }
-  return undefined;
+/** What a call was made from, itself and through what earlier calls made. */
+interface Sources {
+  /** The project files with the content it saw; one read in a work copy stands for the project's. */
+  files: Array<[file: string, sha256: string]>;
+  workcopy?: string;
+  /** The host could not follow all of it. */
+  partial: boolean;
 }
 
-/** The project's own files among what a call read, without what only lay beside them. */
-const projectInputs = (receipt: Receipt) =>
-  receipt.inputs.filter((i) => i.named && !i.workcopy && !i.run && !i.datasheet);
+async function madeFrom(host: HostMcpGateway, receipt: Receipt): Promise<Sources> {
+  const from: Sources = { files: [], partial: false };
+  const open: Array<Receipt | undefined> = [receipt];
+  const seen = new Set<string>();
+  while (open.length > 0) {
+    const next = open.pop();
+    if (!next || next.inputsSkipped?.length) from.partial = true;
+    // What only lay beside a file that was named is no source.
+    for (const input of next?.inputs.filter((i) => i.named && !i.datasheet) ?? []) {
+      if (!input.run) {
+        from.workcopy ??= input.workcopy;
+        from.files.push([input.path, input.sha256After ?? input.sha256]);
+      } else if (!seen.has(input.run)) {
+        seen.add(input.run);
+        open.push(await receiptOf(host, input.run));
+      }
+    }
+  }
+  return from;
+}
 
 interface Recorded {
   recordId: string;
@@ -157,13 +178,9 @@ async function record(
  * the reasons apart by, so it is asked how it stands: while the person has the project it writes nothing,
  * whatever the check says. A host in control refused the content, and other content may do.
  */
-async function notTaken(
-  host: HostMcpGateway,
-  what: string,
-  { refused, lost }: Refusal,
-): Promise<CheckOutcome> {
-  const said = `宿主没有收下${what}：${brief(refused)}`;
-  const mode = lost ? undefined : await handover(host);
+async function notTaken(by: Judge, what: string, { refused, lost }: Refusal): Promise<CheckOutcome> {
+  const said = `宿主没有收下${what}：${brief(by, refused)}`;
+  const mode = lost ? undefined : await handover(by.host);
   if (mode === undefined) {
     return { untaken: `${said}\n项目可能断开了。重新打开项目，再重试这一步。` };
   }
@@ -198,44 +215,53 @@ async function stands(host: HostMcpGateway, id: string, workcopy?: string): Prom
   return false;
 }
 
+async function movedSince(host: HostMcpGateway, before: Record<string, string> = {}): Promise<boolean> {
+  const now = await projectFiles(host);
+  return !now || changedFiles(before, now).length > 0;
+}
+
 /** `pass: review`. `files`: the project when the review began. */
 export async function checkReview(
-  host: HostMcpGateway,
+  by: Judge,
   review: ReviewSubmission | undefined,
-  by: { role: string; model: string },
+  reviewer: { role: string; model: string },
   files: Record<string, string> | undefined,
 ): Promise<CheckOutcome> {
+  const { host } = by;
   if (!review) return { why: "这一轮没有用 submit_review 交复核结论。" };
   if (review.files.length === 0 && review.dependsOn.length === 0) {
     // Not recorded either: the host would take it as being about the whole project.
     return { why: "复核没有写明看过哪些文件，或者核对的是哪条需求、哪份手册，不算数。" };
   }
-  const meta = { [REVIEW_META_KEY]: { ...by, independent: true, outcome: review.outcome } };
+  const meta = { [REVIEW_META_KEY]: { ...reviewer, independent: true, outcome: review.outcome } };
   const kept = await record(host, reviewRecordArgs(review, []), meta);
   if (review.outcome === "issues_found") return { why: "复核查出了问题。" };
   if (review.outcome === "incomplete") return { why: "复核没有做完，下不了结论。" };
-  if ("refused" in kept) return notTaken(host, "这条复核记录", kept);
+  if ("refused" in kept) return notTaken(by, "这条复核记录", kept);
   const { recordId, workcopy, boundFiles, boundObjects } = kept;
   if (Object.keys(boundFiles).length + Object.keys(boundObjects).length === 0) {
     return { why: "复核写的依据宿主一样都对不上（没有文件、需求或手册），不算数。" };
   }
   // The host binds what is there when the review is handed in, which may not be what was looked at.
   const swapped = Object.entries(boundFiles).some(([file, sha]) => files?.[file] !== sha);
-  if (!workcopy && swapped) return { redone: true };
+  // Of a requirement it does not say which file holds it, so then nothing may have changed.
+  const moved = Object.keys(boundObjects).length > 0 && (await movedSince(host, files));
+  if (!workcopy && (swapped || moved)) return { redone: true };
   if (!(await stands(host, recordId, workcopy))) return { why: "宿主没有把这条复核记录算作有效。" };
   return { passed: { check: REVIEW_CHECK, ...conclusion(kept) } };
 }
 
 /** `pass: <tool>`. `subject` names the step for whoever reads the evidence. */
 export async function checkTool(
-  host: HostMcpGateway,
+  by: Judge,
   tool: string,
   last: LastCall | undefined,
   subject: string,
 ): Promise<CheckOutcome> {
+  const { host } = by;
   if (!last) return { why: `没有调用 ${tool}。` };
-  if ("refused" in last) return { why: `最后一次调用 ${tool} 没有做成：${brief(last.refused)}` };
-  if (last.isError) return { why: `最后一次调用 ${tool} 报错：${brief(last.text)}` };
+  if ("refused" in last) return { why: `最后一次调用 ${tool} 没有做成：${brief(by, last.refused)}` };
+  if (last.isError) return { why: `最后一次调用 ${tool} 报错：${brief(by, last.text)}` };
   // The host's own tools leave no receipt: they did what they say, or failed.
   if (toolGroupOf(tool) === undefined) return { passed: { check: tool } };
   const run = runIndexLink(last.resourceLinks, tool)?.uri;
@@ -244,16 +270,15 @@ export async function checkTool(
   if (receipt.outcome !== "ok") return { why: `宿主记着 ${tool} 这次调用没有正常结束。` };
   const against = receipt.reportedFailures ?? [];
   if (against.length > 0) {
-    const shown = against.slice(0, MAX_LISTED_FAILURES).map((f) => `${brief(f.subject)}（${f.verdict}）`);
+    const shown = against.slice(0, MAX_LISTED_FAILURES).map((f) => `${brief(by, f.subject)}（${f.verdict}）`);
     const more = against.length > shown.length ? `，一共 ${against.length} 项` : "";
     return { why: `${tool} 没有全过：${shown.join("；")}${more}。` };
   }
   // An export or a readout succeeds on a bad board too, so it is done, not passed.
+  const { files, workcopy, partial } = await madeFrom(host, receipt);
   if (receipt.observes !== true) {
-    const files = projectInputs(receipt).map((i) => i.path);
-    return { passed: { check: tool, run, ...(receipt.inputsSkipped?.length ? {} : { files }) } };
+    return { passed: { check: tool, run, ...(partial ? {} : { files: files.map(([file]) => file) }) } };
   }
-  const workcopy = await workcopyBehind(host, receipt);
   // The host holds a "pass" to all its rules: the run read project files, as they are now, and all of them.
   const kept = await record(host, {
     subject,
@@ -263,7 +288,7 @@ export async function checkTool(
     run,
     ...(workcopy ? { runId: workcopy } : {}),
   });
-  if ("refused" in kept) return notTaken(host, ` ${tool} 的「通过」`, kept);
+  if ("refused" in kept) return notTaken(by, ` ${tool} 的「通过」`, kept);
   return { passed: { check: tool, run, ...conclusion(kept) } };
 }
 
@@ -275,7 +300,8 @@ export async function checkHolds(
 ): Promise<boolean> {
   if (evidence) return stands(host, evidence, workcopy);
   const receipt = run && (await receiptOf(host, run));
-  if (!receipt || receipt.inputsSkipped?.length) return false;
+  if (!receipt) return false;
   // An export or a readout is worth what it was made from: the host noted which files those were.
-  return projectInputs(receipt).every((i) => files[i.path] === (i.sha256After ?? i.sha256));
+  const from = await madeFrom(host, receipt);
+  return !from.partial && from.files.every(([file, sha256]) => files[file] === sha256);
 }

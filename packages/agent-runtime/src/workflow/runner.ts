@@ -15,10 +15,11 @@ import { createRedactor, type Redactor, secretValues } from "../redact.js";
 import type { ReviewSubmission } from "../review.js";
 import { LinkedRunFiles, ownRunLinks } from "../run-images.js";
 import { READ_TOOL_OUTPUT_TOOL_NAME, ToolOutputGate } from "../tool-output.js";
-import type { WorkflowFile } from "./discover.js";
+import { errorText, type WorkflowFile } from "./discover.js";
 import { REVIEW_CHECK, stepsBefore, WORKFLOW_MAX_REQUESTS, type WorkflowProblem } from "./format.js";
 import {
   type CheckOutcome,
+  changedFiles,
   checkHolds,
   checkReview,
   checkTool,
@@ -85,7 +86,6 @@ export interface OpenedWorkflow {
 const writers = new Map<string, string>();
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
-const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 export class WorkflowRunner {
   private readonly tools: ToolOutputGate;
@@ -166,6 +166,8 @@ export class WorkflowRunner {
       this.active = undefined;
       if (writers.get(projectRoot) === this.state.runId) writers.delete(projectRoot);
     }
+    // The person ended it while it was coming to a stop for another reason.
+    if (this.stopping && "cancel" in this.stopping && !this.ended) this.log({ kind: "run_cancelled" });
     return this.state;
   }
 
@@ -368,8 +370,7 @@ export class WorkflowRunner {
     if (!host) return true;
     const now = await projectFiles(host);
     if (!now) return false;
-    const before = this.state.files ?? {};
-    const changed = Object.keys({ ...before, ...now }).filter((file) => before[file] !== now[file]);
+    const changed = changedFiles(this.state.files ?? {}, now);
     if (changed.length === 0) return true;
     // What is running read the old files or the new ones; it is judged with the rest once it is through.
     await Promise.all(this.inFlight.values());
@@ -406,7 +407,8 @@ export class WorkflowRunner {
       return (outcome: LastCall) => {
         if (calls.get(tool) === open) calls.set(tool, outcome);
         if ("refused" in outcome || outcome.isError) return;
-        links.unshift(...ownRunLinks(outcome.resourceLinks, tool).map((link) => ({ tool, ...link })));
+        const own = ownRunLinks(outcome.resourceLinks, tool);
+        links.unshift(...own.map(({ uri, mimeType }) => ({ tool, uri, ...(mimeType ? { mimeType } : {}) })));
       };
     };
     let review: ReviewSubmission | undefined;
@@ -469,26 +471,27 @@ export class WorkflowRunner {
 
     const wanted = step.pass ?? [];
     const outcomes: CheckOutcome[] = [];
+    const by = host && { host, clean: this.redactor().text };
     const reviewed = () =>
-      host
-        ? checkReview(host, review, { role: role.name, model: answeredBy }, files)
+      by
+        ? checkReview(by, review, { role: role.name, model: answeredBy }, files)
         : { why: "项目没有连上，核对不了结果。" };
     for (const check of wanted) {
       const subject = `流程「${this.name}」的步骤「${id}」：${check}`;
-      if (check === REVIEW_CHECK || !host) outcomes.push(await reviewed());
-      else outcomes.push(await checkTool(host, check, calls.get(check), subject));
+      if (check === REVIEW_CHECK || !by) outcomes.push(await reviewed());
+      else outcomes.push(await checkTool(by, check, calls.get(check), subject));
     }
     // Nobody waits for this one, but the project's evidence keeps every review that was handed in.
     if (review && !wanted.includes(REVIEW_CHECK)) await reviewed();
     if (signal.aborted || outcomes.some((o) => "redone" in o)) {
       return this.log({ kind: "step_interrupted", step: id, ...after });
     }
-    const why = outcomes.flatMap((o) => ("why" in o ? [this.redactor().text(o.why)] : []));
+    const why = outcomes.flatMap((o) => ("why" in o ? [o.why] : []));
     if (why.length > 0) {
       const findings = this.handOver(id, [review?.summary, text].filter(Boolean).join("\n\n"));
       return this.log({ kind: "step_not_passed", step: id, why: why.join("\n"), findings, ...after });
     }
-    const untaken = outcomes.flatMap((o) => ("untaken" in o ? [this.redactor().text(o.untaken)] : []));
+    const untaken = outcomes.flatMap((o) => ("untaken" in o ? [o.untaken] : []));
     if (untaken.length > 0) {
       return this.log({ kind: "step_untaken", step: id, why: untaken.join("\n"), ...after });
     }
