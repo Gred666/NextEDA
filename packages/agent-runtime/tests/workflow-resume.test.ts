@@ -116,6 +116,24 @@ describe("a run the application was closed on", () => {
     expect(later.started()).toEqual(["ship"]);
   });
 
+  it("still waits for the record the host did not take", async () => {
+    const b = bed({
+      script: ({ step }) => {
+        if (step === "review") b.host.baton = "user_editing";
+        return undefined;
+      },
+    });
+    const runner = await start(FLOW, b.options);
+    expect((await runner.run()).paused?.reason).toBe("host");
+    b.host.baton = "host_controlled";
+    const later = reopened(b);
+    const again = opened(await resume(later, runner));
+    expect(again.state).toEqual(runner.state);
+    expect(again.retry("review")).toBeUndefined();
+    expect((await again.run()).paused?.reason).toBe("confirm");
+    expect(later.started()).toEqual(["review"]);
+  });
+
   it("reviews again and asks again when files changed meanwhile, but not over its own changes", async () => {
     const b = bed({
       script: ({ step, request }) => {
