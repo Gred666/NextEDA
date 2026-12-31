@@ -183,7 +183,7 @@ describe("execProjectCommand: background processes and timely return", { timeout
     expect(elapsed).toBeLessThan(10_000);
   });
 
-  it("returns on time after a 3s timeout even when a detached descendant holds stdout open", async () => {
+  it("returns on time after an 8s timeout even when a detached descendant holds stdout open", async () => {
     const dir = makeTempDir();
     const pidFile = path.join(dir, "bg-timeout.pid");
     const bgScript = writeBgScript(dir, "bg-timeout.cjs", 20_000, "bg_alive\n");
@@ -206,7 +206,8 @@ describe("execProjectCommand: background processes and timely return", { timeout
       guard: "none",
       projectRoot: dir,
       command: `${JSON.stringify(process.execPath)} ${JSON.stringify(parentScript)} ${JSON.stringify(bgScript)} ${JSON.stringify(pidFile)}`,
-      timeoutMs: 3_000,
+      // Stopping the command also ends the program on Windows: it needs time to report before that.
+      timeoutMs: 8_000,
     });
     const elapsed = Date.now() - started;
 
@@ -216,16 +217,16 @@ describe("execProjectCommand: background processes and timely return", { timeout
     expect(res.executed).toBe(true);
     expect(res.timedOut).toBe(true);
     expect(res.note).toBeUndefined();
-    // Must return within 3 s after the 3 s timeout, never hanging for 20 s.
-    expect(elapsed).toBeGreaterThanOrEqual(2_800);
-    expect(elapsed).toBeLessThan(6_000);
+    // Must return within 3 s after the 8 s timeout, never hanging for 20 s.
+    expect(elapsed).toBeGreaterThanOrEqual(7_800);
+    expect(elapsed).toBeLessThan(11_000);
 
     forceKillPid(bgPid);
     await new Promise((r) => setTimeout(r, 100));
     expect(isPidAlive(bgPid)).toBe(false);
   });
 
-  it("returns on time after a 2s abort even when a detached descendant holds stdout open", async () => {
+  it("returns on time after an abort even when a detached descendant holds stdout open", async () => {
     const dir = makeTempDir();
     const pidFile = path.join(dir, "bg-abort.pid");
     const bgScript = writeBgScript(dir, "bg-abort.cjs", 20_000, "bg_alive\n");
@@ -244,78 +245,16 @@ describe("execProjectCommand: background processes and timely return", { timeout
     );
 
     const controller = new AbortController();
-    setTimeout(() => controller.abort(), 2_000);
-
-    const started = Date.now();
-    const res = await execProjectCommand(new PolicyEngine(), {
+    const running = execProjectCommand(new PolicyEngine(), {
       guard: "none",
       projectRoot: dir,
       command: `${JSON.stringify(process.execPath)} ${JSON.stringify(parentScript)} ${JSON.stringify(bgScript)} ${JSON.stringify(pidFile)}`,
       timeoutMs: 20_000,
       signal: controller.signal,
     });
-    const elapsed = Date.now() - started;
-
+    // Stop only once the program holds stdout: on Windows stopping ends it, started or not.
     const bgPid = await waitForPidFile(pidFile);
     leakedPids.push(bgPid);
-
-    expect(res.executed).toBe(true);
-    expect(res.aborted).toBe(true);
-    expect(res.timedOut).toBe(false);
-    expect(res.note).toBeUndefined();
-    expect(elapsed).toBeGreaterThanOrEqual(1_800);
-    expect(elapsed).toBeLessThan(5_000);
-
-    forceKillPid(bgPid);
-    await new Promise((r) => setTimeout(r, 100));
-    expect(isPidAlive(bgPid)).toBe(false);
-  });
-
-  it("returns on time when stopped even when an orphaned descendant survives tree-kill holding stdout", async () => {
-    const dir = makeTempDir();
-    const pidFile = path.join(dir, "bg-orphan.pid");
-    const bgScript = writeBgScript(dir, "bg-orphan.cjs", 20_000, "orphan_alive\n");
-    // Intermediate process spawns bgScript and exits immediately so bgScript's parent PID is dead
-    // and `taskkill /pid <parent> /t /f` cannot reach it while it still holds stdout open.
-    const middleScript = path.join(dir, "middle-orphan.cjs");
-    writeFileSync(
-      middleScript,
-      [
-        'const { spawn } = require("node:child_process");',
-        "const child = spawn(process.execPath, [process.argv[2], process.argv[3]], {",
-        '  detached: true, stdio: ["ignore", 1, 2], windowsHide: true',
-        "});",
-        "child.unref();",
-        "process.exit(0);",
-      ].join("\n"),
-      "utf8",
-    );
-    const parentScript = path.join(dir, "parent-orphan.cjs");
-    writeFileSync(
-      parentScript,
-      [
-        'const { spawnSync } = require("node:child_process");',
-        'spawnSync(process.execPath, [process.argv[2], process.argv[3], process.argv[4]], { stdio: "inherit", windowsHide: true });',
-        'require("node:fs").writeFileSync(process.argv[5], "");',
-        "setTimeout(() => {}, 20000);",
-      ].join("\n"),
-      "utf8",
-    );
-
-    const orphanedFile = path.join(dir, "orphaned");
-    const controller = new AbortController();
-    const running = execProjectCommand(new PolicyEngine(), {
-      guard: "none",
-      projectRoot: dir,
-      command: [process.execPath, parentScript, middleScript, bgScript, pidFile, orphanedFile]
-        .map((part) => JSON.stringify(part))
-        .join(" "),
-      timeoutMs: 20_000,
-      signal: controller.signal,
-    });
-    const bgPid = await waitForPidFile(pidFile);
-    leakedPids.push(bgPid);
-    await vi.waitUntil(() => existsSync(orphanedFile), { timeout: 8_000 });
 
     const stopped = Date.now();
     controller.abort();
@@ -324,14 +263,86 @@ describe("execProjectCommand: background processes and timely return", { timeout
 
     expect(res.executed).toBe(true);
     expect(res.aborted).toBe(true);
+    expect(res.timedOut).toBe(false);
     expect(res.note).toBeUndefined();
     expect(elapsed).toBeLessThan(3_000);
-    expect(isPidAlive(bgPid)).toBe(true);
 
     forceKillPid(bgPid);
     await new Promise((r) => setTimeout(r, 100));
     expect(isPidAlive(bgPid)).toBe(false);
   });
+
+  it.each(["timeout", "abort"])(
+    "returns on time after %s even when an orphaned descendant survives tree-kill holding stdout",
+    async (stop) => {
+      const dir = makeTempDir();
+      const pidFile = path.join(dir, "bg-orphan.pid");
+      const bgScript = writeBgScript(dir, "bg-orphan.cjs", 20_000, "orphan_alive\n");
+      // Intermediate process spawns bgScript and exits immediately so bgScript's parent PID is dead
+      // and `taskkill /pid <parent> /t /f` cannot reach it while it still holds stdout open.
+      const middleScript = path.join(dir, "middle-orphan.cjs");
+      writeFileSync(
+        middleScript,
+        [
+          'const { spawn } = require("node:child_process");',
+          "const child = spawn(process.execPath, [process.argv[2], process.argv[3]], {",
+          '  detached: true, stdio: ["ignore", 1, 2], windowsHide: true',
+          "});",
+          "child.unref();",
+          "process.exit(0);",
+        ].join("\n"),
+        "utf8",
+      );
+      const parentScript = path.join(dir, "parent-orphan.cjs");
+      writeFileSync(
+        parentScript,
+        [
+          'const { spawnSync } = require("node:child_process");',
+          'spawnSync(process.execPath, [process.argv[2], process.argv[3], process.argv[4]], { stdio: "inherit", windowsHide: true });',
+          'require("node:fs").writeFileSync(process.argv[5], "");',
+          "setTimeout(() => {}, 20000);",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const orphanedFile = path.join(dir, "orphaned");
+      const controller = new AbortController();
+      // A timeout cannot be fired from here: it has to leave the programs time to get there.
+      const timeoutMs = stop === "timeout" ? 8_000 : 20_000;
+      let stopped = Date.now() + timeoutMs;
+      const running = execProjectCommand(new PolicyEngine(), {
+        guard: "none",
+        projectRoot: dir,
+        command: [process.execPath, parentScript, middleScript, bgScript, pidFile, orphanedFile]
+          .map((part) => JSON.stringify(part))
+          .join(" "),
+        timeoutMs,
+        signal: controller.signal,
+      });
+      if (stop === "abort") {
+        leakedPids.push(await waitForPidFile(pidFile));
+        await vi.waitUntil(() => existsSync(orphanedFile), { timeout: 8_000 });
+        stopped = Date.now();
+        controller.abort();
+      }
+      const res = await running;
+      const elapsed = Date.now() - stopped;
+      const bgPid = await waitForPidFile(pidFile);
+      leakedPids.push(bgPid);
+
+      expect(existsSync(orphanedFile)).toBe(true);
+      expect(res.executed).toBe(true);
+      expect(res.timedOut).toBe(stop === "timeout");
+      expect(res.aborted).toBe(stop === "abort" ? true : undefined);
+      expect(res.note).toBeUndefined();
+      expect(elapsed).toBeLessThan(3_000);
+      expect(isPidAlive(bgPid)).toBe(true);
+
+      forceKillPid(bgPid);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(isPidAlive(bgPid)).toBe(false);
+    },
+  );
 
   it("cancels the post-exit wait immediately when aborted after the parent exited", async () => {
     const dir = makeTempDir();

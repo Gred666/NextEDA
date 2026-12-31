@@ -22,9 +22,9 @@ Node `child_process.spawn` 的 `exit` 在主进程退出时触发，但 `close` 
 
 守它的测试：`packages/agent-runtime/tests/exec-output.test.ts` 的 `returns ~2s after normal exit when a background process keeps stdout open, without killing it`；`packages/agent-runtime/tests/exec-output.test.ts` 的 `lets the background process it leaves behind go on printing`
 
-测这类场景时别按固定时间猜后台程序起来没有：慢机器上它晚一两秒才写出自己的进程号，等不到就不去结束它，它占着测试文件夹，清理重试超过 10 秒，报 `Hook timed out`；场景根本没成立时测试还会空过。等它写出进程号再往下走，等不到就报错（2027-01-01，把后台程序拖慢 1.5 秒复现）。
+测这类场景时别按固定时间猜后台程序起来没有：慢机器上它晚一两秒才写出自己的进程号，等不到就不去结束它，它占着测试文件夹，清理重试超过 10 秒，报 `Hook timed out`；场景根本没成立时测试还会空过。等它写出进程号再往下走，等不到就报错（2027-01-01，把后台程序拖慢 1.5 秒复现）。超时和取消也要排在它写出进程号之后：Windows 上 `taskkill /t` 会把还没来得及写的后台程序一起结束，固定 2 秒取消那条在拖慢 2.5 秒时就等不到进程号。取消等看到进程号再发；超时没法从外面触发，时限给到和等进程号的上限一样（8 秒）。
 
-守它的测试：`packages/agent-runtime/tests/exec-output.test.ts` 的 `returns on time when stopped even when an orphaned descendant survives tree-kill holding stdout`
+守它的测试：`packages/agent-runtime/tests/exec-output.test.ts` 的 `returns on time after %s even when an orphaned descendant survives tree-kill holding stdout`
 
 ## 追加式 JSONL 的末行可能是半条
 
