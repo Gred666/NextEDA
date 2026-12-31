@@ -1829,32 +1829,7 @@ export class LeadEngineerAgent {
     const subagentRunId = randomUUID();
     // Resolve target cleanly without leaking the primary agent's credentials or baseUrl across providers.
     const routed = this.router?.resolveRoleTarget(profile.name, brief.length, profile.model);
-    const sameProviderAsLead = !routed || routed.provider === this.target.provider;
-    const subTarget: TurnTarget = routed
-      ? {
-          provider: routed.provider,
-          model: routed.model,
-          effort: routed.effort ?? this.target.effort,
-          // The lead's level on another model was never picked for it (see `resolveEffort`).
-          ...(routed.effort === undefined &&
-          (routed.model !== this.target.model || routed.provider !== this.target.provider)
-            ? { effortInherited: true }
-            : {}),
-          ...(sameProviderAsLead && this.target.apiKey ? { apiKey: this.target.apiKey } : {}),
-          ...(sameProviderAsLead && this.target.wireApi ? { wireApi: this.target.wireApi } : {}),
-          ...(sameProviderAsLead && this.target.baseUrl ? { baseUrl: this.target.baseUrl } : {}),
-          ...(sameProviderAsLead && this.target.headers ? { headers: { ...this.target.headers } } : {}),
-          ...(sameProviderAsLead && this.target.compat ? { compat: { ...this.target.compat } } : {}),
-          ...(this.target.maxTokens !== undefined ? { maxTokens: this.target.maxTokens } : {}),
-          ...(this.target.promptCache !== undefined ? { promptCache: this.target.promptCache } : {}),
-          ...(this.target.promptCacheTtl !== undefined ? { promptCacheTtl: this.target.promptCacheTtl } : {}),
-          ...(sameProviderAsLead && this.target.openaiCacheParams
-            ? { openaiCacheParams: this.target.openaiCacheParams }
-            : {}),
-          promptCacheKey: this.cacheKeyFor(profile.name),
-        }
-      : // Its own session key, as on the routed path: a gateway keeps it on one provider, OpenAI caches its prefix.
-        { ...this.target, promptCacheKey: this.cacheKeyFor(profile.name) };
+    const subTarget = subagentTarget(this.target, routed, this.cacheKeyFor(profile.name));
 
     const run = { role: profile.name, runId: subagentRunId };
     if (parentCallId) this.record({ kind: "run_start", ...run });
@@ -1914,6 +1889,39 @@ export class LeadEngineerAgent {
     }
     return reply;
   }
+}
+
+/**
+ * What a subagent's requests go out with. `base` is the lead's target: its key, address and headers stay
+ * with its own vendor. The subagent has its own session key, so that a gateway keeps it on one provider and
+ * OpenAI caches its prefix.
+ */
+export function subagentTarget(
+  base: TurnTarget,
+  routed: RouteTarget | undefined,
+  promptCacheKey: string,
+): TurnTarget {
+  if (!routed) return { ...base, promptCacheKey };
+  const own = routed.provider === base.provider;
+  return {
+    provider: routed.provider,
+    model: routed.model,
+    effort: routed.effort ?? base.effort,
+    // The lead's level on another model was never picked for it (see `resolveEffort`).
+    ...(routed.effort === undefined && (routed.model !== base.model || !own)
+      ? { effortInherited: true }
+      : {}),
+    ...(own && base.apiKey ? { apiKey: base.apiKey } : {}),
+    ...(own && base.wireApi ? { wireApi: base.wireApi } : {}),
+    ...(own && base.baseUrl ? { baseUrl: base.baseUrl } : {}),
+    ...(own && base.headers ? { headers: { ...base.headers } } : {}),
+    ...(own && base.compat ? { compat: { ...base.compat } } : {}),
+    ...(base.maxTokens !== undefined ? { maxTokens: base.maxTokens } : {}),
+    ...(base.promptCache !== undefined ? { promptCache: base.promptCache } : {}),
+    ...(base.promptCacheTtl !== undefined ? { promptCacheTtl: base.promptCacheTtl } : {}),
+    ...(own && base.openaiCacheParams ? { openaiCacheParams: base.openaiCacheParams } : {}),
+    promptCacheKey,
+  };
 }
 
 export interface SubAgentRunOptions {
