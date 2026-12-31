@@ -68,6 +68,8 @@ export interface ProgressiveToolsOptions {
   maxDirectoryChars?: number;
   /** When a plugin group has <= this many tools, matching any one activates the whole group (default 4). */
   autoGroupMaxSize?: number;
+  /** Tools the task can't be done without: never deferred, so nobody has to search for them first. */
+  alwaysActive?: readonly string[];
 }
 
 const DEFAULTS = {
@@ -342,7 +344,8 @@ export class ToolDisclosureSession {
     const core: ToolSpec[] = [];
     const deferred: ToolSpec[] = [];
     for (const tool of allAllowed) {
-      (toolGroupOf(tool.name) === undefined ? core : deferred).push(tool);
+      const isCore = toolGroupOf(tool.name) === undefined || opts.alwaysActive?.includes(tool.name);
+      (isCore ? core : deferred).push(tool);
     }
     if (deferred.length === 0) {
       return dormantPlan(allAllowed);
