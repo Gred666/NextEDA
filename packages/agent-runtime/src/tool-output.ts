@@ -100,7 +100,7 @@ export class ToolOutputGate {
     this.exempt = new Set([READ_TOOL_OUTPUT_TOOL_NAME, ...(options.exemptTools ?? [])]);
     if (options.untrustedReadonly) {
       this.outputsRoot = options.readonlyCacheDir
-        ? resolveCacheOutputsRoot(options.projectRoot, options.readonlyCacheDir)
+        ? inCache(options.projectRoot, options.readonlyCacheDir, "tool-outputs")
         : null;
     } else {
       this.outputsRoot = path.join(options.projectRoot, ".nexteda", "tool-outputs");
@@ -188,7 +188,8 @@ export class ToolOutputGate {
   private write(callId: string, text: string, isJson: boolean): string {
     const root = this.outputsRoot as string;
     const sessionDir = path.join(root, this.sessionId);
-    this.ensureDirs(root, sessionDir);
+    const own = this.untrustedReadonly ? [] : [path.join(this.projectRoot, ".nexteda")];
+    ensureRealDirs([...own, root, sessionDir]);
     const safeCallId = callId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 60) || "call";
     const hash = createHash("sha256").update(text).digest("hex").slice(0, 12);
     const fileName = `${safeCallId}-${hash}.${isJson ? "json" : "txt"}`;
@@ -200,22 +201,20 @@ export class ToolOutputGate {
     }
     return `${this.sessionId}/${fileName}`;
   }
+}
 
-  private ensureDirs(outputsRoot: string, sessionDir: string): void {
-    const chain = this.untrustedReadonly
-      ? [outputsRoot, sessionDir]
-      : [path.join(this.projectRoot, ".nexteda"), outputsRoot, sessionDir];
-    for (const dir of chain) {
-      const stat = tryLstat(dir);
-      if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) {
+/** Creates the folders one after the other, and refuses any that leads elsewhere through a link. */
+export function ensureRealDirs(chain: readonly string[]): void {
+  for (const dir of chain) {
+    const stat = tryLstat(dir);
+    if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) {
+      throw new Error(`refusing symlinked or non-directory path ${dir}`);
+    }
+    if (!stat) {
+      mkdirSync(dir, { recursive: true });
+      const created = lstatSync(dir);
+      if (created.isSymbolicLink() || !created.isDirectory()) {
         throw new Error(`refusing symlinked or non-directory path ${dir}`);
-      }
-      if (!stat) {
-        mkdirSync(dir, { recursive: true });
-        const created = lstatSync(dir);
-        if (created.isSymbolicLink() || !created.isDirectory()) {
-          throw new Error(`refusing symlinked or non-directory path ${dir}`);
-        }
       }
     }
   }
@@ -319,14 +318,15 @@ function searchText(content: string, words: readonly string[], where: string, li
   return [`[${where}: ${total}${note}]`, ...hits].join("\n");
 }
 
-function resolveCacheOutputsRoot(projectRoot: string, cacheDir: string): string {
+/** A folder of the application's cache, for a session that must not write into the project. */
+export function inCache(projectRoot: string, cacheDir: string, folder: string): string {
   const rel = path.relative(path.resolve(projectRoot), path.resolve(cacheDir));
   // "..cache" is a child folder, not the parent: compare the first path segment, not a prefix
   const outside = rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
   if (!outside) {
     throw new Error(`readonlyCacheDir must be outside the project root: ${cacheDir}`);
   }
-  return path.join(path.resolve(cacheDir), "tool-outputs");
+  return path.join(path.resolve(cacheDir), folder);
 }
 
 function tryLstat(target: string) {
