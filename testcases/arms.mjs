@@ -194,7 +194,7 @@ export function compareArms(a, b, rule) {
 export const ARM_NOTES = [
   `- 三组：A ${ARMS.A}；B ${ARMS.B}；C ${ARMS.C}。`,
   '- A 组代表「同一运行时去掉 NextEDA 部件」，不代表 Claude Code 之类成品客户端的水平。',
-  '- A、B 组只有工程目录里的本地命令：`>` 重定向这类改文件的命令要审批，对照里审批一律回答不，所以不能写草稿文件；这三个用例只要求在回复里给结论，不影响答题。',
+  '- A、B 组只有工程目录里的本地命令，要审批的一律回答不：联网、写或删工程文件；macOS、Linux 上改普通文件也要审批，所以那里不能写草稿文件，Windows 上能写。这三个用例只要求在回复里给结论，不影响答题。',
 ];
 
 /** The summary of a directory of records, as Markdown: every run listed, then the rule's verdicts. */

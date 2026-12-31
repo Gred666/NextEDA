@@ -224,7 +224,7 @@ function TrustDialog({
           信任后，助手可以在这个文件夹里运行本机命令，并把对话、工作副本写进其中的 .nexteda 目录。
         </p>
         <p className={styles.dialogBody}>
-          联网发送、删除或覆盖文件、修改原生 EDA 工程、下单付款，仍然每次都先问你。
+          联网发送、改动或删除工程文件、下单付款，仍然每次都先问你。在 Windows 上，改动或删除普通文件不问。
         </p>
         <p className={styles.dialogBody}>
           只信任你自己的、来源可靠的项目：别人的文件夹里可能藏着会被运行的脚本。

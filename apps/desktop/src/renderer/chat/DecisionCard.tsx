@@ -7,7 +7,8 @@ import { Refs } from "./Markdown";
 type Decision = Extract<AgentPart, { type: "decision" }>;
 
 const CATEGORY_TITLE: Record<Decision["category"], string> = {
-  native_eda_write: "写入原生 EDA 工程",
+  // 也用在 `rm -rf`、`git reset --hard` 上：不知道里面有没有工程，所以说「可能」
+  native_eda_write: "可能改动或删掉工程文件",
   external_network_upload: "把内容发到外部",
   destructive_file_op: "删除或覆盖文件",
   account_order_payment: "账号、下单或付款",

@@ -24,6 +24,10 @@ describe("决策卡的标题", () => {
     expect(cardText({ category: "external_network_upload", action: "curl https://x", summary: "" })).toEqual({
       title: "把内容发到外部：curl https://x",
     });
+    // 删文件夹、git 丢改动和直接写工程的命令同一类：标题对哪一种都得说得通
+    expect(cardText({ category: "native_eda_write", action: "rm -rf build", summary: "" }).title).toBe(
+      "可能改动或删掉工程文件：rm -rf build",
+    );
   });
 });
 
