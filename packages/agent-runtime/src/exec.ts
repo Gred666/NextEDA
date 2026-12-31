@@ -122,11 +122,15 @@ export async function execProjectCommand(
     };
   }
 
+  const needsGuard = process.platform === "win32" && options.guard !== "none";
+  const guard = needsGuard && options.guard !== "none" ? options.guard : undefined;
   const auth = await policy.authorizeCommand(
     options.command,
     `Run local command in project directory: ${options.command}`,
     options.approvalEpoch,
     options.withdrawn,
+    // Below, a command given a guard runs under it or not at all, so fewer questions are safe.
+    guard !== undefined,
   );
   if (!auth.approved) {
     return {
@@ -167,8 +171,7 @@ export async function execProjectCommand(
     };
   }
 
-  const guarded = process.platform === "win32" && options.guard !== "none";
-  if (guarded && !options.guard) {
+  if (needsGuard && !guard) {
     return {
       executed: false,
       exitCode: null,
@@ -195,7 +198,6 @@ export async function execProjectCommand(
   return new Promise<ExecCommandResult>((resolve, reject) => {
     // Python writes pipes in the ANSI code page (GBK on Chinese Windows) and dies on characters like "µ" it lacks.
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONIOENCODING: "utf-8" };
-    const guard = guarded && options.guard !== "none" ? options.guard : undefined;
     for (const name of guard?.hiddenEnv ?? []) delete env[name];
     const spawnOptions = {
       cwd,
