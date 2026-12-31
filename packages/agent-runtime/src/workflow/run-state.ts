@@ -66,14 +66,16 @@ export interface StepState {
 
 export type RunLimits = Required<Omit<WorkflowLimits, "cost">> & Pick<WorkflowLimits, "cost">;
 
-/** Why a run stands still: `confirm` when a step asks the person, `person` when they stopped it. */
-export type PauseReason = "confirm" | "person" | "budget" | "failed" | "not_passed" | "host";
+/** Why a run stands still: `confirm` a step asks the person, `person` they stopped it, `closed` the application was. */
+export type PauseReason = "confirm" | "person" | "closed" | "budget" | "failed" | "not_passed" | "host";
 
 export type ConfirmChoice = "approve" | "redo" | "cancel";
 
 type Entry =
   | {
       kind: "run_started";
+      /** Of this format; a later one is not read. */
+      version: 1;
       runId: string;
       /** The file's name without `.yaml`. */
       id: string;
