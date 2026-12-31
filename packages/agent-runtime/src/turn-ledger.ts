@@ -16,7 +16,7 @@ import { SESSION_ID_RE, tryLstat } from "./session.js";
 
 export type TurnEndReason = "completed" | "stopped_by_user" | "failed" | "step_limit" | "repeated_failures";
 
-interface Ending {
+export interface Ending {
   reason: TurnEndReason;
   /** The vendor's HTTP status, when the failure had one. */
   status?: number;
@@ -32,6 +32,8 @@ export type LedgerEntry =
       provider: string;
       model: string;
       ms: number;
+      /** The request asked the lead to do what its last reply had only announced. */
+      nudged?: true;
       finish: "end" | "tool_calls" | "output_limit";
       inputTokens?: number;
       outputTokens?: number;

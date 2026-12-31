@@ -1,5 +1,6 @@
 import { replaceInspectedImages } from "./images.js";
 import type { NeutralMessage, ToolSpec, UserBlock } from "./models/types.js";
+import { isNudge } from "./unfinished-nudge.js";
 
 /**
  * Context compaction by hysteresis. Every vendor caches by exact prefix, so rewriting old messages a
@@ -341,7 +342,7 @@ function foldInto(
   for (const msg of folded) {
     if (msg.role === "user") {
       const text = msg.blocks
-        .filter((b): b is Extract<UserBlock, { type: "text" }> => b.type === "text")
+        .filter((b): b is Extract<UserBlock, { type: "text" }> => b.type === "text" && !isNudge(b))
         .map((b) => b.text.trim())
         .filter(Boolean)
         .join("\n");
@@ -416,7 +417,7 @@ export function foldTranscript(folded: readonly NeutralMessage[], earlier: reado
   const entries = earlier.length > 0 ? [`Earlier folded messages: ${earlier.join(" ")}`] : [];
   for (const msg of folded) {
     for (const block of msg.blocks) {
-      if (block.type === "text") entries.push(`[${msg.role}] ${block.text}`);
+      if (block.type === "text") entries.push(isNudge(block) ? block.text : `[${msg.role}] ${block.text}`);
       else if (block.type === "image") entries.push(`[${msg.role}] (image)`);
       else if (block.type === "tool_call") {
         entries.push(`[call] ${block.name} ${clip(JSON.stringify(block.arguments), CALL_ARGS_MAX_CHARS)}`);
