@@ -311,7 +311,7 @@ export class AgentSession {
       return;
     }
     if (event.type === "unfinished_nudge_failed") {
-      const text = `提醒后没有接上：${this.reason(event)}说「继续」可以接着做。`;
+      const text = `提醒后没有接上：${this.reason(event)}之后说「继续」就能接着做。`;
       this.sendInTurn({ type: "turn/event", turnId, event: { kind: "notice", text } });
       return;
     }
