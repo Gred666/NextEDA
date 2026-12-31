@@ -138,8 +138,7 @@ export class AgentSession {
     }[last.reason];
     let text = why;
     if (last.reason === "failed") {
-      const error = Object.assign(new Error(last.message), { status: last.status });
-      text += this.redact(this.explain(error).message).replace(/^这一轮没有做完。/, "");
+      text += this.reason(last);
     }
     // 一步模型回复都没有的话，这句话没存进对话
     if (!last.answered && last.said) {
@@ -151,6 +150,12 @@ export class AgentSession {
     }
     const onPurpose = last.reason === "stopped_by_user" || last.reason === "step_limit";
     return { mark: onPurpose ? "off" : "fail", text };
+  }
+
+  /** 运行时记下的失败，换成给用户看的原因 */
+  private reason({ message, status }: { message?: string; status?: number }): string {
+    const error = Object.assign(new Error(message), { status });
+    return this.redact(this.explain(error).message).replace(/^这一轮没有做完。/, "");
   }
 
   /** 还没回答的决策卡：新接上的端口（页面重载）要重新看到 */
@@ -305,6 +310,11 @@ export class AgentSession {
       });
       return;
     }
+    if (event.type === "unfinished_nudge_failed") {
+      const text = `提醒后没有接上：${this.reason(event)}说「继续」可以接着做。`;
+      this.sendInTurn({ type: "turn/event", turnId, event: { kind: "notice", text } });
+      return;
+    }
     const signal = toTurnSignal(event);
     if (signal) this.sendInTurn({ type: "turn/signal", turnId, signal });
     const mapped = toTurnEvent(event);
@@ -438,6 +448,8 @@ export function toTurnSignal(event: AgentEvent): TurnSignal | undefined {
     case "subagent_started":
     case "subagent_finished":
       return { kind: event.type, name: event.name, depth: event.depth };
+    case "unfinished_nudge":
+      return { kind: event.type, role: event.role };
     default:
       return undefined;
   }

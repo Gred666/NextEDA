@@ -127,8 +127,14 @@ export interface RolesReport {
   projectRolesOff: boolean;
 }
 
-/** 对话里说过的一句话；`fold` 是更早的部分从给模型的历史里整理走的地方（和运行时的同名类型一致） */
-export type TranscriptEntry = { role: "user" | "assistant"; text: string } | { role: "fold" };
+/**
+ * 对话里说过的一句话；`fold` 是更早的部分从给模型的历史里整理走的地方，`nudge` 是主程说了要做却停下、
+ * 运行时提醒过它的地方（和运行时的同名类型一致）
+ */
+export type TranscriptEntry =
+  | { role: "user" | "assistant"; text: string }
+  | { role: "fold" }
+  | { role: "nudge" };
 
 /** 在跑的一轮的一条消息，重载的窗口按顺序过一遍。`decision/answered` 是这张卡在原来的窗口里答过了 */
 export type TurnReplay =
@@ -264,7 +270,8 @@ export type TurnSignal =
   | { kind: "model_switched"; role: string; from: ModelRef; to: ModelRef }
   | ({ kind: "images_withheld"; role: string; count: number } & ModelRef)
   | ({ kind: "optional_fields_dropped"; role: string; fields: string[] } & ModelRef)
-  | { kind: "subagent_started" | "subagent_finished"; name: string; depth: number };
+  | { kind: "subagent_started" | "subagent_finished"; name: string; depth: number }
+  | { kind: "unfinished_nudge"; role: string };
 
 export type TurnOutcome = "done" | "aborted" | "failed";
 

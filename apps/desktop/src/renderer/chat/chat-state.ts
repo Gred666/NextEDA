@@ -12,6 +12,7 @@ import type {
   TranscriptEntry,
   TurnEvent,
   TurnOutcome,
+  TurnSignal,
   UnfinishedTurn,
   WorkerState,
 } from "../../shared/agent-protocol";
@@ -106,6 +107,8 @@ export interface ChatState {
 
 /** 整理历史的地方：进行中和重开后写同一句 */
 const FOLD_LINE: AgentPart = { type: "notice", text: "更早的对话已整理成要点，原话都还在上面" };
+/** 主程说了要做却停下、运行时提醒它的地方：同样进行中和重开后写同一句 */
+const NUDGE_LINE: AgentPart = { type: "notice", text: "说了要做却停下了，已自动提醒一次" };
 
 export type ChatAction =
   | { type: "worker"; state: WorkerState }
@@ -299,13 +302,9 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
       cancelling: mine ? false : state.cancelling,
     };
   }
-  // 子助手整理的是自己的历史，和这场对话无关
-  const folded =
-    message.type === "turn/signal" &&
-    message.signal.kind === "context_compacted" &&
-    message.signal.role === "lead";
   // 界面还没用到的消息只忽略，别当成对话事件处理
-  if (message.type !== "turn/event" && !folded) return state;
+  if (message.type !== "turn/event" && message.type !== "turn/signal") return state;
+  if (message.type === "turn/signal" && !hasLine(message.signal)) return state;
   const current = state.items.find((i) => i.kind === "agent" && i.id === message.turnId);
   // 这一轮已经有结局（比如 Worker 崩溃把它标成了失败）：按帧合并的队列里滞后的事件不能让它复活
   if (current && current.kind === "agent" && current.status !== "streaming") return state;
@@ -329,12 +328,18 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
       i.kind === "agent" && i.id === message.turnId
         ? message.type === "turn/event"
           ? applyEvent(i, message.event, message.at ?? at)
-          : addFoldLine(i)
+          : message.signal.kind === "unfinished_nudge"
+            ? { ...i, parts: [...i.parts, NUDGE_LINE] }
+            : addFoldLine(i)
         : i,
     ),
     activeTurnId: state.activeTurnId ?? message.turnId,
   };
 }
+
+/** 对话里要写一行的信号。子助手整理的是自己的历史，和这场对话无关 */
+const hasLine = (signal: TurnSignal): boolean =>
+  signal.kind === "unfinished_nudge" || (signal.kind === "context_compacted" && signal.role === "lead");
 
 /** 整理发生在请求这一步之前，信号却在回复之后才到：放到这一步的话前面，和重开后的顺序一样 */
 function addFoldLine(item: Extract<ChatItem, { kind: "agent" }>): ChatItem {
@@ -350,7 +355,8 @@ function restored(transcript: readonly TranscriptEntry[]): ChatItem[] {
       items.push({ kind: "user", id: `h-u${n}`, text: entry.text });
       continue;
     }
-    const part: AgentPart = entry.role === "fold" ? FOLD_LINE : { type: "text", text: entry.text };
+    const part: AgentPart =
+      "text" in entry ? { type: "text", text: entry.text } : entry.role === "fold" ? FOLD_LINE : NUDGE_LINE;
     const last = items.at(-1);
     if (last?.kind === "agent") last.parts.push(part);
     else items.push({ kind: "agent", id: `h-a${n}`, parts: [part], status: "done", thinking: false });
