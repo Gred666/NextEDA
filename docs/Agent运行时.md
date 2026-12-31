@@ -362,7 +362,7 @@ pnpm -C packages/agent-runtime test
 
 **说过的话另记一份**（alma 借鉴第 10 项，2026-12-26）
 
-- 历史是给模型的，整理后开头是交接单；界面要的是说过什么。`getTranscript()` 返回另记的一份：用户和助手的文字按顺序排，整理过的地方插一条 `fold`。工具调用、思考、图片不进。没有会话文件（只读项目）时也记，刷新窗口不丢。
+- 历史是给模型的，整理后开头是交接单；界面要的是说过什么。`getTranscript()` 返回另记的一份：用户和助手的文字按顺序排，整理过的地方插一条 `fold`，提醒过的地方插一条 `nudge`（见「说了要做却停下，提醒一次」）。工具调用、思考、图片不进。没有会话文件（只读项目）时也记，刷新窗口不丢。
 - 载入时 `JsonlSessionStore.load()` 在读记录的同一遍里建好它，不多读文件。
 - 一个坑：新的一句话刚好触发整理时，它不单独写一条消息记录，只在那条 `compaction` 记录的快照末尾（可能和交接单在同一条消息里；上一轮停在工具中间的话，还和工具结果在一起）。读法：交接单开头的 `fold N` 比前面见过的大，才是一次新整理，取快照最后一条用户消息里除交接单以外的文字。修复会话写的快照编号不变，什么都不加。
 - 实测 `load()`（中位数，改前 → 改后）：142 条 2.6–2.9 → 3.7–3.9 ms；2000 条 18.6 MB 79–89 → 71–80 ms；2000 句纯对话 4.1–4.6 → 4.9–5.7 ms。
@@ -822,7 +822,7 @@ SDK 自带的重试关掉：它们等的时候什么都不说。只留这一层�
 | `kind` | 什么时候写 | 字段（都另带 `turnId`、`ts`） |
 |---|---|---|
 | `turn_start` | 一轮开始，第一次请求之前 | `text`（藏过密钥的原话）、`images`、`role`、`provider`、`model`（这个角色的目标模型） |
-| `step` | 主程每个模型步回来 | `step`、回答的 `provider`/`model`、`ms`、`finish`、`inputTokens`/`outputTokens`/`cacheReadTokens` |
+| `step` | 主程每个模型步回来 | `step`、回答的 `provider`/`model`、`ms`、`finish`、`inputTokens`/`outputTokens`/`cacheReadTokens`；提醒之后的那一步带 `nudged: true` |
 | `tool` | 每个工具调用结束（含子助手的） | `callId`、`name`、`ms`、`status`（`ok`/`error`/`blocked`）、`error`（前 200 字符）、`parentCallId`（替哪段脚本或哪次委派调的）、`subagentRunId` |
 | `run_start`、`run_end` | 子助手的一次运行 | `role`、`runId`；结束带 `reason` |
 | `turn_end` | 一轮结束 | `reason`：`completed`、`stopped_by_user`、`failed`（带 `status`、`message` 前 500 字符）、`step_limit`、`repeated_failures` |
@@ -839,3 +839,43 @@ SDK 自带的重试关掉：它们等的时候什么都不说。只留这一层�
 **量过**（本机 Windows 11，假模型，200 轮）：每轮 1 个工具时 215 KB（约 1.1 KB/轮），账本写入共约 2.6 ms/轮，读最后一轮 1.5 ms；每轮 20 个工具时 1.8 MB（约 9 KB/轮），写入约 22 ms/轮（约 0.5 ms/条），读 12 ms。文件只增不清，清理不在这次范围。
 
 **测试**：`tests/turn-ledger.test.ts`（18 项，假 Anthropic 端点走官方 SDK；杀进程用 `fixtures/killed-ledger-turn.mjs`）。**没验证**：真实模型；慢盘、网络盘上的写入耗时；桌面端现在派不出子助手（#546），子助手记录只有运行时测试。
+
+## 说了要做却停下，提醒一次（alma 借鉴第 13 项前一半，2027-01-01）
+
+**原来**：主程说「接下来我去跑检查」却没调工具，这一轮照样算正常结束，用户得自己说「继续」。
+
+**用户定的**（2026-12-31，「123我觉得都要做 4我同意你说的」）：只管主程，不管子助手；用户每发一句话最多提醒一次；让模型自己判断是接着做还是直说；宁可漏，不可错。
+
+### 调研（2027-01-01 读的源码和官方文档）
+
+| 工具 | 怎么处理 | 来源 |
+|---|---|---|
+| Gemini CLI | 每次结束都另问一次模型「下一个该谁说话」，该模型说就发一句 `Please continue.`。现在默认关，公告里写的原因是会误报 | [nextSpeakerChecker.ts](https://github.com/google-gemini/gemini-cli/blob/4b0312cc/packages/core/src/utils/nextSpeakerChecker.ts)、[公告 #6666](https://github.com/google-gemini/gemini-cli/discussions/6666)、[只要方案却动手改了代码 #5958](https://github.com/google-gemini/gemini-cli/issues/5958) |
+| Cline、Roo Code | 没调工具的回复一律算错，要模型调专门的「做完了」「问用户」工具 | [responses.ts](https://github.com/cline/cline/blob/9989d143/apps/vscode/src/core/prompts/responses.ts)、[Task.ts](https://github.com/RooCodeInc/Roo-Code/blob/b867ec91/src/core/task/Task.ts) |
+| Codex CLI | 服务端回 `end_turn: false` 就接着请求 | [turn.rs](https://github.com/openai/codex/blob/cfbdbdcc/codex-rs/core/src/session/turn.rs) |
+| Claude Code | 文档里没有内置的；用户可以写 Stop 钩子拦下结束，用 `stop_hook_active` 防循环，最多连续 8 次 | [hooks](https://code.claude.com/docs/en/hooks) |
+| OpenHands | 模型停下就算完；示例里的 `/goal` 循环另用一个模型当裁判 | [54_goal_completion_loop.py](https://github.com/OpenHands/software-agent-sdk/blob/main/examples/01_standalone_sdk/54_goal_completion_loop.py) |
+| Aider | 只在格式、检查、测试出错时重来，最多 3 次；不管这种情况 | [base_coder.py](https://github.com/Aider-AI/aider/blob/5dc9490b/aider/coders/base_coder.py) |
+
+**有没有不看文字的信号**：没有合用的。`end_turn` 是 Codex 自家后端的字段，我们接的几种协议没有；「这一轮调过工具没有」分不出来，做完了和没做完都以一段文字结束；专门的「做完了」工具会让普通聊天也得调工具；另问一次模型每轮多花一次请求，Gemini CLI 正是因为误报关掉的。所以只看最后一句，规则收得很窄。
+
+### 做法
+
+- **规则**（`src/unfinished-nudge.ts`）：最后一行是普通文字（不是列表、表格、引用、标题、代码），没有问号，最后一句说的是「我现在就做」加一个要用工具的动作，后面不再跟别的分句。中文如「接下来我去」「我先」「让我」，英文如 `let me`、`now I'll`。句子里有「你」、否定、条件、「等」「每次」、以后的时间，就不算。
+- **不提醒**：回复被截断、用户按了停、剩下不到 2 步（一步调工具，一步说结果）、这一轮提醒过、子助手。
+- **那句提醒**以 `[NextEDA reminder]` 开头，写明不是用户说的，并留了退路：在等用户或已经做完就用一句话直说，不要重复上一段，不要做用户没要的事。
+- **不当成用户的话**：它在历史里是一条 user 消息（协议只有这个角色），除此之外都另算。说过的话里记成 `{ role: "nudge" }`；折叠时不进交接单的「User requests」，原文里不标 `[user]`。对话搜索、导出、起标题、按用户的话计数，仓库里现在都没有；以后加的时候用 `isNudge` 排除。
+- **和对它的回答一起存**：提醒的请求没有回来之前，历史、说过的话、会话文件里都没有它，所以失败或停止不会留下半截。
+- **那次请求失败**：前面那段回复保住并照常返回，发 `unfinished_nudge_failed`；账本这一轮记 `failed` 和原因。用户按停的和平常一样。
+- **步数和用量**：占一步，用量算进这一轮；账本那一步带 `nudged: true`。`assistant_reply` 一轮仍只发一次，是最后那段。
+
+### 实测
+
+- 句子表（`tests/fixtures/reply-endings.ts`）：该提醒的 83 句（中文 57、英文 26）认出 69 句，漏 14 句（中文 10、英文 4），漏的单列在 `MISSED`；不该提醒的 184 句（中文 123、英文 61）误伤 0。
+- **这个 0 不代表真实误伤率**：句子都是自己写的，规则照着它们改过。改之前拿没见过的句子试了三轮，第一次跑的误伤是 48 句错 10、39 句错 15（专挑难的）、36 句错 2（照平常说话写的）；错的都改了规则并收进表里。
+- 最长的重复文字也在约 1 ms 内判完（以前的写法在 9 万个重复字上要 20 秒），有测试守着。
+- `tests/unfinished-nudge.test.ts` 另有行为测试：正好提醒一次、存了再读一样、账本、下一轮还能提醒、上面几种不提醒、请求失败、提醒中途按停、提醒那次请求触发折叠。真窗口见 `docs/桌面端.md`。逐一改坏 19 处，18 处有测试失败；没失败的一处（截断的回复）补了断言。
+
+**没验证**：没有密钥，真实模型一次没跑，所以不知道真实的误伤率、漏掉多少，也不知道模型看到提醒后会不会接着做。有密钥后跑用例 1 数一遍。
+
+**没做**：没有花费上限可守（仓库里只有步数上限）。「没跑检查却说全部通过」是第 13 项的后一半，另做。提醒的请求写到一半断线时，已显示的半段文字留在屏幕上，重开后没有，和别的步骤一样。
