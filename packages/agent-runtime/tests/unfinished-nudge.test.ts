@@ -10,8 +10,10 @@ import {
   JsonlSessionStore,
   type LeadAgentOptions,
   LeadEngineerAgent,
+  ModelRouter,
   type ModelTurnInput,
   PolicyEngine,
+  ProviderRegistry,
   readTurns,
   runSubAgent,
 } from "../src/index.js";
@@ -284,6 +286,51 @@ describe("when the request after the note goes wrong", () => {
     await agent.runTurn("继续");
     expect(seen[2]?.history.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
     expect(JSON.stringify(seen[2]?.history)).not.toContain(NUDGE_MARKER);
+  });
+
+  it("folds once and asks again when the request is too long, with the note still last", async () => {
+    const root = project();
+    const local = { id: "local", name: "L", wireApi: "anthropic-messages" as const, baseUrl: "http://x" };
+    const bare = (text: string): AssistantMessage => {
+      const { usage: _, ...reply } = say(text);
+      return { ...reply, origin: "local" };
+    };
+    const long = "铺铜要连续。".repeat(900);
+    const tooLong = Object.assign(new Error("maximum context length is 9000 tokens"), { status: 400 });
+    const replies: Reply[] = [bare(long), bare(WILL), tooLong, bare("DRC 没有问题。")];
+    const seen: ModelTurnInput[] = [];
+    const transport = {
+      async complete(input: ModelTurnInput) {
+        seen.push({ ...input, history: structuredClone(input.history) });
+        const next = replies.shift();
+        if (!next || typeof next === "function") throw new Error("no more replies");
+        if (next instanceof Error) throw next;
+        return next;
+      },
+    };
+    const router = new ModelRouter({
+      registry: new ProviderRegistry([local]),
+      transport,
+      routing: { default: { provider: "local", model: "m" } },
+    });
+    const { agent, events } = lead(root, [], {
+      target: { provider: "local", model: "m" },
+      transport,
+      router,
+      compaction: {},
+    });
+    await agent.runTurn(`第一句 ${long}`);
+    expect(textOf(await agent.runTurn("检查一下"))).toBe("DRC 没有问题。");
+
+    expect(nudges(events)).toBe(1);
+    expect(events.filter((e) => e.type === "context_window_lowered")).toHaveLength(1);
+    const retried = seen.at(-1)?.history ?? [];
+    expect(textOf(retried[0])).toContain("[NextEDA handoff]");
+    expect(textOf(retried.at(-1))).toMatch(/^\[NextEDA reminder\]/);
+    expect(retried.every((m, i) => m.role === (i % 2 ? "assistant" : "user"))).toBe(true);
+    const again = lead(root, []).agent;
+    expect(again.getHistory()).toEqual(agent.getHistory());
+    expect(again.getTranscript()).toEqual(agent.getTranscript());
   });
 
   it("stops like any other request when the user presses stop", async () => {
