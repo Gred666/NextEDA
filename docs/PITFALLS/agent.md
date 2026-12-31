@@ -22,6 +22,10 @@ Node `child_process.spawn` 的 `exit` 在主进程退出时触发，但 `close` 
 
 守它的测试：`packages/agent-runtime/tests/exec-output.test.ts` 的 `returns ~2s after normal exit when a background process keeps stdout open, without killing it`；`packages/agent-runtime/tests/exec-output.test.ts` 的 `lets the background process it leaves behind go on printing`
 
+测这类场景时别按固定时间猜后台程序起来没有：慢机器上它晚一两秒才写出自己的进程号，等不到就不去结束它，它占着测试文件夹，清理重试超过 10 秒，报 `Hook timed out`；场景根本没成立时测试还会空过。等它写出进程号再往下走，等不到就报错（2027-01-01，把后台程序拖慢 1.5 秒复现）。
+
+守它的测试：`packages/agent-runtime/tests/exec-output.test.ts` 的 `returns on time when stopped even when an orphaned descendant survives tree-kill holding stdout`
+
 ## 追加式 JSONL 的末行可能是半条
 
 `appendFileSync` 写到一半进程被杀，会留下没有换行的半条记录。整份会话因此读不出来，下一条追加还会接在半条后面，变成文件中间的坏行。读取时跳过未换行且解析失败的末行；每个 `JsonlSessionStore` 第一次追加前把它截掉（末行是完整记录、只缺换行时补上换行，不截）。文件中间的坏行仍然报错，不静默跳过。
