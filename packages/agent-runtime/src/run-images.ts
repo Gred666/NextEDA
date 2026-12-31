@@ -83,10 +83,8 @@ export class LinkedRunFiles {
     can: { openImages: boolean; readFiles: boolean },
     toolName: string,
   ): string {
-    const slug = pluginSlugOf(toolName);
-    const ownLinks = (links ?? []).filter((l) => runSlugOf(l.uri) === slug);
-    // The host adds its link after whatever the plugin returned, so the last one is the host's.
-    const run = ownLinks.findLast((l) => RUN_INDEX_URI.test(l.uri));
+    const ownLinks = ownRunLinks(links, toolName);
+    const run = runIndexLink(links, toolName);
     const runLine = run ? `[run] ${run.uri}` : "";
     const runLinks = ownLinks.filter((l) => isRunFileUri(l.uri));
     if (runLinks.length === 0) return runLine;
@@ -124,6 +122,24 @@ export class LinkedRunFiles {
   get size(): number {
     return this.links.size;
   }
+}
+
+/** The links in a tool's result that lead to runs of its own plugin. */
+export function ownRunLinks(
+  links: readonly HostResourceLink[] | undefined,
+  toolName: string,
+): HostResourceLink[] {
+  const slug = pluginSlugOf(toolName);
+  return (links ?? []).filter((l) => slug !== undefined && runSlugOf(l.uri) === slug);
+}
+
+/** The link by which the host names one call of a plugin's tool, from that call's result. */
+export function runIndexLink(
+  links: readonly HostResourceLink[] | undefined,
+  toolName: string,
+): HostResourceLink | undefined {
+  // The host adds its link after whatever the plugin returned, so the last one is the host's.
+  return ownRunLinks(links, toolName).findLast((l) => RUN_INDEX_URI.test(l.uri));
 }
 
 /** `acme_viewer` for `acme_viewer__draw`; undefined for a host tool. */

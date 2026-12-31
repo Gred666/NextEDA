@@ -283,4 +283,22 @@ export {
   tokenPrice,
   type WorkflowPlan,
 } from "./workflow/preflight.js";
+export type {
+  ConfirmChoice,
+  PassedCheck,
+  PauseReason,
+  RunLimits,
+  StepLink,
+  StepResult,
+  StepState,
+  StepStatus,
+  WorkflowRecord,
+  WorkflowRunState,
+} from "./workflow/run-state.js";
+export {
+  type OpenedWorkflow,
+  type WorkflowEvent,
+  WorkflowRunner,
+  type WorkflowRunOptions,
+} from "./workflow/runner.js";
 export { writeWorkflow } from "./workflow/write.js";
