@@ -213,10 +213,10 @@ export class WorkflowRunner {
     return undefined;
   }
 
-  /** Do a step again that failed or did not pass. Returns why it can't be, if so. */
+  /** Do a step again that did not get through. Returns why it can't be, if so. */
   retry(id: string): string | undefined {
     const status = this.state.steps.get(id)?.status;
-    if (this.active || this.ended || (status !== "failed" && status !== "not_passed")) {
+    if (this.active || this.ended || !["failed", "untaken", "not_passed"].includes(status ?? "")) {
       return "这一步现在不用重试。";
     }
     this.log({ kind: "step_retried", step: id });
@@ -284,6 +284,7 @@ export class WorkflowRunner {
       if (signal.aborted) continue;
 
       const failed = having("failed");
+      const untaken = having("untaken");
       const unpassed = having("not_passed");
       const ready = [...having("waiting"), ...having("outdated")]
         .filter(({ step }) => !inFlight.has(step.id))
@@ -291,7 +292,7 @@ export class WorkflowRunner {
         // Steps that go back to the same one are heard together, so that it is put right in one round.
         .filter(({ step }) => unpassed.every((u) => u.step.redo && u.step.redo.step === step.redo?.step))
         .sort((a, b) => this.plan.steps.indexOf(a) - this.plan.steps.indexOf(b));
-      const work = failed.length > 0 ? [] : ready.filter(({ step }) => step.kind === "role");
+      const work = failed.length + untaken.length > 0 ? [] : ready.filter(({ step }) => step.kind === "role");
       const usedUp = this.usedUp();
       if (!usedUp) {
         const limit = Math.max(1, this.options.maxConcurrentSubagents ?? 4);
@@ -308,12 +309,13 @@ export class WorkflowRunner {
       }
 
       if (usedUp && work.length > 0) return pause("budget", usedUp);
-      const stuck = failed[0] ?? unpassed[0];
+      const stuck = failed[0] ?? untaken[0] ?? unpassed[0];
       if (stuck) {
-        if (failed.length === 0 && this.redo(unpassed)) continue;
+        if (stuck === unpassed[0] && this.redo(unpassed)) continue;
         const { id, redo } = stuck.step;
         const why = this.stateOf(id).why;
         if (failed.length > 0) return pause("failed", `「${id}」没有做完：${why}`);
+        if (untaken.length > 0) return pause("host", `「${id}」做完了，但不能算通过。${why}`);
         const rounds = redo ? `，已经退回过 ${this.state.rounds.checks.get(redo.step) ?? 0} 次` : "";
         return pause("not_passed", `「${id}」没有通过${rounds}：${why}`);
       }
@@ -485,6 +487,10 @@ export class WorkflowRunner {
     if (why.length > 0) {
       const findings = this.handOver(id, [review?.summary, text].filter(Boolean).join("\n\n"));
       return this.log({ kind: "step_not_passed", step: id, why: why.join("\n"), findings, ...after });
+    }
+    const untaken = outcomes.flatMap((o) => ("untaken" in o ? [this.redactor().text(o.untaken)] : []));
+    if (untaken.length > 0) {
+      return this.log({ kind: "step_untaken", step: id, why: untaken.join("\n"), ...after });
     }
     const checks = outcomes.flatMap((o) => ("passed" in o ? [o.passed] : []));
     const result = { text: this.handOver(id, text), links: links.slice(0, MAX_LINKS_PER_STEP), checks };

@@ -43,6 +43,8 @@ export type StepStatus =
   | "done"
   /** It ran to its end, and its `pass` does not hold. */
   | "not_passed"
+  /** It ran to its end and nothing is wrong with it, but the host took no record of its check. */
+  | "untaken"
   /** It did not run to its end. */
   | "failed"
   /** Done, but what it rests on changed since. */
@@ -54,7 +56,7 @@ export interface StepState {
   runs: number;
   /** With `done`; with `outdated`, that of before. */
   result?: StepResult;
-  /** With `not_passed` and `failed`: why, for the person. */
+  /** With `not_passed`, `untaken` and `failed`: why, for the person. */
   why?: string;
   /** What the step has to put right this time. */
   feedback?: string;
@@ -92,6 +94,7 @@ type Entry =
   /** `files`: the project after a step that may change it. What such a step left is not the person's doing. */
   | { kind: "step_completed"; step: string; result: StepResult; files?: Record<string, string> }
   | { kind: "step_not_passed"; step: string; why: string; findings: string; files?: Record<string, string> }
+  | { kind: "step_untaken"; step: string; why: string; files?: Record<string, string> }
   | { kind: "step_failed"; step: string; why: string; files?: Record<string, string> }
   | { kind: "step_interrupted"; step: string; files?: Record<string, string> }
   /** The host still holds what the step found, so it was not done again. */
@@ -194,12 +197,17 @@ export function applyRecord(state: WorkflowRunState, record: WorkflowEntry): voi
       update(record.step, (was) => ({ ...reset(was), status, why: record.why + found }));
       break;
     }
+    case "step_untaken":
+      update(record.step, (was) => ({ ...reset(was), status: "untaken", why: record.why }));
+      break;
     case "step_interrupted":
       update(record.step, (was) => ({ ...reset(was), interrupted: true }));
       break;
     case "step_retried":
       update(record.step, (was) => {
-        const feedback = [was.feedback, was.why].filter(Boolean).join("\n");
+        // That the host took no record is nothing the step could put right.
+        const wrong = was.status === "untaken" ? undefined : was.why;
+        const feedback = [was.feedback, wrong].filter(Boolean).join("\n");
         return { ...reset(was), ...(feedback ? { feedback } : {}) };
       });
       break;

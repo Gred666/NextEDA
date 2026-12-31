@@ -16,8 +16,12 @@ const MAX_LISTED_FAILURES = 10;
 /** The last call a step made of one tool: what came back, or why nothing did. */
 export type LastCall = HostToolResult | { refused: string };
 
-/** `redone`: the files changed under the check, so it says nothing of them as they are now. */
-export type CheckOutcome = { passed: PassedCheck } | { why: string } | { redone: true };
+/**
+ * `why`: it did not pass, which the steps before it may put right. `untaken`: nothing is wrong with it, but
+ * the host takes no records now, which only the person can change. `redone`: the files changed under the
+ * check, so it says nothing of them as they are now.
+ */
+export type CheckOutcome = { passed: PassedCheck } | { why: string } | { untaken: string } | { redone: true };
 
 /** The part of the host's receipt that is read here (`crates/host/src/receipts.rs`). */
 interface Receipt {
@@ -120,17 +124,23 @@ const conclusion = ({ recordId, workcopy, boundFiles, boundObjects }: Recorded) 
   ...(Object.keys(boundObjects).length > 0 ? {} : { files: Object.keys(boundFiles) }),
 });
 
+/** `lost`: no answer came, or none that makes sense. */
+interface Refusal {
+  refused: string;
+  lost?: boolean;
+}
+
 /** Put a conclusion into the project's evidence; the host refuses what it can't back. */
 async function record(
   host: HostMcpGateway,
   args: Record<string, unknown>,
   meta?: Record<string, unknown>,
-): Promise<Recorded | { refused: string }> {
+): Promise<Recorded | Refusal> {
   try {
     const result = await host.callTool("workspace_record_evidence", args, meta ? { meta } : undefined);
     if (result.isError) return { refused: result.text };
     const { recordId, workcopy, boundFiles, boundObjects } = result.structuredContent ?? {};
-    if (typeof recordId !== "string") return { refused: "宿主没有给出这条记录的编号。" };
+    if (typeof recordId !== "string") return { refused: "没有给出记录的编号", lost: true };
     return {
       recordId,
       ...(typeof workcopy === "string" ? { workcopy } : {}),
@@ -138,7 +148,37 @@ async function record(
       boundObjects: (boundObjects ?? {}) as Record<string, string>,
     };
   } catch (error) {
-    return { refused: errorText(error) };
+    return { refused: errorText(error), lost: true };
+  }
+}
+
+/**
+ * What a refused record means for the step. The host answers with a text alone, nothing a program could tell
+ * the reasons apart by, so it is asked how it stands: while the person has the project it writes nothing,
+ * whatever the check says. A host in control refused the content, and other content may do.
+ */
+async function notTaken(
+  host: HostMcpGateway,
+  what: string,
+  { refused, lost }: Refusal,
+): Promise<CheckOutcome> {
+  const said = `宿主没有收下${what}：${brief(refused)}`;
+  const mode = lost ? undefined : await handover(host);
+  if (mode === undefined) {
+    return { untaken: `${said}\n项目可能断开了。重新打开项目，再重试这一步。` };
+  }
+  if (mode === "user_editing") {
+    return { untaken: `${said}\n工程现在在你手上。改完以后让助手接回工程，再重试这一步。` };
+  }
+  return { why: said };
+}
+
+async function handover(host: HostMcpGateway): Promise<unknown> {
+  try {
+    const { isError, structuredContent } = await host.callTool("workspace_status", {});
+    return isError ? undefined : structuredContent?.handoverMode;
+  } catch {
+    return undefined;
   }
 }
 
@@ -174,7 +214,7 @@ export async function checkReview(
   const kept = await record(host, reviewRecordArgs(review, []), meta);
   if (review.outcome === "issues_found") return { why: "复核查出了问题。" };
   if (review.outcome === "incomplete") return { why: "复核没有做完，下不了结论。" };
-  if ("refused" in kept) return { why: `宿主没有收下这条复核记录：${brief(kept.refused)}` };
+  if ("refused" in kept) return notTaken(host, "这条复核记录", kept);
   const { recordId, workcopy, boundFiles, boundObjects } = kept;
   if (Object.keys(boundFiles).length + Object.keys(boundObjects).length === 0) {
     return { why: "复核写的依据宿主一样都对不上（没有文件、需求或手册），不算数。" };
@@ -223,7 +263,7 @@ export async function checkTool(
     run,
     ...(workcopy ? { runId: workcopy } : {}),
   });
-  if ("refused" in kept) return { why: `宿主没有认可 ${tool} 的结果：${brief(kept.refused)}` };
+  if ("refused" in kept) return notTaken(host, ` ${tool} 的「通过」`, kept);
   return { passed: { check: tool, run, ...conclusion(kept) } };
 }
 

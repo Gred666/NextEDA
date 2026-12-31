@@ -4,6 +4,7 @@ import type { AssistantBlock } from "../src/models/types.js";
 import type { WorkflowFile } from "../src/workflow/discover.js";
 import { WorkflowRunner, type WorkflowRunOptions } from "../src/workflow/runner.js";
 import {
+  BATON_REFUSAL,
   bed,
   CHECK,
   call,
@@ -129,19 +130,15 @@ describe("a review that does not count", () => {
     expect(host.evidence).toEqual([]);
   });
 
-  it("is refused by the host", async () => {
-    const { runner } = await reviewing(({ request }, host) => {
-      host.refuses = "the baton is with the user";
-      return request === 1 ? [submit()] : undefined;
-    });
-    expect(runner.state.paused?.message).toContain("宿主没有收下这条复核记录：the baton is with the user");
-  });
-
-  it("names a file the project does not have", async () => {
-    const { runner } = await reviewing(({ request }) =>
+  it("names a file the project does not have, and goes back for it", async () => {
+    const { runner, b } = await reviewing(({ request }) =>
       request === 1 ? [submit({ files: ["没有的.md"] })] : undefined,
     );
-    expect(runner.state.paused?.message).toContain("no such file");
+    expect(runner.state.paused).toMatchObject({
+      reason: "not_passed",
+      message: expect.stringContaining("no such file"),
+    });
+    expect(b.started().filter((s) => s === "make")).toHaveLength(3);
   });
 
   it("was made while the file changed, and is made again", async () => {
@@ -175,7 +172,7 @@ describe("a tool that has to pass", () => {
   it.each([
     ["reports something wrong", { failures: [{ subject: "J1", verdict: "fail" }] }, "没有全过：J1（fail）"],
     ["fails", { isError: true }, "报错：it broke"],
-    ["read none of the project", { reads: [] }, "没有认可"],
+    ["read none of the project", { reads: [] }, "read no file of the project"],
     ["has no receipt", { receipt: false }, "没有 nexteda_mfg_check__mfg_cross_check 这次调用的记录"],
     ["was cut short", { outcome: "timeout" }, "没有正常结束"],
   ])("does not when it %s", async (_, answer, why) => {
@@ -230,6 +227,103 @@ describe("a tool that has to pass", () => {
     expect(runner.retry("check")).toBeUndefined();
     expect((await runner.run()).status).toBe("completed");
     expect(b.briefs("check")[1]).toContain("J1（fail）");
+  });
+});
+
+describe("a check the host does not take, though nothing is wrong with it", () => {
+  const TOOL = steps([
+    `make: { role: mfg-checker, do: 查, pass: ${CHECK}, needs: first, redo: { step: first, times: 2 } }`,
+    "first: { role: looker, do: 看 }",
+    "ship: { role: looker, do: 看, needs: make }",
+  ]);
+  /** `step` is checked while the project is with the person, or the host is lost. */
+  async function untaken(file: WorkflowFile, step: string, happens: (host: FakeHost) => void) {
+    const b = bed({
+      script: (turn) => {
+        if (turn.step === step && turn.run === 1) happens(b.host);
+        return undefined;
+      },
+    });
+    const runner = await open(file, b.options);
+    await runner.run();
+    return { b, runner };
+  }
+  const cases = [
+    ["review", REVIEWED, "review", "make"],
+    ["tool", TOOL, "make", "first"],
+  ] as const;
+
+  it.each(cases)("stops the run instead of going back: a %s", async (_, file, step, before) => {
+    const { b, runner } = await untaken(file, step, (host) => {
+      host.baton = "user_editing";
+    });
+    expect(runner.state.paused).toMatchObject({
+      reason: "host",
+      message: expect.stringMatching(
+        new RegExp(`「${step}」[\\s\\S]*${BATON_REFUSAL}[\\s\\S]*接回工程[\\s\\S]*重试`),
+      ),
+    });
+    expect(b.started()).toEqual([before, step]);
+    expect(runner.state.rounds.checks.size).toBe(0);
+    // Nothing goes on by itself, and nothing after it is let through.
+    await runner.run();
+    expect(b.started()).toEqual([before, step]);
+    expect(b.host.evidence).toEqual([]);
+
+    b.host.baton = "host_controlled";
+    expect(runner.retry(step)).toBeUndefined();
+    await runner.run();
+    expect(b.started().slice(0, 3)).toEqual([before, step, step]);
+    // It did nothing wrong, so it is not told to put anything right.
+    expect(b.briefs(step)[1]).not.toContain("Put right");
+    expect(runner.state.steps.get(step)?.status).toBe("done");
+  });
+
+  it.each(cases)("stops when the host is lost over it: a %s", async (_, file, step) => {
+    const { b, runner } = await untaken(file, step, (host) => {
+      host.loses = "workspace_record_evidence";
+    });
+    expect(runner.state.paused).toMatchObject({
+      reason: "host",
+      message: expect.stringMatching(/host is gone[\s\S]*重新打开项目[\s\S]*重试/),
+    });
+    expect(b.kinds()).not.toContain("redo");
+  });
+
+  it("still goes back when the review did find something", async () => {
+    const b = bed({
+      script: (turn) => {
+        if (turn.step === "review") b.host.baton = "user_editing";
+        return findsIn(1)(turn);
+      },
+    });
+    const runner = await open(REVIEWED, b.options);
+    await runner.run();
+    expect(b.started()).toEqual(["make", "review", "make", "review"]);
+    expect(runner.state.paused?.reason).toBe("host");
+  });
+
+  it("waits with the round another reviewer asks for", async () => {
+    const b = bed({
+      script: async (turn) => {
+        if (turn.step === "review_a" && turn.run === 1) b.host.baton = "user_editing";
+        if (turn.step === "review_b" && turn.run === 1) await new Promise((r) => setTimeout(r, 20));
+        return turn.step === "review_b" ? findsIn(1)(turn) : undefined;
+      },
+    });
+    const runner = await open(example("schematic-cross-review"), b.options);
+    await runner.run();
+    expect(runner.state.paused).toMatchObject({
+      reason: "host",
+      message: expect.stringContaining("「review_a」"),
+    });
+    b.host.baton = "host_controlled";
+    runner.retry("review_a");
+    await runner.run();
+    expect(b.started()).toEqual([
+      ...["prepare", "review_a", "review_b", "review_a"],
+      ...["prepare", "review_a", "review_b"],
+    ]);
   });
 });
 

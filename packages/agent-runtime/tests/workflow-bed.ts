@@ -80,6 +80,9 @@ export interface PluginAnswer {
   receipt?: boolean;
 }
 
+/** As `ensure_host_controlled` in `crates/host/src/workspace.rs` says it; the answer has nothing but the text. */
+export const BATON_REFUSAL = "writes blocked: workspace baton is held by the user; reclaim before modifying";
+
 interface Kept {
   recordId: string;
   verdict: string;
@@ -99,8 +102,10 @@ export class FakeHost implements HostMcpGateway {
   answers: Record<string, (round: number) => PluginAnswer> = {};
   /** What a call changes in the project before it answers. */
   onCall?: (name: string, args: Record<string, unknown>) => void | Promise<void>;
-  /** Why it takes no conclusion. */
-  refuses?: string;
+  /** The person has the project, so nothing is written into it; then the reason the host gives. */
+  baton: "host_controlled" | "user_editing" = "host_controlled";
+  /** Calls to this tool never come back. */
+  loses?: string;
   offline = false;
   private readonly runs = new Map<string, unknown>();
 
@@ -117,13 +122,14 @@ export class FakeHost implements HostMcpGateway {
     args: Record<string, unknown>,
     options?: { meta?: Record<string, unknown> },
   ): Promise<HostToolResult> {
-    if (this.offline) throw new Error("host is gone");
+    if (this.offline || name === this.loses) throw new Error("host is gone");
     this.calls.push({ name, args });
     const say = (structuredContent: Record<string, unknown>): HostToolResult => ({
       isError: false,
       text: JSON.stringify(structuredContent),
       structuredContent,
     });
+    if (name === "workspace_status") return say({ mode: "managed", handoverMode: this.baton });
     if (name === "workspace_fingerprints") return say({ files: this.files, diff: null });
     if (name === "workspace_list_evidence") {
       return say({ evidence: this.evidence.map((e) => ({ ...e, stale: this.stale(e) })) });
@@ -184,7 +190,7 @@ export class FakeHost implements HostMcpGateway {
     say: (content: Record<string, unknown>) => HostToolResult,
   ): HostToolResult {
     const refuse = (text: string) => ({ isError: true, text });
-    if (this.refuses) return refuse(this.refuses);
+    if (this.baton === "user_editing") return refuse(BATON_REFUSAL);
     const named = (args.files as string[] | undefined) ?? [];
     const run = args.run as string | undefined;
     if (args.source === "tool" && args.verdict === "pass") {
