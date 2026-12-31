@@ -15,8 +15,8 @@ import {
   readTurns,
   runSubAgent,
 } from "../src/index.js";
-import { NUDGE_MARKER, saysItWillAct } from "../src/unfinished-nudge.js";
-import { ANNOUNCED, FINISHED, MISSED, NEEDLESS } from "./fixtures/reply-endings.js";
+import { NUDGE_MARKER, saysItWillAct, shouldNudge } from "../src/unfinished-nudge.js";
+import { ANNOUNCED, FINISHED, MISSED } from "./fixtures/reply-endings.js";
 
 // The lead says "next I run the check" and ends its reply without a tool call: it is asked once.
 
@@ -30,7 +30,6 @@ describe("what counts as announced", () => {
     for (const piece of ["先", "把", " ", "「", "now "]) saysItWillAct(`我先${piece.repeat(50_000)}跑`);
     expect(performance.now() - started).toBeLessThan(500);
   });
-  it.each(NEEDLESS)("needless: %s", (text) => expect(saysItWillAct(text)).toBe(true));
 });
 
 const dirs: string[] = [];
@@ -207,6 +206,8 @@ describe("a reply that is left alone", () => {
     const { agent, events } = lead(project(), [cut(), cut(), cut()]);
     await agent.runTurn("检查一下");
     expect(nudges(events)).toBe(0);
+    expect(shouldNudge(say(WILL), 9)).toBe(true);
+    expect(shouldNudge(cut(), 9)).toBe(false);
   });
 
   it("the user pressed stop as it ended", async () => {

@@ -274,7 +274,7 @@ export const FINISHED: readonly string[] = [
   "Now I'll check the box in the report as done.",
   "First I'll read the datasheet, then I'll pick a part.",
   "Let me review the plan: two layers, USB-C, one LDO.",
+  "Next I'll check the price in January.",
+  "Next I'll review the layout on Friday.",
+  "Now I'll check the stock in two days.",
 ];
-
-/** About later as well, but the rule takes it for an announcement. */
-export const NEEDLESS: readonly string[] = ["Next I'll check the price in January."];

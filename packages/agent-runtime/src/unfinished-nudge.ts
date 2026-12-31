@@ -58,7 +58,7 @@ const EN_ANNOUNCES = new RegExp(
 const EN_NOW =
   /\blet me\b|^(?:(?:so|ok|okay),?\s+)?(?:now|next|first)\b|(?:'ll|will|'m|am|to) (?:now|next|first)\b|\b(?:now|next)$/;
 const EN_WAITS =
-  /\b(?:you|if|once|when|whenever|until|unless|before|after|every|each|always|later|tomorrow|again|as|back|only|week|month|future)\b/;
+  /\b(?:you|if|once|when|whenever|until|unless|before|after|every|each|always|later|tomorrow|again|as|back|only|week|month|future|\w+day|in (?!the\b|your\b))\b/;
 
 /** An announcement is short, and a reply that repeats itself without end must not be searched at length. */
 const MAX_SENTENCE_CHARS = 120;
