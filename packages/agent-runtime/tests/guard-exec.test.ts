@@ -120,6 +120,9 @@ describe.runIf(process.platform === "win32" && existsSync(hostBin))(
       const risky = [
         "rm -rf hardware",
         "rmdir /s /q hardware",
+        "del /q hardware 2>nul",
+        "echo it's & rd /s /q hardware & echo it's",
+        "robocopy missing hardware /MIR",
         'powershell -Command "Remove-Item -Recurse -Force hardware"',
         "git reset --hard",
         "git clean -fdx",

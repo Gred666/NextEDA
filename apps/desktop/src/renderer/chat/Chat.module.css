@@ -402,6 +402,8 @@
   font-size: var(--text-lg);
   line-height: var(--text-lg-line);
   font-weight: 600;
+  /* 标题里有命令原文，长路径没有能断行的地方 */
+  overflow-wrap: anywhere;
 }
 
 .decisionLead,
