@@ -18,8 +18,9 @@ export interface RunPlace {
 export class RunLog {
   readonly file: string;
   private readonly dirs: string[];
-  /** The file's size after our last record. */
-  private size?: number;
+  /** The file's size when we last read or wrote it. */
+  private size = 0;
+  private tailRepaired = false;
 
   private constructor(dirs: string[], runId: string) {
     if (!SESSION_ID_RE.test(runId)) throw new Error(`Invalid run id "${runId}"`);
@@ -43,24 +44,26 @@ export class RunLog {
 
   append(record: WorkflowRecord): void {
     ensureRealDirs(this.dirs);
-    let size = this.look()?.size ?? 0;
-    if (this.size === undefined && size > 0) {
-      dropTornTail(this.file);
-      size = lstatSync(this.file).size;
-    }
     // Two that go on with one run would each leave out what the other did.
-    if (this.size !== undefined && this.size !== size) {
+    if ((this.look()?.size ?? 0) !== this.size) {
       throw new Error("这次运行的记录被别处改过了，可能在另一个窗口里也开着。关掉那一个，再重新接着跑。");
     }
+    if (!this.tailRepaired && this.size > 0) {
+      dropTornTail(this.file);
+      this.size = lstatSync(this.file).size;
+    }
+    this.tailRepaired = true;
     const line = `${JSON.stringify(record)}\n`;
     appendFileSync(this.file, line, "utf8");
-    this.size = size + Buffer.byteLength(line);
+    this.size += Buffer.byteLength(line);
   }
 
   /** Every whole record. Throws when one before the last is damaged: what came of it can't be known. */
   read(): WorkflowRecord[] {
     if (!this.look()) return [];
-    const lines = readFileSync(this.file, "utf8").split("\n");
+    const bytes = readFileSync(this.file);
+    this.size = bytes.length;
+    const lines = bytes.toString("utf8").split("\n");
     return lines.flatMap((line, i) => {
       if (line === "") return [];
       try {

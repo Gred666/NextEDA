@@ -141,11 +141,13 @@ export class WorkflowRunner {
     if (!workflow || text === undefined) return { problems: file.problems };
     const { plan, problems } = await check(file, inputs, options);
     if (!plan) return { problems };
-    const { text: shown } = redactorOf(options);
-    for (const [name, written] of [["流程文件", text], ...inputs] as const) {
-      if (shown(written) === written) continue;
+    const redactor = redactorOf(options);
+    const shown = redactor.args(Object.fromEntries(inputs));
+    const keyed = [...inputs].filter(([name, written]) => shown[name] !== written).map(([name]) => name);
+    if (redactor.text(text) !== text) keyed.unshift("流程文件");
+    if (keyed.length > 0) {
       // Both go into the run's records, and to the models with a placeholder in its place.
-      const message = `「${name}」里像是有密钥。删掉它，密钥只在设置里填。`;
+      const message = `「${keyed.join("」「")}」里像是有密钥。删掉它，密钥只在设置里填。`;
       return { problems: [...problems, { message, blocking: true }] };
     }
     const { projectRoot } = options;
@@ -225,12 +227,14 @@ export class WorkflowRunner {
         runner.linked.add([{ name: link.uri, ...link }], { openImages: true, readFiles: true }, link.tool);
       }
     }
+    // Only here, not in the records: it may be open elsewhere, and looking at it is no going on with it.
     for (const [step, { status }] of state.steps) {
-      if (status === "running") runner.log({ kind: "step_interrupted", step });
+      if (status === "running") applyRecord(state, { kind: "step_interrupted", step });
     }
     if (state.status === "running") {
-      runner.log({ kind: "run_paused", reason: "closed", message: "上次关掉应用时流程还在跑。" });
+      applyRecord(state, { kind: "run_paused", reason: "closed", message: "上次关掉应用时流程还在跑。" });
     }
+    if (runner.ended) register.forget(runId);
     const project = { root: projectRoot, trusted: !policy.isUntrustedReadonly() };
     const now = workflowNamed(findWorkflows({ userDataDir, project }), first.id);
     const roles = Object.entries(roleHashes(plan)).filter(([name, hash]) => first.roles[name] !== hash);

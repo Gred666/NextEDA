@@ -1,6 +1,15 @@
 // A workflow outlives the application (#546): what was done stays done, what was cut off starts anew, and
 // what somebody changed meanwhile is looked at again. A project's own workflow runs only once agreed to.
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { PolicyEngine } from "../src/policy.js";
@@ -221,6 +230,63 @@ describe("a run the application was closed on", () => {
     expect(() => runner.answer("ok", 1, "approve")).toThrow("被别处改过了");
   });
 
+  it("is not gone on with by a copy that was opened before the other went on", async () => {
+    const b = bed();
+    const runner = await start(FLOW, b.options);
+    await runner.run();
+    const early = opened(await resume(reopened(b), runner));
+    runner.answer("ok", 1, "approve");
+    expect((await runner.run()).status).toBe("completed");
+    expect(() => early.answer("ok", 1, "approve")).toThrow("被别处改过了");
+    await expect(early.run()).rejects.toThrow("被别处改过了");
+  });
+
+  it("goes on undisturbed when somebody only opens it elsewhere", async () => {
+    let runner: WorkflowRunner | undefined;
+    let seen: string | undefined;
+    const b = bed({
+      script: async ({ step }) => {
+        if (step === "make" && runner) seen ??= (await resume(b, runner)).runner?.state.paused?.reason;
+        return undefined;
+      },
+    });
+    runner = await start(FLOW, b.options);
+    expect((await runner.run()).paused?.reason).toBe("confirm");
+    expect(seen).toBe("closed");
+  });
+
+  it("does not leave out a step whose end could not be written down", async () => {
+    let runner: WorkflowRunner | undefined;
+    const b = bed({
+      script: ({ step, run }) => {
+        if (step !== "review" || run > 1 || !runner) return undefined;
+        const file = logOf(b, runner);
+        renameSync(file, `${file}.away`);
+        mkdirSync(file);
+        return undefined;
+      },
+    });
+    runner = await start(FLOW, b.options);
+    await expect(runner.run()).rejects.toThrow("non-file path");
+    rmSync(logOf(b, runner), { recursive: true });
+    renameSync(`${logOf(b, runner)}.away`, logOf(b, runner));
+    expect((await runner.run()).paused?.reason).toBe("confirm");
+    expect(b.started()).toEqual(["make", "review", "review"]);
+    expect(opened(await resume(reopened(b), runner)).state).toEqual(runner.state);
+  });
+
+  it("is off the list when only the list was not told of its end", async () => {
+    const b = bed();
+    const runner = await start(FLOW, b.options);
+    await runner.run();
+    const register = path.join(b.options.userDataDir, "workflow-register.json");
+    const before = readFileSync(register, "utf8");
+    runner.cancel();
+    writeFileSync(register, before);
+    expect(opened(await resume(reopened(b), runner)).state.status).toBe("cancelled");
+    expect(WorkflowRunner.unfinished(b.options.userDataDir, b.options.projectRoot)).toEqual([]);
+  });
+
   it("is refused when a record in the middle is damaged, and can be given up", async () => {
     const b = bed();
     const runner = await start(FLOW, b.options);
@@ -277,15 +343,17 @@ describe("where the records are", () => {
     await expect(start(LOOK, b.options)).rejects.toThrow("refusing symlinked");
   });
 
-  it("holds no key: an input that looks like one is refused", async () => {
+  it.each([
+    ["k", `sk-ant-api03-${"aB3dE5fG7h".repeat(9)}`],
+    ["api_key", "a8f3kd92kfd8s7f6g5h4"],
+  ])("holds no key: an input that looks like one is refused (%s)", async (name, key) => {
     const b = bed();
     const file = flow(
-      "name: 试\ndescription: 试\ninputs:\n  k: { label: 钥 }\nsteps:\n  a: { role: looker, do: '{{k}}' }\n",
+      `name: 试\ndescription: 试\ninputs:\n  ${name}: { label: 钥 }\nsteps:\n  a: { role: looker, do: '{{${name}}}' }\n`,
     );
-    const key = `sk-ant-api03-${"aB3dE5fG7h".repeat(9)}`;
-    const { problems, runner } = await WorkflowRunner.start(file, new Map([["k", key]]), b.options);
+    const { problems, runner } = await WorkflowRunner.start(file, new Map([[name, key]]), b.options);
     expect(runner).toBeUndefined();
-    expect(problems.map((p) => p.message).join()).toMatch(/「k」里像是有密钥/);
+    expect(problems.map((p) => p.message).join()).toContain(`「${name}」里像是有密钥`);
     expect(problems.map((p) => p.message).join()).not.toContain(key);
   });
 
