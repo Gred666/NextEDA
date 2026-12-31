@@ -108,6 +108,12 @@ Ollama 的 OpenAI 兼容端点设不了上下文长度，服务端按显存只�
 
 守它的测试：`apps/desktop/e2e/roles.spec.ts` 的 `主程能派内置复核，复核用的是设置里的复核模型，交回结论留下独立复核记录`
 
+## 去掉一类询问之前，先看它顺带拦着什么（2026-12-31）
+
+Windows 上不再为「删改普通文件」弹卡时，`Set-Content board.eprj3`、`del /q hardware`、`Format-Volume` 原来都是靠这一类拦下的，直接删掉这个分支，它们会一声不响地执行。做法：改之前拿一批命令把旧结果跑出来存成表，逐条看少问的那些会不会动到工程。
+
+守它的测试：`packages/agent-runtime/tests/policy-guarded.test.ts` 的 `Windows, guarded`
+
 ## 测护栏时，先让前面的闸口放行（2026-12-26）
 
 `guard-exec.test.ts` 用不带审批处理的 `PolicyEngine` 跑 `echo x>>文件`：重定向先被策略拦下，命令没跑，文件当然没变，护栏失效测试也过。做法：审批一律答应，再断言 `executed` 为真、退出码不是 0。

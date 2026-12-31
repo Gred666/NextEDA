@@ -1,5 +1,6 @@
 // Commands through the real host's `guard-exec`. Skipped where there is no built host; CI's
 // testcases job builds it and runs this file.
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -15,7 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type CommandGuard, execProjectCommand } from "../src/exec.js";
-import { PolicyEngine } from "../src/policy.js";
+import { PolicyEngine, type SideEffectCategory } from "../src/policy.js";
 
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 const hostBin = process.env.NEXTEDA_HOST_BIN ?? path.join(repo, "target", "debug", "nexteda-host.exe");
@@ -86,6 +87,57 @@ describe.runIf(process.platform === "win32" && existsSync(hostBin))(
         expect(readFileSync(path.join(dir, "own.md"), "utf8")).toBe("own");
         expect(readFileSync(path.join(dir, "moved.md"), "utf8")).toBe("moved");
       }
+    });
+
+    it("changes ordinary files without asking, and asks before anything that may take the project", async () => {
+      const board = path.join(project, "hardware", "board.eprj3");
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: project, stdio: "pipe" });
+      mkdirSync(path.dirname(board));
+      writeFileSync(board, "committed");
+      git("init", "-q");
+      git("add", "hardware");
+      git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "board");
+      writeFileSync(board, "edited by hand");
+      writeFileSync(path.join(project, "hardware", "new.txt"), "never committed");
+
+      const asked: SideEffectCategory[] = [];
+      const refuse = new PolicyEngine({
+        approvalHandler: async (card) => {
+          asked.push(card.category);
+          return { approved: false };
+        },
+      });
+      const attempt = (command: string) =>
+        execProjectCommand(refuse, { projectRoot: project, command, guard });
+
+      const wrote = await attempt("echo console.log(6*7)>calc.cjs& node calc.cjs>out.txt");
+      expect(wrote).toMatchObject({ executed: true, exitCode: 0 });
+      expect(readFileSync(path.join(project, "out.txt"), "utf8").trim()).toBe("42");
+      expect(await attempt("del calc.cjs out.txt")).toMatchObject({ executed: true, exitCode: 0 });
+      expect(readdirSync(project).filter((name) => name.endsWith(".cjs") || name === "out.txt")).toEqual([]);
+      expect(asked).toEqual([]);
+
+      const risky = [
+        "rm -rf hardware",
+        "rmdir /s /q hardware",
+        "del /q hardware 2>nul",
+        "echo it's & rd /s /q hardware & echo it's",
+        "robocopy missing hardware /MIR",
+        'powershell -Command "Remove-Item -Recurse -Force hardware"',
+        "git reset --hard",
+        "git clean -fdx",
+        "git checkout -- .",
+        "move hardware\\board.eprj3 old.txt",
+      ];
+      for (const command of risky) {
+        expect(await attempt(command), command).toMatchObject({
+          executed: false,
+          blockedCategory: "native_eda_write",
+        });
+      }
+      expect(asked).toHaveLength(risky.length);
+      expect(readFileSync(board, "utf8")).toBe("edited by hand");
+      expect(existsSync(path.join(project, "hardware", "new.txt"))).toBe(true);
     });
 
     it("kills the whole tree on timeout and on cancel", async () => {

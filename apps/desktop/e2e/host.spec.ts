@@ -250,7 +250,7 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
   // 信任：先看懂后果
   await projectAction(page, "信任此项目");
   const confirm = page.getByRole("dialog");
-  await expect(confirm).toContainText("仍然每次都先问你");
+  await expect(confirm).toContainText("改动或删除工程文件、下单付款，助手会先问你");
   await shot(page, "project-trust");
   await andWaitForRestart(app, page, () => confirm.getByRole("button", { name: "信任" }).click());
   await expect(projectButton(page)).toContainText("已信任");

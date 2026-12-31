@@ -1,5 +1,10 @@
 /**
- * Four mandatory real-world side-effect approval gates + untrusted/readonly project lock.
+ * What asks the person first, and the untrusted/readonly project lock.
+ *
+ * Commands ask before they write the original EDA project, send something out, or order, pay or sign
+ * in. Changing ordinary files asks too, except where Windows' access rules already hold the command
+ * (`guarded`, `docs/命令护栏.md`): those protect NextEDA's records and keys but not the project, so
+ * whatever may take the project with it still asks there.
  *
  * SECURITY BOUNDARY NOTE (verified empirically in 2026-12-14 audit E7):
  * - Command-string regex classification (`classifyCommand`) is a convenience guardrail for
@@ -69,6 +74,63 @@ const NATIVE_EDA_DIRECT_RE = /\b(?:jlceda_apply|eda_apply|write_back)\b/i;
 const NATIVE_EDA_FILE_EXT_RE = /\.(?:eprj3|epro|kicad_pcb|kicad_sch)\b/i;
 const NATIVE_EDA_FILE_WRITE_VERB_RE =
   />>?|\b(?:write|writeFile|writeFileSync|save|edit|modify|rm|del|Remove-Item)\b/i;
+
+/** Project files on disk: a JLCEDA project folder, its single-file forms and archives, and KiCad. */
+const PROJECT_FILE_RE = /\.(?:eprj[23]?|epro2?|esch2?|epcb2?|epan2?|ecfg|kicad_[a-z]+)\b/i;
+/** What changes, moves or deletes the file it is given. The short aliases count only where a command starts. */
+const CHANGE_RE =
+  /(?<![-\w])(?:(?:mv|move|ren|rename|new|rm|ri|remove|del|erase|unlink|truncate|appendfile|writefile)(?:-item|sync)?|os\.replace|delete|checkout|shred|write_(?:text|bytes)|createwritestream|(?:write|append)all\w+|(?:set|add|clear)-content|out-file|tee(?:-object)?|open(?:sync)?(?=\((?:[^()]|\([^()]*\))*["'][rbt]*[wax+][bt+]*\\?["']))(?![-\w.])|(?<=(?:^|[|;({"'])\s?)(?:sc|ac|ni|clc)\s|\s-delete\b/gi;
+/** What follows such a verb when the file it is given is spelled out: ` -Path "b.txt"`, `("b.txt", "w")`. */
+const SPELLED_OUT_RE =
+  /^(?:\s+(?:-(?:literal|file)?path\s+|-encoding\s+\w+\s+|-force\s+|\/\w\s+)*["']?|\(r?["'](?=[^()]*,))[^\s"'$%()]*\.[a-z]\w*(?=["'\s;|,)}]|$)/i;
+const REDIRECT_TO_PROJECT_RE = new RegExp(`>\\s*(?:"[^"]*|[^\\s"'|<>]*)${PROJECT_FILE_RE.source}`, "i");
+const COPY_RE = /(?<![-\w])(?:cp|copy|xcopy)(?:-item|filesync|file|2)?(?![-\w.])/i;
+const DEL_RE = /(?<![-\w])(?:del|erase)(?![-\w.])/i;
+/** Version numbers are not extensions: `board-v1.0` is a folder. */
+const EXTENSION_RE = /\.[a-z]\w*["']?$/i;
+
+/**
+ * Commands that only print or search, and git's that leave the files alone: the words given to them
+ * delete nothing. Not `echo` into a pipe or a script. Only `"` quotes: to cmd `'` is a letter.
+ */
+const HARMLESS_RE =
+  /(?<=^|[&|;(])\s?@?(?:echo\b(?![^&;(\n|>]*[|>])|(?:e?grep|rg|findstr|select-string|sls|git(?:\s+-c\s+\S+)*\s+(?:commit|log|grep|branch|tag))\b)(?:"[^"]*"|[^"^&|;()>\n])*/gim;
+
+/** A word of a git command line, which may be quoted (`['git', 'reset']`). */
+const gitWord = (word: string) => new RegExp(`(?<=[\\s"'])${word}(?=[\\s"')]|$)`, "i");
+const GIT_RE = /\bgit\b/i;
+/**
+ * What can take the project with it without naming it: a statement matching every pattern of a row.
+ * Separate patterns instead of one with gaps between the words, which would backtrack quadratically.
+ */
+const LOSES_PROJECT: RegExp[][] = [
+  // Deleting a folder, or everything in one (`*`, `*.*`, but not `*.log`).
+  [
+    /(?<![-\w])(?:rm|ri|rd|rmdir|remove-item)(?:sync)?(?![-\w.])/i,
+    /[\s"']--?[fvidq]*r[a-z]*\b|(?<=[\s"']|rd|dir|\/q)\/s\b|\brecursive\s*:|\*["']?(?=\s|$)/i,
+    /^(?!.*\s--cached\b)/,
+  ],
+  [/\b(?:rmtree|rimraf|format-volume)\b|\bdirectory\]::delete\b/i],
+  [/\brobocopy\b/i, /\/(?:mir|purge|move?)\b/i],
+  // Deleting whatever a listing gives, unless it lists one kind of file (`*.log`).
+  [
+    /(?<![-\w])(?:rm|ri|del|erase|remove-item|remove|unlink)(?:sync)?(?![-\w.])|\s-delete\b|\.delete\(/i,
+    /\b(?:get-childitem|gci|ls|find|listdir|scandir|r?glob|iterdir|walk|xargs|readdir(?:sync)?)\b/i,
+    /^(?!.*\*\.[a-z])/i,
+  ],
+  [PROJECT_FILE_RE, /\bsed\b/i, /\s(?:-i|--in-place)/],
+  // Git, where it drops work that was never committed. Plain `checkout`, `switch` and `stash pop` refuse to.
+  [GIT_RE, gitWord("(?:reset|read-tree)"), gitWord("--(?:hard|merge|reset)")],
+  [
+    GIT_RE,
+    gitWord("(?:clean|checkout|checkout-index|switch|remove|submodule)"),
+    gitWord("(?:-(?=[a-z]*f)[a-z]+|--force|--discard-changes)"),
+  ],
+  [GIT_RE, gitWord("stash(?!\\s+(?:list|show|pop|apply)\\b)")],
+  [GIT_RE, gitWord("restore"), /^(?!.*\s(?:--staged|-S)\b)|\s(?:--worktree|-W)\b/],
+  [GIT_RE, gitWord("checkout"), gitWord("(?:--(?:ours|theirs)?|[.:*][^\\s\"']*|[^\\s\"']*[\\\\/])")],
+  [GIT_RE, /\bcheckout\s+(?:-q\s+)?[^\s-]\S*\s+(?!\d?>)[\w"':*/.]/i],
+];
 
 /** The host's own tools. Everything else is judged by its annotations, whoever made it. */
 const GATED_HOST_TOOLS: Record<string, SideEffectCategory> = {
@@ -162,15 +224,71 @@ function hasShellOutputRedirection(command: string): boolean {
   return false;
 }
 
-function isNativeEdaWrite(command: string, unquoted: string): boolean {
-  if (NATIVE_EDA_DIRECT_RE.test(command)) return true;
-  if (NATIVE_EDA_CLI_RE.test(unquoted) && NATIVE_EDA_CLI_WRITE_VERB_RE.test(unquoted)) return true;
-  // Two-step linear scan avoids quadratic backtracking when commands contain repeated verbs without EDA extensions.
-  const extMatch = NATIVE_EDA_FILE_EXT_RE.exec(command);
-  if (extMatch && extMatch.index > 0) {
-    return NATIVE_EDA_FILE_WRITE_VERB_RE.test(command.slice(0, extMatch.index));
-  }
-  return false;
+function runsNativeEdaWrite(command: string, unquoted: string): boolean {
+  return (
+    NATIVE_EDA_DIRECT_RE.test(command) ||
+    (NATIVE_EDA_CLI_RE.test(unquoted) && NATIVE_EDA_CLI_WRITE_VERB_RE.test(unquoted))
+  );
+}
+
+/** A write verb before a project file. Two linear scans: one pattern would backtrack quadratically on repeated verbs. */
+function writesProjectFile(command: string, projectFile: RegExp): boolean {
+  const extMatch = projectFile.exec(command);
+  return !!extMatch && NATIVE_EDA_FILE_WRITE_VERB_RE.test(command.slice(0, extMatch.index));
+}
+
+/** What `verb` is given in a statement, without its options. */
+function pathsAfter(statement: string, verb: RegExp): string[] | null {
+  const found = verb.exec(statement);
+  if (!found) return null;
+  const given = statement.slice(found.index + found[0].length).split(/[|)}]|\d?>/, 1)[0] ?? "";
+  return (given.match(/"[^"]*"|[^\s"'(,]+/g) ?? []).filter((word) => !/^(?:-|\/-?\w)/.test(word));
+}
+
+/** `copy a b` and its like overwrite without asking, so what counts is a project file after the first path. */
+function copiesOntoProject(statement: string): boolean {
+  const paths = pathsAfter(statement, COPY_RE);
+  return !!paths && paths.slice(1).some((word) => PROJECT_FILE_RE.test(word));
+}
+
+/** `del folder` empties it, and so does `del` at the end of a pipe. */
+function emptiesFolder(statement: string): boolean {
+  const paths = pathsAfter(statement, DEL_RE);
+  return !!paths && (paths.length === 0 || paths.some((word) => !EXTENSION_RE.test(word)));
+}
+
+/**
+ * Does it name a project file, and change either that or something it does not spell out? The name may
+ * come first: `$p = "a.epro"; Remove-Item $p`. `type a.epro | Out-File b.txt` leaves the project alone.
+ */
+function changesNamedProject(part: string): boolean {
+  if (!PROJECT_FILE_RE.test(part)) return false;
+  const verbs = [...part.matchAll(CHANGE_RE)];
+  return verbs.some((verb, i) => {
+    const given = part.slice(verb.index + verb[0].length, verbs[i + 1]?.index).split(/[;|]/, 1)[0] ?? "";
+    return PROJECT_FILE_RE.test(given) || !SPELLED_OUT_RE.test(given);
+  });
+}
+
+/** May the command delete, overwrite or move away the original project? Quoted text counts: an inner shell runs it. */
+function mayLoseProject(command: string): boolean {
+  return command
+    .replace(HARMLESS_RE, "")
+    .split(/[&\n]|\|\|/)
+    .some(
+      (part) =>
+        writesProjectFile(part, PROJECT_FILE_RE) ||
+        REDIRECT_TO_PROJECT_RE.test(part) ||
+        changesNamedProject(part) ||
+        part
+          .split(";")
+          .some(
+            (statement) =>
+              copiesOntoProject(statement) ||
+              emptiesFolder(statement) ||
+              LOSES_PROJECT.some((row) => row.every((pattern) => pattern.test(statement))),
+          ),
+    );
 }
 
 export class PolicyEngine {
@@ -201,14 +319,23 @@ export class PolicyEngine {
   /**
    * Convenience side-effect classifier for trusted repos (NOT a security boundary;
    * untrusted repositories must use `untrustedReadonlyMode = true` which disables shell completely).
+   *
+   * @param guarded Windows' access rules hold this very command. Only whoever starts it knows, so the
+   * default is to ask as if nothing did.
    */
-  classifyCommand(command: string): SideEffectCategory | null {
+  classifyCommand(command: string, guarded = false): SideEffectCategory | null {
     const unquoted = stripQuotedLiterals(command);
     if (ORDER_PAYMENT_RE.test(unquoted)) return "account_order_payment";
-    if (isNativeEdaWrite(command, unquoted)) return "native_eda_write";
+    if (
+      runsNativeEdaWrite(command, unquoted) ||
+      (!guarded && writesProjectFile(command, NATIVE_EDA_FILE_EXT_RE))
+    ) {
+      return "native_eda_write";
+    }
     if (NETWORK_SHELL_RE.test(unquoted) || NETWORK_SCRIPT_API_RE.test(command)) {
       return "external_network_upload";
     }
+    if (guarded) return mayLoseProject(command) ? "native_eda_write" : null;
     if (
       DESTRUCTIVE_SHORT_SHELL_RE.test(unquoted) ||
       DESTRUCTIVE_SHELL_RE.test(unquoted) ||
@@ -220,14 +347,14 @@ export class PolicyEngine {
     return null;
   }
 
-  evaluateCommand(command: string): PolicyEvaluation {
+  evaluateCommand(command: string, guarded = false): PolicyEvaluation {
     if (this.untrustedReadonlyMode) {
       return {
         allowed: false,
         blockedReason: "Local script execution is blocked in untrusted/readonly project mode.",
       };
     }
-    const category = this.classifyCommand(command);
+    const category = this.classifyCommand(command, guarded);
     if (category) {
       return { allowed: false, requiresApproval: category };
     }
@@ -267,14 +394,18 @@ export class PolicyEngine {
     return { allowed: true };
   }
 
-  /** `withdrawn` closes the card when whatever asked for this has ended. */
+  /**
+   * `withdrawn` closes the card when whatever asked for this has ended; `guarded` as in
+   * {@link classifyCommand}.
+   */
   async authorizeCommand(
     command: string,
     summary: string,
     approvalEpoch?: number,
     withdrawn?: AbortSignal,
+    guarded = false,
   ): Promise<{ approved: boolean; category?: SideEffectCategory; reason?: string }> {
-    const evalResult = this.evaluateCommand(command);
+    const evalResult = this.evaluateCommand(command, guarded);
     if (evalResult.allowed) {
       return { approved: true };
     }
