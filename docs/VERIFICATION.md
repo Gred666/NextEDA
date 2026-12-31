@@ -260,7 +260,7 @@ pnpm -C packages/agent-runtime test
 - `test` 含 `tests/t1-adapter.test.ts`，会直接运行 `python -I testcases/t1-model-adapter/check.py verify` 核对 Anthropic / OpenAI / Gemini 三家编码与解码。
 - 工具输出落盘闸门（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/tool-output.test.ts`。文件符号链接相关用例在没有创建权限的 Windows 账号上直接跳过，Ubuntu CI 才真正执行。
 - 哪些命令先问（`docs/命令护栏.md`）：`pnpm -C packages/agent-runtime exec vitest run tests/policy-guarded.test.ts tests/guard-exec.test.ts`（后一个要先 `cargo build -p nexteda-host`，或用 `NEXTEDA_HOST_BIN` 指到编好的宿主）。
-- 编排流程的执行引擎（#546，假模型加模拟宿主，离线）：`pnpm -C packages/agent-runtime exec vitest run tests/workflow-runner.test.ts tests/workflow-resume.test.ts`。
+- 编排流程的执行引擎（#546，假模型加模拟宿主，离线）：`pnpm -C packages/agent-runtime exec vitest run tests/workflow-runner.test.ts tests/workflow-resume.test.ts`。真宿主、真插件、真的杀进程再接着跑（先 `cargo build --locked -p nexteda-host`、`pnpm -C packages/agent-runtime build`，缺了就跳过）：`node --test testcases/lib/workflow.test.mjs`。
 - 用户写的角色（#546）：`pnpm -C packages/agent-runtime exec vitest run tests/role-files.test.ts tests/guard-exec.test.ts`（后一个要先 `cargo build -p nexteda-host`）、`pnpm -C apps/desktop exec vitest run src/worker/roles.test.ts`、`pnpm -C apps/desktop e2e e2e/roles.spec.ts`（真 Worker、真宿主、假网关）。
 - 锚定设计契约（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/pinned-contract.test.ts`。
 - 水位折叠与交接单（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/compaction.test.ts`。
