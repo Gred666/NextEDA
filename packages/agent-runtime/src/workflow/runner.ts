@@ -34,6 +34,7 @@ import {
   watchCalls,
 } from "./gate.js";
 import {
+  type CheckedWorkflow,
   type CheckWorkflowOptions,
   checkWorkflow,
   type PlannedStep,
@@ -58,22 +59,27 @@ import {
 /** A conclusion up to this size goes to the next step as it is; a longer one is read back in parts. */
 const MAX_INLINE_RESULT_BYTES = 4 * 1024;
 const MAX_LINKS_PER_STEP = 60;
+/** How much of a longer one the person sees of it. */
+const EXCERPT_CHARS = 2000;
 /** How much of the host's log a step gets that was cut off before. */
 const HOST_LOG_ENTRIES = 10;
+
+type Listing = NonNullable<CheckWorkflowOptions["listing"]>;
 
 /** Everything a run needs from the application, new or resumed. */
 export interface WorkflowRunOptions
   extends Pick<
-      SubAgentRunOptions,
-      "target" | "transport" | "commandGuard" | "compaction" | "progressiveTools" | "toolScript"
-    >,
-    Pick<CheckWorkflowOptions, "listing"> {
+    SubAgentRunOptions,
+    "target" | "transport" | "commandGuard" | "compaction" | "progressiveTools" | "toolScript"
+  > {
   projectRoot: string;
   router: ModelRouter;
   registry: ProviderRegistry;
   profiles: AgentProfileRegistry;
   policy: PolicyEngine;
   host?: HostMcpGateway;
+  /** Where prices come from. Asked for only when the workflow limits the cost. */
+  listing?: () => Promise<Listing>;
   /** How many read-only steps run at once (default 4). A step that may write always runs alone. */
   maxConcurrentSubagents?: number;
   /** The person's own data folder: what they agreed to and which runs are not over is kept there. */
@@ -122,10 +128,29 @@ export class WorkflowRunner {
     readonly state: WorkflowRunState,
     private readonly options: WorkflowRunOptions,
     private readonly records: RunLog | undefined,
+    private readonly listing: Listing | undefined,
   ) {
     const place = { ...placeOf(options), sessionId: state.runId };
     this.tools = new ToolOutputGate(place);
     this.results = new ToolOutputGate({ ...place, thresholdBytes: MAX_INLINE_RESULT_BYTES });
+  }
+
+  /** What `start` would say to this: whether it can run, and each step as it will. */
+  static async check(
+    file: WorkflowFile,
+    inputs: ReadonlyMap<string, string>,
+    options: Omit<WorkflowRunOptions, "projectRoot" | "userDataDir">,
+  ): Promise<CheckedRun> {
+    const checked = await check(file, inputs, options);
+    const redactor = redactorOf(options);
+    const shown = redactor.args(Object.fromEntries(inputs));
+    const keyed = [...inputs].filter(([name, written]) => shown[name] !== written).map(([name]) => name);
+    const { text = "" } = file;
+    if (redactor.text(text) !== text) keyed.unshift("流程文件");
+    if (!checked.plan || keyed.length === 0) return checked;
+    // Both go into the run's records, and to the models with a placeholder in its place.
+    const message = `「${keyed.join("」「")}」里像是有密钥。删掉它，密钥只在设置里填。`;
+    return { problems: [...checked.problems, { message, blocking: true }] };
   }
 
   /**
@@ -139,18 +164,8 @@ export class WorkflowRunner {
     approval?: string,
   ): Promise<OpenedWorkflow> {
     const { workflow, text } = file;
-    if (!workflow || text === undefined) return { problems: file.problems };
-    const { plan, problems } = await check(file, inputs, options);
-    if (!plan) return { problems };
-    const redactor = redactorOf(options);
-    const shown = redactor.args(Object.fromEntries(inputs));
-    const keyed = [...inputs].filter(([name, written]) => shown[name] !== written).map(([name]) => name);
-    if (redactor.text(text) !== text) keyed.unshift("流程文件");
-    if (keyed.length > 0) {
-      // Both go into the run's records, and to the models with a placeholder in its place.
-      const message = `「${keyed.join("」「")}」里像是有密钥。删掉它，密钥只在设置里填。`;
-      return { problems: [...problems, { message, blocking: true }] };
-    }
+    const { plan, problems, listing } = await WorkflowRunner.check(file, inputs, options);
+    if (!plan || !workflow || text === undefined) return { problems };
     const { projectRoot } = options;
     const register = new WorkflowRegister(options.userDataDir);
     const digest = digestOf(text, plan);
@@ -177,7 +192,7 @@ export class WorkflowRunner {
       steps: plan.steps.map(({ step }) => step.id),
       ...(files ? { files } : {}),
     } satisfies WorkflowEntry;
-    const runner = new WorkflowRunner(workflow.name, plan, startedState(first), options, records);
+    const runner = new WorkflowRunner(workflow.name, plan, startedState(first), options, records, listing);
     runner.log(first);
     if (records) {
       const { id, source } = file;
@@ -213,7 +228,7 @@ export class WorkflowRunner {
       return no("运行记录不在了，或者是别的版本写的，接不上。只能重新开始一次。");
     }
     const file = parseWorkflow(first.text);
-    const { plan, problems } = await check(file, new Map(Object.entries(first.inputs)), options);
+    const { plan, problems, listing } = await check(file, new Map(Object.entries(first.inputs)), options);
     if (!plan) return { problems };
     const digest = digestOf(first.text, plan);
     if (digest !== known.digest) {
@@ -222,19 +237,15 @@ export class WorkflowRunner {
     }
     const state = startedState(first);
     for (const record of rest) applyRecord(state, record);
-    const runner = new WorkflowRunner(file.workflow?.name ?? first.id, plan, state, options, records);
+    const name = file.workflow?.name ?? first.id;
+    const runner = new WorkflowRunner(name, plan, state, options, records, listing);
     for (const { result } of state.steps.values()) {
       for (const link of result?.links ?? []) {
         runner.linked.add([{ name: link.uri, ...link }], { openImages: true, readFiles: true }, link.tool);
       }
     }
-    // Only here, not in the records: it may be open elsewhere, and looking at it is no going on with it.
-    for (const [step, { status }] of state.steps) {
-      if (status === "running") applyRecord(state, { kind: "step_interrupted", step });
-    }
-    if (state.status === "running") {
-      applyRecord(state, { kind: "run_paused", reason: "closed", message: "上次关掉应用时流程还在跑。" });
-    }
+    // It may be open elsewhere, and looking at it is no going on with it, so the records stay as they are.
+    cutOff(state, "上次关掉应用时流程还在跑。");
     if (runner.ended) register.forget(runId);
     const project = { root: projectRoot, trusted: !policy.isUntrustedReadonly() };
     const now = workflowNamed(findWorkflows({ userDataDir, project }), first.id);
@@ -276,6 +287,8 @@ export class WorkflowRunner {
       await Promise.all(this.inFlight.values());
       this.active = undefined;
       if (writers.get(projectRoot) === this.state.runId) writers.delete(projectRoot);
+      // After an error only: where it stopped could not be put down.
+      cutOff(this.state, "运行记录写不进去，流程停下了。");
     }
     // The person ended it while it was coming to a stop for another reason.
     if (this.stopping && "cancel" in this.stopping && !this.ended) this.log({ kind: "run_cancelled" });
@@ -313,12 +326,8 @@ export class WorkflowRunner {
       const round = (this.state.rounds.person.get(redo.step) ?? 0) + 1;
       if (round > redo.times) return `已经退回过 ${redo.times} 次，到上限了。`;
       this.log({ kind: "answered", step: id, choice, ...said });
-      this.goBack(
-        redo.step,
-        "person",
-        round,
-        `The person sent it back at "${id}".${text ? ` They wrote: ${text}` : ""}`,
-      );
+      const feedback = `The person sent it back at "${id}".${text ? ` They wrote: ${text}` : ""}`;
+      this.goBack(redo.step, { by: "person", round, feedback, told: text });
       return undefined;
     }
     this.log({ kind: "answered", step: id, choice, ...said });
@@ -429,11 +438,11 @@ export class WorkflowRunner {
       if (stuck) {
         if (stuck === unpassed[0] && this.redo(unpassed)) continue;
         const { id, redo } = stuck.step;
-        const why = this.stateOf(id).why;
-        if (failed.length > 0) return pause("failed", `「${id}」没有做完：${why}`);
+        const { why, error, excerpt = why } = this.stateOf(id);
+        if (failed.length > 0) return pause("failed", `「${id}」没有做完${error ? "。" : `：${why}`}`);
         if (untaken.length > 0) return pause("host", `「${id}」做完了，但不能算通过。${why}`);
         const rounds = redo ? `，已经退回过 ${this.state.rounds.checks.get(redo.step) ?? 0} 次` : "";
-        return pause("not_passed", `「${id}」没有通过${rounds}：${why}`);
+        return pause("not_passed", `「${id}」没有通过${rounds}：${excerpt}`);
       }
       for (const { step } of ready) this.log({ kind: "asked", step: step.id });
       if (having("asking").length > 0) return pause("confirm", "等你确认。");
@@ -463,15 +472,19 @@ export class WorkflowRunner {
     const times = unpassed.flatMap(({ step }) => (step.redo?.step === to ? [step.redo.times] : []));
     const round = (this.state.rounds.checks.get(to) ?? 0) + 1;
     if (round > Math.min(...times)) return false;
-    const findings = unpassed
-      .filter(({ step }) => again.includes(step.id))
-      .map(({ step }) => `- ${step.id}: ${this.stateOf(step.id).why}`);
-    this.goBack(to, "checks", round, findings.join("\n"));
+    const found = unpassed.filter(({ step }) => again.includes(step.id)).map(({ step }) => step.id);
+    const findings = (of: (was: StepState) => string | undefined) =>
+      found.map((id) => `- ${id}: ${of(this.stateOf(id))}`).join("\n");
+    const told = findings(({ why, excerpt = why }) => excerpt);
+    this.goBack(to, { by: "checks", round, feedback: findings((was) => was.why), told });
     return true;
   }
 
-  private goBack(to: string, by: "checks" | "person", round: number, feedback: string): void {
-    this.log({ kind: "redo", to, by, round, feedback, steps: this.from(to) });
+  private goBack(
+    to: string,
+    why: { by: "checks" | "person"; round: number; feedback: string; told: string },
+  ): void {
+    this.log({ kind: "redo", to, ...why, steps: this.from(to) });
   }
 
   /**
@@ -536,7 +549,7 @@ export class WorkflowRunner {
     };
     const brief = await this.brief(step.id, step.do, step.pass ?? [], was, role);
     let text = "";
-    let failure: string | undefined;
+    let failure: { why: string; error?: StepState["error"] } | undefined;
     try {
       const reply = await runSubAgent({
         profile,
@@ -569,10 +582,12 @@ export class WorkflowRunner {
           this.options.onEvent?.({ kind: "agent", step: id, event });
         },
       });
-      failure = reply.unfinished?.cause;
+      failure = reply.unfinished && { why: reply.unfinished.why };
       text = reply.blocks.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
     } catch (error) {
-      failure = this.redactor().text(errorText(error));
+      const { status } = error as { status?: unknown };
+      const why = this.redactor().text(errorText(error));
+      failure = { why, error: typeof status === "number" ? { status } : {} };
     }
 
     // What a step that may write left behind is the workflow's doing, however the step ended. Seen before the
@@ -581,7 +596,7 @@ export class WorkflowRunner {
     const after = left ? { files: left } : {};
     // Some transports answer although they were told to stop: such an answer is not taken either.
     if (signal.aborted) return this.log({ kind: "step_interrupted", step: id, ...after });
-    if (failure !== undefined) return this.log({ kind: "step_failed", step: id, why: failure, ...after });
+    if (failure) return this.log({ kind: "step_failed", step: id, ...failure, ...after });
 
     const wanted = step.pass ?? [];
     const outcomes: CheckOutcome[] = [];
@@ -602,16 +617,27 @@ export class WorkflowRunner {
     }
     const why = outcomes.flatMap((o) => ("why" in o ? [o.why] : []));
     if (why.length > 0) {
-      const findings = this.handOver(id, [review?.summary, text].filter(Boolean).join("\n\n"));
-      return this.log({ kind: "step_not_passed", step: id, why: why.join("\n"), findings, ...after });
+      const { text: findings, ...begins } = this.handOver(
+        id,
+        [review?.summary, text].filter(Boolean).join("\n\n"),
+      );
+      return this.log({
+        kind: "step_not_passed",
+        step: id,
+        why: why.join("\n"),
+        findings,
+        ...begins,
+        ...after,
+      });
     }
     const untaken = outcomes.flatMap((o) => ("untaken" in o ? [o.untaken] : []));
     if (untaken.length > 0) {
       return this.log({ kind: "step_untaken", step: id, why: untaken.join("\n"), ...after });
     }
     const checks = outcomes.flatMap((o) => ("passed" in o ? [o.passed] : []));
-    const result = { text: this.handOver(id, text), links: links.slice(0, MAX_LINKS_PER_STEP), checks };
-    this.log({ kind: "step_completed", step: id, result, ...after });
+    const { text: handed, ...begins } = this.handOver(id, text);
+    const result = { text: handed, links: links.slice(0, MAX_LINKS_PER_STEP), checks };
+    this.log({ kind: "step_completed", step: id, result, ...begins, ...after });
   }
 
   /** Whether the host still counts all an outdated step found, now that the steps before it are done again. */
@@ -638,7 +664,7 @@ export class WorkflowRunner {
       announced = false;
       const { provider, model, usage } = event;
       const target = { provider, model };
-      const price = tokenPrice(target, this.options.listing?.(target));
+      const price = tokenPrice(target, this.listing?.(target));
       const cost = price && usage.inputTokens * price.prompt + usage.outputTokens * price.completion;
       const spent = { provider, model, usage, ...(cost === undefined ? {} : { cost }) };
       this.log({ kind: "usage", step, ...spent });
@@ -669,8 +695,10 @@ export class WorkflowRunner {
     return redactorOf(this.options);
   }
 
-  private handOver(step: string, text: string): string {
-    return this.results.apply({ id: step, name: step }, this.redactor().text(text), true).text;
+  private handOver(step: string, text: string): { text: string; excerpt?: string } {
+    const clean = this.redactor().text(text);
+    const handed = this.results.apply({ id: step, name: step }, clean, true).text;
+    return { text: handed, ...(handed === clean ? {} : { excerpt: `${clean.slice(0, EXCERPT_CHARS)}…` }) };
   }
 
   private async brief(
@@ -743,6 +771,14 @@ export class WorkflowRunner {
   }
 }
 
+/** Nothing of a run is at work any more, though its records say so. They come right when it goes on. */
+function cutOff(state: WorkflowRunState, message: string): void {
+  for (const [step, { status }] of state.steps) {
+    if (status === "running") applyRecord(state, { kind: "step_interrupted", step });
+  }
+  if (state.status === "running") applyRecord(state, { kind: "run_paused", reason: "closed", message });
+}
+
 const mayWrite = ({ role }: PlannedStep): boolean => role !== undefined && !role.readOnly;
 
 const placeOf = ({ projectRoot, policy, readonlyCacheDir }: WorkflowRunOptions) => ({
@@ -751,7 +787,7 @@ const placeOf = ({ projectRoot, policy, readonlyCacheDir }: WorkflowRunOptions) 
   ...(readonlyCacheDir ? { readonlyCacheDir } : {}),
 });
 
-function redactorOf({ target, router }: WorkflowRunOptions): Redactor {
+function redactorOf({ target, router }: Pick<WorkflowRunOptions, "target" | "router">): Redactor {
   const own = target.apiKey;
   return createRedactor([
     ...secretValues(process.env),
@@ -776,13 +812,20 @@ function roleHashes(plan: WorkflowPlan): Record<string, string> {
   );
 }
 
+/** A check, with the prices it went by. */
+interface CheckedRun extends CheckedWorkflow {
+  listing?: Listing;
+}
+
 async function check(
   { workflow, lines, problems }: Pick<WorkflowFile, "workflow" | "lines" | "problems">,
   inputs: ReadonlyMap<string, string>,
-  options: WorkflowRunOptions,
-): Promise<{ plan?: WorkflowPlan; problems: WorkflowProblem[] }> {
+  options: Omit<WorkflowRunOptions, "projectRoot" | "userDataDir">,
+): Promise<CheckedRun> {
   if (!workflow) return { problems };
-  const { profiles, router, registry, host, listing } = options;
+  const { profiles, router, registry, host } = options;
+  const prices = workflow.limits.cost === undefined ? undefined : await options.listing?.();
+  const listing = prices && { listing: prices };
   const checked = checkWorkflow(workflow, {
     profiles,
     router,
@@ -790,7 +833,7 @@ async function check(
     lines,
     inputs,
     ...(host ? { hostTools: await host.listTools() } : {}),
-    ...(listing ? { listing } : {}),
+    ...listing,
   });
-  return { ...checked, problems: [...problems, ...checked.problems] };
+  return { ...checked, ...listing, problems: [...problems, ...checked.problems] };
 }

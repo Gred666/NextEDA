@@ -1,4 +1,6 @@
 // The order of a workflow, its checks and its limits are kept by the program (#546), whatever a model says.
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "../src/agent-events.js";
 import type { AssistantBlock } from "../src/models/types.js";
@@ -13,6 +15,7 @@ import {
   EXPORT,
   example,
   FakeHost,
+  flow,
   STOCK,
   say,
   sha,
@@ -551,6 +554,57 @@ describe("somebody else changing the project", () => {
   });
 });
 
+describe("before it starts", () => {
+  const ONE = steps(["a: { role: looker, do: '{{what}}' }"]).text?.replace(
+    "steps:",
+    "inputs: { what: { label: 看什么 } }\nsteps:",
+  );
+  const file = flow(ONE ?? "");
+
+  it("the check says what the start would, a key among the inputs as well", async () => {
+    const { options } = bed();
+    const key = `sk-${"a1".repeat(15)}`;
+    const checked = async (what: string) => {
+      const inputs = new Map([["what", what]]);
+      const before = await WorkflowRunner.check(file, inputs, options);
+      const { problems, runner } = await WorkflowRunner.start(file, inputs, options);
+      expect(before.problems).toEqual(problems);
+      expect(before.plan === undefined).toBe(runner === undefined);
+      return before;
+    };
+    expect((await checked("板")).plan?.steps[0]?.step).toMatchObject({ do: "板" });
+    const { plan, problems } = await checked(key);
+    expect(plan).toBeUndefined();
+    expect(problems).toMatchObject([{ message: expect.stringContaining("像是有密钥"), blocking: true }]);
+  });
+
+  it("prices are asked for only by a workflow that limits the cost, resumed or not", async () => {
+    const pricing = { prompt: "0.001", completion: "0.002" };
+    const listing = vi.fn(async () => () => ({ id: "x", pricing }));
+    const routing = { default: { provider: "openrouter", model: "x" } };
+    const b = bed({ listing, routing, target: { provider: "openrouter", model: "x" } });
+    const row = [
+      "a: { role: looker, do: 看 }",
+      "ok: { confirm: 行吗, needs: a }",
+      "b: { role: looker, do: 再看, needs: ok }",
+    ];
+    const free = await open(steps(row), b.options);
+    await free.run();
+    await WorkflowRunner.resume(free.state.runId, b.options);
+    expect(listing).not.toHaveBeenCalled();
+    expect(free.state.spent.cost).toBe(0);
+    const paid = await open(steps(row, "{ cost: 1 }"), b.options);
+    await paid.run();
+    expect(paid.state.spent.cost).toBeCloseTo(0.012);
+    const { runner: again } = await WorkflowRunner.resume(paid.state.runId, b.options);
+    expect(listing).toHaveBeenCalledTimes(2);
+    again?.answer("ok", 1, "approve");
+    await again?.run();
+    expect(again?.state.status).toBe("completed");
+    expect(again?.state.spent.cost).toBeCloseTo(0.024);
+  });
+});
+
 describe("the limits", () => {
   const TWO = (limits: string) =>
     steps(["a: { role: looker, do: 看 }", "b: { role: looker, do: 看, needs: a }"], limits);
@@ -625,6 +679,33 @@ describe("the limits", () => {
 });
 
 describe("a step that does not get through", () => {
+  it("says why in the person's language, or as the provider did with its status", async () => {
+    const refusal = Object.assign(new Error("Insufficient Balance"), { status: 402 });
+    const b = bed({
+      script: ({ step }) => {
+        if (step === "a") return [];
+        throw refusal;
+      },
+    });
+    const runner = await open(
+      steps(["a: { role: looker, do: 看 }", "b: { role: looker, do: 看 }"]),
+      b.options,
+    );
+    await runner.run();
+    expect(runner.state.steps.get("a")).toMatchObject({ status: "failed", why: "它什么都没有回答。" });
+    expect(runner.state.steps.get("a")?.error).toBeUndefined();
+    expect(runner.state.steps.get("b")).toMatchObject({
+      why: "Insufficient Balance",
+      error: { status: 402 },
+    });
+    // A provider's own words are not for the person, and nothing the step could put right.
+    runner.retry("a");
+    await runner.run();
+    expect(runner.state.paused?.message).toBe("「b」没有做完。");
+    runner.retry("b");
+    expect(runner.state.steps.get("b")).toEqual({ status: "waiting", runs: 1 });
+  });
+
   it("holds up what comes after it until the person has it done again", async () => {
     const b = bed({ script: ({ step, run }) => (step === "a" && run === 1 ? [] : undefined) });
     const file = steps(["a: { role: looker, do: 看 }", "b: { role: looker, do: 看, needs: a }"]);
@@ -697,6 +778,28 @@ describe("a step that does not get through", () => {
     });
     await expect(runner.run()).rejects.toThrow("disk full");
   });
+
+  it("does not say it is still running after its records could not be kept", async () => {
+    let full = false;
+    const b = bed({
+      script: () => {
+        full = true;
+        return undefined;
+      },
+    });
+    const runner = await open(steps(["a: { role: looker, do: 看 }"]), b.options);
+    const log = path.join(b.options.projectRoot, ".nexteda", "workflow-runs", `${runner.state.runId}.jsonl`);
+    const was = readFileSync(log, "utf8");
+    // Somebody else went on with the run, so nothing of this one can be written any more.
+    b.options.transport.complete = ((complete) => async (input) => {
+      const reply = await complete(input);
+      if (full) writeFileSync(log, `${was}\n`);
+      return reply;
+    })(b.options.transport.complete);
+    await expect(runner.run()).rejects.toThrow("别处改过");
+    expect(runner.state).toMatchObject({ status: "paused", paused: { reason: "closed" } });
+    expect(runner.state.steps.get("a")).toMatchObject({ status: "waiting", interrupted: true });
+  });
 });
 
 describe("what a step is given", () => {
@@ -714,6 +817,10 @@ describe("what a step is given", () => {
     expect((await runner.run()).status).toBe("completed");
     const [brief = ""] = b.briefs("look");
     expect(brief).not.toContain("网".repeat(3000));
+    // The person reads how it begins, not how a model gets at the rest.
+    const { excerpt } = runner.state.steps.get("make") ?? {};
+    expect(excerpt).toMatch(/^开头 网{1997}…$/);
+    expect(runner.state.steps.get("look")?.excerpt).toBeUndefined();
     const id = /"id": "([^"]+)"/.exec(brief)?.[1];
     expect(id).toContain(runner.state.runId);
     expect(brief).toMatch(/nexteda:\/\/run\/nexteda_eda_jlceda\/[^/]+\/out\.json/);
@@ -723,6 +830,46 @@ describe("what a step is given", () => {
     expect(b.turns.find((t) => t.step === "look")?.input.tools.map((t) => t.name)).toContain(
       "read_tool_output",
     );
+  });
+
+  it("has to put right is told the person in their own words, not the model's", async () => {
+    const long = `问题 ${"网".repeat(3000)}`;
+    const b = bed({
+      script: ({ step, run, request }) =>
+        step === "review" && request === 1 && run === 1
+          ? [submit({ outcome: "issues_found", summary: long })]
+          : undefined,
+    });
+    const told: unknown[] = [];
+    const runner = await open(REVIEWED, {
+      ...b.options,
+      onEvent: (event) => {
+        if (event.kind === "redo") told.push(runner.state.steps.get("make"));
+      },
+    });
+    await runner.run();
+    runner.answer("ok", 1, "redo", "字太小");
+    expect(told).toMatchObject([
+      {
+        feedback: expect.stringContaining("read_tool_output"),
+        told: expect.stringMatching(/^- review: 复核查出了问题。\n问题 网+…$/),
+      },
+      { feedback: expect.stringMatching(/The person sent it back.*字太小/), told: "字太小" },
+    ]);
+  });
+
+  it("is told by a run that stops for it how the findings begin, not how a model reads them", async () => {
+    const b = bed({
+      script: ({ step, request }) =>
+        step === "review" && request === 1
+          ? [submit({ outcome: "issues_found", summary: "网".repeat(3000) })]
+          : undefined,
+    });
+    const runner = await open(steps(["review: { role: reviewer, do: 审 }"]), b.options);
+    await runner.run();
+    expect(runner.state.paused?.message).toMatch(/^「review」没有通过：复核查出了问题。\n网{2000}…$/);
+    runner.retry("review");
+    expect(runner.state.steps.get("review")?.told).toMatch(/^复核查出了问题。\n网{2000}…$/);
   });
 
   it("can't pretend to be an instruction by ending its block early", async () => {

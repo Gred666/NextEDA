@@ -129,7 +129,10 @@ export interface SubAgentRunOptions {
 
 /** Why a subagent's run ended without findings, and what it did before that. */
 export interface UnfinishedRun {
+  /** For the model that gets the report. */
   cause: string;
+  /** The same, for the person. */
+  why: string;
   /** Names of the tools it called, one per call. */
   toolCalls: string[];
   /** Whatever it wrote on the way. */
@@ -405,14 +408,12 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       options.onEvent?.({ type: "assistant_reply", role: options.profile.name, text });
       options.onEvent?.({ type: "subagent_finished", name: options.profile.name, depth });
       // A report that stops half way is not a review, however much of it there is.
-      const cause = reply.cutOff
-        ? "its reply was still cut off by the output limit"
-        : text.trim()
-          ? undefined
-          : "it gave no answer";
-      if (!cause) return reply;
+      if (!reply.cutOff && text.trim()) return reply;
+      const [cause, why] = reply.cutOff
+        ? ["its reply was still cut off by the output limit", "它的回答太长，没有说完。"]
+        : ["it gave no answer", "它什么都没有回答。"];
       const partial = text.trim() ? [...said, text] : said;
-      return { ...reply, unfinished: { cause, toolCalls: calledTools, partial } };
+      return { ...reply, unfinished: { cause, why, toolCalls: calledTools, partial } };
     }
     if (text.trim()) said.push(text);
     calledTools.push(...toolCalls.map((c) => c.name));
@@ -568,6 +569,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
           blocks: [{ type: "text", text: reason }],
           unfinished: {
             cause: `it kept failing (${consecutiveFailRepeats} identical failures on "${toolName}")`,
+            why: `同一个操作（${toolName}）连续失败了 ${consecutiveFailRepeats} 次，已经让它停下。`,
             toolCalls: calledTools,
             partial: said,
           },
@@ -592,6 +594,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
     blocks: [{ type: "text", text: partial }],
     unfinished: {
       cause: `it ran out of steps (limit ${maxTurns})`,
+      why: `它做了 ${maxTurns} 步还没做完。`,
       toolCalls: calledTools,
       partial: said,
     },
