@@ -29,6 +29,8 @@ import { Stage } from "./stage/Stage";
 const REDO =
   "把过期的检查重做一遍：看 workspace_recheck_plan 的 steps，按顺序做；重新导出后先再列一次结论，还有效的不用再查。参数照 steps 里的写，记了新结论，旧的会自己收起来。";
 
+const DRAW = "把现在的 PCB 导出生产文件，再画出板子给我看。";
+
 export function App() {
   const chat = useAgentChat();
   const projectState = useProject();
@@ -88,12 +90,15 @@ export function App() {
       setPluginsDismissed(true);
     }
   };
+  // 界面上的按钮能替用户发一句话：助手空着、有密钥
+  const free = chat.state.worker.phase === "ready" && chat.state.activeTurnId === null && !keyMissing;
   // 有图、有检查结论或开着插件的页面才分出右边；都没有时只有居中的对话
   const hasStage =
     chat.state.figure !== null ||
     chat.state.shown.latest !== null ||
     wantedPage !== null ||
     chat.state.parts !== null ||
+    chat.state.drawing !== null ||
     (chat.state.board?.snapshot?.evidence.length ?? 0) > 0 ||
     (chat.state.board?.snapshot?.logProblems.length ?? 0) > 0;
 
@@ -210,11 +215,9 @@ export function App() {
               figure={chat.state.figure}
               board={chat.state.board}
               parts={chat.state.parts}
-              onRedo={
-                chat.state.worker.phase === "ready" && chat.state.activeTurnId === null && !keyMissing
-                  ? () => chat.send(REDO)
-                  : undefined
-              }
+              drawing={chat.state.drawing}
+              onRedo={free ? () => chat.send(REDO) : undefined}
+              onDraw={free && project.dir !== null ? () => chat.send(DRAW) : undefined}
               offline={chat.state.worker.phase !== "ready"}
               hasProject={project.dir !== null}
               actions={actions}

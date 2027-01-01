@@ -1,0 +1,99 @@
+/* PCB 页和外观页（design/设计.md 14.8）。画布、镜头、缩放按钮和器件卡用图纸那一套样式 */
+.plain::before {
+  content: none;
+}
+
+/* 板子是放在桌面上的一件东西 */
+.board > svg {
+  filter: drop-shadow(0 10px 14px light-dark(rgb(40 30 10 / 0.26), rgb(0 0 0 / 0.7)));
+}
+
+/* 选中框：线宽不跟着图放大 */
+.frames {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.frames i {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  border: 2px solid #f0cf7a;
+  border-radius: 4px;
+  /* 红铜、蓝铜、白丝印、金焊盘上都要看得见：亮框外面压一圈深的 */
+  outline: 2px solid rgb(0 0 0 / 0.55);
+}
+
+/* 左下角：上面是选中的器件，下面是图层开关 */
+.corner {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  max-width: calc(100% - 210px);
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  cursor: default;
+}
+
+.corner > aside {
+  position: static;
+  width: min(300px, 100%);
+  max-height: 200px;
+}
+
+.layers {
+  display: flex;
+  flex-wrap: wrap;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-container-lowest);
+  box-shadow: var(--lift);
+}
+
+.layers button {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  color: var(--color-on-surface-variant);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.layers button:hover {
+  background: var(--color-surface-container-high);
+  color: var(--color-on-surface);
+}
+
+/* 开着是实心色块，关着只剩一圈：不靠颜色也分得出 */
+.layers button[aria-pressed]::before {
+  content: "";
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--color-outline);
+  border-radius: 3px;
+}
+
+.layers button[aria-pressed="true"] {
+  color: var(--color-on-surface);
+}
+
+.layers button[aria-pressed="true"]::before {
+  border-color: color-mix(in srgb, var(--layer) 70%, var(--color-outline));
+  background: var(--layer);
+}
+
+@container (max-width: 520px) {
+  .corner {
+    max-width: calc(100% - 16px);
+  }
+}

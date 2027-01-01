@@ -286,8 +286,11 @@ export function SheetCanvas({
   useEffect(() => {
     useSheetFocus
       .getState()
-      .setRefs(new Set([...(sheets.before?.parts.keys() ?? []), ...(sheets.after?.parts.keys() ?? [])]));
-    return () => useSheetFocus.getState().setRefs(new Set());
+      .setRefs(
+        "sheet",
+        new Set([...(sheets.before?.parts.keys() ?? []), ...(sheets.after?.parts.keys() ?? [])]),
+      );
+    return () => useSheetFocus.getState().setRefs("sheet", new Set());
   }, [sheets]);
 
   useEffect(() => {
@@ -412,6 +415,7 @@ export function SheetCanvas({
     const refs = focus.filter((ref) => each?.parts.has(ref));
     const nets = g && refs.length <= NAMED_PINS && refs.length > 0 ? g.nets() : undefined;
     useSheetFocus.getState().setPointing(
+      "sheet",
       refs.length === 0
         ? null
         : {
@@ -422,7 +426,7 @@ export function SheetCanvas({
             caveat,
           },
     );
-    return () => useSheetFocus.getState().setPointing(null);
+    return () => useSheetFocus.getState().setPointing("sheet", null);
   }, [sheets, focus, measured, side, caveat]);
 
   const toggleWhole = () => {

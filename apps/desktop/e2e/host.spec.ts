@@ -26,7 +26,7 @@ import {
 import { decodePng } from "../../../packages/agent-runtime/src/png";
 import { type Gateway, startGateway } from "./gateway";
 import { launchApp } from "./launch";
-import { realSheet, tiled, withoutParts } from "./sheets";
+import { realBoard, realSheet, tiled, withoutParts } from "./sheets";
 
 // 打开项目文件夹、连真实的 nexteda-host、信任、决策卡（#229）。宿主程序用仓库里编出来的（cargo build -p nexteda-host），
 // 没编的话整个文件跳过；工具调用由本机假网关按「工具 <名字> <JSON>」脚本化。
@@ -1519,6 +1519,167 @@ async function frames(page: Page, act: () => Promise<unknown>) {
   });
 }
 
+const FAB = join(REPO, "testcases", "01-mcu-sht40-board", "fixtures", "export", "mfg");
+const button = (page: Page, name: string) => stage(page).getByRole("button", { name, exact: true });
+
+test("PCB 页和外观页：用例 1 的真实生产文件画出来，图层能开关、器件和对话互指、正反面、改过就标旧", async () => {
+  cpSync(FAB, join(project, "fab"), { recursive: true });
+  const { app, page } = await launch({ NEXTEDA_HOST_BIN: hostWithNode(userData) });
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  await say(page, `工具 plugins_verify_tool_pins {"pluginId":"nexteda.mfg-check"}`);
+  await asks(page).first().getByRole("button", { name: /^同意/ }).click();
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  await tool(
+    page,
+    `工具 nexteda_mfg_check__mfg_draw_board ${JSON.stringify({ gerberDir: join(project, "fab") })}`,
+  );
+
+  // 画好就翻过来，对准整块板子
+  const tab = (name: string) => stage(page).getByRole("tab", { name, exact: true });
+  await expect(tab("PCB")).toHaveAttribute("aria-selected", "true");
+  const pcb = stage(page).getByRole("tabpanel", { name: "PCB" });
+  await expect(pcb.locator("svg [data-ref]")).toHaveCount(25);
+  await shot(page, "pcb");
+  // 图层：关掉顶层，顶层就不画；「更多图层」里有阻焊
+  const top = pcb.locator("g.layer-top-copper");
+  await expect(top).toBeVisible();
+  await button(page, "顶层").click();
+  await expect(top).toBeHidden();
+  await button(page, "顶层").click();
+  await button(page, "更多图层").click();
+  await expect(button(page, "顶层阻焊")).toHaveAttribute("aria-pressed", "false");
+  await button(page, "收起").click();
+
+  // 对话里的位号点得动，板子上框出来，留在这一页；再点板子上的别的件换过去
+  await say(page, "看看 U2 和 C1");
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  await log(page).getByRole("button", { name: "U2", exact: true }).last().click();
+  await expect(tab("PCB")).toHaveAttribute("aria-selected", "true");
+  const card = pcb.getByRole("complementary");
+  await expect(card).toContainText("U2");
+  await expect(pcb.locator("[data-frame]")).toHaveCount(1);
+  await page.waitForTimeout(800);
+  const framed = async () => {
+    const [frame, spot] = await Promise.all([
+      pcb.locator("[data-frame]").boundingBox(),
+      pcb.locator('[data-ref="U2"]').boundingBox(),
+    ]);
+    return Math.max(
+      ...(["x", "y", "width", "height"] as const).map((k) => Math.abs((frame?.[k] ?? 0) - (spot?.[k] ?? 99))),
+    );
+  };
+  expect(await framed()).toBeLessThan(1.5);
+  await shot(page, "pcb-picked");
+  await expect(pane(page)).toContainText("选中 U2");
+  await pcb.locator('[data-ref="C1"]').click({ force: true });
+  await expect(card).toContainText("C1");
+  await page.keyboard.press("Escape");
+
+  // 外观：正反两面；没选过阻焊颜色照实说
+  await tab("外观").click();
+  const look = stage(page).getByRole("tabpanel", { name: "外观" });
+  await expect(look.getByRole("group", { name: /板子正面/ })).toBeVisible();
+  await expect(look).toContainText("阻焊颜色还没选");
+  await shot(page, "look-top");
+  await button(page, "背面").click();
+  await expect(look.getByRole("group", { name: /板子背面/ })).toBeVisible();
+  await page.setViewportSize({ width: 1000, height: 640 });
+  await page.waitForTimeout(300);
+  await shot(page, "look-bottom");
+  // 小窗口里，左下角的图层开关和右下角的缩放按钮不叠在一起
+  await tab("PCB").click();
+  await button(page, "更多图层").click();
+  const [layers, bar] = await Promise.all([
+    pcb.getByRole("group", { name: "图层" }).boundingBox(),
+    button(page, "看整块板子").boundingBox(),
+  ]);
+  const apart =
+    (layers?.x ?? 0) + (layers?.width ?? 9e9) <= (bar?.x ?? 0) ||
+    (bar?.y ?? 0) + (bar?.height ?? 9e9) <= (layers?.y ?? 0);
+  expect(apart).toBe(true);
+  // 八页都看得见，指示条正好在当前页下面
+  const [area, last, mine, mark] = await Promise.all([
+    stage(page).boundingBox(),
+    stage(page).getByRole("tab").last().boundingBox(),
+    tab("PCB").boundingBox(),
+    stage(page).locator("[role=tablist] > span").boundingBox(),
+  ]);
+  expect((last?.x ?? 9e9) + (last?.width ?? 0)).toBeLessThanOrEqual((area?.x ?? 0) + (area?.width ?? 0));
+  expect(Math.abs((mine?.x ?? 0) - (mark?.x ?? 99))).toBeLessThan(1.5);
+  await shot(page, "pcb-small");
+  await button(page, "收起").click();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await tab("外观").click();
+
+  // 生产文件又改过：图留着，说清楚，能让助手重新画
+  await expect(look).not.toContainText("工程又改过");
+  const silk = join(project, "fab", "Gerber_TopSilkscreenLayer.GTO");
+  writeFileSync(silk, `${readFileSync(silk, "utf8")}\n`);
+  await expect(look).toContainText("画完以后工程又改过", { timeout: 30_000 });
+  await tab("PCB").click();
+  await expect(pcb).toContainText("画完以后工程又改过");
+  await shot(page, "pcb-edited");
+  await button(page, "重新画").click();
+  await expect(log(page)).toContainText("再画出板子给我看");
+  await app.close();
+});
+
+/** 打开项目，装着一个只会照格式画板子的插件；`big` 是让它交出来的图 */
+async function openDrawerProject(big?: string) {
+  const pluginsDir = join(userData, "plugins");
+  writePlugin(
+    join(pluginsDir, "test.drawer"),
+    { "drawer.mjs": fixture("board", "drawer.mjs"), ...(big ? { "big.svg": big } : {}) },
+    {
+      id: "test.drawer",
+      name: "画板子的（e2e）",
+      entry: "drawer.mjs",
+      permissions: { filesystem: "none", output: "run-dir", network: "none", externalBinary: ["node"] },
+    },
+  );
+  const { app, page } = await launch({
+    NEXTEDA_PLUGINS_DIR: pluginsDir,
+    NEXTEDA_HOST_BIN: hostWithNode(userData),
+  });
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  await say(page, `工具 plugins_verify_tool_pins {"pluginId":"test.drawer"}`);
+  await asks(page).first().getByRole("button", { name: /^同意/ }).click();
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  return { app, page };
+}
+
+test("PCB 页：别的插件照格式画的也能用；图里夹带的脚本和外链不生效，读不到运行目录外面", async () => {
+  const { app, page } = await openDrawerProject();
+  const outside: string[] = [];
+  page.on("request", (r) => {
+    if (!/^(file|data|devtools|blob):/.test(r.url())) outside.push(r.url());
+  });
+  await tool(page, "工具 test_drawer__draw {}");
+  const pcb = stage(page).getByRole("tabpanel", { name: "PCB" });
+  // 空的层不列；不认得的层照原名，收在「更多图层」里
+  const layers = pcb.getByRole("group", { name: "图层" });
+  await expect(layers.getByRole("button")).toHaveText(["顶层", "内层 1", "底层", "更多图层"]);
+  await button(page, "更多图层").click();
+  await button(page, "heat").click();
+  await expect(pcb.locator("g.layer-heat")).toBeVisible();
+  // 压在大件框里的小件点得到
+  for (const ref of ["R1", "U1"]) {
+    const box = (await pcb.locator(`[data-ref="${ref}"]`).boundingBox()) as { x: number; y: number };
+    await page.mouse.click(box.x + 4, box.y + 4);
+    await expect(pcb.getByRole("complementary")).toContainText(ref);
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(800);
+  }
+  await expect(pcb.locator("script, style, [onload], [href]")).toHaveCount(0);
+  expect(await page.evaluate(() => (globalThis as { __pwned?: number }).__pwned)).toBeUndefined();
+  expect(outside).toEqual([]);
+  await stage(page).getByRole("tab", { name: "外观" }).click();
+  await expect(stage(page).getByRole("tabpanel", { name: "外观" })).toContainText("还没有外观图");
+  await app.close();
+});
+
 // 只在量性能时跑：NEXTEDA_PERF=1，单独跑，别和别的重任务并行
 for (const [name, copies] of [
   ["用例 1 的图（25 个器件）", 1],
@@ -1587,6 +1748,62 @@ for (const [name, copies] of [
           await page.waitForTimeout(300);
           await stage(page).getByRole("tab", { name: "原理图" }).click();
           await page.waitForTimeout(300);
+        }
+      }),
+    );
+    await app.close();
+  });
+}
+
+for (const [name, copies] of [
+  ["用例 1 的板子（25 个器件）", 1],
+  ["合成的板子（300 个器件）", 12],
+] as const) {
+  test(`板子画布帧时间：${name}`, async () => {
+    test.skip(!process.env.NEXTEDA_PERF, "量性能时设 NEXTEDA_PERF=1");
+    const big = await realBoard(copies);
+    const { app, page } = await openDrawerProject(big);
+    const start = Date.now();
+    await tool(page, "工具 test_drawer__draw {}");
+    const pcb = stage(page).getByRole("tabpanel", { name: "PCB" });
+    await expect(pcb.locator("[data-ref]")).toHaveCount(25 * copies);
+    console.log(`${name}：${(big.length / 1e6).toFixed(2)} MB，从画到看见 ${Date.now() - start} ms`);
+    await page.waitForTimeout(1000);
+    const canvas = pcb.getByRole("group", { name: /^PCB/ });
+    const box = (await canvas.boundingBox()) as { x: number; y: number; width: number; height: number };
+    const [cx, cy] = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.move(cx, cy);
+    console.log(
+      "滚轮缩放",
+      await frames(page, async () => {
+        for (const dy of [-200, -200, -200, -200, 200, 200, 200, 200, -300, 300]) {
+          await page.mouse.wheel(0, dy);
+          await page.waitForTimeout(120);
+        }
+        await page.waitForTimeout(600);
+      }),
+    );
+    console.log(
+      "拖动和甩",
+      await frames(page, async () => {
+        for (let round = 0; round < 4; round++) {
+          await page.mouse.move(cx, cy);
+          await page.mouse.down();
+          const dir = round % 2 ? 1 : -1;
+          for (let i = 1; i <= 30; i++) await page.mouse.move(cx + dir * i * 8, cy + dir * i * 4);
+          await page.mouse.up();
+          await page.waitForTimeout(400);
+        }
+      }),
+    );
+    console.log(
+      "飞到器件再回来",
+      await frames(page, async () => {
+        for (let i = 0; i < 4; i++) {
+          await pcb.locator("[data-ref]").nth(i).click({ force: true });
+          await page.waitForTimeout(700);
+          await canvas.press("Escape");
+          await page.waitForTimeout(700);
         }
       }),
     );

@@ -4,6 +4,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const COLORS: Record<string, string> = {
   pwr: "#880000",
@@ -70,4 +71,24 @@ export function tiled(svg: string, copies: number): string {
     .replace(/viewBox="[^"]*"/, `viewBox="0 -850 ${cols * 1200} ${rows * 900}"`)
     .replace(/ (x|y)="[^"]*"/g, "");
   return `${open}${defs}${tiles}</svg>`;
+}
+
+/** 用例 1 的生产文件画出来的 PCB 图，平铺 `copies` 份（位号不重复）：量大板子的性能用 */
+export async function realBoard(copies: number): Promise<string> {
+  const plugin = join(__dirname, "..", "..", "..", "plugins", "mfg-check", "lib");
+  const { drawBoard } = await import(pathToFileURL(join(plugin, "draw.mjs")).href);
+  const { inspectPack } = await import(pathToFileURL(join(plugin, "crosscheck.mjs")).href);
+  const gerberDir = join(__dirname, "../../../testcases/01-mcu-sht40-board/fixtures/export/mfg");
+  const svg: string = drawBoard(inspectPack({ gerberDir })).files.get("pcb.svg");
+  const [, defs = "", body = ""] = /<svg[^>]*>(<defs>.*?<\/defs>)?(.*)<\/svg>/s.exec(svg) ?? [];
+  const cols = Math.ceil(Math.sqrt(copies));
+  const tiles = Array.from({ length: copies }, (_, i) => {
+    const own = body.replace(
+      />([A-Z]+)(\d+)<\/text>/g,
+      (_all, kind, n) => `>${kind}${i * 100 + Number(n)}</text>`,
+    );
+    return `<g transform="translate(${(i % cols) * 54}, ${Math.floor(i / cols) * 38})">${own}</g>`;
+  });
+  const size = `-2 -2 ${cols * 54} ${Math.ceil(copies / cols) * 38}`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${size}">${defs}${tiles.join("")}</svg>`;
 }

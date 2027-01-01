@@ -2,9 +2,11 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { BoardSnapshot, PageResult } from "../../shared/agent-protocol";
+import type { BoardDrawing, BoardSnapshot, PageResult } from "../../shared/agent-protocol";
+import type { Figure } from "../chat/chat-state";
 import { PageDesk } from "../page/page-bridge";
 import type { ProjectActions } from "../project/useProjectActions";
+import { useSheetFocus } from "../sheet/focus";
 import { Stage } from "./Stage";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -35,14 +37,16 @@ function mount() {
   const open = vi.fn();
   const pageLink = { desk: new PageDesk(), open, call: () => {} };
   const props = {
-    figure: null,
+    figure: null as Figure | null,
     parts: null,
+    drawing: null as BoardDrawing | null,
     offline: false,
     hasProject: false,
     actions: {} as ProjectActions,
     pageLink,
     wanted: null as { uri: string } | null,
     onAuthorize: vi.fn(),
+    onDraw: undefined as (() => void) | undefined,
     shown: { pages: {} as Record<string, PageResult>, latest: null as string | null },
   };
   const draw = (pages: Record<string, string>, over: Partial<typeof props> = {}) =>
@@ -56,12 +60,13 @@ function mount() {
   return { host, open, draw, selected, tab };
 }
 
-it("插件的页跟在自己的四页后面，点开才去取，翻走了留着，停用了就回到检查页", () => {
+it("插件的页跟在自己的五页后面，点开才去取，翻走了留着，停用了就回到检查页", () => {
   const m = mount();
   m.draw(both);
   expect([...m.host.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual([
     "原理图",
     "PCB",
+    "外观",
     "物料",
     "检查",
     "3D",
@@ -107,4 +112,65 @@ it("打不开时说原因", () => {
   m.draw(both, { pageLink: { desk, open: m.open, call: () => {} }, wanted: { uri: A } });
   act(() => void desk.deliver({ type: "page/opened", uri: A, error: "插件变了" }));
   expect(m.host.querySelector('[role="alert"]')?.textContent).toContain("打不开这一页：插件变了");
+});
+
+const BOARD: BoardDrawing = { pcb: "<svg>1</svg>", top: "<svg>2</svg>", maskColorChosen: true };
+
+it("画好了板子就翻到 PCB 页；正看着外观留在外观；有改动在等决定时不翻走；只是变旧了也不翻", () => {
+  const m = mount();
+  m.draw(both);
+  m.draw(both, { drawing: BOARD });
+  expect(m.selected()).toBe("PCB");
+  act(() => m.tab("外观")?.click());
+  m.draw(both, { drawing: { ...BOARD, pcb: "<svg>3</svg>" } });
+  expect(m.selected()).toBe("外观");
+  act(() => m.tab("检查")?.click());
+  m.draw(both, { drawing: { ...BOARD, pcb: "<svg>3</svg>", edited: true } });
+  expect(m.selected()).toBe("检查");
+  const figure = { id: "d1", state: "pending" } as unknown as Figure;
+  m.draw(both, { figure });
+  expect(m.selected()).toBe("原理图");
+  m.draw(both, { drawing: BOARD });
+  expect(m.selected()).toBe("原理图");
+  // 只画了外观
+  m.draw(both, { figure: null, drawing: { top: "<svg>4</svg>", maskColorChosen: true } });
+  expect(m.selected()).toBe("外观");
+});
+
+it("点了位号：开着的板子上有就不翻；没有再找原理图，都没有就不动板子以外的页", () => {
+  const m = mount();
+  m.draw(both, { drawing: BOARD });
+  const { setRefs, show } = useSheetFocus.getState();
+  const refer = (ref: string) => act(() => show([ref]));
+  act(() => {
+    setRefs("sheet", new Set(["U1", "R1"]));
+    setRefs("board", new Set(["U1", "J1"]));
+  });
+  act(() => m.tab("PCB")?.click());
+  refer("U1");
+  expect(m.selected()).toBe("PCB");
+  refer("R1");
+  expect(m.selected()).toBe("原理图");
+  act(() => m.tab("检查")?.click());
+  refer("U1");
+  expect(m.selected()).toBe("原理图");
+  act(() => m.tab("检查")?.click());
+  refer("J1");
+  expect(m.selected()).toBe("PCB");
+});
+
+it("没有板子的图：给一个让助手画的按钮；助手没空时不给", () => {
+  const m = mount();
+  const onDraw = vi.fn();
+  m.draw(both, { onDraw });
+  act(() => m.tab("外观")?.click());
+  const ask = () =>
+    [...m.host.querySelectorAll("button")].find(
+      (b) => b.textContent === "让助手画出来" && !b.closest("[hidden]"),
+    );
+  act(() => ask()?.click());
+  expect(onDraw).toHaveBeenCalledOnce();
+  m.draw(both, { onDraw: undefined });
+  expect(m.host.textContent).toContain("还没有外观图");
+  expect(ask()).toBeUndefined();
 });

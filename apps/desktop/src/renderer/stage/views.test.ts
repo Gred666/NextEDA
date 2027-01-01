@@ -55,6 +55,7 @@ const stage = (board: ChatBoard | null) =>
       figure: null,
       board,
       parts: null,
+      drawing: null,
       offline: false,
       hasProject: true,
       shown: { pages: {}, latest: null },
