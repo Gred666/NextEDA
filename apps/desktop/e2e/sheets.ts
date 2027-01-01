@@ -73,13 +73,18 @@ export function tiled(svg: string, copies: number): string {
   return `${open}${defs}${tiles}</svg>`;
 }
 
-/** 用例 1 的生产文件画出来的 PCB 图，平铺 `copies` 份（位号不重复）：量大板子的性能用 */
-export async function realBoard(copies: number): Promise<string> {
+/** 用例 1 的生产文件画出来的图 */
+export async function drawnBoard(file: "pcb.svg" | "board-top.svg"): Promise<string> {
   const plugin = join(__dirname, "..", "..", "..", "plugins", "mfg-check", "lib");
   const { drawBoard } = await import(pathToFileURL(join(plugin, "draw.mjs")).href);
   const { inspectPack } = await import(pathToFileURL(join(plugin, "crosscheck.mjs")).href);
   const gerberDir = join(__dirname, "../../../testcases/01-mcu-sht40-board/fixtures/export/mfg");
-  const svg: string = drawBoard(inspectPack({ gerberDir })).files.get("pcb.svg");
+  return drawBoard(inspectPack({ gerberDir })).files.get(file);
+}
+
+/** 那张 PCB 图平铺 `copies` 份（位号不重复）：量大板子的性能用 */
+export async function realBoard(copies: number): Promise<string> {
+  const svg = await drawnBoard("pcb.svg");
   const [, defs = "", body = ""] = /<svg[^>]*>(<defs>.*?<\/defs>)?(.*)<\/svg>/s.exec(svg) ?? [];
   const cols = Math.ceil(Math.sqrt(copies));
   const tiles = Array.from({ length: copies }, (_, i) => {

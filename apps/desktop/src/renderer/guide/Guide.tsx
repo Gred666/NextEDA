@@ -32,7 +32,7 @@ export function Guide({
               </p>
             </div>
             <span className={styles.actions}>
-              {/* 首页的「最近的项目」旁边已经有打开按钮，不放第二个 */}
+              {/* 首页的输入框里已经有打开按钮，不放第二个 */}
               {s.actions
                 .filter((a) => !(all && a.id === "open-project"))
                 .map((a, n) => (

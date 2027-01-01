@@ -3,6 +3,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { keepBoard } from "./kept-board";
 import { ProjectStore } from "./project-store";
 
 let dir: string;
@@ -144,6 +145,29 @@ describe("最近的项目", () => {
     writeFileSync(stuck, "{}");
     await store.open(folder("a"));
     expect(existsSync(stuck)).toBe(false);
+  });
+
+  it("首页要的板子样子：只认记过的目录；先给正面；没画过、坏文件是 null", async () => {
+    const store = make();
+    await store.open(folder("a"));
+    const file = store.boardFile(folder("a"));
+    const look = () => store.boardLook(folder("a"));
+    const draw = (drawing: object) =>
+      keepBoard(file, { drawing: { maskColorChosen: false, ...drawing }, sources: new Map() });
+    expect(await look()).toBeNull();
+    draw({ pcb: "<svg>pcb</svg>", top: "<svg>top</svg>" });
+    expect(await look()).toBe("<svg>top</svg>");
+    draw({ pcb: "<svg>pcb</svg>" });
+    expect(await look()).toBe("<svg>pcb</svg>");
+    writeFileSync(file, '{"drawing":');
+    expect(await look()).toBeNull();
+    // 有图，可是不在列表里
+    keepBoard(store.boardFile(folder("b")), {
+      drawing: { top: "<svg/>", maskColorChosen: false },
+      sources: new Map(),
+    });
+    expect(await store.boardLook(folder("b"))).toBeNull();
+    expect(await store.boardLook(7)).toBeNull();
   });
 
   it("状态：只改记过的目录、只收枚举值、没变不改时间", async () => {

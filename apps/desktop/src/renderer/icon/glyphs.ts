@@ -5,12 +5,14 @@ import arrowUpwardSvg from "@material-symbols/svg-400/outlined/arrow_upward.svg?
 import blockSvg from "@material-symbols/svg-400/outlined/block.svg?raw";
 import chevronRightSvg from "@material-symbols/svg-400/outlined/chevron_right.svg?raw";
 import closeSvg from "@material-symbols/svg-400/outlined/close.svg?raw";
+import folderOpenSvg from "@material-symbols/svg-400/outlined/folder_open.svg?raw";
 import memorySvg from "@material-symbols/svg-400/outlined/memory.svg?raw";
 import progressActivitySvg from "@material-symbols/svg-400/outlined/progress_activity.svg?raw";
 import settingsSvg from "@material-symbols/svg-400/outlined/settings.svg?raw";
 import { type Glyph, symbol } from "./Icon";
 
 export const arrowBack = /* @__PURE__ */ symbol(arrowBackSvg);
+export const folderOpen = /* @__PURE__ */ symbol(folderOpenSvg);
 /** 展开：指向右，展开时转 90° */
 export const chevronRight = /* @__PURE__ */ symbol(chevronRightSvg);
 /** 设置：齿轮 */

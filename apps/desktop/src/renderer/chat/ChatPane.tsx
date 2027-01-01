@@ -4,7 +4,6 @@ import { explainProblem } from "../../shared/problem";
 import { modelLabel } from "../../shared/settings";
 import { ErrorBoundary } from "../ErrorBoundary";
 import homeStyles from "../home/Home.module.css";
-import { Traces } from "../home/Traces";
 import { arrowUpward, close, stop } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
@@ -21,6 +20,16 @@ import { Steps } from "./Steps";
 import { DECIDED, ToolCall } from "./ToolCall";
 import type { useAgentChat } from "./useAgentChat";
 
+/** 首页：标题、输入框里的提示和左下角的按钮、输入框下面摆的东西 */
+export interface HomeView {
+  title: string;
+  placeholder: string;
+  tools: ReactNode;
+  below: ReactNode;
+  /** 话发出去了，该看对话了 */
+  onLeave: () => void;
+}
+
 export function ChatPane({
   chat,
   keyMissing,
@@ -34,7 +43,7 @@ export function ChatPane({
   chat: ReturnType<typeof useAgentChat>;
   /** 主程用的那家模型还没有密钥：助手起来了但回答不了 */
   keyMissing: boolean;
-  /** 主程用的模型名，写在输入框左下角；设置还没读到时是 null */
+  /** 主程用的模型名，写在发送键左边；设置还没读到时是 null */
   model: string | null;
   onOpenSettings: () => void;
   /** 输入框上面的首次使用指引 */
@@ -43,8 +52,8 @@ export function ChatPane({
   notices?: ReactNode;
   /** 右边没有图：对话居中一栏 */
   solo: boolean;
-  /** 首页（还没聊过、也没有图）：标题和走线；`below` 是输入框下面的内容。不是首页时是 null */
-  home: { below: ReactNode } | null;
+  /** 不是首页时是 null */
+  home: HomeView | null;
 }) {
   const { state, send, cancel, restart, decide } = chat;
   const thread = useRef<HTMLDivElement>(null);
@@ -69,10 +78,7 @@ export function ChatPane({
       className={`${styles.pane} ${home ? styles.home : solo ? styles.solo : ""}`}
       aria-label="和 NextEDA 团队对话"
     >
-      {home && <Traces />}
-      <h1 className={home ? homeStyles.title : styles.srOnly}>
-        {home ? "想做一块什么板子？" : "和 NextEDA 团队对话"}
-      </h1>
+      <h1 className={home ? homeStyles.title : styles.srOnly}>{home?.title ?? "和 NextEDA 团队对话"}</h1>
       <ErrorBoundary>
         <Transcript box={thread} state={state} hidden={home !== null} onOpenSettings={onOpenSettings} />
         <div ref={dock} className={styles.dock}>
@@ -108,8 +114,17 @@ export function ChatPane({
             </div>
           )}
           {guide}
-          <Composer state={state} onSend={send} onCancel={cancel} large={home !== null}>
+          <Composer
+            state={state}
+            onSend={(text, pastes) => {
+              home?.onLeave();
+              send(text, pastes);
+            }}
+            onCancel={cancel}
+            home={home}
+          >
             <span className={styles.meta}>
+              <WorkerStatus state={state} keyMissing={keyMissing} />
               {model !== null && (
                 <button
                   type="button"
@@ -120,7 +135,6 @@ export function ChatPane({
                   {modelLabel(model)}
                 </button>
               )}
-              <WorkerStatus state={state} keyMissing={keyMissing} />
             </span>
           </Composer>
         </div>
@@ -185,11 +199,17 @@ function Transcript({
 }: {
   box: RefObject<HTMLDivElement | null>;
   state: ChatState;
-  /** 首页上还没有话可看；区域留着给读屏，第一句话出来时它能念到 */
+  /** 首页上不看对话；区域留着给读屏，第一句话出来时它能念到 */
   hidden: boolean;
   onOpenSettings: () => void;
 }) {
   const stuck = useRef(true);
+  const left = useRef(0);
+  // 从首页回来，还停在走之前看的地方
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el && !hidden) el.scrollTop = stuck.current ? el.scrollHeight : left.current;
+  }, [box, hidden]);
   // 读到底部附近才跟着滚；用户往上翻看旧内容时不拽回来
   // biome-ignore lint/correctness/useExhaustiveDependencies: 内容变了就要判断是否滚到底
   useLayoutEffect(() => {
@@ -212,7 +232,9 @@ function Transcript({
       ref={box}
       className={hidden ? styles.srOnly : styles.thread}
       onScroll={(e) => {
+        if (hidden) return;
         const el = e.currentTarget;
+        left.current = el.scrollTop;
         stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
       }}
     >
@@ -379,9 +401,6 @@ function Waiting({ thinking }: { thinking: boolean }) {
   );
 }
 
-const HOME_PLACEHOLDER =
-  "说说用途、要用的器件、不能改的东西。比如：用 ESP32-C3 和 SHT40 做一块 USB-C 供电的温湿度小板，双层，在嘉立创贴片";
-
 /** 粘贴超过这么多字，不放进输入框：那里最多露出六行，看不全也改不动 */
 const LONG_PASTE_CHARS = 2000;
 
@@ -412,15 +431,15 @@ function Composer({
   state,
   onSend,
   onCancel,
-  large,
+  home,
   children,
 }: {
   state: ChatState;
   onSend: (text: string, pastes: string[]) => void;
   onCancel: () => void;
   /** 首页的大输入框 */
-  large: boolean;
-  /** 左下角：模型名和助手状态 */
+  home: Pick<HomeView, "placeholder" | "tools"> | null;
+  /** 发送键左边：助手状态和模型名 */
   children: ReactNode;
 }) {
   const [text, setText] = useState("");
@@ -459,7 +478,7 @@ function Composer({
 
   return (
     <form
-      className={`${styles.composer} ${large ? styles.large : ""}`}
+      className={`${styles.composer} ${home ? styles.large : ""}`}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -510,7 +529,7 @@ function Composer({
         ref={field}
         className={styles.field}
         aria-label="给 NextEDA 的话"
-        placeholder={large ? HOME_PLACEHOLDER : "给 NextEDA 的话"}
+        placeholder={home?.placeholder ?? "给 NextEDA 的话"}
         rows={1}
         value={text}
         onChange={(e) => setText(e.target.value)}
@@ -531,6 +550,7 @@ function Composer({
         }}
       />
       <div className={styles.composerRow}>
+        {home?.tools}
         {children}
         {running ? (
           <button

@@ -356,7 +356,7 @@ for (const [reducedMotion, moves, name] of [
     const { app, page } = await launch();
     await page.emulateMedia({ reducedMotion });
     await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
-    await expect(pane(page).getByRole("heading", { name: "想做一块什么板子？" })).toBeVisible();
+    await expect(pane(page).getByRole("heading", { name: "想做什么，直接说" })).toBeVisible();
     // 动画只有几百毫秒：记下谁调过，不靠赶时间去看
     await page.evaluate(() => {
       type Animate = (this: { tagName: string }, ...args: unknown[]) => unknown;

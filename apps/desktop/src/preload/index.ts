@@ -19,6 +19,7 @@ import {
   PICK_PLUGIN_CHANNEL,
 } from "../shared/bridge";
 import {
+  PROJECT_BOARD_CHANNEL,
   PROJECT_CLOSE_CHANNEL,
   PROJECT_EXPORT_CHANNEL,
   PROJECT_FILE_OPEN_CHANNEL,
@@ -55,6 +56,7 @@ const bridge: NextedaBridge = {
     recent: () => ipcRenderer.invoke(PROJECT_RECENT_CHANNEL),
     openRecent: (dir) => ipcRenderer.invoke(PROJECT_OPEN_RECENT_CHANNEL, dir),
     forget: (dir) => ipcRenderer.invoke(PROJECT_FORGET_CHANNEL, dir),
+    boardLook: (dir) => ipcRenderer.invoke(PROJECT_BOARD_CHANNEL, dir),
     noteStatus: (dir, status) => ipcRenderer.invoke(PROJECT_NOTE_CHANNEL, dir, status),
     files: () => ipcRenderer.invoke(PROJECT_FILES_CHANNEL),
     openFile: (file) => ipcRenderer.invoke(PROJECT_FILE_OPEN_CHANNEL, file),

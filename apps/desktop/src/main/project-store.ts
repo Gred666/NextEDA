@@ -11,6 +11,7 @@ import {
   type RecentProject,
   type RecentStatus,
 } from "../shared/project";
+import { parseBoard } from "./kept-board";
 
 interface ProjectFile {
   dir?: string;
@@ -75,9 +76,17 @@ export class ProjectStore {
     return view;
   }
 
-  /** 这个项目画好的板子存在哪（`worker/drawing.ts` 读写）。跟着最近的项目走：不在列表里了就删 */
+  /** 这个项目画好的板子存在哪（`kept-board.ts` 读写）。跟着最近的项目走：不在列表里了就删 */
   boardFile(dir: string): string {
     return join(this.dir, "boards", `${pictureName(dir)}.json`);
+  }
+
+  /** 首页上摆的样子：上次画的正面。没画过是 null；和 `openRecent` 一样只认记过的目录 */
+  async boardLook(dir: unknown): Promise<string | null> {
+    const known = typeof dir === "string" ? this.find(await this.load(), dir) : undefined;
+    const text = known && (await readFile(this.boardFile(known.dir), "utf8").catch(() => undefined));
+    const drawing = text ? parseBoard(text)?.drawing : undefined;
+    return drawing?.top ?? drawing?.pcb ?? drawing?.bottom ?? null;
   }
 
   /** 不在列表里的项目，留下的图都删，写到一半的也算。一时删不掉（正被占用）的下次再删，不耽误打开项目 */

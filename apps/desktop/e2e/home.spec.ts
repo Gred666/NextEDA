@@ -3,10 +3,13 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
+import { keepBoard } from "../src/main/kept-board";
+import { ProjectStore } from "../src/main/project-store";
 import { type Gateway, startGateway } from "./gateway";
 import { launchApp } from "./launch";
+import { drawnBoard } from "./sheets";
 
-// 首页和「最近的项目」（#331 第 2 步）。不需要宿主程序：宿主指到一个不存在的地方，只验首页自己的事。
+// 首页「我的板子」（#331）。不需要宿主程序：宿主指到一个不存在的地方，只验首页自己的事。
 const apps = new Set<ElectronApplication>();
 let gateway: Gateway;
 let root: string;
@@ -42,6 +45,15 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
   return { app, page: await app.firstWindow() };
 }
 
+const SHOTS = process.env.NEXTEDA_SCREENSHOTS;
+const SCHEME = process.env.NEXTEDA_SCHEME === "dark" ? "dark" : "light";
+async function shot(page: Page, name: string): Promise<void> {
+  if (!SHOTS) return;
+  mkdirSync(SHOTS, { recursive: true });
+  await page.emulateMedia({ colorScheme: SCHEME });
+  await page.screenshot({ path: join(SHOTS, `${name}-${SCHEME}.png`) });
+}
+
 /** 系统的选文件夹对话框 Playwright 点不到：换成直接返回给定目录 */
 const pickNext = (app: ElectronApplication, dir: string) =>
   app.evaluate(({ dialog }, picked) => {
@@ -51,21 +63,24 @@ const pickNext = (app: ElectronApplication, dir: string) =>
     })) as unknown as typeof dialog.showOpenDialog;
   }, dir);
 
-const recent = (page: Page) => page.getByRole("region", { name: "最近的项目" });
-const row = (page: Page, dir: string) =>
-  recent(page)
+const boards = (page: Page) => page.getByRole("region", { name: "我的板子" });
+const tile = (page: Page, dir: string) =>
+  boards(page)
     .getByRole("listitem")
     .filter({ hasText: basename(dir) });
 const projectButton = (page: Page) => page.getByRole("banner").getByRole("button", { name: /已信任|只读/ });
-const heading = (page: Page) => page.getByRole("heading", { name: "想做一块什么板子？" });
+const heading = (page: Page) =>
+  page.getByRole("heading", { name: /想做什么，直接说|接着做，还是开一块新的？/ });
+const logo = (page: Page) => page.getByRole("button", { name: "NextEDA 首页" });
 
-test("首页：最近的项目能点开、信任跟着目录走；目录没了说清楚并能移除；对话开始后离开首页", async () => {
+test("首页：板子能点开、信任跟着目录走；目录没了说清楚并能移除；对话开始后离开首页", async () => {
   const first = folder("温湿度小板");
   const second = folder("降压板");
   const { app, page } = await launch();
 
-  await expect(heading(page)).toBeVisible();
-  await expect(recent(page)).toContainText("还没有打开过项目。");
+  // 一块都没有：只有一句话和输入框
+  await expect(heading(page)).toHaveText("想做什么，直接说");
+  await expect(boards(page)).toHaveCount(0);
   // 首页上只有一个打开按钮
   await expect(page.getByRole("button", { name: "打开项目文件夹" })).toHaveCount(1);
 
@@ -74,9 +89,11 @@ test("首页：最近的项目能点开、信任跟着目录走；目录没了�
   await field.fill("做一块小板");
 
   await pickNext(app, first);
-  await recent(page).getByRole("button", { name: "打开项目文件夹" }).click();
-  await expect(row(page, first)).toContainText("现在打开着");
-  await expect(row(page, first).getByRole("button")).toHaveCount(0);
+  await page.getByRole("button", { name: "打开项目文件夹" }).click();
+  await expect(heading(page)).toHaveText("接着做，还是开一块新的？");
+  await expect(tile(page, first)).toContainText("现在打开着");
+  await expect(tile(page, first)).toContainText("还没有图");
+  await expect(tile(page, first).getByRole("button")).toHaveCount(0);
   await expect(projectButton(page)).toContainText("只读");
   await expect(field).toHaveValue("做一块小板");
 
@@ -90,15 +107,16 @@ test("首页：最近的项目能点开、信任跟着目录走；目录没了�
   await projectButton(page).click();
   await page.getByRole("button", { name: "换一个项目文件夹", exact: true }).click();
   await page.keyboard.press("Escape");
-  await expect(row(page, second)).toContainText("现在打开着");
+  await expect(tile(page, second)).toContainText("现在打开着");
+  await expect(tile(page, first)).toContainText(/还没聊过 · 今天 \d\d:\d\d/);
   await expect(projectButton(page)).toContainText("只读");
 
   // 键盘点开第一个：以前确认过信任，还是信任的；点回第二个仍是只读
-  await row(page, first).getByRole("button").focus();
+  await tile(page, first).getByRole("button").focus();
   await page.keyboard.press("Enter");
   await expect(projectButton(page)).toContainText("温湿度小板");
   await expect(projectButton(page)).toContainText("已信任");
-  await row(page, second).getByRole("button").click();
+  await tile(page, second).getByRole("button").click();
   await expect(projectButton(page)).toContainText("降压板");
   await expect(projectButton(page)).toContainText("只读");
 
@@ -117,7 +135,7 @@ test("首页：最近的项目能点开、信任跟着目录走；目录没了�
   await field.press("Enter");
   await expect(page.getByRole("log")).toContainText("收到：做一块小板");
   await expect(heading(page)).toHaveCount(0);
-  await expect(recent(page)).toHaveCount(0);
+  await expect(boards(page)).toHaveCount(0);
   // The renderer reports the status without waiting for the write: close only once it is on disk.
   await expect
     .poll(() => {
@@ -132,32 +150,91 @@ test("首页：最近的项目能点开、信任跟着目录走；目录没了�
   // 重开：记着上次的状态；第一个目录没了
   await rm(first, { recursive: true, force: true });
   const again = await launch();
-  await expect(row(again.page, second)).toContainText("现在打开着 · 聊过，没有等你的事");
-  await expect(row(again.page, second)).toContainText("今天");
-  await expect(row(again.page, first)).toContainText("文件夹不在了");
-  await row(again.page, first).getByRole("button", { name: "从最近的项目里移除 温湿度小板" }).click();
-  await expect(recent(again.page).getByRole("listitem")).toHaveCount(1);
+  await expect(tile(again.page, second)).toContainText("现在打开着 · 聊过，没有等你的事");
+  await expect(tile(again.page, first)).toContainText("文件夹不在了");
+  await tile(again.page, first).getByRole("button", { name: "从首页移除 温湿度小板" }).click();
+  await expect(boards(again.page).getByRole("listitem")).toHaveCount(1);
   await again.app.close();
 
   const third = await launch();
-  await expect(recent(third.page).getByRole("listitem")).toHaveCount(1);
+  await expect(boards(third.page).getByRole("listitem")).toHaveCount(1);
   await third.app.close();
 });
 
-test("首页走线：减少动态效果时不动", async () => {
+test("我的板子：画过的按同一比例摆，点 NextEDA 随时能来，回去时对话还停在原处", async () => {
+  const [sensor, buck, gone] = [folder("温湿度小板"), folder("12V 转 5V 降压"), folder("USB 转串口")];
+  // 用例 1 的真实生产文件画的正面；第二块大一倍
+  const top = await drawnBoard("board-top.svg");
+  const twice = top.replace('width="50.8mm" height="34.036mm"', 'width="101.6mm" height="68.072mm"');
+  const store = new ProjectStore(folder("userData"));
+  const keep = (dir: string, svg: string) =>
+    keepBoard(store.boardFile(dir), { drawing: { top: svg, maskColorChosen: false }, sources: new Map() });
+  for (const dir of [gone, sensor, buck]) await store.open(dir);
+  keep(sensor, top);
+  keep(buck, twice);
+  await rm(gone, { recursive: true, force: true });
+
   const { page } = await launch();
-  await expect(heading(page)).toBeVisible();
-  const animations = () =>
-    page.evaluate(() => {
-      const d = (globalThis as unknown as { document: { getAnimations(): { animationName?: string }[] } })
-        .document;
-      return d.getAnimations().filter((a) => a.animationName !== undefined).length;
-    });
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.reload();
-  await expect(heading(page)).toBeVisible();
-  expect(await animations()).toBe(0);
-  await page.emulateMedia({ reducedMotion: "no-preference" });
-  await page.reload();
-  await expect.poll(animations).toBeGreaterThan(0);
+  const picture = (dir: string) => tile(page, dir).locator("img");
+  await expect(picture(sensor)).toBeVisible();
+  const drawn = () =>
+    Promise.all([sensor, buck].map(async (dir) => (await picture(dir).boundingBox()) as { width: number }));
+  const [small, big] = (await drawn()) as [{ width: number }, { width: number }];
+  expect(big.width / small.width).toBeCloseTo(2, 1);
+  await expect(boards(page)).toContainText("20 mm");
+  // 图真的画出来了，不是一个裂开的框
+  expect(
+    await picture(sensor).evaluate((img) => (img as unknown as { naturalWidth: number }).naturalWidth),
+  ).toBe(192);
+  await expect(tile(page, gone)).toContainText("文件夹不在了");
+  await expect(tile(page, gone).getByRole("button")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "回到对话" })).toHaveCount(0);
+  await shot(page, "home-boards");
+
+  // 聊到能滚动，往上翻一点，去首页再回来
+  const field = page.getByRole("textbox", { name: "给 NextEDA 的话" });
+  await expect(field).toHaveAttribute("placeholder", /12V 转 5V 降压/);
+  const log = page.getByRole("log");
+  // 助手还在启动时发不出去
+  await expect(page.getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+  for (let i = 0; i < 8; i++) {
+    await field.fill(`第 ${i} 句\n二\n三\n四\n五\n六`);
+    await field.press("Enter");
+    await expect(log).toContainText(`收到：第 ${i} 句`);
+    await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  }
+  await expect(boards(page)).toHaveCount(0);
+  const scroller = log.locator("..");
+  const scrolled = () => scroller.evaluate((el) => (el as unknown as { scrollTop: number }).scrollTop);
+  await scroller.hover();
+  await page.mouse.wheel(0, -300);
+  await expect.poll(scrolled).toBeLessThan(
+    await scroller.evaluate((el) => {
+      const { scrollHeight, clientHeight } = el as unknown as { scrollHeight: number; clientHeight: number };
+      return scrollHeight - clientHeight - 200;
+    }),
+  );
+  const before = await scrolled();
+  await logo(page).click();
+  await expect(tile(page, buck)).toContainText("现在打开着");
+  await expect(logo(page)).toHaveAttribute("aria-current", "page");
+  await page.getByRole("button", { name: "回到对话" }).click();
+  await expect(boards(page)).toHaveCount(0);
+  expect(Math.abs((await scrolled()) - before)).toBeLessThan(2);
+
+  // 点打开着的那块也是回去；在首页说一句话，直接看到回答
+  await logo(page).click();
+  await tile(page, buck).getByRole("button").click();
+  await expect(boards(page)).toHaveCount(0);
+  await logo(page).click();
+  await field.fill("从首页说的");
+  await field.press("Enter");
+  await expect(boards(page)).toHaveCount(0);
+  await expect(log).toContainText("收到：从首页说的");
+
+  // 插件页开着也能直接去首页；点别的一块就是换过去
+  await page.getByRole("banner").getByRole("button", { name: "插件" }).click();
+  await logo(page).click();
+  await tile(page, sensor).getByRole("button").click();
+  await expect(projectButton(page)).toContainText("温湿度小板");
 });

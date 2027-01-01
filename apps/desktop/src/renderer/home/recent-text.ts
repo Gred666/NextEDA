@@ -1,4 +1,4 @@
-// 首页「最近的项目」用到的纯函数：状态怎么从对话里看出来、状态和时间怎么写。
+// 首页每块板子下面那行字用到的纯函数：状态怎么从对话里看出来、状态和时间怎么写。
 import type { RecentStatus } from "../../shared/project";
 import type { ChatState } from "../chat/chat-state";
 
