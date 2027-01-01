@@ -2,6 +2,7 @@
 import { pathToFileURL } from "node:url";
 import type { ClientMessage } from "../shared/agent-protocol";
 import { PAGE_URI, parsePageCall } from "../shared/page-call";
+import { MAX_INPUT_CHARS } from "../shared/paste";
 import { parseShopAction } from "../shared/plugin-shop";
 
 /** 请求是否来自本应用的页面：开发时只认开发服务器同源；否则只认自己的 index.html（去掉 `?`、`#` 后整串比对） */
@@ -18,9 +19,6 @@ export function ownPage(pagePath: string, devUrl: string | undefined): (url: str
   };
 }
 
-// 一轮输入的上限，连粘贴的一起算。JSON 转义最坏 6 字节一个字（控制字符写成 \u00XX），100 万字转义后约 6 MB，
-// 仍在会话单行上限 16 MiB（session.ts 的 MAX_LINE_BYTES）之内；正常对话远小于此
-export const MAX_INPUT_CHARS = 1_000_000;
 export const MAX_TURN_ID_CHARS = 64;
 
 export const isText = (value: unknown): value is string => typeof value === "string";

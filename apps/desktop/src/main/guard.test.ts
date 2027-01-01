@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { externalUrl, MAX_INPUT_CHARS, MAX_TURN_ID_CHARS, ownPage, parseClientMessage } from "./guard";
+import { MAX_INPUT_CHARS } from "../shared/paste";
+import { externalUrl, MAX_TURN_ID_CHARS, ownPage, parseClientMessage } from "./guard";
 
 const PAGE = join(__dirname, "out", "renderer", "index.html");
 const PAGE_URL = pathToFileURL(PAGE).href;

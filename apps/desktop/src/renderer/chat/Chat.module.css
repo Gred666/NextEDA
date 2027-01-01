@@ -232,7 +232,11 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  margin-left: -7px;
+  /* 贴了很多段时自己滚，不把输入框顶出窗口。四边让出 4px 给焦点环：会滚的框裁掉出界的东西 */
+  max-height: 156px;
+  overflow-y: auto;
+  margin: -4px -4px -4px -11px;
+  padding: 4px;
 }
 
 .chip {

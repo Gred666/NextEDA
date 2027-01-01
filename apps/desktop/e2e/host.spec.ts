@@ -2269,6 +2269,16 @@ test("粘贴 534 KB 网表：输入框上收成一行、能去掉；发出去只
   expect(await paste("R1.1 -> GND")).toBe(false);
   await expect(chips).toHaveCount(0);
 
+  // 选中的字照样被换掉，按撤销能找回来
+  await field.fill("写了一半");
+  await field.selectText();
+  expect(await paste("短一点的\n".repeat(600))).toBe(true);
+  await expect(field).toHaveValue("");
+  await field.press("Control+z");
+  await expect(field).toHaveValue("写了一半");
+  await chips.click();
+  await expect(chips).toHaveCount(0);
+
   await field.fill("VDD_IO_SENSE 接在哪");
   expect(await paste("短一点的\n".repeat(600))).toBe(true);
   expect(await paste(netlist)).toBe(true);

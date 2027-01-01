@@ -365,6 +365,18 @@ describe("AgentSession", () => {
     expect(JSON.stringify(running).length).toBeLessThan(33_000);
   });
 
+  it("没存进项目的粘贴内容（只读项目）：窗口重载也只给开头，不把几十万字交给界面画", () => {
+    const pastes = [{ chars: 531_262, lines: 1, start: "网".repeat(531_262) }];
+    const session = new AgentSession(
+      () => ({ runTurn: async () => {}, transcript: () => [{ role: "user", text: "看看", pastes }] }),
+      () => {},
+      (t) => t,
+    );
+    expect(session.hello()).toMatchObject({
+      transcript: [{ text: "看看", pastes: [{ chars: 531_262, lines: 1, start: "网".repeat(32_000) }] }],
+    });
+  });
+
   it("授权插件交给 Worker 管宿主的那部分，不开一轮对话", () => {
     const calls: string[] = [];
     const { session, sent } = setup(undefined, undefined, {

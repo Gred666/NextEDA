@@ -1,0 +1,75 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vitest";
+import { MAX_INPUT_CHARS } from "../../shared/paste";
+import { ChatPane } from "./ChatPane";
+import { type ChatAction, chatReducer, initialChatState } from "./chat-state";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    disconnect() {}
+  },
+);
+
+function mount() {
+  const ready: ChatAction[] = [
+    { type: "worker", state: { phase: "ready", host: { state: "none" } } },
+    { type: "server", messages: [{ type: "hello", transcript: [] }] },
+  ];
+  const send = vi.fn();
+  const host = document.body.appendChild(document.createElement("div"));
+  act(() =>
+    createRoot(host).render(
+      createElement(ChatPane, {
+        chat: { state: ready.reduce(chatReducer, initialChatState), send } as unknown as Parameters<
+          typeof ChatPane
+        >[0]["chat"],
+        keyMissing: false,
+        model: null,
+        onOpenSettings: () => {},
+        solo: true,
+        home: null,
+      }),
+    ),
+  );
+  const paste = (text: string) =>
+    act(() => {
+      const event = Object.assign(new Event("paste", { bubbles: true, cancelable: true }), {
+        clipboardData: { getData: () => text },
+      });
+      host.querySelector("textarea")?.dispatchEvent(event);
+    });
+  const button = (label: string) =>
+    [...host.querySelectorAll("button")].find((b) => b.getAttribute("aria-label")?.startsWith(label));
+  const type = (text: string) =>
+    act(() => {
+      const field = host.querySelector("textarea");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(field, text);
+      field?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  return { send, paste, type, button, alert: () => host.querySelector('[role="alert"]')?.textContent };
+}
+
+it("几段粘贴合起来超过一句话的上限：发不出去，说清怎么办，贴的一段不丢；去掉一段就能发", () => {
+  const { send, paste, type, button, alert } = mount();
+  const half = "网".repeat(MAX_INPUT_CHARS / 2);
+  paste(half);
+  paste(half);
+  expect([alert(), button("发送")?.disabled]).toEqual([undefined, false]);
+  type("看");
+  expect(alert()).toContain("现在有 1,000,001 字。");
+  type("");
+  paste("多".repeat(2001));
+  expect(alert()).toContain("一句话最多 1,000,000 字，现在有 1,002,001 字。");
+  expect(button("发送")?.disabled).toBe(true);
+  act(() => button("发送")?.form?.requestSubmit());
+  expect(send).not.toHaveBeenCalled();
+  act(() => button("去掉粘贴的内容（500,000 字）")?.click());
+  expect(alert()).toBeUndefined();
+  act(() => button("发送")?.click());
+  expect(send).toHaveBeenCalledWith("", [half, "多".repeat(2001)]);
+});

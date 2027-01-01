@@ -26,7 +26,7 @@ import {
   type TurnSignal,
   type UnfinishedTurn,
 } from "../shared/agent-protocol";
-import { type Paste, pasteOf } from "../shared/paste";
+import { type Paste, pasteOf, shownPaste } from "../shared/paste";
 import type { ShopAction } from "../shared/plugin-shop";
 import { effortNotice } from "./effort-text";
 
@@ -135,7 +135,9 @@ export class AgentSession {
   }
 
   private shown(entry: KeptEntry): TranscriptEntry {
-    if (entry.role !== "step") return entry;
+    if (entry.role !== "step") {
+      return "pastes" in entry && entry.pastes ? { ...entry, pastes: entry.pastes.map(shownPaste) } : entry;
+    }
     const { role, name, args, result } = entry;
     const title = this.titles.get(name) ?? this.agent.titleOf?.(name);
     return {

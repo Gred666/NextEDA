@@ -1,5 +1,5 @@
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Paste, pasteOf, pasteSize } from "../../shared/paste";
+import { MAX_INPUT_CHARS, type Paste, pasteOf, pasteSize } from "../../shared/paste";
 import { explainProblem } from "../../shared/problem";
 import { modelLabel } from "../../shared/settings";
 import { ErrorBoundary } from "../ErrorBoundary";
@@ -427,7 +427,6 @@ function Composer({
   const [pastes, setPastes] = useState<{ id: string; text: string; size: Paste }[]>([]);
   const field = useRef<HTMLTextAreaElement>(null);
   const running = state.activeTurnId !== null;
-  const sendable = canSend(state) && (text.trim() !== "" || pastes.length > 0);
   // 图上指着的器件附在每句话后面：哪句没有，就是那时没选。去掉只管到下一次点选，图上的亮不动
   const picked = useSheetFocus((s) => s.pointing);
   const asked = useSheetFocus((s) => s.asked);
@@ -435,6 +434,9 @@ function Composer({
   const pointing = picked && dropped !== asked ? withSupplierParts(picked, state.parts) : null;
   const line = pointingLine(pointing);
   const name = pointing ? pointingName(pointing) : "";
+  const input = [text.trim(), line].filter(Boolean).join("\n");
+  const chars = pastes.reduce((sum, p) => sum + p.text.length, input.length);
+  const sendable = canSend(state) && (text.trim() !== "" || pastes.length > 0) && chars <= MAX_INPUT_CHARS;
 
   // 高度随内容长高，到 160 封顶
   // biome-ignore lint/correctness/useExhaustiveDependencies: 文字变了就要量高度
@@ -448,7 +450,7 @@ function Composer({
   const submit = () => {
     if (!sendable) return;
     onSend(
-      [text.trim(), line].filter(Boolean).join("\n"),
+      input,
       pastes.map((p) => p.text),
     );
     setText("");
@@ -481,7 +483,7 @@ function Composer({
               key={id}
               name={`粘贴的内容（${pasteSize(size)}）`}
               title={size.start.slice(0, 300)}
-              remove="去掉粘贴的内容"
+              remove={`去掉粘贴的内容（${pasteSize(size)}）`}
               onRemove={() => {
                 setPastes((all) => all.filter((p) => p.id !== id));
                 field.current?.focus();
@@ -497,6 +499,13 @@ function Composer({
       <span role="status" aria-label="带上的粘贴内容" className={styles.srOnly}>
         {pastes.map(({ size }) => `粘贴的内容（${pasteSize(size)}）`).join("；")}
       </span>
+      {chars > MAX_INPUT_CHARS && (
+        <p role="alert" className={`${styles.line} ${styles.error}`}>
+          <Mark kind="fail" />
+          一句话最多 {MAX_INPUT_CHARS.toLocaleString("zh-CN")} 字，现在有 {chars.toLocaleString("zh-CN")}{" "}
+          字。去掉一段，或者存成文件放进项目文件夹，让助手去读。
+        </p>
+      )}
       <textarea
         ref={field}
         className={styles.field}
@@ -509,6 +518,8 @@ function Composer({
           const pasted = e.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n");
           if (pasted.length <= LONG_PASTE_CHARS) return;
           e.preventDefault();
+          // 和平常的粘贴一样换掉选中的字。用这个命令删，按撤销能找回来
+          if (e.currentTarget.selectionStart !== e.currentTarget.selectionEnd) document.execCommand("delete");
           setPastes((all) => [...all, { id: crypto.randomUUID(), text: pasted, size: pasteOf(pasted) }]);
         }}
         onKeyDown={(e) => {
