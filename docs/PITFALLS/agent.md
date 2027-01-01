@@ -44,6 +44,20 @@ Anthropic 的 `input_tokens` 只算最后一个缓存断点之后的部分，提
 
 守它的测试：`packages/agent-runtime/tests/providers-routing.test.ts` 的 `does not retry another key once text has streamed to the user`
 
+## `fetch` 和 SDK 各有自己的时限（2027-01-01）
+
+Node 的 `fetch` 连续 300 s 收不到一个字节就断，头和体各一条；Claude 的 SDK 在流开始后另有 5 分钟的 `streamIdleTimeout`，和 `timeout` 是两个参数。只改 `timeout`，本机装载大模型照样到 5 分钟就失败。做法：全部关掉，只留 `stall.ts` 一条。
+
+别为此装 npm 的 `undici`：它的 `Agent` 和 Node 内置的 `fetch` 大版本不同时，每个请求都报 `UND_ERR_INVALID_ARG`（8.14.1 在 Node 24 和 Electron 45 上都是），升级 Electron 就可能撞上。给请求套一层，转交进程自己的 `dispatcher`（`NO_FETCH_TIMEOUT`），用户设的代理也不会丢。
+
+守它的测试：`packages/agent-runtime/tests/wait-and-retry.test.ts` 的 `no wire is cut short by the 300 s clock of fetch, before or during the reply`
+
+## 重试只留一层（2027-01-01）
+
+SDK 默认自己重试 2 次，等的时候什么都不说；外面再包一层，次数就相乘。新建 SDK 客户端都要带上 `NO_SDK_WAITING`，重试只在 `withRetries` 里做。
+
+守它的测试：`packages/agent-runtime/tests/wait-and-retry.test.ts` 的 `six tries in all, each pause up to twice the one before`
+
 ## 宿主读不到 `.nexteda/`，落盘的工具输出要运行时自己读回
 
 #237 里写「落盘后用 `workspace_read_file` 分片读」，实测不成立：宿主的文件列表与读取一律拒绝 `.nexteda`（`workspace.rs`），只读模式的落盘目录又在应用缓存里。运行时必须自带读回工具（`read_tool_output`），并且只在调用方的工具白名单里确有这个工具时才落盘，否则模型拿到路径也读不了。
