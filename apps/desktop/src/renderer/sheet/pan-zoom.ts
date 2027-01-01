@@ -12,11 +12,14 @@ import { type Camera, fling, HOME, springStep, zoomAt } from "./camera";
 const reduced = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** 镜头：只写 `transform`；动的时候提升成合成层，停下就撤掉，让浏览器按新倍数重新栅格化 */
-function useCamera(world: RefObject<HTMLDivElement | null>) {
+function useCamera(world: RefObject<HTMLDivElement | null>, painted?: (cam: Camera) => void) {
   const state = useRef({ cam: HOME, velocity: { x: 0, y: 0, s: 0 }, goal: HOME, raf: 0, last: 0, rest: 0 });
+  const after = useRef(painted);
+  after.current = painted;
   const paint = useCallback(() => {
     const { cam } = state.current;
     if (world.current) world.current.style.transform = `translate(${cam.x}px, ${cam.y}px) scale(${cam.s})`;
+    after.current?.(cam);
   }, [world]);
   const moving = useCallback(
     (on: boolean) => {
@@ -105,9 +108,11 @@ export function usePanZoom(
     picked: (at: Element | null) => void;
     /** 按 Esc */
     left: () => void;
+    /** 镜头每画一帧：不跟着图一起放大的东西要自己摆 */
+    painted?: (cam: Camera) => void;
   },
 ) {
-  const camera = useCamera(world);
+  const camera = useCamera(world, on.painted);
   const center = () => ({
     x: (canvas.current?.clientWidth ?? 0) / 2,
     y: (canvas.current?.clientHeight ?? 0) / 2,

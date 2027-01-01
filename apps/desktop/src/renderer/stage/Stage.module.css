@@ -47,12 +47,12 @@
   padding: 0 8px;
 }
 
-/* 每页等宽：指示条只要平移，不用量文字宽度 */
+/* 每页等宽：指示条只要平移，不用量文字宽度。窗口窄、页多时一起变窄，最后一页不会被切掉 */
 .tabs {
   position: relative;
   min-width: 0;
   display: grid;
-  grid-template-columns: repeat(var(--tab-count), var(--tab-width));
+  grid-template-columns: repeat(var(--tab-count), minmax(0, var(--tab-width)));
 }
 
 .tab {
@@ -88,7 +88,7 @@
 .indicator {
   position: absolute;
   inset: auto auto 6px 0;
-  width: var(--tab-width);
+  width: calc(100% / var(--tab-count));
   height: 2px;
   transition: transform var(--spring-duration) var(--spring);
 }

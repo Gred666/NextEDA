@@ -1,13 +1,14 @@
 import { type CSSProperties, type KeyboardEvent, useState } from "react";
-import type { BoardEvidence, ChatBoard } from "../../shared/agent-protocol";
+import type { BoardDrawing, BoardEvidence, ChatBoard } from "../../shared/agent-protocol";
 import { explainProblem } from "../../shared/problem";
 import type { ChatState, Figure } from "../chat/chat-state";
 import type { PageLink } from "../chat/useAgentChat";
 import { Mark } from "../Mark";
 import { PageFrame } from "../page/PageFrame";
+import { LookPage, PcbPage, useBoard } from "../pcb/BoardPages";
 import { clock } from "../project/ProjectMenu";
 import { openLabel, type ProjectActions } from "../project/useProjectActions";
-import { useSheetFocus } from "../sheet/focus";
+import { type Place, useSheetFocus } from "../sheet/focus";
 import { caveatOf } from "../sheet/pointing";
 import { SheetCanvas } from "../sheet/SheetCanvas";
 import { Bom } from "./Bom";
@@ -18,21 +19,25 @@ import styles from "./Stage.module.css";
 const TABS = [
   ["sch", "原理图"],
   ["pcb", "PCB"],
+  ["look", "外观"],
   ["bom", "物料"],
   ["chk", "检查"],
 ] as const;
-/** 桌面端自己的四页，或者插件页面的地址 */
+const BOARD_PAGES = { pcb: PcbPage, look: LookPage };
+/** 桌面端自己的五页，或者插件页面的地址 */
 export type Tab = (typeof TABS)[number][0] | `ui://${string}`;
 
 /**
- * 右边的图和结论：原理图、PCB、物料、检查四页，后面跟着插件带的页，下面一行状态。只放真实数据：
- * 现在图只来自决策卡的改前改后渲染图，检查来自宿主记的证据；没有的照实说没有。
+ * 右边的图和结论：原理图、PCB、外观、物料、检查五页，后面跟着插件带的页，下面一行状态。只放真实数据：
+ * 原理图来自决策卡的改前改后渲染图，板子来自画生产文件的插件，检查来自宿主记的证据；没有的照实说没有。
  */
 export function Stage({
   figure,
   board,
   parts,
+  drawing,
   onRedo,
+  onDraw,
   offline,
   hasProject,
   actions,
@@ -44,8 +49,11 @@ export function Stage({
   figure: Figure | null;
   board: ChatBoard | null;
   parts: ChatState["parts"];
+  drawing: BoardDrawing | null;
   /** 让助手把过期的检查重做一遍；助手没空时不给 */
   onRedo?: (() => void) | undefined;
+  /** 让助手把现在的板子画出来；助手没空、没打开项目时不给 */
+  onDraw?: (() => void) | undefined;
   offline: boolean;
   hasProject: boolean;
   actions: ProjectActions;
@@ -63,12 +71,16 @@ export function Stage({
     ...TABS,
     ...pages.map((page) => [page.uri, page.title] as const),
   ];
-  const [chosen, setTab] = useState<Tab>(figure ? "sch" : "chk");
+  // 画板子的插件可能只画了成品两面
+  const boardTab = drawing?.pcb ? "pcb" : "look";
+  const [chosen, setTab] = useState<Tab>(figure ? "sch" : drawing ? boardTab : "chk");
   // 插件停用或卸掉了，它的页就没了
   const tab = tabs.some(([key]) => key === chosen) ? chosen : "chk";
-  // 打开过的插件页面留着，翻回来不用重新加载
+  // 打开过的插件页面和板子留着，翻回来不用重新加载，镜头也还在原处
   const [opened, setOpened] = useState<readonly string[]>([]);
-  if (tab.startsWith("ui://") && !opened.includes(tab)) setOpened([...opened, tab]);
+  const lasting = (key: Tab) => key in BOARD_PAGES || key.startsWith("ui://");
+  if (lasting(tab) && !opened.includes(tab)) setOpened([...opened, tab]);
+  const pictures = useBoard(drawing, parts);
   // 助手做出了插件页面画得了的东西，或者用户在菜单里点了一页：翻过去
   const made = shown.latest ? shown.pages[shown.latest] : undefined;
   const [seenMade, setSeenMade] = useState<typeof made>(undefined);
@@ -87,12 +99,22 @@ export function Stage({
     setSeen(figure.id);
     setTab("sch");
   }
-  // 有人点了位号：翻到原理图页
+  // 助手画好了板子：翻到 PCB 页。有改动在等用户决定时不翻走，正看着外观就留在外观
+  const [drawn, setDrawn] = useState(drawing);
+  if (drawing !== drawn) {
+    setDrawn(drawing);
+    const fresh = drawing && !sameBoard(drawing, drawn);
+    if (fresh && figure?.state !== "pending" && !(tab in BOARD_PAGES)) setTab(boardTab);
+  }
+  // 有人点了位号：正开着的板子上有就不翻，没有就翻到画着它的那一页，先找原理图
   const turn = useSheetFocus((s) => s.turn);
   const [heard, setHeard] = useState(turn);
   if (turn !== heard) {
     setHeard(turn);
-    setTab("sch");
+    const { focus, on } = useSheetFocus.getState();
+    const has = (place: Place) => focus.some((ref) => on[place].has(ref));
+    if (!has("board")) setTab("sch");
+    else if (!(tab in BOARD_PAGES)) setTab(has("sheet") ? "sch" : boardTab);
   }
   const evidence = board?.snapshot?.evidence ?? [];
   const worst = worstMark(board?.snapshot ?? null);
@@ -205,7 +227,24 @@ export function Stage({
               />
             </div>
           ))}
-        {tab !== "sch" && !tab.startsWith("ui://") && (
+        {(["pcb", "look"] as const)
+          .filter((key) => opened.includes(key))
+          .map((key) => {
+            const Page = BOARD_PAGES[key];
+            return (
+              <div
+                key={key}
+                id={`stage-panel-${key}`}
+                className={styles.panel}
+                role="tabpanel"
+                aria-labelledby={`stage-tab-${key}`}
+                hidden={tab !== key}
+              >
+                <Page board={pictures} evidence={evidence} active={tab === key} onDraw={onDraw} />
+              </div>
+            );
+          })}
+        {tab !== "sch" && !lasting(tab) && (
           <div
             key={tab}
             id={`stage-panel-${tab}`}
@@ -215,7 +254,6 @@ export function Stage({
             // biome-ignore lint/a11y/noNoninteractiveTabindex: ARIA tabs：面板里可能只有文字，要能用键盘滚到
             tabIndex={0}
           >
-            {tab === "pcb" && <Blank title="还没有 PCB 图" />}
             {tab === "bom" && <Bom figure={figure} parts={parts} evidence={evidence} />}
             {tab === "chk" && <Checks board={board?.snapshot ?? null} onRedo={onRedo} />}
           </div>
@@ -226,10 +264,16 @@ export function Stage({
   );
 }
 
+/** 只是「旧没旧」变了，图还是那一张 */
+const sameBoard = (a: BoardDrawing, b: BoardDrawing | null) =>
+  a.pcb === b?.pcb && a.top === b?.top && a.bottom === b?.bottom;
+
 /** 每格一样宽：短标题照旧，插件的长标题让整排宽一点，再长就截断 */
 function tabColumns(tabs: readonly (readonly [Tab, string])[]) {
-  const longest = Math.max(...tabs.map(([, name]) => name.length));
-  const width = Math.min(120, Math.max(72, longest * 14 + 24));
+  // 汉字一个 14 px，字母数字约 9 px
+  const wide = (name: string) => [...name].reduce((sum, c) => sum + (c > "\u007f" ? 14 : 9), 0);
+  const longest = Math.max(...tabs.map(([, name]) => wide(name)));
+  const width = Math.min(120, Math.max(72, longest + 24));
   return { "--tab-width": `${width}px`, "--tab-count": tabs.length } as CSSProperties;
 }
 

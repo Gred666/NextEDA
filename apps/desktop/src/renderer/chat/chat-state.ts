@@ -1,6 +1,7 @@
 // 对话栏的状态：一个纯函数 reducer，端口来的消息和用户操作都从这里过。不碰 DOM，好单测。
 
 import type {
+  BoardDrawing,
   ChatBoard,
   DecisionRequest,
   DiffImage,
@@ -96,6 +97,8 @@ export interface ChatState {
   board: ChatBoard | null;
   /** 助手最近一次读到的器件表；`edited`：之后工程又改过。同看板，进程崩溃后留着并标 `stale` */
   parts: { list: Record<string, PartFact>; edited?: true; stale?: true } | null;
+  /** 助手最近一次画的板子。进程崩溃后留着，顶上那句话说明可能不是最新 */
+  drawing: BoardDrawing | null;
   /** 助手做出来的、插件页面画得了的结果，按页面；`latest` 是最近一个 */
   shown: { pages: Record<string, PageResult>; latest: string | null };
   /** 授权插件没成功的原因；再点一次授权就清掉 */
@@ -135,6 +138,7 @@ export const initialChatState: ChatState = {
   noteSeq: 0,
   board: null,
   parts: null,
+  drawing: null,
   shown: NOTHING_SHOWN,
   authorizeError: null,
   shop: null,
@@ -161,7 +165,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "authorize":
       return { ...state, authorizeError: null };
     case "forget-project": {
-      if (!action.chat) return { ...state, board: null, parts: null, shown: NOTHING_SHOWN, figure: null };
+      if (!action.chat)
+        return { ...state, board: null, parts: null, drawing: null, shown: NOTHING_SHOWN, figure: null };
       return {
         ...state,
         items: [],
@@ -169,6 +174,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         cancelling: false,
         board: null,
         parts: null,
+        drawing: null,
         shown: NOTHING_SHOWN,
         figure: null,
       };
@@ -219,6 +225,7 @@ function onWorker(before: ChatState, worker: WorkerState): ChatState {
       synced: false,
       board: keep ? state.board : null,
       parts: keep ? state.parts : null,
+      drawing: keep ? state.drawing : null,
       shown: keep ? state.shown : NOTHING_SHOWN,
       figure: keep ? state.figure : null,
       authorizeError: null,
@@ -251,6 +258,7 @@ function onWorker(before: ChatState, worker: WorkerState): ChatState {
     restarted: worker.phase === "crashed" ? true : state.restarted,
     board: worker.phase === "crashed" && state.board ? { ...state.board, stale: true } : null,
     parts: worker.phase === "crashed" && state.parts ? { ...state.parts, stale: true } : null,
+    drawing: worker.phase === "crashed" ? state.drawing : null,
     shown: worker.phase === "crashed" ? state.shown : NOTHING_SHOWN,
     authorizeError: null,
     // 进程崩了：右边的图留着，标明可能不是最新。别的换进程可能换了项目：旧图不能留着当这个项目的
@@ -271,6 +279,7 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
   }
   if (message.type === "parts")
     return { ...state, parts: { list: message.parts, ...(message.edited ? { edited: true } : {}) } };
+  if (message.type === "drawing") return { ...state, drawing: message.drawing };
   if (message.type === "page/show")
     return {
       ...state,

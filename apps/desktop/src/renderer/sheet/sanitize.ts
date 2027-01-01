@@ -206,8 +206,11 @@ function quiet(source: string): string {
     .replace(/(\s)on[a-z]+(\s*=\s*["'])/gi, "$1nx-on$2");
 }
 
-/** 净化成一个可以放进页面的 `<svg>`；解析不出来返回 null，调用方退回 `<img>` */
-export function sanitizeSheet(source: string): SVGSVGElement | null {
+/**
+ * 净化成一个可以放进页面的 `<svg>`；解析不出来返回 null，调用方退回 `<img>`。
+ * `recolor`：原理图暗色下要提亮。PCB 的颜色是图层，不能动。
+ */
+export function sanitizeSheet(source: string, recolor = true): SVGSVGElement | null {
   purifier ??= DOMPurify(window);
   if (!purifier.isSupported) return null;
   let root: Element | null;
@@ -248,7 +251,7 @@ export function sanitizeSheet(source: string): SVGSVGElement | null {
     }
     if (el.id) el.id = `${prefix}${el.id}`;
     // 蒙版和图案里的颜色决定的是透明度，不能换
-    if (el.closest("mask, pattern")) continue;
+    if (!recolor || el.closest("mask, pattern")) continue;
     for (const paint of ["fill", "stroke"] as const) {
       const color = parseColor(el.getAttribute(paint) ?? "");
       const role = color && PALETTE[color.hex];
