@@ -141,6 +141,8 @@ it("只读项目的长结果放在用户数据目录；项目包着数据目录�
   expect(readonlyCacheDir(env, project)).toBe(join(root, "data", "cache"));
   for (const inside of [root, join(root, "data")]) expect(readonlyCacheDir(env, inside)).toBeUndefined();
   expect(readonlyCacheDir({ NEXTEDA_DATA_DIR: join(project, "..data") }, project)).toBeUndefined();
+  // 打开的就是缓存文件夹自己
+  expect(readonlyCacheDir(env, join(root, "data", "cache"))).toBeUndefined();
 });
 
 describe("userDataDir", () => {
