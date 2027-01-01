@@ -2,6 +2,8 @@ import { messagesOutputLimit } from "./catalog.js";
 import type { ModelTransport } from "./client.js";
 import { REASONING_EFFORTS } from "./effort.js";
 import type { ProviderRegistry } from "./registry.js";
+import { isAbortError, isRetryableProviderError, retryDelayMs } from "./retry.js";
+import { ModelStalledError } from "./stall.js";
 import type { AssistantMessage, ModelTurnInput, ReasoningEffort, TurnTarget } from "./types.js";
 import { type VendorFamily, vendorFamily } from "./vendors.js";
 
@@ -339,6 +341,8 @@ export class ModelRouter implements ModelTransport {
       : baseInput;
 
     let lastError: unknown;
+    // Thrown when every candidate failed: the one that may be asked again soonest, or else the last.
+    let soonest = { delayMs: Number.POSITIVE_INFINITY, error: undefined as unknown };
     for (let i = 0; i < candidates.length; i++) {
       const candidate = candidates[i] as RouteTarget;
       const providerConfig = this.registry.get(candidate.provider);
@@ -415,6 +419,10 @@ export class ModelRouter implements ModelTransport {
           if (streamed || baseInput.signal?.aborted || isAbortError(err) || !isRetryableProviderError(err)) {
             throw err;
           }
+          const delayMs = retryDelayMs(err) ?? Number.POSITIVE_INFINITY;
+          if (delayMs <= soonest.delayMs) soonest = { delayMs, error: err };
+          // Another key gets the same silent model.
+          if (err instanceof ModelStalledError) break;
         }
       }
 
@@ -431,21 +439,8 @@ export class ModelRouter implements ModelTransport {
       }
     }
 
-    throw lastError ?? new Error("All routed model candidates failed.");
+    throw soonest.error ?? new Error("All routed model candidates failed.");
   }
-}
-
-export function isAbortError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const rec = err as { name?: unknown; code?: unknown; cause?: unknown };
-  if (rec.name === "AbortError" || rec.name === "APIUserAbortError" || rec.code === "ABORT_ERR") {
-    return true;
-  }
-  if (rec.cause && typeof rec.cause === "object" && rec.cause !== err) {
-    const cause = rec.cause as { name?: unknown; code?: unknown };
-    return cause.name === "AbortError" || cause.name === "APIUserAbortError" || cause.code === "ABORT_ERR";
-  }
-  return false;
 }
 
 function throwIfRouterAborted(signal?: AbortSignal): void {
@@ -459,31 +454,6 @@ function throwIfRouterAborted(signal?: AbortSignal): void {
   );
   err.name = "AbortError";
   throw err;
-}
-
-export function isRetryableProviderError(err: unknown): boolean {
-  if (isAbortError(err)) {
-    return false;
-  }
-  if (!err || typeof err !== "object") {
-    return false;
-  }
-  const rec = err as { status?: unknown; statusCode?: unknown; code?: unknown; message?: unknown };
-  const status =
-    typeof rec.status === "number"
-      ? rec.status
-      : typeof rec.statusCode === "number"
-        ? rec.statusCode
-        : undefined;
-  if (status !== undefined) {
-    return status === 408 || status === 429 || status >= 500;
-  }
-  const code = typeof rec.code === "string" ? rec.code.toUpperCase() : "";
-  if (["ETIMEDOUT", "ECONNRESET", "ECONNREFUSED", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"].includes(code)) {
-    return true;
-  }
-  const msg = typeof rec.message === "string" ? rec.message.toLowerCase() : "";
-  return msg.includes("rate limit") || msg.includes("timeout") || msg.includes("overloaded");
 }
 
 export function estimateHistoryChars(system: string, history: ModelTurnInput["history"]): number {

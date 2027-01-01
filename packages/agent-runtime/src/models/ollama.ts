@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { canonicalTools, markCutOff, toolArguments } from "./codec.js";
 import { ollamaRoot } from "./discovery.js";
+import { NO_FETCH_TIMEOUT } from "./stall.js";
 import type {
   AssistantBlock,
   AssistantMessage,
@@ -181,6 +182,7 @@ export async function completeOllamaChat(
     headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
     ...(input.signal ? { signal: input.signal } : {}),
+    ...NO_FETCH_TIMEOUT,
   });
   if (!res.ok) throw await httpError(res);
   if (!stream || !res.body) {
@@ -205,7 +207,10 @@ export async function completeOllamaChat(
       content += msg.content;
       onDelta({ type: "text_delta", text: msg.content });
     }
-    if (Array.isArray(msg.tool_calls)) toolCalls.push(...msg.tool_calls);
+    if (Array.isArray(msg.tool_calls)) {
+      input.onProgress?.();
+      toolCalls.push(...msg.tool_calls);
+    }
     last = chunk;
   };
   const reader = res.body.getReader();
@@ -245,6 +250,7 @@ async function httpError(res: Response): Promise<Error> {
   }
   return Object.assign(new Error(`Ollama ${res.status}: ${message || res.statusText}`), {
     status: res.status,
+    headers: res.headers,
     error: { message },
   });
 }

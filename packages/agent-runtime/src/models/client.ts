@@ -18,6 +18,13 @@ import { effortSupport, resolveEffort } from "./effort.js";
 import { completeOllamaChat, OLLAMA_DEFAULT_KEEP_ALIVE, OLLAMA_DEFAULT_NUM_CTX } from "./ollama.js";
 import { contextOverflow } from "./overflow.js";
 import { BUILTIN_PROVIDER_PRESETS, LOCAL_GATEWAY_PLACEHOLDER_KEY, ProviderRegistry } from "./registry.js";
+import {
+  DEFAULT_WAIT_LIMITS,
+  isLocalEndpoint,
+  NO_FETCH_TIMEOUT,
+  type WaitLimits,
+  withinWaitLimit,
+} from "./stall.js";
 import type {
   AssistantMessage,
   ChatCompletionsCompat,
@@ -45,6 +52,9 @@ const MAX_CACHED_CLIENTS = 32;
 /** The SDK's own bound for a request without streaming: 10 minutes at 128K tokens an hour. */
 const MAX_UNSTREAMED_TOKENS = 21_333;
 
+/** Limits and retries are ours (`stall.ts`, `retry.ts`). The SDKs take no "never" for `timeout`: a day. */
+const NO_SDK_WAITING = { timeout: 86_400_000, maxRetries: 0, fetchOptions: NO_FETCH_TIMEOUT };
+
 /** 会核对思考块前缀的模型（platform.claude.com「Prefix checks on thinking blocks」，2026-12-23 核对） */
 const PREFIX_CHECKED_MODELS = /^claude-(?:(?:fable|mythos)-5-[12]|(?:opus|sonnet)-5-[56]|haiku-5-5)\b/;
 /** 随单次请求带给 SDK 的东西 */
@@ -64,7 +74,16 @@ export class OfficialSdkTransport implements ModelTransport {
   /** (provider, model, level) already reported as sent differently. */
   private readonly effortsAdjusted = new Set<string>();
 
-  constructor(options: { registry?: ProviderRegistry; env?: Record<string, string | undefined> } = {}) {
+  private readonly waitLimits: WaitLimits;
+
+  constructor(
+    options: {
+      registry?: ProviderRegistry;
+      env?: Record<string, string | undefined>;
+      waitLimits?: Partial<WaitLimits>;
+    } = {},
+  ) {
+    this.waitLimits = { ...DEFAULT_WAIT_LIMITS, ...options.waitLimits };
     this.registry = options.registry ?? new ProviderRegistry();
     this.env = options.env ?? process.env;
   }
@@ -161,6 +180,8 @@ export class OfficialSdkTransport implements ModelTransport {
           }
           const delta = choice?.delta as Record<string, unknown> | undefined;
           if (!delta) continue;
+          // A call's arguments are content too, though nothing is shown for them.
+          if (Array.isArray(delta.tool_calls)) input.onProgress?.();
           const rawReasoning = delta[reasoningField] ?? delta.reasoning_content ?? delta.reasoning;
           if (typeof rawReasoning === "string" && rawReasoning.length > 0) {
             reasoning += rawReasoning;
@@ -261,8 +282,22 @@ export class OfficialSdkTransport implements ModelTransport {
     return { ...input, target: { ...input.target, effort: send } };
   }
 
-  async complete(rawInput: ModelTurnInput): Promise<AssistantMessage> {
-    throwIfSignalAborted(rawInput.signal);
+  /** One request; a `ModelStalledError` when the model stays without content too long. */
+  async complete(input: ModelTurnInput): Promise<AssistantMessage> {
+    throwIfSignalAborted(input.signal);
+    const baseUrl = input.target.baseUrl ?? this.registry.get(input.target.provider)?.baseUrl;
+    const limitMs = isLocalEndpoint(baseUrl) ? this.waitLimits.localMs : this.waitLimits.hostedMs;
+    return withinWaitLimit(limitMs, input.signal, (signal, onProgress) => {
+      const { onDelta } = input;
+      const show = (delta: StreamDelta) => {
+        onProgress();
+        onDelta?.(delta);
+      };
+      return this.request({ ...input, signal, onProgress, ...(onDelta ? { onDelta: show } : {}) });
+    });
+  }
+
+  private async request(rawInput: ModelTurnInput): Promise<AssistantMessage> {
     let input = this.withImagesTheModelTakes(rawInput);
 
     const preset = this.registry.get(input.target.provider);
@@ -312,6 +347,8 @@ export class OfficialSdkTransport implements ModelTransport {
           clientKey,
           () =>
             new Anthropic({
+              ...NO_SDK_WAITING,
+              streamIdleTimeout: null,
               apiKey,
               baseURL: baseUrl,
               defaultHeaders: headerKeys.length > 0 ? headers : undefined,
@@ -336,7 +373,7 @@ export class OfficialSdkTransport implements ModelTransport {
               { ...payload, stream: true } as unknown as Anthropic.MessageCreateParamsStreaming,
               reqOpts,
             );
-            finalMsg = await readAnthropicStream(stream, input.onDelta ?? (() => {}));
+            finalMsg = await readAnthropicStream(stream, input);
           } catch (err) {
             throwIfSignalAborted(input.signal);
             throw err;
@@ -356,6 +393,7 @@ export class OfficialSdkTransport implements ModelTransport {
           clientKey,
           () =>
             new OpenAI({
+              ...NO_SDK_WAITING,
               apiKey,
               baseURL: baseUrl,
               defaultHeaders: headerKeys.length > 0 ? headers : undefined,
@@ -371,6 +409,8 @@ export class OfficialSdkTransport implements ModelTransport {
           let incomplete: Record<string, unknown> | undefined;
           try {
             for await (const event of stream as unknown as AsyncIterable<Record<string, unknown>>) {
+              // Not `created` or `in_progress`: those only say the request was taken.
+              if (/\.delta$|^response\.output_item\./.test(String(event.type))) input.onProgress?.();
               if (event.type === "response.output_text.delta" && typeof event.delta === "string") {
                 if (event.delta.length > 0) {
                   input.onDelta({ type: "text_delta", text: event.delta });
@@ -443,6 +483,7 @@ export class OfficialSdkTransport implements ModelTransport {
           clientKey,
           () =>
             new OpenAI({
+              ...NO_SDK_WAITING,
               apiKey,
               baseURL: baseUrl,
               defaultHeaders: headerKeys.length > 0 ? headers : undefined,
@@ -467,10 +508,7 @@ export class OfficialSdkTransport implements ModelTransport {
           throwIfSignalAborted(input.signal);
           const stripped = withoutOptionalChatFields(payload, compat);
           // Not the optional fields after all: report the first refusal, unless a retry says what is wrong now.
-          const report = (retryErr: unknown) =>
-            contextOverflow(retryErr) || (retryErr as { name?: unknown })?.name === "AbortError"
-              ? retryErr
-              : err;
+          const report = (retryErr: unknown) => (refusedRequest(retryErr) ? err : retryErr);
           const remember = (level: "fields" | "stream", fields: string[], reply: AssistantMessage) => {
             this.optionalFieldsRefused.set(key, level);
             input.onOptionalFieldsDropped?.({
@@ -573,6 +611,7 @@ export class OfficialSdkTransport implements ModelTransport {
               }
               const content = first?.content as Record<string, unknown> | undefined;
               const parts = Array.isArray(content?.parts) ? content.parts : [];
+              if (parts.length > 0) input.onProgress?.();
               for (const rawPart of parts) {
                 if (!rawPart || typeof rawPart !== "object") continue;
                 const part = rawPart as Record<string, unknown>;
@@ -641,13 +680,15 @@ export class OfficialSdkTransport implements ModelTransport {
  */
 async function readAnthropicStream(
   events: AsyncIterable<Anthropic.RawMessageStreamEvent>,
-  onDelta: (delta: StreamDelta) => void,
+  { onDelta, onProgress }: ModelTurnInput,
 ): Promise<Record<string, unknown>> {
   const content: Record<string, unknown>[] = [];
   let usage: Record<string, unknown> = {};
   let stopReason: unknown;
   let ended = false;
   for await (const event of events) {
+    // While Claude thinks, thinking deltas without text say so.
+    if (event.type.startsWith("content_block")) onProgress?.();
     // A gateway that leaves these out has not told us how the reply ended.
     if (event.type === "message_start") {
       if (!event.message) throw new Error("Anthropic stream did not finish: message_start has no message.");
@@ -661,10 +702,10 @@ async function readAnthropicStream(
       // Compatible endpoints may open a block without its empty text.
       if (delta.type === "text_delta") {
         block.text = `${block.text ?? ""}${delta.text}`;
-        if (delta.text) onDelta({ type: "text_delta", text: delta.text });
+        if (delta.text) onDelta?.({ type: "text_delta", text: delta.text });
       } else if (delta.type === "thinking_delta") {
         block.thinking = `${block.thinking ?? ""}${delta.thinking}`;
-        if (delta.thinking) onDelta({ type: "thinking_delta", text: delta.thinking });
+        if (delta.thinking) onDelta?.({ type: "thinking_delta", text: delta.thinking });
       } else if (delta.type === "signature_delta") {
         block.signature = delta.signature;
       } else if (delta.type === "input_json_delta") {

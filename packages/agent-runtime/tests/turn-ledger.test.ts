@@ -213,7 +213,8 @@ describe("how a turn ended is on disk", () => {
   it("connection lost in the middle: the steps done and why it stopped", async () => {
     const root = project();
     const { url } = await endpoint((res, n) => (n === 1 ? call(res, n) : res.destroy()));
-    await expect(lead(root, url).agent.runTurn("check the board")).rejects.toThrow();
+    const { agent } = lead(root, url, { retry: { baseDelayMs: 1 } });
+    await expect(agent.runTurn("check the board")).rejects.toThrow();
 
     expect(kinds(root)).toEqual(["turn_start", "step", "tool", "turn_end"]);
     expect(ending(root)).toMatchObject({ reason: "failed", message: expect.stringMatching(/connection/i) });

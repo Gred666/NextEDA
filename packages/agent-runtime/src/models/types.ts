@@ -241,6 +241,8 @@ export interface ModelTurnInput {
   history: NeutralMessage[];
   signal?: AbortSignal;
   onDelta?: (delta: StreamDelta) => void;
+  /** Set by the transport for its wire readers: content arrived that `onDelta` does not carry. */
+  onProgress?: () => void;
   /** Called when the target model takes no image input and `count` images were replaced with a note. */
   onImagesWithheld?: (info: ImagesWithheld) => void;
   /**
