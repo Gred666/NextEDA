@@ -147,7 +147,8 @@ describe("停下再做", () => {
         [...host.querySelectorAll("button")].find((b) => b.textContent === label)?.click();
       });
     };
-    return { host, show, ask, press, cancel, answered };
+    const unmount = () => act(() => root.unmount());
+    return { host, show, ask, press, unmount, cancel, answered };
   }
   const askedToClose = () => act(async () => void closing.close());
   const tick = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
@@ -201,6 +202,12 @@ describe("停下再做", () => {
     // 主进程来问的路上这一轮做完了：不弹框，直接关
     await askedToClose();
     expect(closing.agree).toHaveBeenCalledTimes(2);
+  });
+  it("整个界面出错被卸掉：没人能答了，不再拦着窗口", () => {
+    const g = mount(running);
+    expect(closing.stake).toBe(true);
+    g.unmount();
+    expect(closing.stake).toBe(false);
   });
   it("停不下来：等几秒后照做", async () => {
     const g = mount(running);

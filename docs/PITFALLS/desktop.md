@@ -356,8 +356,14 @@ Worker 比页面活得久。刷新后的窗口只靠 `hello.running.replay` 摆�
 
 退出应用时 Electron 先发 `before-quit`，再逐个关窗口；窗口的 `close` 里可以 `preventDefault` 不让关，退出就取消。清理写在 `before-quit` 里，用户选了「先不关」，窗口还在，助手进程却已经停了。清理放 `will-quit`：窗口都关了才发。
 
-不让关还要留后路：靠页面弹框问的，页面崩了或没响应就没人答，窗口永远关不掉。所以只在页面自己报过「会丢东西」时才拦，`render-process-gone`、`unresponsive`、重新加载都把这个报告作废。
+不让关还要留后路：靠页面弹框问的，没人答时窗口永远关不掉。所以只在页面自己报过「会丢东西」时才拦，而且每次问都等页面回一声「收到」，5 秒没回就照常关。别去猜页面还在不在，都试过，靠不住：
+
+- `unresponsive` 不一定发。页面卡死后只点关闭，45 秒也没等到，窗口一直关不掉；不拦的话 0.1 秒就关了。
+- React 出错后整个界面换成「关掉 NextEDA 再打开」，进程没崩，听询问的却已经卸掉了。界面卸掉时要自己收回报告。
+- `did-start-navigation` 连被 `will-navigate` 拦下的跳转也发：页面还在，报告却作废了，下一次关就不问。
+
+框画在窗口里，窗口最小化或被挡住时人看不到：问之前先放回来、提到前面。
 
 Playwright 的 `app.close()` 就是 `app.quit()`，也会被拦住，收尾时会一直等到超时：`e2e/launch.ts` 先撤掉窗口的 `close` 监听。别改成先 `destroy()` 窗口：应用跟着就退，Playwright 等不到那次调用的回话，偶尔一直等下去。
 
-守它的测试：`apps/desktop/e2e/host.spec.ts` 的 `有一轮在跑时关窗口、退出先问：先不关，这一轮接着跑；停下并关掉，重开看得到被你停止了；没在跑就直接关`；`apps/desktop/e2e/chat-ui.spec.ts` 的 `页面崩了、没跑完的一轮还在，窗口也关得掉`；`apps/desktop/e2e/host.spec.ts` 的 `授权的卡还没答、没有一轮在跑：关窗口先问，同意了就关`
+守它的测试：`apps/desktop/e2e/host.spec.ts` 的 `有一轮在跑时关窗口、退出先问：先不关，这一轮接着跑；停下并关掉，重开看得到被你停止了；没在跑就直接关`；`apps/desktop/e2e/chat-ui.spec.ts` 的 `页面崩了、没跑完的一轮还在，窗口也关得掉` 和 `关最小化的窗口：先露出来再问，慢慢想也不会自己关；页面卡死、没人回话，几秒后照常关`；`apps/desktop/src/renderer/shell/stop-gate.dom.test.ts` 的 `整个界面出错被卸掉：没人能答了，不再拦着窗口`；`apps/desktop/e2e/host.spec.ts` 的 `授权的卡还没答、没有一轮在跑：关窗口先问，同意了就关`

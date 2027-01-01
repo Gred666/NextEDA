@@ -298,6 +298,37 @@ test("页面崩了、没跑完的一轮还在，窗口也关得掉", async () =>
   await gone;
 });
 
+test("关最小化的窗口：先露出来再问，慢慢想也不会自己关；页面卡死、没人回话，几秒后照常关", async () => {
+  const { app, page } = await launch();
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+  await box(page).fill("慢慢数");
+  await box(page).press("Enter");
+  await expect(pane(page).getByRole("log")).toContainText("字字");
+  const minimized = () =>
+    app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isMinimized());
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.minimize());
+  await expect.poll(minimized).toBe(true);
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+  const ask = page.getByRole("dialog", { name: "停下正在做的事，关掉窗口吗？" });
+  await expect(ask).toBeVisible();
+  await expect.poll(minimized).toBe(false);
+  // 比主进程等页面回话的 5 秒长
+  await page.waitForTimeout(5500);
+  await expect(ask).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("dialog")).toHaveCount(0);
+
+  // 放进定时器：这一句先回来，卡死的页面不会再答话
+  await page.evaluate(() => {
+    setTimeout(() => {
+      for (;;);
+    });
+  });
+  const gone = app.waitForEvent("close");
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+  await gone;
+});
+
 test("在跑的一轮遇到 Worker 崩溃：这一轮标失败并说原因", async () => {
   const { app, page } = await launch();
   await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");

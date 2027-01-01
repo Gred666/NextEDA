@@ -99,18 +99,20 @@ export function useStopGate(chat: { state: ChatState; cancel: () => void }, proj
     });
   };
 
-  // 关窗口：主进程只在这里报了「会丢」时才来问，免得页面没响应时窗口关不掉
+  // 关窗口：主进程只在这里报了「会丢」时才来问
   const latest = useRef(ask);
   latest.current = ask;
   const losing = stake !== null;
   useEffect(() => window.nexteda.closing.setStake(losing), [losing]);
-  useEffect(
-    () =>
-      window.nexteda.closing.onAsk(
-        async () => (await latest.current("quit")) && window.nexteda.closing.agree(),
-      ),
-    [],
-  );
+  useEffect(() => {
+    const { onAsk, agree, setStake } = window.nexteda.closing;
+    const off = onAsk(async () => (await latest.current("quit")) && agree());
+    return () => {
+      off();
+      // 整个界面出错时这里也会卸掉：没人能答了，别再拦着
+      setStake(false);
+    };
+  }, []);
 
   const dialog = asked && last.current && (
     <StopDialog

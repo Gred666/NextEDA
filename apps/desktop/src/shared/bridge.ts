@@ -17,6 +17,7 @@ export const NOTICES_CHANNEL = "app:notices";
 export const PICK_PLUGIN_CHANNEL = "app:pick-plugin";
 export const CLOSING_STAKE_CHANNEL = "window:stake";
 export const CLOSING_ASK_CHANNEL = "window:ask";
+export const CLOSING_HEARD_CHANNEL = "window:heard";
 export const CLOSING_AGREE_CHANNEL = "window:agree";
 
 /** 第三方许可声明（`resources/THIRD-PARTY-NOTICES.txt`，安装包里才有） */
