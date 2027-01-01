@@ -6,7 +6,7 @@
 
 #222 审查时在 Windows 11 的 C: 盘实测：`NEXTED~1/state.json`、`GIT~1/config`、`.git::$INDEX_ALLOCATION/config` 都能读到保留目录里的文件（与 Git CVE-2019-1352 同类）。8.3 短名是否存在取决于卷设置（`fsutil 8dot3name query`），同机 D: 盘就没有。只比较大小写和去掉尾部点、空格不够：副本里放一个名为 `GIT~1/hooks/pre-commit` 的文件，转正就会写进 `.git/hooks`。
 
-做法：路径首段在盘上存在、且含 `~` 或 `:` 时，`canonicalize` 取真实长名再判保留（`workspace.rs` 的 `ensure_not_reserved_alias`）。测试要先探测短名是否存在，不能假设。
+做法：路径首段在盘上存在、且含 `~` 或 `:` 时，`canonicalize` 取真实长名再判保留（`workspace/paths.rs` 的 `ensure_not_reserved_alias`）。测试要先探测短名是否存在，不能假设。
 
 守它的测试：`crates/host/src/lib.rs` 的 `reserved_dirs_reject_ntfs_stream_and_short_name_aliases`（只在 Windows；短名那一半要卷开着 8.3 才走得到）
 
@@ -108,7 +108,7 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 - 末行是完整记录、只缺换行时，补上换行，不截。
 - 以换行结尾的坏行（文件中间的坏行，包括半行后面又追加了记录的情况）留在文件里，跳过，并在 `logProblems` 里说明是第几行。#452 之前是报错，整个工程打不开。
 
-守它的测试：`crates/host/src/workspace.rs` 的 `managed_workspace_opens_with_a_torn_last_line_and_appends_after_it`；`crates/host/src/workspace.rs` 的 `readonly_workspace_skips_a_torn_last_line_and_repairs_it_before_appending`
+守它的测试：`crates/host/src/workspace/tests.rs` 的 `managed_workspace_opens_with_a_torn_last_line_and_appends_after_it`；`crates/host/src/workspace/tests.rs` 的 `readonly_workspace_skips_a_torn_last_line_and_repairs_it_before_appending`
 
 ## 记结论时才算文件哈希，检查之后的改动会被当成查过
 
@@ -229,7 +229,7 @@ mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机�
 - **文件夹是不是新建的，拿到锁以后再问**。先问再拿锁，两个只读会话同时第一次打开同一个工程时，都以为是自己建的，后拿到锁的那个就记一条「文件夹被删过，从头开始」（`log_started_over`），还丢掉防篡改的记忆。CI 上表现为审计记录偶尔多出 2 条或 4 条。\
   守它的测试：`crates/host/src/workspace/logs/tests.rs` 的 `a_cache_another_host_is_just_making_is_new`
 - **放锁要主动解锁，不能只靠关文件**。Unix 上正在启动的子进程，在换成自己的程序之前，和宿主共用同一个打开的文件，锁也跟着多留一会儿。这时马上重开工程，会报 `another NextEDA host holds the workspace lock`。用 `HeldLock`，它丢弃时先解锁。\
-  守它的测试：`crates/host/src/workspace.rs` 的 `a_closed_project_opens_while_a_starting_child_has_its_lock_file`
+  守它的测试：`crates/host/src/workspace/tests.rs` 的 `a_closed_project_opens_while_a_starting_child_has_its_lock_file`
 
 ## 给插件的文件副本（2026-12-25，#447）
 
