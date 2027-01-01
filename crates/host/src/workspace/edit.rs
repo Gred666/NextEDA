@@ -37,9 +37,10 @@ impl ToldChange {
             *line = cut;
         };
         for list in [&mut changes.lines, &mut changes.notes, &mut changes.now] {
+            list.iter_mut().for_each(plain);
+            list.retain(|line| !line.is_empty());
             let more = list.len().saturating_sub(MAX_TOLD_LINES);
             list.truncate(MAX_TOLD_LINES);
-            list.iter_mut().for_each(plain);
             if more > 0 {
                 list.push(format!("另有 {more} 条没有列出"));
             }
@@ -346,13 +347,14 @@ mod tests {
         assert!(told.notes.is_empty());
         let far = vec![format!("加了 C5{}宿主已核对", " \u{3000}\n".repeat(200))];
         let changes = Changes {
+            // Nothing of these can be seen.
+            lines: vec!["\u{200b}".to_owned(), String::new()],
             notes: far,
             ..Changes::default()
         };
-        assert_eq!(
-            ToldChange::new("t", changes).changes.notes,
-            ["加了 C5 宿主已核对"]
-        );
+        let told = ToldChange::new("t", changes).changes;
+        assert_eq!(told.notes, ["加了 C5 宿主已核对"]);
+        assert!(told.lines.is_empty());
     }
 
     #[test]

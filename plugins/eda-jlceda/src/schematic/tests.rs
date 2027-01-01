@@ -520,3 +520,54 @@ fn oversized_empty_and_misspelled_requests_are_refused_before_any_lookup() {
         assert!(serde_json::from_value::<SchematicEdit>(typo).is_err());
     }
 }
+
+#[test]
+fn an_edit_says_what_parts_and_nets_do_not_show() {
+    let first =
+        json!({"parts": pair(), "noConnect": ["R1.1"], "properties": {"R1": {"Value": "10k"}}});
+    let blank = empty_page();
+    let before = saved(&blank, &first, &plan_on(&blank, first.clone()));
+    let request = json!({
+        "parts": [{"designator": "R3", "lcsc": "C25804", "x": 300, "y": 300, "rotation": 90}],
+        "nets": [{"net": "GND", "pins": ["R2.1"], "as": "ground"}],
+        "wires": [{"net": "GND", "points": ["R2.1", "R2.2"]}],
+        "noConnect": ["R1.1", "R1.2"],
+        "properties": {"R1": {"Value": "47k"}, "R2": {"Value": "1k"}, "R3": {"Value": "1k"}},
+    });
+    let plan = plan_on(&before, request.clone());
+    let after = saved(&before, &request, &plan);
+    let done = plan.beside_nets(&before, &after);
+    let changed = done.properties.iter();
+    let changed: Vec<_> = changed
+        .map(|p| (p.part.as_str(), &p.before, p.after.as_str()))
+        .collect();
+    let (ten, none) = (Some(json!("10k")), Some(Value::Null));
+    assert_eq!(
+        changed,
+        [
+            ("R1", &ten, "47k"),
+            ("R2", &none, "1k"),
+            ("R3", &None, "1k")
+        ]
+    );
+    assert_eq!(done.properties[0].supplier_part, "C25804");
+    assert_eq!(done.no_connect, ["R1.2"]);
+    assert_eq!((done.wires > 0, done.symbols), (true, 1));
+
+    // What already is so was not done by this edit.
+    let again = json!({"noConnect": ["R1.2"], "properties": {"R1": {"Value": "47k"}}});
+    let plan = plan_on(&after, again);
+    let done = plan.beside_nets(&after, &after);
+    assert!(
+        done.properties.is_empty() && done.no_connect.is_empty(),
+        "{done:?}"
+    );
+    assert_eq!((done.wires, done.symbols), (0, 0));
+
+    // Units can differ: the one that changed counts.
+    let mut units = after.clone();
+    units["details"]["R1"]["unitProperties"] = json!([{"Value": "9k"}, {"Value": "47k"}]);
+    let plan = plan_on(&units, json!({"properties": {"R1": {"Value": "9k"}}}));
+    let done = plan.beside_nets(&units, &units);
+    assert_eq!(done.properties[0].before, Some(json!("47k")));
+}

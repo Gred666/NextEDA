@@ -308,6 +308,27 @@ pub(crate) struct Plan {
     properties: BTreeMap<String, BTreeMap<String, String>>,
 }
 
+/// What an edit did to a page that a comparison of its parts and nets does not show.
+#[derive(Debug, Default)]
+pub(crate) struct BesideNets {
+    pub properties: Vec<PropertyDelta>,
+    /// Pins marked no-connect that were not before.
+    pub no_connect: Vec<String>,
+    pub wires: usize,
+    /// Power and ground symbols.
+    pub symbols: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct PropertyDelta {
+    pub part: String,
+    pub key: String,
+    /// `None` for a part that this edit placed.
+    pub before: Option<Value>,
+    pub after: String,
+    pub supplier_part: Value,
+}
+
 impl SchematicEdit {
     /// LCSC numbers to look up, each once.
     pub(crate) fn lcsc(&self) -> BTreeSet<&str> {
@@ -489,11 +510,7 @@ impl Plan {
             }
         }
         for (name, wanted) in &self.properties {
-            let detail = &after["details"][name];
-            let units = match detail["unitProperties"].as_array() {
-                Some(units) => units.iter().collect(),
-                None => vec![&detail["properties"]],
-            };
+            let units = unit_properties(&after["details"][name]);
             for (key, value) in wanted {
                 if let Some(unit) = units.iter().find(|unit| unit[key] != *value) {
                     found.push(format!("{name} property {key:?}: saved {}", unit[key]));
@@ -506,6 +523,47 @@ impl Plan {
             }
         }
         Ok(found)
+    }
+}
+
+impl Plan {
+    /// `before` and `after` are as for [`Plan::differences`], which found none.
+    pub(crate) fn beside_nets(&self, before: &Value, after: &Value) -> BesideNets {
+        let drawn = |what: &str| self.script[what].as_array().map_or(0, Vec::len);
+        let mut done = BesideNets {
+            wires: drawn("wires"),
+            symbols: drawn("symbols"),
+            ..BesideNets::default()
+        };
+        for (part, wanted) in &self.properties {
+            let old = &before["details"][part];
+            for (key, value) in wanted {
+                let units = unit_properties(old);
+                let changed = units.iter().find(|unit| unit[key] != *value);
+                done.properties.extend(changed.map(|unit| PropertyDelta {
+                    part: part.clone(),
+                    key: key.clone(),
+                    before: old.is_object().then(|| unit[key].clone()),
+                    after: value.clone(),
+                    supplier_part: after["snapshot"]["parts"][part]["supplier_part"].clone(),
+                }));
+            }
+        }
+        for (part, pin) in &self.no_connect {
+            let marked = before["details"][part]["noConnect"].as_array();
+            if !marked.is_some_and(|pins| pins.iter().any(|p| p == pin)) {
+                done.no_connect.push(format!("{part}.{pin}"));
+            }
+        }
+        done
+    }
+}
+
+/// The properties of each unit of a part, from its `details`.
+fn unit_properties(detail: &Value) -> Vec<&Value> {
+    match detail["unitProperties"].as_array() {
+        Some(units) => units.iter().collect(),
+        None => vec![&detail["properties"]],
     }
 }
 

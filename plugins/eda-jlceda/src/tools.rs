@@ -686,7 +686,7 @@ fn apply_changes(args: &Value, host: &mut Host<'_, '_>) -> Result<Value> {
         let mut answer = about_board(cli, &project);
         answer["status"] = json!("verified");
         let diff = compute_semantic_diff(&before, &after);
-        let mut told = crate::words::of_drawing(&diff, Vec::new(), None);
+        let mut told = crate::words::of_drawing(&diff, &Default::default(), Vec::new(), None);
         answer["semanticDiff"] = json!(diff);
         visuals.render_after(cli, &project, &mut answer, &mut told);
         Ok((answer, told, project.changed()?))
@@ -733,7 +733,8 @@ fn apply_schematic(args: &Value, host: &mut Host<'_, '_>) -> Result<Value> {
         let open = crate::schematic::open_ends(&after)
             .unwrap_or_else(|e| json!({ "error": format!("{e:#}") }));
         let warned = plan.warnings().iter().map(|w| w.for_user.clone()).collect();
-        let mut told = crate::words::of_drawing(&diff, warned, Some(&open));
+        let beside = plan.beside_nets(&before, &after);
+        let mut told = crate::words::of_drawing(&diff, &beside, warned, Some(&open));
         answer["semanticDiff"] = json!(diff);
         answer["warnings"] = json!(plan.warning_texts());
         answer["openEnds"] = open;

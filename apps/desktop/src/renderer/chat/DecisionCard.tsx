@@ -57,13 +57,17 @@ function Changes({ diff }: { diff: DecisionDiff }) {
           <h3 className={styles.decisionSource}>
             {changes.length > 1 ? `第 ${i + 1} 次改了什么` : "改了什么"}（{change.by} 说的）
           </h3>
-          <ul className={styles.changes}>
-            {change.lines.map((line) => (
-              <li key={line}>
-                <Refs text={line} />
-              </li>
-            ))}
-          </ul>
+          {change.lines.length === 0 ? (
+            <p className={styles.decisionSource}>它没有说改了什么。</p>
+          ) : (
+            <ul className={styles.changes}>
+              {change.lines.map((line) => (
+                <li key={line}>
+                  <Refs text={line} />
+                </li>
+              ))}
+            </ul>
+          )}
           {change.notes.map((note) => (
             <p key={note} className={styles.decisionSource}>
               {note}

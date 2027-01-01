@@ -1558,6 +1558,8 @@ mod tests {
         let all = told(json!({ "netClasses": classes }), &done, 0);
         assert_eq!(all.lines.len(), 13);
         assert_eq!(all.lines[0], "网络 GND 的规则：归为一类");
+        let same = told(json!({}), &state(), 0);
+        assert_eq!(same.lines, ["图上没有变化：要改的原来就是这样"]);
         assert_eq!(all.lines[12], "另外还设了 1 类网络规则：N12");
         assert!(all.notes.is_empty());
         assert_eq!(all.now, ["规则检查的问题：0 处", "连线都接上了"]);

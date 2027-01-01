@@ -320,8 +320,15 @@ pub fn with_told(
     message.push_str("\n改了什么，插件自己是这样说的，宿主没有核对，以上面的清单为准：");
     let mut quoted = 0;
     for (n, one) in (1..).zip(told) {
-        if quoted < MAX_TOLD_IN_MESSAGE {
-            let _ = write!(message, "\n插件「{}」说：", escape_for_prompt(&one.by));
+        let by = escape_for_prompt(&one.by);
+        if one.changes.lines.is_empty() {
+            // The host's words, so not quoted. They take a row as well.
+            quoted += 1;
+            if quoted <= MAX_TOLD_IN_MESSAGE {
+                let _ = write!(message, "\n插件「{by}」没有说改了什么");
+            }
+        } else if quoted < MAX_TOLD_IN_MESSAGE {
+            let _ = write!(message, "\n插件「{by}」说：");
         }
         // A later change made what an earlier one said of it out of date.
         let now = if n == told.len() {
@@ -344,7 +351,7 @@ pub fn with_told(
     }
     if quoted > MAX_TOLD_IN_MESSAGE {
         let left = quoted - MAX_TOLD_IN_MESSAGE;
-        let _ = write!(message, "\n插件另外还说了 {left} 行，这里没有列出。");
+        let _ = write!(message, "\n另外还有 {left} 行，这里没有列出。");
     }
     if !untold.is_empty() {
         let _ = write!(
@@ -625,10 +632,21 @@ mod tests {
         let quoted = prompt.message.lines().filter(|l| l.starts_with("| "));
         assert_eq!(quoted.count(), MAX_TOLD_IN_MESSAGE);
         assert!(
-            prompt.message.contains("另外还说了 6 行"),
+            prompt.message.contains("另外还有 6 行"),
             "{}",
             prompt.message
         );
+        // What the host says is not quoted as the plugin's.
+        let silent = ToldChange::new("t", Default::default());
+        let all = [silent.clone(), told("一", "")];
+        let prompt = with_told(render_prompt("确认", &[], &"cd".repeat(32)), &all, &[]);
+        let end = "\n插件「t」没有说改了什么\n插件「t」说：\n| 一";
+        assert!(prompt.message.ends_with(end), "{}", prompt.message);
+        let many = vec![silent; MAX_TOLD_IN_MESSAGE + 5];
+        let prompt = with_told(render_prompt("确认", &[], &"cd".repeat(32)), &many, &[]);
+        let said = prompt.message.matches("没有说改了什么");
+        assert_eq!(said.count(), MAX_TOLD_IN_MESSAGE);
+        assert!(prompt.message.contains("另外还有 5 行"));
     }
 
     #[test]

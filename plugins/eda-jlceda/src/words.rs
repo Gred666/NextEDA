@@ -3,6 +3,7 @@
 use crate::RenderArtifacts;
 use crate::diff::{EntityDelta, NetDelta, SemanticBoardDiff};
 use crate::layout::{Board, LayoutEdit};
+use crate::schematic::{BesideNets, PropertyDelta};
 use anyhow::Result;
 use nexteda_plugin_sdk::changes::Changes;
 use serde_json::Value;
@@ -23,31 +24,87 @@ pub(crate) fn pictures(
     (changes.before, changes.after) = (picture(before), picture(after));
 }
 
-/// An edit of the schematic: `open` is what `open_ends` found after it.
+/// Saving writes the files anew, so an edit that changed nothing may still be asked about.
+const AS_IT_WAS: &str = "图上没有变化：要改的原来就是这样";
+
+/// An edit of the schematic: `beside` is what `diff` does not show, `open` what `open_ends` found
+/// after it.
 pub(crate) fn of_drawing(
     diff: &SemanticBoardDiff,
+    beside: &BesideNets,
     warnings: Vec<String>,
     open: Option<&Value>,
 ) -> Changes {
     let mut lines = entities("器件", &diff.parts_added, &diff.parts_removed);
     lines.extend(modified("器件", &diff.parts_modified));
+    lines.extend(beside.properties.iter().take(MAX_LISTED).map(property));
+    if let Some(more) = beside
+        .properties
+        .get(MAX_LISTED..)
+        .filter(|m| !m.is_empty())
+    {
+        lines.push(format!("另外还改了 {} 处属性，没有逐个列出", more.len()));
+    }
     lines.extend(nets(
         "原理图网络",
         &diff.schematic_nets_added,
         &diff.schematic_nets_removed,
         &diff.schematic_nets_modified,
     ));
+    if !beside.no_connect.is_empty() {
+        lines.push(format!("标成不接的引脚：{}", listed(&beside.no_connect)));
+    }
+    let drawn = [
+        ("画了", beside.wires, "处连线"),
+        ("放了", beside.symbols, "个电源、地符号"),
+    ];
+    let drawn = drawn.iter().filter(|(_, count, _)| *count > 0);
+    let drawn: Vec<_> = drawn
+        .map(|(did, count, what)| format!("{did} {count} {what}"))
+        .collect();
+    if !drawn.is_empty() {
+        lines.push(drawn.join("，"));
+    }
     let placements = (&diff.placements_added, &diff.placements_removed);
     lines.extend(entities(" PCB 上的器件", placements.0, placements.1));
     lines.extend(modified(" PCB 上的器件", &diff.placements_modified));
     lines.extend(pcb_nets(diff));
     lines.extend(entities("过孔", &diff.vias_added, &diff.vias_removed));
     lines.extend(modified("过孔", &diff.vias_modified));
+    if lines.is_empty() {
+        lines.push(AS_IT_WAS.to_owned());
+    }
     Changes {
         lines,
         notes: warnings,
         now: open.map(still_open).unwrap_or_default(),
         ..Changes::default()
+    }
+}
+
+fn property(of: &PropertyDelta) -> String {
+    let PropertyDelta {
+        part,
+        key,
+        before,
+        after,
+        supplier_part,
+    } = of;
+    // These are labels: what gets bought is the part number, which an edit of them leaves as it is.
+    let label = matches!(key.as_str(), "Value" | "Manufacturer Part");
+    let bought = (supplier_part.as_str()).filter(|number| label && !number.is_empty());
+    let bought = |say: &str| bought.map_or_else(String::new, |n| format!("（{say} {n}）"));
+    let key = match key.as_str() {
+        "Value" => "值".to_owned(),
+        key => format!(" {key} "),
+    };
+    let after = shown(&Value::from(after.as_str()));
+    match before {
+        None => format!("{part} 的{key}设为 {after}{}", bought("买的是料号")),
+        Some(before) => {
+            let (before, bought) = (shown(before), bought("料号没换，还是"));
+            format!("{part} 的{}：{before} → {after}{bought}", key.trim_end())
+        }
     }
 }
 
@@ -152,6 +209,9 @@ pub(crate) fn of_layout(
         lines.push(format!("加了 {} 个禁布区", edit.keepouts.len()));
     }
     lines.extend(pcb_nets(diff));
+    if lines.is_empty() {
+        lines.push(AS_IT_WAS.to_owned());
+    }
 
     let mut notes = Vec::new();
     let (was, is) = (before.counts(), after.counts());
@@ -316,7 +376,8 @@ mod tests {
         let open =
             json!({ "singlePinNets": { "SCL": ["U1.3"] }, "unconnectedPins": ["U1.4 (NC)"] });
         let diff = compute_semantic_diff(&before, &after);
-        let told = of_drawing(&diff, vec!["小心".to_owned()], Some(&open));
+        let none = BesideNets::default();
+        let told = of_drawing(&diff, &none, vec!["小心".to_owned()], Some(&open));
         assert_eq!(told.lines.len(), 12 + 1 + 7, "{:#?}", told.lines);
         for line in [
             "改了器件 R00：x 0 → 5",
@@ -345,7 +406,7 @@ mod tests {
             &json!({ "parts": { "U1": before["parts"]["U1"] } }),
             &json!({ "parts": { "U1": after["parts"]["U1"] } }),
         );
-        let told = of_drawing(&swap, Vec::new(), Some(&json!({ "error": "x" })));
+        let told = of_drawing(&swap, &none, Vec::new(), Some(&json!({ "error": "x" })));
         assert_eq!(told.now, ["没能查出哪些引脚还没接：x"]);
         assert_eq!(told.lines, ["改了器件 U1：料号 C1 → C2；供应商 空 → 无"]);
         assert_eq!(field("LM358.2 supplier_part"), "LM358.2 料号");
@@ -353,5 +414,59 @@ mod tests {
             listed(["a"; 13]),
             format!("{} 等共 13 个", ["a"; 12].join("、"))
         );
+    }
+
+    /// Seen with the real editor: a new value for a resistor left the confirmation without a word.
+    #[test]
+    fn what_parts_and_nets_do_not_show_is_told_too() {
+        let none = compute_semantic_diff(&json!({}), &json!({}));
+        let delta = |part: &str, key: &str, before, number: &str| PropertyDelta {
+            part: part.to_owned(),
+            key: key.to_owned(),
+            before,
+            after: "47kΩ".to_owned(),
+            supplier_part: json!(number),
+        };
+        let mut beside = BesideNets {
+            properties: vec![
+                delta("R3", "Value", Some(json!("10kΩ")), "C25804"),
+                delta("R4", "Value", Some(Value::Null), ""),
+                delta("R5", "Value", None, "C25804"),
+                delta("R6", "Note", Some(json!("")), "C25804"),
+                delta("R7", "Manufacturer Part", Some(json!("A")), "C25804"),
+                delta("R8", "Note", None, "C25804"),
+            ],
+            no_connect: vec!["U1.4".to_owned()],
+            wires: 2,
+            symbols: 1,
+        };
+        let told = of_drawing(&none, &beside, Vec::new(), None);
+        let expected = [
+            "R3 的值：10kΩ → 47kΩ（料号没换，还是 C25804）",
+            "R4 的值：无 → 47kΩ",
+            "R5 的值设为 47kΩ（买的是料号 C25804）",
+            "R6 的 Note：空 → 47kΩ",
+            "R7 的 Manufacturer Part：A → 47kΩ（料号没换，还是 C25804）",
+            "R8 的 Note 设为 47kΩ",
+            "标成不接的引脚：U1.4",
+            "画了 2 处连线，放了 1 个电源、地符号",
+        ];
+        assert_eq!(told.lines, expected);
+
+        beside.properties[0].after.clear();
+        let told = of_drawing(&none, &beside, Vec::new(), None);
+        assert_eq!(told.lines[0], "R3 的值：10kΩ → 空（料号没换，还是 C25804）");
+        let told = of_drawing(&none, &BesideNets::default(), Vec::new(), None);
+        assert_eq!(told.lines, [AS_IT_WAS]);
+
+        beside = BesideNets {
+            properties: (0..14)
+                .map(|i| delta(&format!("R{i}"), "Note", None, ""))
+                .collect(),
+            ..BesideNets::default()
+        };
+        let told = of_drawing(&none, &beside, Vec::new(), None);
+        assert_eq!(told.lines.len(), 13);
+        assert_eq!(told.lines[12], "另外还改了 2 处属性，没有逐个列出");
     }
 }
