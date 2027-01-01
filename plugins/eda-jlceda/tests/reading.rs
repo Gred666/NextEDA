@@ -124,6 +124,27 @@ fn snapshots_are_compared_only_when_they_are_whole() -> Result<()> {
 }
 
 #[test]
+fn reading_the_board_gives_the_list_of_parts() -> Result<()> {
+    let mock = MockCli::new(REVIEWED)?;
+    let mut board = json!({"parts": {
+            "U1": {"subPart": "LM358.1", "supplier_part": "C7950", "supplier": "LCSC"},
+            "R1": {"subPart": "RC0603 4.7k", "supplier_part": " ", "supplier": null}},
+        "wires": {}, "nets": {}, "placements": {}, "vias": {}, "pcbNets": {}});
+    mock.answers("read", &board)?;
+    let mut host = Host::with_mock(&mock)?;
+    let read = host.ok("jlceda_read_board", &mock.on_project(json!({})))?;
+    let listed = json!({"U1": {"model": "LM358", "supplierPart": "C7950", "supplier": "LCSC"},
+        "R1": {"model": "RC0603 4.7k"}});
+    assert_eq!(read.parts, listed, "one unit of a part is still that part");
+
+    board["parts"] = json!({});
+    mock.answers("read", &board)?;
+    let read = host.ok("jlceda_read_board", &mock.on_project(json!({})))?;
+    assert_eq!(read.parts, Value::Null);
+    Ok(())
+}
+
+#[test]
 fn a_clean_design_check_suggests_a_pass() -> Result<()> {
     let mock = MockCli::new(REVIEWED)?;
     let checked = Host::with_mock(&mock)?.ok("jlceda_check_design", &mock.on_project(json!({})))?;

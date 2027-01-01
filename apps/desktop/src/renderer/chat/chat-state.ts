@@ -1,23 +1,19 @@
 // 对话栏的状态：一个纯函数 reducer，端口来的消息和用户操作都从这里过。不碰 DOM，好单测。
-import {
-  type ChatBoard,
-  type CheckRun,
-  type DecisionRequest,
-  type DiffImage,
-  type EdaStatus,
-  EXPERIENCE_PLUGIN_ID,
-  type ExperienceAnswer,
-  type ExportStatus,
-  type PageResult,
-  type PartFact,
-  type RunningTurn,
-  type SelectionFact,
-  type ServerMessage,
-  type TranscriptEntry,
-  type TurnEvent,
-  type TurnOutcome,
-  type UnfinishedTurn,
-  type WorkerState,
+import type {
+  ChatBoard,
+  DecisionRequest,
+  DiffImage,
+  EdaStatus,
+  ExportStatus,
+  PageResult,
+  PartFact,
+  RunningTurn,
+  ServerMessage,
+  TranscriptEntry,
+  TurnEvent,
+  TurnOutcome,
+  UnfinishedTurn,
+  WorkerState,
 } from "../../shared/agent-protocol";
 
 export type AgentPart =
@@ -95,17 +91,10 @@ export interface ChatState {
   noteSeq: number;
   /** 看板数据（宿主连上才有）。助手进程退出后留着最后一份并标 `stale`；换项目时清掉 */
   board: ChatBoard | null;
-  /** 这次打开项目后跑过的检查和读到的料号；同看板，进程崩溃后留着并标 `stale` */
-  facts: {
-    checks: CheckRun[];
-    parts: Record<string, PartFact>;
-    selections: Record<string, SelectionFact>;
-    stale?: true;
-  } | null;
+  /** 助手最近一次读到的器件表；`edited`：之后工程又改过。同看板，进程崩溃后留着并标 `stale` */
+  parts: { list: Record<string, PartFact>; edited?: true; stale?: true } | null;
   /** 助手做出来的、插件页面画得了的结果，按页面；`latest` 是最近一个 */
   shown: { pages: Record<string, PageResult>; latest: string | null };
-  /** 物料页查过的经验库记录，按料号或型号 */
-  experience: Record<string, ExperienceAnswer>;
   /** 授权插件没成功的原因；再点一次授权就清掉 */
   authorizeError: string | null;
   /** 嘉立创专业版的检查结果（宿主连上才有）；同样在 Worker 不在时清掉 */
@@ -140,9 +129,8 @@ export const initialChatState: ChatState = {
   restarted: false,
   noteSeq: 0,
   board: null,
-  facts: null,
+  parts: null,
   shown: NOTHING_SHOWN,
-  experience: {},
   authorizeError: null,
   eda: null,
   exportStatus: null,
@@ -168,17 +156,15 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "authorize":
       return { ...state, authorizeError: null };
     case "forget-project": {
-      if (!action.chat)
-        return { ...state, board: null, facts: null, shown: NOTHING_SHOWN, experience: {}, figure: null };
+      if (!action.chat) return { ...state, board: null, parts: null, shown: NOTHING_SHOWN, figure: null };
       return {
         ...state,
         items: [],
         activeTurnId: null,
         cancelling: false,
         board: null,
-        facts: null,
+        parts: null,
         shown: NOTHING_SHOWN,
-        experience: {},
         figure: null,
       };
     }
@@ -225,7 +211,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
       worker,
       synced: false,
       board: keep ? state.board : null,
-      facts: keep ? state.facts : null,
+      parts: keep ? state.parts : null,
       shown: keep ? state.shown : NOTHING_SHOWN,
       eda: null,
       figure: keep ? state.figure : null,
@@ -258,7 +244,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
     cancelling: false,
     restarted: worker.phase === "crashed" ? true : state.restarted,
     board: worker.phase === "crashed" && state.board ? { ...state.board, stale: true } : null,
-    facts: worker.phase === "crashed" && state.facts ? { ...state.facts, stale: true } : null,
+    parts: worker.phase === "crashed" && state.parts ? { ...state.parts, stale: true } : null,
     shown: worker.phase === "crashed" ? state.shown : NOTHING_SHOWN,
     eda: null,
     authorizeError: null,
@@ -273,27 +259,18 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
   if (message.type === "board") {
     // 重启后第一次还没读到东西时，别把留下的那一份换成空的
     if (message.snapshot === null && state.board?.stale) return state;
-    const authorized = message.snapshot?.plugins.some((p) => p.id === EXPERIENCE_PLUGIN_ID && p.authorized);
     return {
       ...state,
       board: { snapshot: message.snapshot, ...(message.error ? { error: message.error } : {}) },
-      // 授权过了：说「没授权」的那几条不算数，开着的面板会重新查
-      experience: authorized
-        ? Object.fromEntries(Object.entries(state.experience).filter(([, answer]) => !answer.unauthorized))
-        : state.experience,
     };
   }
-  if (message.type === "facts") {
-    const { checks, parts, selections } = message;
-    return { ...state, facts: { checks, parts, selections } };
-  }
+  if (message.type === "parts")
+    return { ...state, parts: { list: message.parts, ...(message.edited ? { edited: true } : {}) } };
   if (message.type === "page/show")
     return {
       ...state,
       shown: { pages: { ...state.shown.pages, [message.uri]: message.result }, latest: message.uri },
     };
-  if (message.type === "experience")
-    return { ...state, experience: { ...state.experience, [message.key]: message.answer } };
   if (message.type === "plugin/authorize-failed") return { ...state, authorizeError: message.message };
   if (message.type === "eda") return { ...state, eda: message.status };
   if (message.type === "export") return { ...state, exportStatus: message.status };
@@ -319,8 +296,6 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
       items,
       activeTurnId: mine ? null : state.activeTurnId,
       cancelling: mine ? false : state.cancelling,
-      // 这一轮里可能记了、作废了经验：查过的那些不再算数，开着的面板会重新查
-      experience: {},
     };
   }
   // 子助手整理的是自己的历史，和这场对话无关

@@ -1,5 +1,4 @@
-// e2e 用的假嘉立创插件：零依赖的 MCP stdio 服务，只有 `jlceda_apply_changes`、`jlceda_apply_pcb`、
-// `jlceda_read_board` 和 `jlceda_check_design`。
+// e2e 用的假嘉立创插件：零依赖的 MCP stdio 服务，只有 `jlceda_apply_changes`、`jlceda_apply_pcb` 和 `jlceda_read_board`。
 // 它不开编辑器：改图就是把给它的那个文件写成 `rev4`，把前后两张 SVG 写进宿主给的运行目录，再照公开格式说改了什么，
 // 用来在没有嘉立创的机器上跑通「转正决策卡显示改了什么」。它是测试夹具，不是插件模板。
 import fs from "node:fs";
@@ -58,25 +57,13 @@ function applyChanges(args, meta) {
   );
 }
 
-/** 照插件 `jlceda_read_board` 的结果：快照里每个位号带料号和子件名（字段见插件的 `common.js`） */
-function readBoard() {
-  const part = (supplier_part, subPart) => ({ supplier_part, supplier: "LCSC", subPart });
-  return {
-    source: "tool",
-    snapshot: {
-      parts: {
-        R7: part("C23162", "0603WAF4701T5E.1"),
-        R8: part("C23162", "0603WAF4701T5E.1"),
-        U1: part("C2934560", "ESP32-C3-MINI-1-N4.1"),
-        U3: part("C1848017", "SHT40-AD1B-R2.1"),
-      },
-    },
-  };
-}
-
-function checkDesign() {
-  return { source: "tool", checks: { erc: [], drc: { state: "failed", violations: [{}, {}] } } };
-}
+/** 读过原理图：每个位号是什么件，照公开格式放在 `_meta` 里 */
+const PARTS = {
+  R7: { supplierPart: "C23162", supplier: "LCSC", model: "0603WAF4701T5E" },
+  R8: { supplierPart: "C23162", supplier: "LCSC", model: "0603WAF4701T5E" },
+  U1: { supplierPart: "C2934560", supplier: "LCSC", model: "ESP32-C3-MINI-1-N4" },
+  U3: { supplierPart: "C1848017", supplier: "LCSC", model: "SHT40-AD1B-R2" },
+};
 
 function applyPcb(args) {
   const lines = ["移动了器件：U1", "画了 1 条走线：GND", "铺铜：GND（底层）"];
@@ -116,11 +103,6 @@ rl.on("line", (line) => {
             description: "Fake JLCEDA schematic read for the desktop e2e: returns a fixed part table.",
             inputSchema: { type: "object" },
           },
-          {
-            name: "jlceda_check_design",
-            description: "Fake JLCEDA rule check for the desktop e2e: clean ERC, two DRC violations.",
-            inputSchema: { type: "object" },
-          },
         ],
       });
     case "tools/call":
@@ -128,8 +110,7 @@ rl.on("line", (line) => {
         const run = {
           jlceda_apply_changes: applyChanges,
           jlceda_apply_pcb: applyPcb,
-          jlceda_read_board: () => ({ answer: readBoard() }),
-          jlceda_check_design: () => ({ answer: checkDesign() }),
+          jlceda_read_board: () => ({ answer: { source: "tool" }, _meta: { "io.nexteda/parts": PARTS } }),
         }[msg.params.name];
         const { answer, _meta } = run(msg.params.arguments, msg.params._meta);
         const text = JSON.stringify(answer);

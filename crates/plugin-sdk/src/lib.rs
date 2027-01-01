@@ -13,6 +13,7 @@ pub mod ask;
 pub mod changes;
 pub mod endorsement;
 pub mod instrument;
+pub mod parts;
 pub mod programs;
 pub mod quote;
 pub mod server;

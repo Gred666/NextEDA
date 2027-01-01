@@ -1,6 +1,6 @@
 import type { HostResourceContents } from "@nexteda/agent-runtime";
 import { describe, expect, it } from "vitest";
-import { diffOf, isDecisionDiff, MAX_IMAGE_BYTES, MAX_SVG_BYTES } from "./diff-card";
+import { askedBy, diffOf, MAX_IMAGE_BYTES, MAX_SVG_BYTES } from "./diff-card";
 
 const RUN = "nexteda://run/test_edit/run-7/";
 const BEFORE = `${RUN}before.svg`;
@@ -54,7 +54,6 @@ describe("确认卡上改了什么", () => {
       after: { name: AFTER, mime: "image/png", data: PNG.toString("base64") },
       missing: [],
     });
-    expect(isDecisionDiff(diff)).toBe(true);
     expect(reader.reads.sort()).toEqual([AFTER, BEFORE]);
     expect((await diffOf({ ...card, told: card.told.slice(0, 2) }, reader))?.now).toEqual(["都接上了"]);
   });
@@ -107,4 +106,11 @@ describe("确认卡上改了什么", () => {
     const diff = await diffOf({ told: [told({ after: AFTER })] }, reader);
     expect(diff?.missing).toEqual(["没有改后的图：宿主 4 秒内没有回应"]);
   }, 10_000);
+});
+
+it("插件请人确认的：写明谁说的，空行不要；别的确认没有这一块", () => {
+  const card = { kind: "pluginConfirm", pluginName: "经验库", says: ["记进经验库", "", "  SHT40"] };
+  expect(askedBy(card)).toEqual({ by: "经验库", says: ["记进经验库", "  SHT40"] });
+  for (const other of [undefined, { told: [] }, { ...card, says: [] }, { ...card, kind: "x" }])
+    expect(askedBy(other)).toBeUndefined();
 });

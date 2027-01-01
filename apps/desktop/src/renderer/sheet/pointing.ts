@@ -38,14 +38,14 @@ export function caveatOf(
   return said.filter(Boolean).join("，") || undefined;
 }
 
-/** 料号来自读原理图的结果；读过之后改过的位号，旧料号不能再说 */
+/** 料号来自助手读到的器件表；读过之后工程又改过，旧料号不能再说 */
 export function withSupplierParts(
   pointing: Pointing,
-  facts: Readonly<Record<string, PartFact>> | undefined,
+  read: { list: Readonly<Record<string, PartFact>>; edited?: true } | null,
 ): Pointing {
   const parts = pointing.parts.map((part) => {
-    const fact = facts?.[part.ref];
-    return fact?.supplierPart && !fact.changed ? { ...part, supplierPart: fact.supplierPart } : part;
+    const supplierPart = read?.edited ? undefined : read?.list[part.ref]?.supplierPart;
+    return supplierPart ? { ...part, supplierPart } : part;
   });
   return { ...pointing, parts };
 }

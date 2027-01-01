@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { BoardEvidence, BoardSnapshot, CheckRun } from "../../shared/agent-protocol";
+import type { BoardEvidence, BoardSnapshot } from "../../shared/agent-protocol";
 import {
   evidenceMark,
   logProblem,
@@ -15,22 +15,14 @@ import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
 import { useSheetFocus } from "../sheet/focus";
 import { splitRefs } from "../sheet/refs";
-import { checkRows, current, requirementSummary } from "./rows";
+import { current, requirementSummary } from "./rows";
 import styles from "./Stage.module.css";
 
 type Listed = Pick<BoardSnapshot, "evidence" | "requirements" | "logProblems">;
 const NOTHING: Listed = { evidence: [], requirements: [], logProblems: [] };
 
-/** 检查页右边的清单：记录有没有被动过、每条需求满足没有、记下的结论（点一条，图上标出对应器件）、各项检查跑过没有 */
-export function Checks({
-  board,
-  runs,
-  onRedo,
-}: {
-  board: Listed | null;
-  runs: CheckRun[];
-  onRedo?: (() => void) | undefined;
-}) {
+/** 检查页右边的清单：记录有没有被动过、每条需求满足没有、记下的结论（点一条，图上标出对应器件） */
+export function Checks({ board, onRedo }: { board: Listed | null; onRedo?: (() => void) | undefined }) {
   const { evidence, requirements, logProblems } = board ?? NOTHING;
   const [showArchived, setShowArchived] = useState(false);
   const active = current(evidence);
@@ -116,26 +108,17 @@ export function Checks({
         </section>
       )}
 
-      <section className={styles.section} aria-labelledby="runs-title">
-        <h2 id="runs-title">这次打开项目后跑过的检查</h2>
-        <ul>
-          {checkRows(runs).map((row) => (
-            <li key={row.id} className={styles.find}>
-              <Mark kind={row.mark} />
-              <span>
-                <span className={styles.subject}>{row.name}</span>
-                <span className={styles.meta}>{row.result}</span>
-                <span className={styles.meta}>{row.by}</span>
-              </span>
-            </li>
-          ))}
-        </ul>
-      </section>
+      {requirements.length === 0 && evidence.length === 0 && (
+        <div className={styles.blank}>
+          <h2>还没有检查结论</h2>
+          <p>让助手检查一下设计：每条结论写明是哪个工具查的、依据是什么，都列在这里。</p>
+        </div>
+      )}
     </div>
   );
 }
 
-function Findings({ evidence }: { evidence: BoardEvidence[] }) {
+export function Findings({ evidence }: { evidence: BoardEvidence[] }) {
   const known = useSheetFocus((s) => s.refs);
   const drawn = useSheetFocus((s) => s.drawn);
   const focus = useSheetFocus((s) => s.focus);

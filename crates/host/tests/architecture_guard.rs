@@ -324,44 +324,6 @@ const KNOWN_BY_NAME: &[(&str, &str, &[&str])] = &[
         "step 7, plugin pages",
         &["jlceda_probe", "nexteda.eda-jlceda", "nexteda_eda_jlceda"],
     ),
-    (
-        "apps/desktop/src/worker/design-facts.ts",
-        "step 7, checks page",
-        &[
-            "datasheet_check_selection",
-            "imp_check_board",
-            "jlceda_apply_changes",
-            "jlceda_apply_pcb",
-            "jlceda_apply_schematic",
-            "jlceda_check_design",
-            "jlceda_read_board",
-            "mfg_cross_check",
-            "nexteda_datasheet_extract",
-            "nexteda_eda_jlceda",
-            "nexteda_impedance_check",
-            "nexteda_mfg_check",
-            "nexteda_review_schematic",
-            "nexteda_sim_ngspice",
-            "ngspice_buck_analyze",
-            "ngspice_run",
-            "schreview_run",
-        ],
-    ),
-    (
-        "apps/desktop/src/shared/agent-protocol.ts",
-        "step 8, experience library",
-        &["nexteda.experience"],
-    ),
-    (
-        "apps/desktop/src/renderer/chat/host-confirm.ts",
-        "step 8, experience library",
-        &["experience_write", "nexteda_experience"],
-    ),
-    (
-        "apps/desktop/src/worker/experience.ts",
-        "step 8, experience library",
-        &["experience_query", "nexteda_experience"],
-    ),
 ];
 
 /// Every plugin in this repository, by its id, the two ways the id is written in other names, and

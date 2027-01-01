@@ -24,7 +24,7 @@ const e = (over: Partial<BoardEvidence>): BoardEvidence => ({
 const mount = (board: Partial<BoardSnapshot>, onRedo?: () => void) => {
   const host = document.body.appendChild(document.createElement("div"));
   const all = { evidence: [], requirements: [], logProblems: [], ...board };
-  act(() => createRoot(host).render(createElement(Checks, { board: all, runs: [], onRedo })));
+  act(() => createRoot(host).render(createElement(Checks, { board: all, onRedo })));
   return host;
 };
 const button = (host: HTMLElement, text: string) =>

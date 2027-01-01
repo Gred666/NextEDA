@@ -209,11 +209,6 @@ function Plugins({
             </p>
             {p.authorized === false && <p className={styles.quiet}>还没有授权：授权后助手才能用它的工具。</p>}
           </div>
-          {p.authorized === false && (
-            <button type="button" className={styles.outlined} onClick={() => onAuthorize(p.id)}>
-              授权
-            </button>
-          )}
           {p.pages?.map((page) => (
             <button
               key={page.uri}
@@ -224,6 +219,12 @@ function Plugins({
               打开「{page.title}」
             </button>
           ))}
+          {/* 排在最后，各行对齐在行尾 */}
+          {p.authorized === false && (
+            <button type="button" className={styles.outlined} onClick={() => onAuthorize(p.id)}>
+              授权
+            </button>
+          )}
         </li>
       ))}
     </ul>

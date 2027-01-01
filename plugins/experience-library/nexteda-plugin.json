@@ -7,9 +7,10 @@
   "license": "Apache-2.0",
   "entry": "nexteda-experience",
   "files": [
-    "README.md"
+    "README.md",
+    "page.html"
   ],
-  "contentSha256": "e6041afeb5914230fdd027f39abcf0df22001bef4e6212d9d6e457784377ae69",
+  "contentSha256": "728447625c49b077512f76affbb7ad93e1197d6a60ef9c210c2389c74f733b93",
   "permissions": {
     "filesystem": "none",
     "output": "none",
@@ -23,5 +24,12 @@
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"
-  }
+  },
+  "views": [
+    {
+      "id": "library",
+      "title": "经验库",
+      "file": "page.html"
+    }
+  ]
 }

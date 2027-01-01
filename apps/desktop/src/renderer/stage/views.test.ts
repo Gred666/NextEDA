@@ -54,15 +54,13 @@ const stage = (board: ChatBoard | null) =>
     createElement(Stage, {
       figure: null,
       board,
-      facts: null,
-      experience: {},
-      onLookup: () => {},
-      onAuthorize: () => {},
+      parts: null,
       offline: false,
       hasProject: true,
       shown: { pages: {}, latest: null },
       pageLink: { desk: new PageDesk(), open: () => {}, call: () => {} },
       wanted: null,
+      onAuthorize: () => {},
       actions,
     }),
   );
@@ -110,11 +108,9 @@ describe("检查页", () => {
     expect(html).not.toContain("<b>注入</b>");
   });
 
-  it("没跑过就写没跑，不放示例", () => {
+  it("还没有结论就照实说，不放示例", () => {
     const html = stage({ snapshot: { ...snapshot, evidence: [] } });
-    expect(html).toContain("这次打开项目后跑过的检查");
-    expect(html.match(/>没跑</g)).toHaveLength(6);
-    expect(html).toContain("检查：没跑");
+    expect(html.match(/还没有检查结论/g)).toHaveLength(2);
   });
 
   it("读不到最新状态时下面那一行说出来", () => {

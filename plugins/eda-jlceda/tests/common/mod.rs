@@ -7,6 +7,7 @@ pub use mock::*;
 
 use anyhow::{Context, Result, ensure};
 use nexteda_plugin_sdk::changes::CHANGES_META_KEY;
+use nexteda_plugin_sdk::parts::PARTS_META_KEY;
 use nexteda_plugin_sdk::programs::{PROGRAMS_META_KEY, RUN_METHOD};
 use nexteda_plugin_sdk::{
     DATA_DIR_META_KEY, FILES_CHANGED_META_KEY, FILES_READ_META_KEY, RUN_DIR_META_KEY,
@@ -43,6 +44,8 @@ pub struct Answer {
     pub changed: bool,
     /// What it says of its change, for the user.
     pub told: Value,
+    /// The parts it read, for the desktop's list.
+    pub parts: Value,
 }
 
 impl Answer {
@@ -134,6 +137,7 @@ impl Host {
             files_read: list(&answer, FILES_READ_META_KEY)?,
             changed: !changed.is_empty(),
             told: answer["_meta"][CHANGES_META_KEY].clone(),
+            parts: answer["_meta"][PARTS_META_KEY].clone(),
         })
     }
 

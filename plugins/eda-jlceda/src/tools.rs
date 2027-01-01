@@ -15,6 +15,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::EvidenceSource;
 use nexteda_plugin_sdk::changes::Changes;
+use nexteda_plugin_sdk::parts::{Part, Parts};
 use nexteda_plugin_sdk::programs::ProgramWant;
 use nexteda_plugin_sdk::server::{Call, serve};
 use serde_json::{Value, json};
@@ -590,7 +591,7 @@ fn read_board(args: &Value, host: &mut Host<'_, '_>) -> Result<Value> {
     reject_unknown_keys(args, &["workcopyManifest", "board", "geometry"])?;
     let place = Place::of(args)?;
     let geometry = optional_bool(args, "geometry")? == Some(true);
-    host.with(|cli| {
+    let (answer, parts) = host.with(|cli| {
         if !geometry {
             let project = place.open(cli)?;
             // One checked read gives the snapshot, its revision and its digest together.
@@ -599,7 +600,7 @@ fn read_board(args: &Value, host: &mut Host<'_, '_>) -> Result<Value> {
             answer["digest"] = json!(seen.digest());
             answer["revision"] = json!(seen.revision());
             answer["snapshot"] = seen.raw().clone();
-            return Ok(answer);
+            return Ok((answer, parts_of(seen.raw())));
         }
         cli.require(&[Capability::BoardGeometry])?;
         let project = place.open(cli)?;
@@ -612,8 +613,31 @@ fn read_board(args: &Value, host: &mut Host<'_, '_>) -> Result<Value> {
         answer["pcbGeometry"] = json!(crate::geometry::GEOMETRY_FILE);
         answer["summary"] = geometry.summary();
         answer["incomplete"] = geometry.pcb["incomplete"].clone();
-        Ok(answer)
-    })
+        Ok((answer, parts_of(seen.raw())))
+    })?;
+    host.call.parts = parts;
+    Ok(answer)
+}
+
+/// What the schematic says each part is. A part made of several units is named `LM358.1`.
+fn parts_of(snapshot: &Value) -> Parts {
+    let word = |value: &Value| {
+        let word = value.as_str().map(str::trim).unwrap_or_default();
+        (!word.is_empty()).then(|| word.to_owned())
+    };
+    let part = |found: &Value| Part {
+        value: None,
+        model: word(&found["subPart"]).map(|name| match name.rsplit_once('.') {
+            Some((model, unit)) if unit.bytes().all(|b| b.is_ascii_digit()) => model.to_owned(),
+            _ => name,
+        }),
+        supplier_part: word(&found["supplier_part"]),
+        supplier: word(&found["supplier"]),
+    };
+    let parts = snapshot["parts"].as_object().into_iter().flatten();
+    parts
+        .map(|(designator, found)| (designator.clone(), part(found)))
+        .collect()
 }
 
 /// Pictures of the board before and after an edit, when they were asked for.

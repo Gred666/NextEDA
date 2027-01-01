@@ -13,6 +13,7 @@ export function PageFrame({
   shown,
   link,
   offline,
+  onAuthorize,
 }: {
   uri: string;
   title: string;
@@ -20,6 +21,8 @@ export function PageFrame({
   shown: PageResult | undefined;
   link: PageLink;
   offline: boolean;
+  /** 插件的工具还没授权时给：页面自己的工具要授权了才调得动 */
+  onAuthorize?: (() => void) | undefined;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const bridge = useRef<PageBridge | null>(null);
@@ -87,6 +90,11 @@ export function PageFrame({
           </span>
         ) : (
           `这一页由插件「${by}」画`
+        )}
+        {onAuthorize && !problem && (
+          <button type="button" className={styles.authorize} onClick={onAuthorize}>
+            还没授权，它自己的工具用不了：授权
+          </button>
         )}
       </p>
       <iframe ref={frame} className={styles.frame} title={title} sandbox="allow-scripts" />

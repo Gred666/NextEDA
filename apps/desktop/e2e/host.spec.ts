@@ -1271,12 +1271,12 @@ test("指着器件说话：引脚和网络与真实网表一处不差；发出�
   await app.close();
 });
 
-test("检查页和物料页：点结论图上标出器件；没跑的写没跑；料号来自读原理图，点物料行跳到图上", async () => {
+test("检查页和物料页：点结论图上标出器件；料号来自读原理图的工具，点开看得到说它的结论，点物料行跳到图上", async () => {
   const after = realSheet();
   const { app, page, sheet } = await figurePending({ before: after, after });
   await pane(page).getByRole("button", { name: "不同意" }).click();
   await stage(page).getByRole("tab", { name: "检查" }).click();
-  await expect(checks(page).getByText("没跑", { exact: true })).toHaveCount(6);
+  await expect(checks(page)).toContainText("还没有检查结论");
   // 还没读过原理图：物料表照图列出位号，料号照实说没读到
   await stage(page).getByRole("tab", { name: "物料" }).click();
   const bom = stage(page).getByRole("tabpanel", { name: "物料" });
@@ -1284,7 +1284,6 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   await expect(bom.getByRole("row", { name: /U3/ })).toContainText("还没读到");
 
   await tool(page, `工具 nexteda_eda_jlceda__jlceda_read_board {"workcopyManifest":"x"}`);
-  await tool(page, `工具 nexteda_eda_jlceda__jlceda_check_design {"workcopyManifest":"x"}`);
   await expect(bom).not.toContainText("料号还没读到");
   // 值和料号一样的两个电阻并成一行，数量 2
   const pair = bom.getByRole("row", { name: /R7、R8/ });
@@ -1292,31 +1291,21 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   await expect(pair).toContainText("0603WAF4701T5E");
   await expect(pair.getByRole("cell").nth(-2)).toHaveText("2");
 
-  // 点开一颗料：经验库经真宿主查一次，选型检查没跑过照实说
-  const more = bom.getByRole("button", { name: "R7、R8 的选型和经验" });
-  await more.focus();
-  await page.keyboard.press("Enter");
-  await expect(more).toHaveAttribute("aria-expanded", "true");
-  await expect(bom.getByRole("region", { name: "选型检查" })).toContainText("没跑过这颗料的选型检查");
-  // 宿主有没有经验库，回来的要么是记录情况、要么是没查成的原因，不能停在「正在查」
-  await expect(bom.getByRole("region", { name: "经验库" })).toContainText(/没有这颗料的记录|经验库没查成/);
-  await shot(page, "bom-part-history");
-  await more.click();
-  await expect(bom.getByRole("region", { name: "经验库" })).toHaveCount(0);
-
   await tool(
     page,
     `工具 workspace_record_evidence {"subject":"U3 的供电去耦够不够","verdict":"fail","source":"datasheet","reference":"ESP32-C3 手册 3.2","files":["hardware/board1/board.txt"]}`,
   );
+  // 点开一颗料，看得到说它的那条结论；别的料没有
+  const more = bom.getByRole("button", { name: "U3 查过的结论" });
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  await expect(bom).toContainText("U3 的供电去耦够不够");
+  await shot(page, "bom-findings");
+  await bom.getByRole("button", { name: "R7、R8 查过的结论" }).click();
+  await expect(bom).toContainText("还没有哪条结论写明和它有关");
   await stage(page).getByRole("tab", { name: "检查" }).click();
   await expect(checks(page)).toContainText("没通过 · 对照器件手册原页核的");
-  await expect(checks(page).getByRole("listitem").filter({ hasText: "原理图电气规则" })).toContainText(
-    "没有发现问题",
-  );
-  await expect(checks(page).getByRole("listitem").filter({ hasText: "PCB 设计规则" })).toContainText(
-    "2 处问题",
-  );
-  await expect(checks(page).getByText("没跑", { exact: true })).toHaveCount(4);
   // 点结论：图上标出 U3，仍在检查页
   const finding = checks(page).getByRole("button", { name: /U3 的供电去耦/ });
   await finding.click();
@@ -1360,6 +1349,23 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   await page.reload();
   await stage(page).getByRole("tab", { name: "物料" }).click();
   await expect(bom.getByRole("row", { name: /R7、R8/ })).toContainText("C23162");
+
+  // 用户在 EDA 里改了存盘：没有工具来报，也要说料号可能旧了；照现在的工程建一份副本、重新读过就不说
+  const copyAs = async (runId: string) => {
+    await tool(page, `工具 workspace_create_workcopy {"runId":"${runId}","scope":"hardware/board1"}`);
+    const copy = join(project, ".nexteda", "workcopy", runId, "hardware", "board1", "board.txt");
+    return `工具 nexteda_eda_jlceda__jlceda_read_board ${JSON.stringify({ workcopyManifest: copy })}`;
+  };
+  const read = await copyAs("bom");
+  await tool(page, read);
+  await expect(bom).not.toContainText("读过之后工程又改过");
+  writeFileSync(join(project, "hardware", "board1", "board.txt"), "rev2\n");
+  await expect(bom).toContainText("读过之后工程又改过", { timeout: 15_000 });
+  // 旧的副本里还是改之前的：看到它先撤掉、再标上，才算真的重新判过
+  await tool(page, await copyAs("bom2"));
+  await expect(bom).not.toContainText("读过之后工程又改过");
+  await tool(page, read);
+  await expect(bom).toContainText("读过之后工程又改过");
   await app.close();
 });
 
@@ -1799,7 +1805,7 @@ test("项目菜单里授权插件：没授权的插件有「授权」入口，�
   await app.close();
 });
 
-test("经验库插件：在项目菜单里授权；记下、导出、作废各有自己的标题，点了同意才做", async () => {
+test("经验库插件：在自己的页面上授权、查得到；记下、导出、作废都先问，点了同意才做", async () => {
   test.skip(
     !existsSync(
       join(HOST_BIN, "..", process.platform === "win32" ? "nexteda-experience.exe" : "nexteda-experience"),
@@ -1809,35 +1815,37 @@ test("经验库插件：在项目菜单里授权；记下、导出、作废各�
   const pluginsDir = join(userData, "plugins");
   const plugin = join(PLUGINS, "experience-library");
   mkdirSync(join(pluginsDir, "experience-library"), { recursive: true });
-  for (const file of ["nexteda-plugin.json", "README.md"])
+  for (const file of ["nexteda-plugin.json", "README.md", "page.html"])
     copyFileSync(join(plugin, file), join(pluginsDir, "experience-library", file));
   const dataDir = join(userData, "data");
   mkdirSync(dataDir);
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_DATA_DIR: dataDir });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
   await trustProject(app, page);
+  // 没授权也能打开页面，页面照实说查不了；授权以后自己重新开
   await openProjectMenu(page);
-  await plugins(page).getByRole("button", { name: "授权" }).click();
+  await plugins(page).getByRole("button", { name: "打开「经验库」" }).click();
+  const library = inside(page, "经验库");
+  await expect(library.locator("body")).toContainText("插件还没有授权");
+  await stage(page).getByRole("button", { name: /授权/ }).click();
   await asks(page).first().getByRole("button", { name: /^同意/ }).click();
-  await openProjectMenu(page);
-  await expect(plugins(page)).toContainText("已授权");
-  await projectButton(page).click();
+  await expect(library.locator("body")).toContainText("经验库还是空的");
 
   const write = (args: object) =>
     say(page, `工具 nexteda_experience__experience_write ${JSON.stringify(args)}`);
-  const card = (title: string) => pane(page).getByRole("region", { name: title, exact: true });
-  /** 看标题和内容，点一个按钮，等这一轮收尾 */
-  const answer = async (args: object, title: string, content: string, button: string, name: string) => {
+  const card = pane(page).getByRole("region", { name: "插件「本机经验库」请你确认" });
+  /** 看内容，点一个按钮，等这一轮收尾 */
+  const answer = async (args: object, content: string, button: string, name: string) => {
     await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
     const before = await resultCount(page);
     await write(args);
-    await expect(card(title)).toContainText(content);
+    await expect(card).toContainText(content);
     await expect(asks(page)).toHaveCount(1);
     await shot(page, name);
     // 上一张卡刚答完的一小会儿里点「同意」不算（防连点），所以点到卡收走为止
     await expect(async () => {
-      await card(title).getByRole("button", { name: button, exact: true }).click({ timeout: 500 });
-      await expect(card(title)).toHaveCount(0, { timeout: 500 });
+      await card.getByRole("button", { name: button, exact: true }).click({ timeout: 500 });
+      await expect(card).toHaveCount(0, { timeout: 500 });
     }).toPass();
     await expect.poll(() => resultCount(page)).toBeGreaterThan(before);
   };
@@ -1854,30 +1862,31 @@ test("经验库插件：在项目菜单里授权；记下、导出、作废各�
     ],
   });
   const lastResult = async () => ((await log(page).textContent()) ?? "").split("工具结果：").at(-1) ?? "";
-  const library = join(dataDir, "plugin-data", "nexteda_experience");
+  const store = join(dataDir, "plugin-data", "nexteda_experience");
   const exports = () => {
-    const dir = join(library, "exports");
+    const dir = join(store, "exports");
     return existsSync(dir) ? readdirSync(dir) : [];
   };
 
-  await answer(part("SHT41-AD1B-R2"), "记进经验库", "SHT41-AD1B-R2", "不同意", "experience-record");
+  await answer(part("SHT41-AD1B-R2"), "SHT41-AD1B-R2", "不同意", "experience-record");
   await tool(page, `工具 nexteda_experience__experience_query {"query":"SHT41"}`);
   expect(await lastResult()).not.toContain("SHT41-AD1B-R2");
-  await answer(part("SHT40-AD1B-R2"), "记进经验库", "SHT40-AD1B-R2", "记进去", "experience-record-2");
+  await answer(part("SHT40-AD1B-R2"), "SHT40-AD1B-R2", "同意", "experience-record-2");
 
-  await tool(page, `工具 nexteda_experience__experience_query {"query":"SHT40"}`);
-  expect(await lastResult()).toContain("SHT40-AD1B-R2");
+  await library.getByRole("searchbox").fill("SHT40");
+  await expect(library.locator("body")).toContainText("Sensirion SHT40-AD1B-R2");
+  await expect(library.locator("body")).toContainText("手册核对过");
+  await shot(page, "experience-page");
 
-  await answer({ action: "export" }, "导出经验库备份", "exports", "不同意", "experience-export");
+  await answer({ action: "export" }, "exports", "不同意", "experience-export");
   expect(exports()).toEqual([]);
-  await answer({ action: "export" }, "导出经验库备份", "exports", "导出", "experience-export-2");
+  await answer({ action: "export" }, "exports", "同意", "experience-export-2");
   await expect.poll(() => exports().length).toBeGreaterThan(0);
 
   await answer(
     { action: "revoke", recordIds: [1], reason: "换料了" },
-    "作废经验库记录",
     "SHT40-AD1B-R2",
-    "作废",
+    "同意",
     "experience-revoke",
   );
   await tool(page, `工具 nexteda_experience__experience_query {"query":"SHT40"}`);

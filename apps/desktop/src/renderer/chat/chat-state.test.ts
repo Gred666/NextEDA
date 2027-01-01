@@ -361,31 +361,6 @@ describe("chatReducer", () => {
       s = run([{ type: "server", messages: [{ type: "board", snapshot: snap, error: "boom" }] }], s);
       expect(s.board).toEqual({ snapshot: snap, error: "boom" });
     });
-    it("经验库授权过了：说没授权的那条不算数，别的留着", () => {
-      const experience = (authorized: boolean) => {
-        const plugin = {
-          id: "nexteda.experience",
-          name: "",
-          version: "",
-          kind: "process",
-          vouched: "",
-          authorized,
-        };
-        return run([
-          ready,
-          {
-            type: "server",
-            messages: [
-              { type: "experience", key: "C1", answer: { error: "not pinned", unauthorized: true } },
-              { type: "experience", key: "C2", answer: { error: "boom" } },
-              { type: "board", snapshot: { ...snap, plugins: [plugin] } },
-            ],
-          },
-        ]).experience;
-      };
-      expect(Object.keys(experience(false))).toEqual(["C1", "C2"]);
-      expect(Object.keys(experience(true))).toEqual(["C2"]);
-    });
     it("换进程清掉；崩溃时留着标旧，新数据来了换掉，空的不顶掉它", () => {
       const s = run([{ type: "server", messages: [{ type: "board", snapshot: snap }] }]);
       expect(run([{ type: "worker", state: { phase: "starting" } }], s).board).toBeNull();
@@ -576,23 +551,18 @@ describe("右边的图跟着卡在问的那一张", () => {
     expect(agent?.kind === "agent" && agent.parts).toMatchObject([{ type: "tool", blocked: "不许" }]);
   });
 
-  it("进程崩溃后检查结果和料号留着并标旧，重启后仍在；换项目清掉；新一份顶掉旧的", () => {
-    const facts = {
-      type: "facts" as const,
-      checks: [],
-      parts: { R1: { supplierPart: "C1" } },
-      selections: {},
-    };
+  it("进程崩溃后读到的器件表留着并标旧，重启后仍在；换项目清掉；新一份顶掉旧的", () => {
+    const parts = { type: "parts" as const, parts: { R1: { supplierPart: "C1" } } };
     const crashed = run([
       ready,
-      { type: "server", messages: [facts] },
+      { type: "server", messages: [{ ...parts, edited: true }] },
       { type: "worker", state: { phase: "crashed", reason: "退出" } },
       { type: "worker", state: { phase: "starting" } },
     ]);
-    expect(crashed.facts).toMatchObject({ parts: facts.parts, stale: true });
-    expect(chatReducer(crashed, { type: "forget-project", chat: true }).facts).toBeNull();
-    const fresh = chatReducer(crashed, { type: "server", messages: [facts] });
-    expect(fresh.facts?.stale).toBeUndefined();
+    expect(crashed.parts).toEqual({ list: parts.parts, edited: true, stale: true });
+    expect(chatReducer(crashed, { type: "forget-project", chat: true }).parts).toBeNull();
+    const fresh = chatReducer(crashed, { type: "server", messages: [parts] });
+    expect(fresh.parts).toEqual({ list: parts.parts });
   });
 
   it("给插件页面的结果每页留最近一个；进程崩溃后还在，换项目清掉", () => {
@@ -612,18 +582,6 @@ describe("右边的图跟着卡在问的那一张", () => {
     expect(s.shown.latest).toBe(a);
     for (const chat of [true, false])
       expect(chatReducer(s, { type: "forget-project", chat }).shown).toEqual({ pages: {}, latest: null });
-  });
-
-  it("经验库的查询结果按料号记；换项目清掉", () => {
-    const answer = { records: [] };
-    const known = run([ready, { type: "server", messages: [{ type: "experience", key: "C1", answer }] }]);
-    expect(known.experience).toEqual({ C1: answer });
-    const ended = chatReducer(known, {
-      type: "server",
-      messages: [{ type: "turn/end", turnId: "t", outcome: "done" }],
-    });
-    expect(ended.experience).toEqual({});
-    expect(chatReducer(known, { type: "forget-project", chat: true }).experience).toEqual({});
   });
 });
 

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>经验库</title>
+<style>
+:root {
+  color-scheme: light dark;
+  font: 14px/22px var(--font-sans, system-ui, sans-serif);
+  color: var(--color-text-primary, light-dark(#111, #eee));
+  background: var(--color-background-primary, light-dark(#fff, #111));
+}
+body { margin: 0; padding: 8px 16px 24px; }
+input {
+  width: 100%; max-width: 480px; height: 32px; box-sizing: border-box; padding: 0 10px;
+  font: inherit; color: inherit; background: none;
+  border: 1px solid var(--color-border-primary, #888); border-radius: var(--border-radius-md, 8px);
+}
+:focus-visible { outline: 2px solid var(--color-ring-primary, #a8823a); outline-offset: 1px; }
+h2 { margin: 20px 0 4px; font-size: 14px; }
+h3 { margin: 12px 0 0; font-size: 14px; font-weight: 600; }
+p, ul { margin: 0; }
+ul { padding: 0; list-style: none; }
+li { padding: 6px 0 6px 12px; border-left: 2px solid var(--color-border-secondary, #ccc); margin-top: 6px; }
+.quiet { color: var(--color-text-secondary, light-dark(#555, #aaa)); }
+.problem { border-left-color: var(--color-text-danger, #c4321f); }
+.good { border-left-color: var(--color-text-success, #16794f); }
+</style>
+</head>
+<body>
+<input id="query" type="search" aria-label="查经验库" placeholder="型号、料号或关键词；不写就全部列出">
+<div id="found" aria-live="polite"></div>
+<script>
+// The library as its own page: it asks for what its own read-only tool gives, and shows it.
+const waiting = new Map();
+let last = 0;
+const post = (message) => parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
+const ask = (method, params) => new Promise((resolve, reject) => {
+  waiting.set(++last, { resolve, reject });
+  post({ id: last, method, params });
+});
+const style = (host) => {
+  for (const [name, value] of Object.entries(host?.styles?.variables ?? {}))
+    document.documentElement.style.setProperty(name, value);
+};
+addEventListener("message", ({ source, data }) => {
+  if (source !== parent || data?.jsonrpc !== "2.0") return;
+  if (data.method === "ui/notifications/host-context-changed") style(data.params);
+  const asked = data.method === undefined && waiting.get(data.id);
+  if (!asked) return;
+  waiting.delete(data.id);
+  if (data.error) asked.reject(new Error(data.error.message));
+  else asked.resolve(data.result);
+});
+
+const LEVELS = {
+  datasheet_checked: ["手册核对过", ""],
+  board_built: ["上过板", "good"],
+  measured_ok: ["实测合格", "good"],
+  problem: ["有问题", "problem"],
+};
+const DETAILS = {
+  symptom: "故障现象", cause: "原因", datasheetDocument: "手册", datasheetPages: "页码",
+  boardVersion: "板子版本", samples: "能工作的样机", measurement: "实测记录",
+  voltage: "电压", load: "负载", temperature: "温度", project: "项目",
+};
+const CHECKED = { pinoutChecked: "引脚定义", footprintChecked: "封装尺寸" };
+
+// A project is kept by its whole path, which nobody needs to read.
+const folder = (path) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+const make = (tag, text, className) => {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  if (className) element.className = className;
+  return element;
+};
+function record(found) {
+  const [name, look] = LEVELS[found.level] ?? [found.level, ""];
+  const item = make("li", undefined, look);
+  item.append(make("p", `${name}　${new Date(found.recordedAtMs).toLocaleDateString("zh-CN")}`));
+  const lines = [`适用条件：${found.conditions}`];
+  for (const [key, label] of Object.entries(CHECKED))
+    if (key in found) lines.push(`${label}：${found[key] ? "核对过" : "没核对"}`);
+  for (const [key, label] of Object.entries(DETAILS)) if (found[key]) lines.push(`${label}：${key === "project" ? folder(found[key]) : found[key]}`);
+  for (const line of lines) item.append(make("p", line, "quiet"));
+  return item;
+}
+function draw({ parts = [], preferences = [], truncated }, query) {
+  const out = [];
+  if (parts.length === 0 && preferences.length === 0)
+    out.push(make("p", query ? "没有找到。换个说法再试，比如去掉型号后缀。" : "经验库还是空的。你同意助手记下以后，这里才有内容。", "quiet"));
+  if (parts.length > 0) out.push(make("h2", "器件"));
+  for (const part of parts) {
+    out.push(make("h3", `${part.manufacturer} ${part.mpn}`));
+    out.push(make("p", [part.package, ...(part.lcsc ?? [])].join(" · "), "quiet"));
+    const list = make("ul");
+    list.append(...part.records.map(record));
+    out.push(list);
+  }
+  if (preferences.length > 0) out.push(make("h2", "你说过的偏好"));
+  const said = make("ul");
+  for (const p of preferences) {
+    const item = make("li");
+    item.append(make("p", p.statement), make("p", `原话（${p.date}）：${p.quote}`, "quiet"));
+    said.append(item);
+  }
+  if (preferences.length > 0) out.push(said);
+  if (truncated) out.push(make("p", "还有更多没列出来，写几个字缩小范围。", "quiet"));
+  return out;
+}
+
+const box = document.getElementById("query");
+const found = document.getElementById("found");
+let turn = 0;
+async function look() {
+  const mine = ++turn;
+  const query = box.value.trim();
+  let shown;
+  try {
+    const args = { limit: 50, ...(query ? { query } : {}) };
+    const result = await ask("tools/call", { name: "experience_query", arguments: args });
+    if (result.isError) throw new Error(result.content?.[0]?.text ?? "没有说明原因");
+    shown = draw(result.structuredContent ?? JSON.parse(result.content[0].text), query);
+  } catch (error) {
+    shown = [make("p", `没查成：${error.message}`)];
+  }
+  if (mine === turn) found.replaceChildren(...shown);
+}
+// Records may have come or gone while the page was not looked at.
+addEventListener("focus", look);
+let pause;
+box.addEventListener("input", () => {
+  clearTimeout(pause);
+  pause = setTimeout(look, 250);
+});
+ask("ui/initialize", {
+  protocolVersion: "2026-01-26",
+  appInfo: { name: "nexteda.experience", version: "1" },
+  appCapabilities: {},
+}).then((host) => {
+  style(host.hostContext);
+  post({ method: "ui/notifications/initialized" });
+  look();
+});
+</script>
+</body>
+</html>

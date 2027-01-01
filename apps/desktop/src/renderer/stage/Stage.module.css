@@ -633,38 +633,6 @@ button.find:focus-visible {
   text-align: left;
 }
 
-.history {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 16px 24px;
-}
-
-.history h3 {
-  margin: 0 0 4px;
-  font-size: var(--text-sm);
-  color: var(--color-on-surface-variant);
-}
-
-.history ul {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.history li {
-  display: flex;
-  gap: 8px;
-}
-
-.date {
-  margin-left: 8px;
-  font-size: var(--text-sm);
-  color: var(--color-on-surface-variant);
-}
-
 /* 只给读屏的列头 */
 .srOnly {
   position: absolute;

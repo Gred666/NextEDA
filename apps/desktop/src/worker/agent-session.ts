@@ -13,7 +13,6 @@ import type {
   ContextUsage,
   DecisionRequest,
   PageCall,
-  PartQuery,
   ServerMessage,
   SessionUsage,
   TokenCounts,
@@ -50,7 +49,6 @@ export type DecisionAnswer = { approved: boolean; reason?: string };
 export interface SessionActions {
   recheckEda?(): void;
   authorizePlugin?(pluginId: string): void;
-  lookupExperience?(query: PartQuery): void;
   openPage?(uri: string): void;
   callFromPage?(call: PageCall): void;
 }
@@ -211,9 +209,6 @@ export class AgentSession {
       }
     } else if (message.type === "eda/recheck") {
       this.actions.recheckEda?.();
-    } else if (message.type === "experience/query") {
-      const { type: _, ...query } = message;
-      this.actions.lookupExperience?.(query);
     } else if (message.type === "plugin/authorize") {
       this.actions.authorizePlugin?.(message.pluginId);
     } else if (message.type === "page/open") {
