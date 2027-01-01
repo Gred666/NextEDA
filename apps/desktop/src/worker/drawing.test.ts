@@ -112,3 +112,80 @@ it("连着画了两张，留后画的那张", async () => {
   ]);
   expect(sent).toEqual([{ type: "drawing", drawing: { pcb: "<svg>new</svg>", maskColorChosen: false } }]);
 });
+
+it("后面一次画板子读不到图，不覆盖前一张有效图的来源指纹", async () => {
+  const { world, feed, sent } = project();
+  await feed.observe(world.answer);
+  expect(sent).toEqual([{ type: "drawing", drawing: DRAWN }]);
+  const badRun = "nexteda://run/any_drawer/0000000003000-00000000/";
+  world.runs[badRun] = receipt();
+  await feed.observe({
+    ...world.answer,
+    resourceLinks: [link(badRun)],
+    meta: { "io.nexteda/board": { pcb: "../escape.svg" } },
+  });
+  await feed.observe({
+    ...world.answer,
+    resourceLinks: [link(badRun)],
+    meta: { "io.nexteda/board": { pcb: "missing.svg" } },
+  });
+  world.now["hw/board.epro2"] = "a2";
+  await feed.recheck();
+  expect(feed.latest()?.drawing.edited).toBe(true);
+});
+
+it("先发起但更慢的旧 recheck 不能把更新一次的结果盖回去", async () => {
+  const { world, feed } = project();
+  await feed.observe(world.answer);
+  world.now["hw/board.epro2"] = "a2";
+  await feed.recheck();
+  expect(feed.latest()?.drawing.edited).toBe(true);
+
+  let releaseStale!: () => void;
+  let markStaleStarted!: () => void;
+  const staleGate = new Promise<void>((resolve) => {
+    releaseStale = resolve;
+  });
+  const staleStarted = new Promise<void>((resolve) => {
+    markStaleStarted = resolve;
+  });
+  let calls = 0;
+  const host = (feed as unknown as { host: HostMcpGateway }).host;
+  const orig = host.callTool;
+  host.callTool = async (name, args) => {
+    if (name === "workspace_fingerprints") {
+      calls += 1;
+      if (calls === 1) {
+        markStaleStarted();
+        const snapshot = { ...world.now, "hw/board.epro2": "a1" };
+        await staleGate;
+        return { isError: false, text: "", structuredContent: { files: snapshot } };
+      }
+      return { isError: false, text: "", structuredContent: { files: { ...world.now } } };
+    }
+    return orig(name, args);
+  };
+
+  const slow = feed.recheck();
+  await staleStarted;
+  const fast = feed.recheck();
+  await fast;
+  releaseStale();
+  await slow;
+  expect(feed.latest()?.drawing.edited).toBe(true);
+});
+
+it("同一张图的两路输入来自工程文件的不同版本时，按旧图标明", async () => {
+  const { world, feed } = project();
+  const SNAP = "nexteda://run/any_eda/0000000000800-00000000/";
+  world.runs[RUN] = receipt(
+    { ...named, path: "gerber.zip", run: EXPORT, sha256: "z" },
+    { ...named, path: "board-snapshot.json", run: SNAP, sha256: "s" },
+  );
+  // 导出时工程是 a0，快照时已改成 a1，现在磁盘是 a1：Gerber 仍来自旧版 a0，不能判成未改
+  world.runs[EXPORT] = receipt({ ...named, path: "hw/board.epro2", sha256: "a0" });
+  world.runs[SNAP] = receipt({ ...named, path: "hw/board.epro2", sha256: "a1" });
+  world.now["hw/board.epro2"] = "a1";
+  await feed.observe(world.answer);
+  expect(feed.latest()?.drawing.edited).toBe(true);
+});
