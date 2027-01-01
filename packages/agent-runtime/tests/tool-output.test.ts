@@ -25,6 +25,7 @@ import {
   runSubAgent,
   ToolOutputGate,
 } from "../src/index.js";
+import { outlineOf, readPart } from "../src/tool-output.js";
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
@@ -145,6 +146,26 @@ describe("ToolOutputGate", () => {
         offset = Number(m?.[2]);
       }
       expect(rebuilt).toBe(payload);
+    });
+
+    it("cuts nowhere inside a character: in the parts, around what a search finds, in the shape", () => {
+      const text = `${"🔌".repeat(100)}x名x${"🔌".repeat(100)}`;
+      const parts: string[] = [];
+      for (let offset = 0; offset < text.length; ) {
+        const { text: part } = readPart(text, { offset, limit: 15 }, "t", "It");
+        parts.push(part.slice(part.indexOf("\n") + 1));
+        offset = Number(/offset=(\d+)\]/.exec(part)?.[1] ?? text.length);
+      }
+      expect(parts.join("")).toBe(text);
+      const shapes = ["k", "kk"].map((key) => outlineOf(JSON.stringify({ [key + "🔌".repeat(1_000)]: 1 })));
+      expect(shapes[0]).toMatch(/^Structure: .*🔌…\nHead:/);
+      const shown = [
+        ...parts,
+        ...shapes,
+        readPart(text, { query: "名" }, "t", "It").text,
+        readPart(text, { offset: 1 }, "t", "It").text,
+      ];
+      expect(shown.filter((part) => /\p{Surrogate}/u.test(part))).toEqual([]);
     });
 
     it("selects a JSON subtree by pointer, including escaped keys and string values", () => {

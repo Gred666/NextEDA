@@ -126,6 +126,43 @@ describe("text pasted into a message", () => {
     expect(idIn(userTexts(seen[0])[2])).toMatch(/^s1\/paste-/);
   });
 
+  it("keeps one that is not longer than the note about it, however much is pasted beside it", async () => {
+    const root = project();
+    const seen: ModelTurnInput[] = [];
+    const parts = ["x".repeat(31_000), "短".repeat(1_500), "中".repeat(3_000)];
+    const agent = agentIn(root, scripted([], seen));
+    await agent.runTurn("看看", [], { pastes: parts });
+    parts.forEach((part, i) => {
+      expect(userTexts(seen[0])[i + 1]?.endsWith(part)).toBe(true);
+    });
+    expect(agent.getTranscript()[0]).toMatchObject({ pastes: parts.map((start) => ({ start })) });
+    expect(existsSync(path.join(root, ".nexteda", "tool-outputs"))).toBe(false);
+  });
+
+  it("gives one length, also of a text that ends with a line break", async () => {
+    const seen: ModelTurnInput[] = [];
+    await agentIn(project(), scripted([], seen)).runTurn("看看", [], { pastes: [`${NETLIST}\n`] });
+    const note = userTexts(seen[0])[1] ?? "";
+    expect([...note.matchAll(/([\d,]+) lines/g)].map(([, n]) => n)).toEqual(["12000"]);
+  });
+
+  // JSON with half a character in it is refused, and the message would go out again with every request.
+  it("is cut between characters, in the note and when it is read back", async () => {
+    const seen: ModelTurnInput[] = [];
+    const emoji = `a${"😀".repeat(20_000)}`;
+    for (const text of [emoji, `${emoji}b`]) {
+      const agent = agentIn(
+        project(),
+        scripted([(input) => read({ id: idIn(userTexts(input)[1]), limit: 1_000 }), say("ok")], seen),
+      );
+      await agent.runTurn("看看", [], { pastes: [text] });
+    }
+    expect(seen).toHaveLength(4);
+    const all = JSON.stringify(seen.map((input) => input.history));
+    expect(all).toContain("😀");
+    expect(/\p{Cs}|\\ud[89a-f]/iu.test(all)).toBe(false);
+  });
+
   it("works with nothing typed", async () => {
     const seen: ModelTurnInput[] = [];
     await agentIn(project(), scripted([], seen)).runTurn("", [], { pastes: ["a"] });
@@ -202,12 +239,13 @@ describe("text pasted into a message", () => {
       },
     } as Partial<LeadAgentOptions>);
     await agent.runTurn("先存好", [], { pastes: [NETLIST] });
+    await agent.runTurn("又贴了一遍", [], { pastes: [NETLIST] });
     const id = idIn(userTexts(seen[0])[1]);
     for (let i = 0; i < 8; i++) await agent.runTurn(`${i} ${"长".repeat(3_000)}`);
     const note = JSON.stringify(seen.at(-1)?.history[0]);
     expect(note).not.toContain("[pasted_text]");
     expect(note).toContain(`先存好\\n  (pasted ${NETLIST.length} characters, saved as ${id})`);
-    expect(note).toContain(`- ${id} (pasted`);
+    expect(note.split(`- ${id} (pasted`)).toHaveLength(2);
   });
 
   it("is noted in the run records by its length, not copied there", async () => {

@@ -347,7 +347,10 @@ function foldInto(
         if (block.type !== "text" || isNudge(block)) continue;
         const { id, chars, start } = pasteIn(block) ?? {};
         words.push(id ? `(pasted ${chars} characters, saved as ${id})` : block.text.trim());
-        if (id) outputs.push(clip(`${id} (pasted by the user): ${JSON.stringify(start)}`, budget.outputItem));
+        // The same text pasted again has the same id.
+        if (id && !outputs.some((o) => o.startsWith(`${id} `))) {
+          outputs.push(clip(`${id} (pasted by the user): ${JSON.stringify(start)}`, budget.outputItem));
+        }
       }
       const text = words.filter(Boolean).join("\n");
       if (text) users.push(clip(text, budget.userItem));

@@ -4,6 +4,8 @@ import { MAX_READ_LIMIT_CHARS, outlineOf, READ_TOOL_OUTPUT_TOOL_NAME } from "./t
 // A pasted netlist of half a megabyte does not fit a 128K window at all, and in a larger one it goes out again
 // with every request. What one read would bring back anyway stays in the conversation.
 const MAX_INLINE_CHARS = MAX_READ_LIMIT_CHARS;
+/** The note about a saved one takes 2,000 characters, 4,000 for JSON: up to this long, the text itself stays. */
+const MIN_SAVED_CHARS = 4_000;
 
 /** Starts a block the user pasted instead of typing. The rest of its first line says how long it is and where. */
 const PASTED = "[pasted_text]";
@@ -28,7 +30,8 @@ export function pasteBlocks(pastes: readonly string[], save?: (text: string) => 
   return pastes.map((text) => {
     const lines = text.replace(/\n$/, "").split("\n").length;
     const size = `${PASTED} ${text.length} characters, ${lines} lines`;
-    const id = inline + text.length > MAX_INLINE_CHARS ? saved(text, save) : undefined;
+    const long = text.length > MIN_SAVED_CHARS && inline + text.length > MAX_INLINE_CHARS;
+    const id = long ? saved(text, save) : undefined;
     if (id === undefined) {
       inline += text.length;
       return { type: "text", text: `${size}. The user pasted this:\n${text}` };

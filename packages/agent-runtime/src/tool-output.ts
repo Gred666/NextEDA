@@ -251,7 +251,9 @@ export function readPart(
     const where = `${label}${pointer ? ` pointer=${pointer}` : ""} query=${JSON.stringify(words.join(" "))}`;
     return { text: searchText(selected, words, where, limit), isError: false };
   }
-  const slice = selected.slice(offset, offset + limit);
+  let slice = selected.slice(offset, offset + limit);
+  // The next part starts with the character this one would end in the middle of.
+  if (slice.length > 1 && /[\ud800-\udbff]$/.test(slice)) slice = slice.slice(0, -1);
   const end = offset + slice.length;
   const more = end < selected.length ? `; more: offset=${end}` : "";
   const header = `[${label}${pointer ? ` pointer=${pointer}` : ""} chars ${offset}-${end} of ${selected.length}${more}]`;
@@ -259,7 +261,7 @@ export function readPart(
     offset === 0 && end < selected.length && selectedValue !== undefined && typeof selectedValue === "object"
       ? `\nStructure: ${truncate(describeValue(selectedValue, 0), SUMMARY_MAX_CHARS)}`
       : "";
-  return { text: `${header}${structure}\n${slice}`, isError: false };
+  return { text: `${header}${structure}\n${whole(slice)}`, isError: false };
 }
 
 /**
@@ -304,7 +306,7 @@ function searchText(content: string, words: readonly string[], where: string, li
     next = to;
     if (hits.length >= MAX_QUERY_HITS || shownChars >= limit) continue;
     const from = Math.max(at - HIT_CONTEXT_CHARS, content.lastIndexOf("\n", at) + 1);
-    const hit = `@${at} ${content.slice(from, to)}`;
+    const hit = `@${at} ${whole(content.slice(from, to))}`;
     shownChars += hit.length + 1;
     if (shownChars <= limit) hits.push(hit);
   }
@@ -354,8 +356,11 @@ function clampInt(raw: unknown, min: number, max: number, fallback: number): num
 }
 
 function truncate(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+  return text.length <= max ? text : `${whole(text.slice(0, max - 1))}…`;
 }
+
+/** Without the half of an emoji or a rare Han character that a cut left at an end: vendors refuse such JSON. */
+const whole = (cut: string): string => cut.replace(/\p{Surrogate}/gu, "");
 
 function resolvePointer(
   root: unknown,
@@ -412,16 +417,17 @@ function textStructure(text: string): string {
   return `plain text, ${text.length} chars, ${lines} lines`;
 }
 
-/** What a stored text looks like: the shape of JSON, then how it begins and ends. */
+/** What a long text looks like: the shape of it when it is JSON, then how it begins and ends. */
 export function outlineOf(text: string): string {
   const value = tryParseJson(text);
-  const shape = value === undefined ? textStructure(text) : describeValue(value, 0);
-  return `Structure: ${truncate(shape, SUMMARY_MAX_CHARS)}\n${previewOf(text)}`;
+  const shape =
+    value === undefined ? "" : `Structure: ${truncate(describeValue(value, 0), SUMMARY_MAX_CHARS)}\n`;
+  return `${shape}${previewOf(text)}`;
 }
 
 function previewOf(text: string): string {
   if (text.length <= PREVIEW_HEAD_CHARS + PREVIEW_TAIL_CHARS) return `Content:\n${text}`;
-  return `Head:\n${text.slice(0, PREVIEW_HEAD_CHARS)}\n…\nTail:\n${text.slice(-PREVIEW_TAIL_CHARS)}`;
+  return `Head:\n${whole(text.slice(0, PREVIEW_HEAD_CHARS))}\n…\nTail:\n${whole(text.slice(-PREVIEW_TAIL_CHARS))}`;
 }
 
 function tailSliceSafe(text: string, maxChars: number): string {
