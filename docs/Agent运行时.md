@@ -121,7 +121,7 @@ pnpm -C packages/agent-runtime test
 | --- | --- | --- |
 | `compactHistory` 原地改写、Stage 2 截 220 字、`promptCache` / `compaction` 默认关、Anthropic 仅 `ephemeral`、OpenAI `store: false` 且无 `prompt_cache_key`、`collectTools()` 未排序、`estimateHistoryChars` 漏算工具 schema 且图片按 1000 字符 | 读 `session.ts`、`codec.ts`、`agent.ts`、`router.ts` 全部属实 | 成立（套娃失忆、击穿次数的数字待 PR 3 自己复现） |
 | 第 8 条「子 Agent 用量未汇入主程」 | **不成立**：`handleDelegation` 的 `onEvent` 已把子 Agent 的 `usage` 累加进 `totalUsage` 并 `persistUsage`，`profiles-subagent.test.ts` 有断言 | 只剩「`runSubAgent` 无压缩」成立 |
-| 落盘后可「用 `workspace_read_file` 分片读取」 | **不成立**：宿主的文件列表与读取一律拒绝 `.nexteda`（`workspace.rs` 的路径检查），工具说明里也写明「skips .git/.nexteda」；只读模式的落盘目录更在应用缓存里 | 运行时必须自带读回工具（本期 `read_tool_output`） |
+| 落盘后可「用 `workspace_read_file` 分片读取」 | **不成立**：宿主的文件列表与读取一律拒绝 `.nexteda`（`workspace/paths.rs` 的路径检查），工具说明里也写明「skips .git/.nexteda」；只读模式的落盘目录更在应用缓存里 | 运行时必须自带读回工具（本期 `read_tool_output`） |
 | 「跨用户轮次丢弃旧 `reasoning_content`」 | **与现行文档相反**：DeepSeek 带 `tools` 的请求必须回传此前全部 `reasoning_content`，否则 400 | 不改编码，留言更正 |
 | 「挂起等待人工决策卡前显式把消息尾断点提升为 `1h`」 | **做不到**：断点写在已经发出的那次请求上，发出时还不知道随后要等人；能做的是默认 `1h` 尾断点，或停顿前发 `max_tokens: 0` 保活（文档推荐的做法） | 方案改为可配置 TTL，见下 |
 | 「`Tools` 与 `System` 用 `1h`、`Messages` 尾用 `5m`」能防 5 至 15 分钟停顿 | 只保住几千 token 的静态前缀；停顿后整段对话历史（几万 token）仍按 1.25× 重写 | 是否把消息尾也设 `1h` 是预算取舍，见「决定」 |

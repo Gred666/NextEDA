@@ -74,7 +74,7 @@ SDK 默认自己重试 2 次，等的时候什么都不说；外面再包一层�
 
 ## 宿主读不到 `.nexteda/`，落盘的工具输出要运行时自己读回
 
-#237 里写「落盘后用 `workspace_read_file` 分片读」，实测不成立：宿主的文件列表与读取一律拒绝 `.nexteda`（`workspace.rs`），只读模式的落盘目录又在应用缓存里。运行时必须自带读回工具（`read_tool_output`），并且只在调用方的工具白名单里确有这个工具时才落盘，否则模型拿到路径也读不了。
+#237 里写「落盘后用 `workspace_read_file` 分片读」，实测不成立：宿主的文件列表与读取一律拒绝 `.nexteda`（`workspace/paths.rs`），只读模式的落盘目录又在应用缓存里。运行时必须自带读回工具（`read_tool_output`），并且只在调用方的工具白名单里确有这个工具时才落盘，否则模型拿到路径也读不了。
 
 守它的测试：`packages/agent-runtime/tests/tool-output.test.ts` 的 `replaces a huge host result by its summary, persists only the summary, and lets the model read it back`；`packages/agent-runtime/tests/tool-output.test.ts` 的 `does not move results to disk when the profile cannot call the read-back tool`
 
