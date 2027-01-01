@@ -25,7 +25,16 @@ export interface Ending {
 
 export type LedgerEntry =
   /** `provider` and `model` are the role's target; each step says which model answered. */
-  | { kind: "turn_start"; text: string; images: number; role: string; provider: string; model: string }
+  | {
+      kind: "turn_start";
+      text: string;
+      images: number;
+      /** How many characters were pasted besides `text`. */
+      pastedChars?: number;
+      role: string;
+      provider: string;
+      model: string;
+    }
   | {
       kind: "step";
       step: number;
@@ -62,6 +71,7 @@ export interface TurnSummary extends Omit<Ending, "reason"> {
   startedAt: string;
   said: string;
   images: number;
+  pastedChars?: number;
   /** `application_closed`: the turn has a start and no end. */
   reason: TurnEndReason | "application_closed";
   /** A model step finished, so what the user said is in the session file. */
@@ -192,6 +202,7 @@ export function readTurns(projectRoot: string, sessionId: string, limit = 1): Tu
         startedAt: record.ts,
         said: record.text,
         images: typeof record.images === "number" ? record.images : 0,
+        ...(typeof record.pastedChars === "number" ? { pastedChars: record.pastedChars } : {}),
         reason: "application_closed",
         answered: false,
       });

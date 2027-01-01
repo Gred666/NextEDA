@@ -342,6 +342,41 @@ describe("AgentSession", () => {
     expect(sent).toEqual([]);
   });
 
+  it("粘贴的内容原样交给运行时；窗口重载时只给大小和开头，密钥抹掉", () => {
+    const got: unknown[] = [];
+    const session = new AgentSession(
+      () => ({
+        runTurn: (text, _images, { pastes }) => {
+          got.push(text, pastes);
+          return new Promise(() => {});
+        },
+        transcript: () => [],
+      }),
+      () => {},
+      (t) => t.replaceAll("sk-secret", "[已隐藏]"),
+    );
+    const long = `key=sk-secret\n${"网".repeat(40_000)}\n`;
+    session.handle({ type: "turn/start", turnId: "t", input: "看看", pastes: [long] });
+    expect(got).toEqual(["看看", [long]]);
+    const { running } = session.hello() as Extract<ServerMessage, { type: "hello" }>;
+    expect(running?.pastes).toHaveLength(1);
+    expect(running?.pastes?.[0]).toMatchObject({ lines: 2 });
+    expect(running?.pastes?.[0]?.start).toMatch(/^key=\[已隐藏\]\n网{100}/);
+    expect(JSON.stringify(running).length).toBeLessThan(33_000);
+  });
+
+  it("没存进项目的粘贴内容（只读项目）：窗口重载也只给开头，不把几十万字交给界面画", () => {
+    const pastes = [{ chars: 531_262, lines: 1, start: "网".repeat(531_262) }];
+    const session = new AgentSession(
+      () => ({ runTurn: async () => {}, transcript: () => [{ role: "user", text: "看看", pastes }] }),
+      () => {},
+      (t) => t,
+    );
+    expect(session.hello()).toMatchObject({
+      transcript: [{ text: "看看", pastes: [{ chars: 531_262, lines: 1, start: "网".repeat(32_000) }] }],
+    });
+  });
+
   it("授权插件交给 Worker 管宿主的那部分，不开一轮对话", () => {
     const calls: string[] = [];
     const { session, sent } = setup(undefined, undefined, {
@@ -390,6 +425,12 @@ describe("AgentSession", () => {
       mark: "fail",
       text: "上一轮做到一半被打断了（应用关闭或助手重启），没有做完。",
     });
+    expect(unfinished(() => ({ ...last("stopped_by_user", false), pastedChars: 534_112 }))?.text).toBe(
+      `上一轮被你停止了。\n你当时粘贴的 534,112 字没有进对话，要用到就再粘贴一次。${said}`,
+    );
+    expect(unfinished(() => ({ ...last("stopped_by_user", true), pastedChars: 9 }))?.text).toBe(
+      "上一轮被你停止了。",
+    );
     const pasted = { ...last("stopped_by_user", false), said: "网".repeat(MAX_TOOL_TEXT_CHARS + 1) };
     expect(unfinished(() => pasted)?.text).toBe(
       `上一轮被你停止了。\n你当时说的话没有进对话，开头是（全文在项目的 .nexteda/turns 文件夹里）：\n${"网".repeat(MAX_TOOL_TEXT_CHARS)}…`,

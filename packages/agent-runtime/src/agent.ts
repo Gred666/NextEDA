@@ -62,6 +62,7 @@ import {
   runsWithoutAsking,
   withUsableScript,
 } from "./own-tools.js";
+import { pasteBlocks } from "./paste.js";
 import { loadPinnedContract, type PinnedContractOptions } from "./pinned-contract.js";
 import type { PolicyEngine } from "./policy.js";
 import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } from "./profiles.js";
@@ -195,6 +196,8 @@ export interface LeadAgentOptions {
 export interface RunTurnOptions {
   signal?: AbortSignal;
   onDelta?: (delta: StreamDelta) => void;
+  /** What the user pasted besides typing `userText`. Long ones go to a file the model can search. */
+  pastes?: readonly string[];
 }
 
 export class LeadEngineerAgent {
@@ -394,7 +397,16 @@ export class LeadEngineerAgent {
       // Before the first request, so what the user said is on disk however the turn ends.
       const role = this.profile.name;
       const { provider, model } = this.router?.resolveRoleTarget(role, 0, this.profile.model) ?? this.target;
-      this.record({ kind: "turn_start", text: userText, images: images.length, role, provider, model });
+      const pastedChars = (options.pastes ?? []).reduce((sum, text) => sum + text.length, 0);
+      this.record({
+        kind: "turn_start",
+        text: userText,
+        images: images.length,
+        ...(pastedChars > 0 ? { pastedChars } : {}),
+        role,
+        provider,
+        model,
+      });
       const reply = await this.runTurnSteps(userText, images, options);
       this.record({ kind: "turn_end", ...(this.turn.cut ?? { reason: "completed" }) });
       return reply;
@@ -487,7 +499,15 @@ export class LeadEngineerAgent {
 
     const rollbackLen = this.history.length;
     const rollbackSaid = this.transcript.length;
-    const userBlocks: UserBlock[] = [...images, { type: "text", text: this.redactor().text(userText) }];
+    const pastes = (options.pastes ?? []).map((text) => this.redactor().text(text));
+    const gate = allAllowedMap.has(READ_TOOL_OUTPUT_TOOL_NAME) ? this.toolOutput : undefined;
+    const userBlocks: UserBlock[] = [
+      ...images,
+      ...(userText || pastes.length === 0
+        ? [{ type: "text" as const, text: this.redactor().text(userText) }]
+        : []),
+      ...pasteBlocks(pastes, gate && ((text) => gate.save("paste", text))),
+    ];
     // If a prior turn aborted after pushing tool_result blocks, attach new user input to that trailing
     // user turn so providers requiring strict user/assistant alternation (e.g. Anthropic) stay valid.
     const trailing = this.history[this.history.length - 1];

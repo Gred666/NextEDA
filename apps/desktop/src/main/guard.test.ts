@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { externalUrl, MAX_INPUT_CHARS, MAX_TURN_ID_CHARS, ownPage, parseClientMessage } from "./guard";
+import { MAX_INPUT_CHARS } from "../shared/paste";
+import { externalUrl, MAX_TURN_ID_CHARS, ownPage, parseClientMessage } from "./guard";
 
 const PAGE = join(__dirname, "out", "renderer", "index.html");
 const PAGE_URL = pathToFileURL(PAGE).href;
@@ -151,5 +152,23 @@ describe("端口消息", () => {
       turnId: "t",
       reason: "输入是空的",
     });
+  });
+
+  it("粘贴的内容：只收一列文字；只粘贴没打字也算说了话；上限连它一起算", () => {
+    const start = (input: string, pastes: unknown) =>
+      parseClientMessage({ type: "turn/start", turnId: "t", input, pastes });
+    expect(start("看看", ["a", "b"])).toEqual({
+      type: "turn/start",
+      turnId: "t",
+      input: "看看",
+      pastes: ["a", "b"],
+    });
+    expect(start("", ["a"])).toHaveProperty("pastes", ["a"]);
+    expect(start("看看", [])).toEqual({ type: "turn/start", turnId: "t", input: "看看" });
+    for (const bad of ["a", [1], { 0: "a" }, null]) expect(start("看看", bad)).toBeUndefined();
+    expect(start(" ", ["\n"])).toMatchObject({ type: "turn/rejected", reason: "输入是空的" });
+    const half = "字".repeat(MAX_INPUT_CHARS / 2);
+    expect(start("", [half, half])).toHaveProperty("pastes");
+    expect(start("多", [half, half])).toMatchObject({ type: "turn/rejected" });
   });
 });

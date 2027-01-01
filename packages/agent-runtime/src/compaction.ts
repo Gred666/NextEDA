@@ -1,5 +1,6 @@
 import { replaceInspectedImages } from "./images.js";
-import type { NeutralMessage, ToolSpec, UserBlock } from "./models/types.js";
+import type { NeutralMessage, ToolSpec } from "./models/types.js";
+import { pasteIn } from "./paste.js";
 import { isNudge } from "./unfinished-nudge.js";
 
 /**
@@ -341,11 +342,17 @@ function foldInto(
 
   for (const msg of folded) {
     if (msg.role === "user") {
-      const text = msg.blocks
-        .filter((b): b is Extract<UserBlock, { type: "text" }> => b.type === "text" && !isNudge(b))
-        .map((b) => b.text.trim())
-        .filter(Boolean)
-        .join("\n");
+      const words: string[] = [];
+      for (const block of msg.blocks) {
+        if (block.type !== "text" || isNudge(block)) continue;
+        const { id, chars, start } = pasteIn(block) ?? {};
+        words.push(id ? `(pasted ${chars} characters, saved as ${id})` : block.text.trim());
+        // The same text pasted again has the same id.
+        if (id && !outputs.some((o) => o.startsWith(`${id} `))) {
+          outputs.push(clip(`${id} (pasted by the user): ${JSON.stringify(start)}`, budget.outputItem));
+        }
+      }
+      const text = words.filter(Boolean).join("\n");
       if (text) users.push(clip(text, budget.userItem));
       for (const block of msg.blocks) {
         if (block.type !== "tool_result") continue;

@@ -8,7 +8,7 @@ export const READ_TOOL_OUTPUT_TOOL_NAME = "read_tool_output";
 /** Large enough for a normal query result to stay inline, small enough to keep ~3K tokens out of every later turn. */
 export const DEFAULT_TOOL_OUTPUT_THRESHOLD_BYTES = 8 * 1024;
 const DEFAULT_READ_LIMIT_CHARS = 8_000;
-const MAX_READ_LIMIT_CHARS = 32_000;
+export const MAX_READ_LIMIT_CHARS = 32_000;
 const SUMMARY_MAX_CHARS = 1_800;
 const SUMMARY_MAX_KEYS = 24;
 const SUMMARY_MAX_DEPTH = 3;
@@ -28,7 +28,7 @@ const OUTPUT_ID_RE = /^([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})\/([a-zA-Z0-9_-]{1,100}\.
 export const READ_TOOL_OUTPUT_SPEC: ToolSpec = {
   name: READ_TOOL_OUTPUT_TOOL_NAME,
   description:
-    "Read back part of a tool result that was too large for the conversation, or of messages folded out of it (the id is in the [tool_output_spilled] notice or the handoff note). Search with `query` (plain words, any case, all in one passage; returns offsets), or select a JSON subtree with `pointer` (RFC 6901, e.g. /components/0) and/or a character range with `offset` and `limit`.",
+    "Read back part of a tool result or a pasted text that was too large for the conversation, or of messages folded out of it (the id is in the [tool_output_spilled] or [pasted_text] notice, or the handoff note). Search with `query` (plain words, any case, all in one passage; returns offsets), or select a JSON subtree with `pointer` (RFC 6901, e.g. /components/0) and/or a character range with `offset` and `limit`.",
   input_schema: {
     type: "object",
     required: ["id"],
@@ -148,7 +148,7 @@ export class ToolOutputGate {
     };
   }
 
-  /** Stores a text the caller will name by id (a fold's original messages). Throws when it cannot. */
+  /** Stores a text the caller will name by id (a fold's original messages, a long paste). Throws when it cannot. */
   save(name: string, text: string): string {
     if (this.outputsRoot === null) throw new Error("this session may not write files");
     return this.write(name, text, false);
@@ -161,7 +161,7 @@ export class ToolOutputGate {
     const match = OUTPUT_ID_RE.exec(id);
     if (!match || match[1] !== this.sessionId) {
       return fail(
-        `Unknown tool output id "${id}". Use the id from a [tool_output_spilled] notice or a handoff note of this session.`,
+        `Unknown tool output id "${id}". Use the id from a [tool_output_spilled] or [pasted_text] notice or a handoff note of this session.`,
       );
     }
     if (this.outputsRoot === null) {
@@ -251,7 +251,9 @@ export function readPart(
     const where = `${label}${pointer ? ` pointer=${pointer}` : ""} query=${JSON.stringify(words.join(" "))}`;
     return { text: searchText(selected, words, where, limit), isError: false };
   }
-  const slice = selected.slice(offset, offset + limit);
+  let slice = selected.slice(offset, offset + limit);
+  // The next part starts with the character this one would end in the middle of.
+  if (slice.length > 1 && /[\ud800-\udbff]$/.test(slice)) slice = slice.slice(0, -1);
   const end = offset + slice.length;
   const more = end < selected.length ? `; more: offset=${end}` : "";
   const header = `[${label}${pointer ? ` pointer=${pointer}` : ""} chars ${offset}-${end} of ${selected.length}${more}]`;
@@ -259,7 +261,7 @@ export function readPart(
     offset === 0 && end < selected.length && selectedValue !== undefined && typeof selectedValue === "object"
       ? `\nStructure: ${truncate(describeValue(selectedValue, 0), SUMMARY_MAX_CHARS)}`
       : "";
-  return { text: `${header}${structure}\n${slice}`, isError: false };
+  return { text: `${header}${structure}\n${whole(slice)}`, isError: false };
 }
 
 /**
@@ -304,7 +306,7 @@ function searchText(content: string, words: readonly string[], where: string, li
     next = to;
     if (hits.length >= MAX_QUERY_HITS || shownChars >= limit) continue;
     const from = Math.max(at - HIT_CONTEXT_CHARS, content.lastIndexOf("\n", at) + 1);
-    const hit = `@${at} ${content.slice(from, to)}`;
+    const hit = `@${at} ${whole(content.slice(from, to))}`;
     shownChars += hit.length + 1;
     if (shownChars <= limit) hits.push(hit);
   }
@@ -354,8 +356,11 @@ function clampInt(raw: unknown, min: number, max: number, fallback: number): num
 }
 
 function truncate(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+  return text.length <= max ? text : `${whole(text.slice(0, max - 1))}…`;
 }
+
+/** Without the half of an emoji or a rare Han character that a cut left at an end: vendors refuse such JSON. */
+const whole = (cut: string): string => cut.replace(/\p{Surrogate}/gu, "");
 
 function resolvePointer(
   root: unknown,
@@ -412,9 +417,17 @@ function textStructure(text: string): string {
   return `plain text, ${text.length} chars, ${lines} lines`;
 }
 
+/** What a long text looks like: the shape of it when it is JSON, then how it begins and ends. */
+export function outlineOf(text: string): string {
+  const value = tryParseJson(text);
+  const shape =
+    value === undefined ? "" : `Structure: ${truncate(describeValue(value, 0), SUMMARY_MAX_CHARS)}\n`;
+  return `${shape}${previewOf(text)}`;
+}
+
 function previewOf(text: string): string {
   if (text.length <= PREVIEW_HEAD_CHARS + PREVIEW_TAIL_CHARS) return `Content:\n${text}`;
-  return `Head:\n${text.slice(0, PREVIEW_HEAD_CHARS)}\n…\nTail:\n${text.slice(-PREVIEW_TAIL_CHARS)}`;
+  return `Head:\n${whole(text.slice(0, PREVIEW_HEAD_CHARS))}\n…\nTail:\n${whole(text.slice(-PREVIEW_TAIL_CHARS))}`;
 }
 
 function tailSliceSafe(text: string, maxChars: number): string {

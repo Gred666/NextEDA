@@ -219,3 +219,9 @@ OpenAI SDK 遇到 `[DONE]` 或连接提前断开都只是让迭代结束，分�
 交接单和自动提醒在历史里都是 user 消息，因为协议只有这个角色。要数用户的话、摘用户的请求、显示对话时，只看 `role === "user"` 会把它们当成用户说的，一直带进交接单和重开后的气泡。按开头的标记认：`isNudge`，交接单见 `compaction.ts`。
 
 守它的测试：`packages/agent-runtime/tests/unfinished-nudge.test.ts` 的 `stays out of a fold's requests and is not labelled as the user in the originals`；`packages/agent-runtime/tests/unfinished-nudge.test.ts` 的 `is asked once, goes on, and reads back the same`
+
+## 截文字别从一个字中间切（2027-01-01）
+
+表情和生僻汉字在 JavaScript 字符串里占两个位置，`slice` 正好切在中间就剩半个。它写进 JSON 是一个落单的 `\ud83d`，Anthropic 会把整个请求退回 400（`no low surrogate in string`，[社区报告过多次](https://github.com/anthropics/claude-code/issues/2108)；本机没接真实厂商试）；它又留在历史里，以后每次都带着，这场对话就再也发不出去。截断之后去掉落单的一半；分段读时别让一段停在一个字中间，下一段从这个字开始，不然两段都读不到它。
+
+守它的测试：`packages/agent-runtime/tests/tool-output.test.ts` 的 `cuts nowhere inside a character: in the parts, around what a search finds, in the shape`；`packages/agent-runtime/tests/paste.test.ts` 的 `is cut between characters, in the note and when it is read back`
