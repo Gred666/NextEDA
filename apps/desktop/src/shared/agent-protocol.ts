@@ -281,10 +281,8 @@ export interface ContextUsage {
 export type TurnSignal =
   | { kind: "context_compacted"; role: string; beforeTokens: number; afterTokens: number }
   | ({ kind: "context_window_lowered"; role: string; windowTokens: number } & ModelRef)
-  | { kind: "model_switched"; role: string; from: ModelRef; to: ModelRef }
   | ({ kind: "images_withheld"; role: string; count: number } & ModelRef)
   | ({ kind: "optional_fields_dropped"; role: string; fields: string[] } & ModelRef)
-  | { kind: "subagent_started" | "subagent_finished"; name: string; depth: number }
   | { kind: "unfinished_nudge"; role: string };
 
 export type TurnOutcome = "done" | "aborted" | "failed";

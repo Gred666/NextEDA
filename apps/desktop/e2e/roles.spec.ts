@@ -13,7 +13,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { type Gateway, type Script, startGateway } from "./gateway";
 import { dropUserData, launchApp } from "./launch";
 
-// 角色（子 Agent）在真的 Worker 里能不能派：内置复核、用户自己写的、项目自带的。界面怎么列出来不在这里测。
+// 角色（子 Agent）在真的 Worker 里能不能派：内置复核、用户自己写的、项目自带的。写错的文件界面上要说。
 const HOST_BIN =
   process.env.NEXTEDA_HOST_BIN ??
   join(
@@ -188,4 +188,26 @@ test("没信任的项目：里面的角色不进主程的提示，自己的照�
   const catalog = JSON.stringify(sent()[0]?.system);
   expect(catalog).toContain("- 电源审查员 (read-only");
   expect(catalog).not.toContain("emc");
+});
+
+test("角色文件写错了：输入框上面说清哪个文件、怎么改；收起就不再出现", async () => {
+  writeFileSync(join(root, "data", "agents", "热设计.md"), "---\nname: 热设计\n---\n\n看散热。\n");
+  writeFileSync(
+    join(project, ".nexteda", "agents", "电源.md"),
+    "---\nname: 电源\ndescription: 查电源\nmodel: qwen/qwen4-max\n---\n\n看电源。\n",
+  );
+  const page = await start(() => ({ say: "好" }));
+  const problems = page.getByRole("region", { name: "角色文件的问题" });
+  await expect(problems).toContainText("你自己的角色「热设计」没有用上（热设计.md）：");
+  await expect(problems).toContainText("description");
+  await expect(problems).toContainText("项目里的角色「电源」没有用上（电源.md）：");
+  await expect(problems).toContainText("改好后重新打开项目才生效");
+  const shots = process.env.NEXTEDA_SCREENSHOTS;
+  if (shots)
+    await page.emulateMedia({ colorScheme: process.env.NEXTEDA_SCHEME === "dark" ? "dark" : "light" });
+  if (shots) await page.screenshot({ path: join(shots, "role-problems.png") });
+  await problems.getByRole("button", { name: "收起" }).click();
+  await expect(problems).toHaveCount(0);
+  await say(page, "你好", "好");
+  await expect(problems).toHaveCount(0);
 });

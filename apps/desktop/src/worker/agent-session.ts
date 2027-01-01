@@ -470,10 +470,6 @@ export function toTurnSignal(event: AgentEvent): TurnSignal | undefined {
       const { role, provider, model, windowTokens } = event;
       return { kind: event.type, role, provider, model, windowTokens };
     }
-    case "model_switched": {
-      const { role, from, to } = event;
-      return { kind: event.type, role, from, to };
-    }
     case "images_withheld": {
       const { role, provider, model, count } = event;
       return { kind: event.type, role, provider, model, count };
@@ -482,9 +478,6 @@ export function toTurnSignal(event: AgentEvent): TurnSignal | undefined {
       const { role, provider, model, fields } = event;
       return { kind: event.type, role, provider, model, fields };
     }
-    case "subagent_started":
-    case "subagent_finished":
-      return { kind: event.type, name: event.name, depth: event.depth };
     case "unfinished_nudge":
       return { kind: event.type, role: event.role };
     default:
