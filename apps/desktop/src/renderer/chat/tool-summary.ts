@@ -92,21 +92,22 @@ export interface ToolSummary {
   state: ToolState;
 }
 
+/** 运行时没让它执行的英文原话，带内部工具名；展开这一步仍能看到原文 */
+function notRunWhy(text: string): string | undefined {
+  if (/ is not permitted for (sub)?agent /.test(text)) return "这个工具现在不能用";
+  if (/^Tool ".*" does not exist\./.test(text)) return "没有这个工具";
+  if (text.startsWith("The call did not run: ")) return "调用内容不完整，没有执行";
+  return undefined;
+}
+
 export function summarizeTool(tool: Tool): ToolSummary {
   // 子助手的步和主程的混在一起，前面写明是谁做的
   const who = tool.helper ? `子助手${tool.helper > 1 ? ` ${tool.helper}` : ""} · ` : "";
   const action = who + summarizeCall(tool);
-  if (tool.blocked) {
-    // 这一条是运行时的英文原话，带内部工具名；展开这一步仍能看到原文
-    const why = / is not permitted for (sub)?agent /.test(tool.blocked)
-      ? "这个工具现在不能用"
-      : /^Tool ".*" does not exist\./.test(tool.blocked)
-        ? "没有这个工具"
-        : tool.blocked.startsWith("The call did not run: ")
-          ? "调用内容不完整，没有执行"
-          : firstLine(tool.blocked);
-    return { action, outcome: `已拦截：${why}`, state: "blocked" };
-  }
+  // 重开后摆回来的步骤只有结果的文字，拦下的原因就写在里面
+  const notRun = notRunWhy(tool.blocked ?? (tool.result?.isError ? tool.result.text : ""));
+  if (tool.blocked || notRun)
+    return { action, outcome: `已拦截：${notRun ?? firstLine(tool.blocked ?? "")}`, state: "blocked" };
   if (!tool.result)
     return { action, state: "running", ...(tool.stopped ? { outcome: "停下时还没有结果" } : {}) };
   // 用户自己在卡上点了不同意：不是出错

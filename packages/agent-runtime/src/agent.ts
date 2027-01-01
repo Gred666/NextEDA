@@ -76,8 +76,8 @@ import {
 import { LinkedRunFiles, OPEN_IMAGE_SPEC, OPEN_IMAGE_TOOL_NAME } from "./run-images.js";
 import { READ_RUN_FILE_SPEC, READ_RUN_FILE_TOOL_NAME } from "./run-text.js";
 import {
-  addSaid,
   addTokenUsage,
+  addToTranscript,
   answerOpenCalls,
   cacheHitRate,
   type JsonlSessionStore,
@@ -99,7 +99,13 @@ import {
   ToolOutputGate,
   type ToolOutputOptions,
 } from "./tool-output.js";
-import { type InScript, runToolScript, TOOL_SCRIPT_SPEC, type ToolScriptLimits } from "./tool-script.js";
+import {
+  type InScript,
+  NOT_STARTED,
+  runToolScript,
+  TOOL_SCRIPT_SPEC,
+  type ToolScriptLimits,
+} from "./tool-script.js";
 import {
   announceCall,
   buildStepFailureSignature,
@@ -360,16 +366,14 @@ export class LeadEngineerAgent {
   /** Restore persisted cross-day history and cumulative token usage from `sessionStore`. */
   loadSession(): number {
     if (!this.sessionStore) return 0;
-    const loaded = this.sessionStore.load();
     // Sessions written before keys were hidden still hold them: the file stays, the requests don't.
     const redactor = this.redactor();
+    const loaded = this.sessionStore.load((message) => redactor.message(message));
     this.history.length = 0;
-    this.history.push(...loaded.history.map((message) => redactor.message(message)));
+    for (const message of loaded.history) this.history.push(message);
     this.unsavedRepair = answerOpenCalls(this.history, interruptedResult);
     this.transcript.length = 0;
-    for (const e of loaded.transcript) {
-      this.transcript.push("text" in e ? { role: e.role, text: redactor.text(e.text) } : e);
-    }
+    for (const entry of loaded.transcript) this.transcript.push(entry);
     this.totalUsage = loaded.totalUsage;
     return loaded.recordCount;
   }
@@ -496,7 +500,7 @@ export class LeadEngineerAgent {
       this.history.push({ role: "user", blocks: userBlocks });
     }
     // Now, not when it is written: a window that reloads before the first reply still shows it.
-    addSaid(this.transcript, "user", userBlocks);
+    addToTranscript(this.transcript, { role: "user", blocks: userBlocks });
 
     const deltaHandler =
       options.onDelta || (this.streaming && this.onEvent)
@@ -684,7 +688,7 @@ export class LeadEngineerAgent {
         asked.answered = true;
         unsaved = asked.note;
         this.history.push(asked.note);
-        addSaid(this.transcript, "user", asked.note.blocks);
+        addToTranscript(this.transcript, asked.note);
       }
       if (pendingCompaction?.compacted) {
         this.history.length = 0;
@@ -707,7 +711,7 @@ export class LeadEngineerAgent {
       // Before it is kept: events, results and replayed history all say the tool's real name.
       repairToolNames(assistant, allAllowedMap, this.knownTools);
       this.history.push(assistant);
-      addSaid(this.transcript, "assistant", assistant.blocks);
+      addToTranscript(this.transcript, this.redactor().message(assistant));
       this.persistMessage(assistant);
 
       const toolCalls = assistant.blocks.filter((b): b is ToolCallBlock => b.type === "tool_call");
@@ -768,7 +772,7 @@ export class LeadEngineerAgent {
       const runCall = async (call: ToolCallBlock): Promise<ToolResultBlock> => {
         if (signal?.aborted) {
           abortedDuringTools = true;
-          return errorToolResult(call, "Cancelled by user (AbortSignal).");
+          return errorToolResult(call, NOT_STARTED);
         }
         try {
           return await this.executeToolCall(call, allAllowedMap, disclosure, signal);
@@ -798,6 +802,7 @@ export class LeadEngineerAgent {
       }
       const toolResultMsg: NeutralMessage = { role: "user", blocks: toolResults };
       this.history.push(toolResultMsg);
+      addToTranscript(this.transcript, toolResultMsg);
       this.persistMessage(toolResultMsg);
 
       if (abortedDuringTools || signal?.aborted) {
@@ -840,7 +845,7 @@ export class LeadEngineerAgent {
             blocks: [{ type: "text", text }],
           };
           this.history.push(breakerReply);
-          addSaid(this.transcript, "assistant", breakerReply.blocks);
+          addToTranscript(this.transcript, breakerReply);
           this.persistMessage(breakerReply);
           this.onEvent?.({ type: "assistant_reply", role: this.profile.name, text });
           return breakerReply;
@@ -862,7 +867,7 @@ export class LeadEngineerAgent {
       blocks: [{ type: "text", text }],
     };
     this.history.push(pauseReply);
-    addSaid(this.transcript, "assistant", pauseReply.blocks);
+    addToTranscript(this.transcript, pauseReply);
     this.persistMessage(pauseReply);
     this.onEvent?.({ type: "assistant_reply", role: this.profile.name, text });
     return pauseReply;

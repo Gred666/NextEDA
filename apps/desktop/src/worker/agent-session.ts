@@ -3,6 +3,7 @@
 
 import {
   type AgentEvent,
+  type TranscriptEntry as KeptEntry,
   type RetryReason,
   repeatedFailureReply,
   secretValues,
@@ -17,6 +18,7 @@ import type {
   ServerMessage,
   SessionUsage,
   TokenCounts,
+  ToolInput,
   TranscriptEntry,
   TurnEvent,
   TurnReplay,
@@ -31,7 +33,9 @@ const LEAD_ROLE = "lead";
 
 export interface SessionAgent {
   runTurn(text: string, images: [], options: { signal: AbortSignal }): Promise<unknown>;
-  transcript(): readonly TranscriptEntry[];
+  transcript(): readonly KeptEntry[];
+  /** 插件工具给自己起的名字；没起的没有 */
+  titleOf?(tool: string): string | undefined;
   /** 会话累计用量和主程上下文：恢复的会话一接上就能画圆环。什么都没用过时没有 `usage` */
   stats?(): { usage?: SessionUsage; context?: ContextUsage };
   /** 运行记录里的最后一轮；不保存对话时没有 */
@@ -103,8 +107,8 @@ export class AgentSession {
     const transcript = this.agent.transcript();
     return {
       type: "hello",
-      // 在跑的一轮不从记录里摆：记录里只有话，没有步骤，也还没说完
-      transcript: turn ? transcript.slice(0, turn.said) : transcript,
+      // 在跑的一轮不从记录里摆：它还没说完，有 `replay`
+      transcript: (turn ? transcript.slice(0, turn.said) : transcript).map((e) => this.shown(e)),
       ...this.agent.stats?.(),
       ...(unfinished ? { unfinished } : {}),
       ...(turn
@@ -118,6 +122,27 @@ export class AgentSession {
           }
         : {}),
     };
+  }
+
+  private shown(entry: KeptEntry): TranscriptEntry {
+    if (entry.role !== "step") return entry;
+    const { role, name, args, result } = entry;
+    const title = this.agent.titleOf?.(name);
+    return {
+      role,
+      name,
+      ...(title ? { title } : {}),
+      ...(typeof args === "string" ? { input: this.redact(args) } : this.toolInput(args)),
+      ...(result ? { result: { ...result, text: clip(this.redact(result.text)) } } : {}),
+    };
+  }
+
+  private toolInput(args: Record<string, unknown>): ToolInput {
+    const input = JSON.stringify(args, null, 2);
+    const redacted = this.redact(input);
+    // 参数里出现了密钥：文字抹掉，对象不发（对象不能原样抹），界面退回只写动作名
+    const sendable = input.length <= MAX_TOOL_TEXT_CHARS && redacted === input;
+    return { input: clip(redacted), ...(sendable ? { args } : {}) };
   }
 
   private unfinished(): UnfinishedTurn | undefined {
@@ -277,10 +302,6 @@ export class AgentSession {
       this.calls.set(event.callId, callId);
       const run = event.subagentRunId;
       if (run && !this.helpers.has(run)) this.helpers.set(run, this.helpers.size + 1);
-      const input = JSON.stringify(event.args, null, 2);
-      const redacted = this.redact(input);
-      // 参数里出现了密钥：文字抹掉，对象不发（对象不能原样抹），界面退回只写动作名
-      const sendable = input.length <= MAX_TOOL_TEXT_CHARS && redacted === input;
       this.sendInTurn({
         type: "turn/event",
         turnId,
@@ -289,8 +310,7 @@ export class AgentSession {
           callId,
           name: event.name,
           ...(event.title ? { title: event.title } : {}),
-          input: clip(redacted),
-          ...(sendable ? { args: event.args } : {}),
+          ...this.toolInput(event.args),
           ...(run ? { helper: this.helpers.get(run) as number } : {}),
         },
       });

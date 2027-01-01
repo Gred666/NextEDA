@@ -186,6 +186,10 @@ async function andWaitForRestart(app: ElectronApplication, page: Page, action: (
 const resultCount = async (page: Page) =>
   (((await log(page).textContent()) ?? "").match(/工具结果：/g) ?? []).length;
 
+/** 对话里点得开的一行：收起来的一串步骤，或其中一步 */
+const stepLine = (page: Page, text: string | RegExp) =>
+  log(page).locator("summary").filter({ hasText: text });
+
 /** 发一句工具脚本并等这一轮收尾（网关在工具结果回来后念一遍「工具结果：…」），不会被前面几轮的同样文字骗过 */
 async function tool(page: Page, text: string) {
   // 上一轮还在收尾时发不出去（输入框要等就绪），先等它结束
@@ -330,11 +334,13 @@ test("批量脚本：线程在打包产物里起得来；里面每一步单独�
        return JSON.stringify(file).includes('rev1')`,
     ),
   );
-  await expect(log(page)).toContainText("跑一段脚本：读板子文件");
-  await expect(log(page)).toContainText("读取文件：hardware/board1/board.txt");
-  await expect(log(page)).toContainText("已拦截：");
-  await expect(log(page)).toContainText("写被拦下");
-  await expect(log(page)).toContainText("true");
+  await stepLine(page, /做了 3 步|共 3 步/).click();
+  await expect(stepLine(page, "读取文件：hardware/board1/board.txt")).toBeVisible();
+  await expect(stepLine(page, "已拦截：")).toBeVisible();
+  await stepLine(page, "跑一段脚本：读板子文件").click();
+  // 前一个是参数，里面有脚本原文；后一个是结果
+  const result = log(page).locator("pre").filter({ hasText: "写被拦下" }).last();
+  await expect(result).toContainText("true");
   await shot(page, "script-readonly");
 
   await trustProject(app, page);
@@ -2186,6 +2192,42 @@ test("重开应用：上一轮没做完就在恢复的对话下面说为什么�
   await reopen();
   await expect(log(page)).toContainText("收到：好了。");
   await expect(log(page)).not.toContainText("上一轮");
+  await app.close();
+});
+
+test("重开应用：过去几轮做过的步骤还在，点开看得到参数和结果；没做成的照样写明", async () => {
+  await gateway.close();
+  gateway = await startGateway((said, done) => {
+    if (!said.includes("看看工程")) return undefined;
+    if (done === 0) return { say: "先看一眼。", tool: "workspace_status", input: {} };
+    if (done === 1) return { tool: "workspace_read_file", input: { path: "hardware/没有.txt" } };
+    if (done === 2) return { tool: "workspace_list_files", input: {} };
+    return { say: "看完了。" };
+  });
+  let { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  await say(page, "看看工程");
+  await expect(log(page)).toContainText("看完了。");
+  await expect(stopButton(page)).toHaveCount(0);
+  // 用了多久没有存，重开后只说几步
+  const shown = async () => ((await log(page).textContent()) ?? "").replace(/用了 .+?，共 3 步/, "做了 3 步");
+  const seen = await shown();
+  expect(seen).toMatch(/看看工程.*先看一眼。.*做了 3 步.*1 步没做成.*看完了。/s);
+
+  await app.close();
+  ({ app, page } = await launch());
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+  await expect.poll(shown).toBe(seen);
+  const folded = log(page).locator("summary").filter({ hasText: "做了 3 步" });
+  await expect(log(page).getByText("查看工程状态")).toBeHidden();
+  await shot(page, "past-steps");
+  await folded.click();
+  const read = log(page).locator("summary").filter({ hasText: "读取文件：hardware/没有.txt" });
+  await expect(read).toContainText("失败：");
+  await read.click();
+  await expect(log(page).locator("pre").filter({ hasText: '"path": "hardware/没有.txt"' })).toBeVisible();
+  await shot(page, "past-steps-open");
   await app.close();
 });
 

@@ -12,7 +12,7 @@ import {
   PolicyEngine,
 } from "../src/index.js";
 
-// What was said stays readable after folds, which only shorten what the model gets.
+// What was said and done stays readable after folds, which only shorten what the model gets.
 
 const dirs: string[] = [];
 function project(): string {
@@ -27,6 +27,14 @@ afterEach(() => {
 const you = (text: string) => ({ role: "user" as const, text });
 const it_ = (text: string) => ({ role: "assistant" as const, text });
 const fold = { role: "fold" as const };
+/** The call `calling` makes, and what came of it. */
+const step = (id: string, out?: string, isError = false) => ({
+  role: "step" as const,
+  id,
+  name: "workspace_read_file",
+  args: { path: "a" },
+  ...(out === undefined ? {} : { result: { isError, text: out } }),
+});
 
 const text = (t: string) => ({ type: "text" as const, text: t });
 const user = (...t: string[]) => ({ role: "user" as const, blocks: t.map(text) });
@@ -115,7 +123,14 @@ describe("the conversation read back from a session file", () => {
       snapshot(user(note(1)), calling("c1"), { role: "user", blocks: [result("c1"), text("换一个")] }),
       message(answer("好")),
     );
-    expect(store.load().transcript).toEqual([you("读网表"), it_("读一下"), you("换一个"), fold, it_("好")]);
+    expect(store.load().transcript).toEqual([
+      you("读网表"),
+      it_("读一下"),
+      step("c1", "NET1"),
+      you("换一个"),
+      fold,
+      it_("好"),
+    ]);
   });
 
   it("adds nothing but the line for a fold between two steps", () => {
@@ -126,7 +141,13 @@ describe("the conversation read back from a session file", () => {
       snapshot(user(note(1)), calling("c1"), { role: "user", blocks: [result("c1")] }),
       message(answer("读完了")),
     );
-    expect(store.load().transcript).toEqual([you("读网表"), it_("读一下"), fold, it_("读完了")]);
+    expect(store.load().transcript).toEqual([
+      you("读网表"),
+      it_("读一下"),
+      step("c1", "NET1"),
+      fold,
+      it_("读完了"),
+    ]);
   });
 
   it("does not take a snapshot written to repair a session for a new fold", () => {
@@ -140,10 +161,17 @@ describe("the conversation read back from a session file", () => {
       // Repaired again on the next load, with a message already recorded at the end.
       snapshot(user(note(1), "第二句"), answer("二"), user("第三句")),
     );
-    expect(store.load().transcript).toEqual([you("第一句"), it_("一"), you("第二句"), fold, you("第三句")]);
+    expect(store.load().transcript).toEqual([
+      you("第一句"),
+      it_("一"),
+      you("第二句"),
+      fold,
+      step("c1"),
+      you("第三句"),
+    ]);
   });
 
-  it("keeps what was said before a crash in the middle of a step, and no image-only message", () => {
+  it("keeps what was said and done before a crash in the middle of a step, and no image-only message", () => {
     const image = { type: "image", media_type: "image/png", data: "aGk=" };
     const store = saved(
       message({ role: "user", blocks: [image, text("")] }),
@@ -152,7 +180,56 @@ describe("the conversation read back from a session file", () => {
       message(calling("c1", "读一下")),
       { kind: "tool_result", result: result("c1") },
     );
-    expect(store.load().transcript).toEqual([it_("看到了"), you("读网表"), it_("读一下")]);
+    expect(store.load().transcript).toEqual([
+      it_("看到了"),
+      you("读网表"),
+      it_("读一下"),
+      step("c1", "NET1"),
+    ]);
+  });
+
+  it("gives each call its own result, also when a later step uses the same id again", () => {
+    const store = saved(
+      message(user("读网表")),
+      message({ ...calling("c1"), blocks: [...calling("c1").blocks, ...calling("c2").blocks] }),
+      // Written as soon as it was there, and again with the message of its step.
+      { kind: "tool_result", result: result("c2", "B") },
+      message({ role: "user", blocks: [result("c1", "A"), result("c2", "B")] }),
+      message(calling("c1")),
+      message({ role: "user", blocks: [{ ...result("c1", "没有这个文件"), is_error: true }] }),
+    );
+    expect(store.load().transcript).toEqual([
+      you("读网表"),
+      step("c1", "A"),
+      step("c2", "B"),
+      step("c1", "没有这个文件", true),
+    ]);
+  });
+
+  it("shortens long arguments and results, and leaves out what only the model is told", () => {
+    const long = "长".repeat(5000);
+    const store = saved(
+      message(user("读网表")),
+      message({
+        role: "assistant",
+        origin: "anthropic",
+        blocks: [{ type: "tool_call", id: "c1", name: "workspace_read_file", arguments: { path: long } }],
+      }),
+      message({
+        role: "user",
+        blocks: [{ ...result("c1", long), blocks: [text(long), text("[step limit] Your next reply …")] }],
+      }),
+      message(calling("c2")),
+      message({
+        role: "user",
+        blocks: [{ ...result("c2"), blocks: [text("NET1"), text("[step limit] Your next reply …")] }],
+      }),
+    );
+    const [, first, second] = store.load().transcript;
+    expect(first).toMatchObject({ role: "step", result: { isError: false, text: `${"长".repeat(4000)}…` } });
+    expect(first?.role === "step" && first.args).toMatch(/^\{\n {2}"path": "长+…$/);
+    expect(JSON.stringify(first).length).toBeLessThan(8200);
+    expect(second).toEqual(step("c2", "NET1"));
   });
 });
 
@@ -285,17 +362,60 @@ describe("the conversation the running agent keeps", () => {
     const reply = await agent.runTurn("读网表");
 
     const [said] = reply.blocks;
-    expect(agent.getTranscript()).toEqual([you("读网表"), it_(said?.type === "text" ? said.text : "")]);
+    expect(agent.getTranscript()).toEqual([
+      you("读网表"),
+      step("c1", "读不到", isError),
+      step("c1", "读不到", isError),
+      it_(said?.type === "text" ? said.text : ""),
+    ]);
     expect(agentIn(root).agent.getTranscript()).toEqual(agent.getTranscript());
   });
 
   it("hides keys that an older session file still holds", () => {
     const key = "sk-ant-api03-0123456789abcdefghijklmnopqrstuvwxyz";
-    const store = saved(message(user(`密钥是 ${key}`)), message(answer("记下了")));
+    const store = saved(
+      message(user(`密钥是 ${key}`)),
+      message({
+        ...calling("c1"),
+        blocks: [{ type: "tool_call", id: "c1", name: "workspace_read_file", arguments: { path: key } }],
+      }),
+      message({ role: "user", blocks: [result("c1", `读到 ${key}`)] }),
+      snapshot(user(`${note(1)} ${key}`)),
+      message(calling("c2")),
+      // The application closed before the step was over.
+      { kind: "tool_result", result: result("c2", `又读到 ${key}`) },
+      message(answer("记下了")),
+    );
     const root = path.resolve(store.filePath, "..", "..", "..");
     const { agent } = agentIn(root);
     expect(JSON.stringify(agent.getTranscript())).not.toContain(key);
-    expect(agent.getTranscript()).toHaveLength(2);
+    expect(agent.getTranscript().map((e) => e.role)).toEqual(["user", "step", "fold", "step", "assistant"]);
+    expect(JSON.stringify(agent.getHistory())).not.toContain(key);
+    expect(agent.getHistory()).toHaveLength(4);
+  });
+
+  it("shows a call the person stopped as one without a result, now and after a reopen", async () => {
+    const root = project();
+    const abort = new AbortController();
+    const both = { ...calling("c1"), blocks: [...calling("c1").blocks, ...calling("c2").blocks] };
+    const { agent } = agentIn(root, {
+      host: {
+        ...gateway,
+        // Not read-only, so that the second waits for the first.
+        listTools: async () => [
+          { name: "workspace_read_file", description: "read", input_schema: { type: "object" } },
+        ],
+        callTool: async () => {
+          abort.abort();
+          return { text: "NET1", isError: false };
+        },
+      },
+      transport: { complete: async () => both },
+    });
+    await expect(agent.runTurn("读网表", [], { signal: abort.signal })).rejects.toThrow();
+
+    expect(agent.getTranscript()).toEqual([you("读网表"), step("c1", "NET1"), step("c2")]);
+    expect(agentIn(root).agent.getTranscript()).toEqual(agent.getTranscript());
   });
 
   it("records a cut-off continued reply once in the transcript and matches on reopen", async () => {

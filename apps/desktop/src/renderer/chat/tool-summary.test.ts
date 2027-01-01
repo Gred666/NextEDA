@@ -133,7 +133,13 @@ it("运行时的「不允许」换成普通话，不带内部工具名", () => {
 });
 
 it("调用没传完整、工具不存在，也换成普通话", () => {
-  const outcome = (blocked: string) => summarizeTool(tool("x", { blocked })).outcome;
+  const outcome = (blocked: string) => {
+    const live = summarizeTool(tool("x", { blocked }));
+    // 重开后摆回来的只有结果的文字，说的要一样
+    const text = { isError: true, text: blocked };
+    expect(summarizeTool(tool("x", { result: text }))).toEqual(live);
+    return live.outcome;
+  };
   expect(outcome("The call did not run: your reply hit the output limit")).toBe(
     "已拦截：调用内容不完整，没有执行",
   );

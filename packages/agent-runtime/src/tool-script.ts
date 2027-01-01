@@ -6,6 +6,9 @@ import type { ToolCallBlock, ToolResultBlock, ToolSpec } from "./models/types.js
 import { SEARCH_TOOLS_TOOL_NAME } from "./tool-disclosure.js";
 import { READ_TOOL_OUTPUT_TOOL_NAME } from "./tool-output.js";
 
+/** The result of a call that the turn was stopped before. */
+export const NOT_STARTED = "Cancelled by user (AbortSignal).";
+
 export const TOOL_SCRIPT_TOOL_NAME = "run_tool_script";
 
 export const TOOL_SCRIPT_SPEC: ToolSpec = {
@@ -123,7 +126,7 @@ export async function runToolScript(options: ToolScriptOptions): Promise<{ text:
   const limits = { ...TOOL_SCRIPT_LIMITS, ...options.limits };
   const code = options.call.arguments.code;
   if (typeof code !== "string") return { text: "`code` must be a string.", isError: true };
-  if (options.signal?.aborted) return { text: "Cancelled by user (AbortSignal).", isError: true };
+  if (options.signal?.aborted) return { text: NOT_STARTED, isError: true };
 
   const callable = new Map(
     options.tools.filter((t) => !NOT_CALLABLE_FROM_SCRIPT.has(t.name)).map((t) => [t.name, t]),

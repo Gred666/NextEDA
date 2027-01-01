@@ -1,8 +1,7 @@
-import { chevronRight } from "../icon/glyphs";
-import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
 import styles from "./Chat.module.css";
 import type { AgentPart } from "./chat-state";
+import { Fold } from "./Fold";
 import { ToolCall } from "./ToolCall";
 import { spent } from "./tool-summary";
 
@@ -29,11 +28,8 @@ export function Steps({ tools, live, asking }: { tools: Tool[]; live: boolean; a
   // 收起来也不能把没做成的藏掉
   const bad = tools.filter((t) => t.blocked || t.result?.isError).length;
   return (
-    <details className={styles.tool}>
-      <summary className={`${styles.line} ${styles.toolHead}`}>
-        <span className={styles.chevron}>
-          <Icon glyph={chevronRight} size={20} decorative />
-        </span>
+    <Fold
+      line={
         <span className={styles.toolText}>
           {time ? `用了 ${time}，共 ${tools.length} 步` : `做了 ${tools.length} 步`}
           {bad > 0 && (
@@ -43,14 +39,17 @@ export function Steps({ tools, live, asking }: { tools: Tool[]; live: boolean; a
             </span>
           )}
         </span>
-      </summary>
-      <ol className={styles.stepList}>
-        {tools.map((t) => (
-          <li key={t.callId}>
-            <ToolCall tool={t} />
-          </li>
-        ))}
-      </ol>
-    </details>
+      }
+    >
+      {() => (
+        <ol className={styles.stepList}>
+          {tools.map((t) => (
+            <li key={t.callId}>
+              <ToolCall tool={t} />
+            </li>
+          ))}
+        </ol>
+      )}
+    </Fold>
   );
 }
