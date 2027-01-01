@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NextEDA 流程编排样稿</title><style>:root {
+  color-scheme: light dark;
+
+  /* 主按钮是墨色：不靠颜色，靠明暗反差 */
+  --color-primary: light-dark(#0b0b0c, #ededef);
+  --color-on-primary: light-dark(#ffffff, #0e0e10);
+  /* 沉金：只给图形用（标志下线、当前页指示条、焦点环），按 3:1 算；不铺面、不做按钮底、不做字色 */
+  --color-accent: light-dark(#a8823a, #d2b26c);
+
+  /* 表面（灰里加一点暖，和沉金坐得住）：窗口和对话 surface-container，图 surface，输入框 lowest */
+  --color-surface: light-dark(#fffefd, #100f0e);
+  --color-surface-container-lowest: light-dark(#ffffff, #171614);
+  --color-surface-container-low: light-dark(#faf9f8, #191816);
+  --color-surface-container: light-dark(#f5f4f2, #161513);
+  --color-surface-container-high: light-dark(#eeedea, #23211e);
+  --color-surface-container-highest: light-dark(#e7e5e1, #2d2b27);
+  --color-on-surface: light-dark(#0b0b0c, #ededef);
+  --color-on-surface-variant: light-dark(#56565d, #a3a3ab);
+  /* 第三级字（出处、计数这类小字）：M3 没有这一级，自加；在 surface 到 low 上都过 4.5:1 */
+  --color-on-surface-muted: light-dark(#6b6b73, #8a8a92);
+  /* outline 给可点的边界（次按钮描边、输入框边，≥ 3:1）；outline-variant 只给分隔线和卡片边 */
+  --color-outline: light-dark(#86858a, #706f74);
+  --color-outline-variant: light-dark(#ebe9e5, #26241f);
+
+  /* 浮起来的面（输入框、图）不描边：一圈 1 px 的淡边加两层很浅的暖色阴影 */
+  --lift:
+    0 0 0 1px light-dark(rgb(40 30 10 / 9%), rgb(255 245 225 / 10%)),
+    0 1px 2px light-dark(rgb(40 30 10 / 5%), rgb(0 0 0 / 40%)),
+    0 12px 32px -12px light-dark(rgb(40 30 10 / 16%), rgb(0 0 0 / 60%));
+
+  /* 核验状态：静态色，不和沉金混用；每个都配形状和文字（Mark） */
+  --color-pass: light-dark(#16794f, #3fbf87);
+  --color-pass-container: light-dark(#d6f8e4, #093723);
+  --color-on-pass-container: light-dark(#085636, #c3f2d7);
+  --color-fail: light-dark(#c4321f, #f0745c);
+  --color-fail-container: light-dark(#ffe9e4, #47211a);
+  --color-on-fail-container: light-dark(#861507, #fedcd4);
+  --color-insufficient: light-dark(#a2620a, #e0a43a);
+  --color-insufficient-container: light-dark(#ffebd8, #3e2903);
+  --color-on-insufficient-container: light-dark(#673c01, #fbe0b8);
+
+  /* 状态层（M3 interaction states）：叠在内容色上的不透明度 */
+  --state-hover: 8%;
+
+  /* 字：系统字体，不随包分发（design/设计.md「字体」）。正文以下只用 13/14/16 三档 */
+  --font-sans:
+    "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system,
+    "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, "SF Mono", ui-monospace, "Microsoft YaHei UI", monospace;
+  --text-sm: 13px;
+  --text-sm-line: 20px;
+  --text-md: 14px;
+  --text-md-line: 22px;
+  --text-lg: 16px;
+  --text-lg-line: 24px;
+  --text-xl: 22px;
+  --text-xl-line: 30px;
+
+  /* 形状：信息密集，只用小圆角（M3 corner scale 的 xs/sm/md） */
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+
+  /* 动效：M3 standard 方案的 web 曲线，时长按 skill 收到 240 ms 以内 */
+  --motion-effects: 150ms cubic-bezier(0.31, 0.94, 0.34, 1);
+  --motion-spatial: 240ms cubic-bezier(0.27, 1.06, 0.18, 1);
+  /* M3 standard spatial 弹簧（阻尼 0.9，刚度 700）采样成 linear()，用在当前页指示条和图的进场 */
+  --spring-duration: 290ms;
+  --spring: linear(
+    0,
+    0.0164,
+    0.0584,
+    0.1174,
+    0.1865,
+    0.2606,
+    0.336,
+    0.41,
+    0.4807,
+    0.5468,
+    0.6077,
+    0.6629,
+    0.7125,
+    0.7565,
+    0.7952,
+    0.829,
+    0.8582,
+    0.8833,
+    0.9047,
+    0.9227,
+    0.938,
+    0.9506,
+    0.9612,
+    0.9698,
+    0.9769,
+    0.9826,
+    0.9872,
+    0.9908,
+    0.9937,
+    0.9959,
+    0.9976,
+    0.9989,
+    0.9998,
+    1.0005,
+    1.001,
+    1.0013,
+    1.0014,
+    1.0015,
+    1.0015,
+    1.0015,
+    1
+  );
+
+  /* 尺寸：桌面专业工具，点击区按 WCAG 2.2 的 24 px 下限，不用 M3 的 48 dp */
+  --titlebar-height: 40px;
+  --control-height: 32px;
+
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  line-height: var(--text-md-line);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-on-surface);
+  background: var(--color-surface);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-effects: 0s linear;
+    --motion-spatial: 0s linear;
+    --spring-duration: 0s;
+  }
+}
+
+/*
+ * 这是应用不是网页：点和拖不该把按钮、标题、提示字选蓝。能复制的地方单独放开：对话正文、代码、路径、
+ * 出处和报错详情、输入框。选中色是淡淡的沉金，字色不变。
+ */
+body {
+  margin: 0;
+  cursor: default;
+  user-select: none;
+}
+
+/* 浏览器默认把对话框里的字设成可选，跟着全应用走 */
+dialog,
+[popover] {
+  user-select: none;
+}
+
+input,
+textarea,
+pre,
+code,
+[role="alert"] {
+  cursor: auto;
+  user-select: text;
+}
+
+input,
+textarea {
+  cursor: text;
+}
+
+button {
+  user-select: none;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-accent) 26%, transparent);
+}
+
+/*
+ * 原生滚动条整个关掉（它要占宽度，内容一超高正文就被挤一下），换成盖在内容上的滑块：
+ * `shell/overlay-scrollbar.ts`。滑块的样子只写在这里。
+ */
+
+*{box-sizing:border-box}html,body{height:100%}body{overflow:hidden;background:var(--color-surface-container)}
+button,select,input,textarea{font:inherit;color:inherit}button{border:0;background:none;padding:0;text-align:inherit;cursor:default}
+h2,h3,p,ul{margin:0;padding:0}ul{list-style:none}
+.i{flex:none;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.app{height:100dvh;display:grid;grid-template:44px minmax(0,1fr)/400px minmax(0,1fr)}
+header{grid-column:1/-1;display:grid;grid-template-columns:subgrid;align-items:center}
+.brand{display:flex;align-items:center;gap:10px;padding-left:18px}.brand b{font-weight:600;font-size:16px;letter-spacing:-.01em}.brand span{color:var(--color-on-surface-variant)}
+nav{display:flex;justify-content:center;gap:4px;padding-right:146px}nav button{height:44px;padding:0 13px;color:var(--color-on-surface-variant);position:relative}nav .on{color:var(--color-on-surface);font-weight:600}nav .on::after{content:"";position:absolute;inset:auto 13px 6px;height:2px;border-radius:2px;background:var(--color-accent)}
+/* 左：对话 */
+.chat{display:grid;grid-template-rows:minmax(0,1fr) auto;padding:0 16px 16px 18px;min-height:0}
+.msgs{overflow:auto;padding:12px 8px 20px 0;user-select:text}.msgs p{margin:0 0 12px}.me{width:fit-content;max-width:86%;margin:0 0 20px auto!important;padding:9px 15px;border-radius:16px;background:var(--color-surface-container-highest)}
+.trail{margin:0 0 14px}.trail button{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:10px;align-items:center;width:100%;min-height:32px;padding:0 8px;margin-left:-8px;border-radius:8px}.trail button:hover,.row:hover{background:color-mix(in srgb,var(--color-on-surface) 5%,transparent)}.trail small{font-size:13px;color:var(--color-on-surface-muted)}
+.composer{border-radius:18px;background:var(--color-surface-container-lowest);box-shadow:var(--lift);padding:14px 10px 10px 18px}.ph{min-height:26px;color:var(--color-on-surface-muted)}.crow{display:flex;justify-content:flex-end;margin-top:8px}.send{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;background:var(--color-primary);color:var(--color-on-primary)}.send[disabled]{background:var(--color-surface-container-high);color:var(--color-on-surface-muted)}
+.ask{margin-bottom:12px;padding:16px 18px;border-radius:14px;background:var(--color-surface-container-lowest);box-shadow:var(--lift)}.ask h2{font-size:16px;line-height:24px;font-weight:600;margin-bottom:6px}.ask li{display:grid;grid-template-columns:16px 1fr;gap:10px;align-items:start;padding:3px 0}.ask li .m{margin-top:3px}.ask textarea{width:100%;margin:12px 0 0}
+.acts{display:flex;align-items:center;gap:8px;margin-top:14px}
+.btn{height:32px;padding:0 14px;border-radius:8px;white-space:nowrap;box-shadow:inset 0 0 0 1px var(--color-outline);transition:background-color var(--motion-effects)}.btn:hover{background:color-mix(in srgb,var(--color-on-surface) 8%,transparent)}.btn.p{background:var(--color-primary);color:var(--color-on-primary);box-shadow:none}.btn.p:hover{background:color-mix(in srgb,var(--color-primary) 90%,var(--color-surface))}.btn.q{box-shadow:none;padding:0 10px;color:var(--color-on-surface-variant)}
+/* 右：流程 */
+.stage{display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) auto;margin:0 12px 12px 0;border-radius:14px;background:var(--color-surface);box-shadow:var(--lift);overflow:hidden;min-height:0}
+.bar{grid-column:1/-1;display:flex;align-items:center;gap:12px;min-height:56px;padding:0 16px 0 20px}.bar h2{font-size:16px;line-height:24px;font-weight:600;white-space:nowrap}.bar .st{color:var(--color-on-surface-variant);white-space:nowrap}.bar i{flex:1}.bar .use{font-size:13px;color:var(--color-on-surface-variant);white-space:nowrap}
+.back{width:32px;height:32px;margin-left:-8px;border-radius:8px;display:grid;place-items:center;color:var(--color-on-surface-variant)}.back:hover{background:color-mix(in srgb,var(--color-on-surface) 8%,transparent)}
+.seg{display:flex;padding:2px;border-radius:8px;background:var(--color-surface-container-high)}.seg button{height:28px;padding:0 12px;border-radius:6px;color:var(--color-on-surface-variant)}.seg [aria-pressed=true]{background:var(--color-surface-container-lowest);color:var(--color-on-surface);box-shadow:0 0 0 1px var(--color-outline-variant)}
+.cv{position:relative;overflow:auto;min-height:0;background:radial-gradient(circle at center,light-dark(#dcd9d2,#2c2a25) 1px,transparent 1.2px) 0 0/20px 20px}
+.world{position:relative;margin:28px auto 72px}.world>svg{position:absolute;inset:0;overflow:visible;pointer-events:none}
+.tr{fill:none;stroke:light-dark(#8f8c85,#77746c);stroke-width:2;stroke-linejoin:round}.tr.sig{stroke:var(--color-accent);stroke-dasharray:26 400;animation:sig 1.6s linear infinite}.via{fill:var(--color-surface);stroke:light-dark(#8f8c85,#77746c);stroke-width:2}
+.rd{fill:none;stroke:var(--color-outline);stroke-width:1.5;stroke-linejoin:round}.rd.hot{stroke:var(--color-on-surface);stroke-width:2}.rlab{position:absolute;font-size:13px;line-height:18px;color:var(--color-on-surface-variant);white-space:nowrap;pointer-events:none}
+@keyframes sig{from{stroke-dashoffset:26}to{stroke-dashoffset:-374}}@media (prefers-reduced-motion:reduce){.tr.sig{animation:none;stroke-dasharray:none}}
+.nd{position:absolute;width:224px;height:96px;padding:13px 16px 0;display:block;outline-offset:4px}.nd>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;z-index:-1;filter:drop-shadow(0 1px 1px light-dark(rgb(40 30 10/10%),rgb(0 0 0/40%)))}.nd{z-index:1;isolation:isolate}.nd>svg:first-child path{fill:var(--color-surface-container-lowest);stroke:var(--color-outline);stroke-width:1}.nd.sel>svg:first-child path{stroke:var(--color-on-surface);stroke-width:2}.nd b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.nd small{display:block;font-size:13px;line-height:20px;color:var(--color-on-surface-variant);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.nd .s{display:flex;align-items:center;gap:7px;margin-top:5px;font-size:13px;line-height:20px;white-space:nowrap}.nd>svg.w{inset:14px 13px auto auto;width:16px;height:16px;z-index:0;filter:none;color:var(--color-on-surface-muted)}
+.nd.cf{padding-left:24px;padding-right:24px}
+.m{width:16px;height:16px;flex:none}.m.ok{color:var(--color-pass)}.m.bad{color:var(--color-fail)}.m.warn{color:var(--color-insufficient)}.m.run{color:var(--color-on-surface)}.m.run{animation:spin 1.1s linear infinite}.m.done{color:var(--color-on-surface-variant)}.m.idle{color:var(--color-on-surface-muted)}@keyframes spin{to{transform:rotate(360deg)}}@media (prefers-reduced-motion:reduce){.m.run{animation:none}}
+.pin{position:absolute;left:50%;bottom:-13px;width:26px;height:26px;margin-left:-13px;border-radius:50%;display:grid;place-items:center;z-index:2;cursor:crosshair;touch-action:none}.pin::after{content:"";width:12px;height:12px;border-radius:50%;background:var(--color-surface);border:2.5px solid var(--color-accent)}.nd.drop>svg:first-child path{stroke:var(--color-accent);stroke-width:2.5}
+.tools{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:2px;padding:4px;border-radius:12px;background:var(--color-surface-container-lowest);box-shadow:var(--lift);z-index:5}.tools button{height:32px;padding:0 12px;border-radius:8px;display:flex;gap:8px;align-items:center;white-space:nowrap}.tools button:hover{background:color-mix(in srgb,var(--color-on-surface) 8%,transparent)}.tools button[disabled]{color:var(--color-on-surface-muted);background:none}
+.cvw{position:relative;min-width:0;min-height:0;display:grid}.toast{position:absolute;left:50%;top:12px;transform:translateX(-50%);padding:8px 14px;border-radius:8px;background:var(--color-primary);color:var(--color-on-primary);z-index:6;white-space:nowrap}
+/* 右侧边栏 */
+.sheet{width:332px;padding:4px 20px 20px;overflow:auto;border-left:1px solid var(--color-outline-variant)}.sheet h3{font-size:16px;line-height:24px;font-weight:600}.sheet .hd{display:flex;align-items:center;justify-content:space-between;margin:10px 0 4px}.sheet p{color:var(--color-on-surface-variant)}
+label,.fld{display:block;margin-top:14px}label>span,.fld>span{display:block;font-size:13px;line-height:20px;margin-bottom:4px;color:var(--color-on-surface-variant)}
+input,select,textarea{width:100%;min-height:32px;padding:4px 10px;border:0;border-radius:8px;background:var(--color-surface-container-lowest);box-shadow:inset 0 0 0 1px var(--color-outline)}textarea{display:block;resize:none;padding:7px 10px;line-height:22px}.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}input:disabled{background:var(--color-surface-container);box-shadow:inset 0 0 0 1px var(--color-outline-variant);color:var(--color-on-surface-muted)}
+.hint{margin-top:6px;font-size:13px;line-height:20px;color:var(--color-on-surface-variant)}.sep{margin-top:18px;padding-top:14px;border-top:1px solid var(--color-outline-variant)}.kv{display:grid;grid-template-columns:72px 1fr;gap:4px 12px;margin-top:12px}.kv dt{color:var(--color-on-surface-variant)}.kv dd{margin:0}.find{display:grid;grid-template-columns:16px 1fr;gap:10px;margin-top:10px}.find .m{margin-top:3px}.find u{text-decoration:none;font-weight:600;border-bottom:1.5px solid var(--color-accent)}
+fieldset{margin:14px 0 0;padding:0;border:0}legend{padding:0;margin-bottom:2px;font-size:13px;line-height:20px;color:var(--color-on-surface-variant)}.ck{display:flex;align-items:center;gap:8px;min-height:28px;margin:0}.ck input{width:16px;height:16px;min-height:0;margin:0;padding:0;box-shadow:none;accent-color:var(--color-primary)}.ck small{font-size:13px;color:var(--color-on-surface-muted)}.ck:has(:disabled){color:var(--color-on-surface-muted)}.plan{margin-top:12px}.plan li{display:grid;grid-template-columns:20px 1fr;gap:2px 8px;padding:7px 0}.plan small{grid-column:2;font-size:13px;line-height:20px;color:var(--color-on-surface-variant)}.plan i{font-style:normal;color:var(--color-on-surface-muted)}
+.two.w{grid-template-columns:1fr;gap:0}
+/* 列表 */
+.list{grid-column:1/-1;overflow:auto;padding:20px 24px 40px}.list>div{max-width:760px;margin:0 auto}.now{display:flex;align-items:center;gap:12px;padding:14px 16px;margin-bottom:28px;border-radius:12px;background:var(--color-surface-container)}.now>span{flex:1}.now b,.row b{display:block;font-weight:600}.now small,.row small{display:block;font-size:13px;line-height:20px;color:var(--color-on-surface-variant)}
+.list h2{font-size:14px;line-height:22px;font-weight:600;margin:0 0 4px;padding:0 16px}.row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:4px 16px;align-items:center;padding:12px 16px;border-radius:10px}.row+.row{position:relative}.row+.row::before{content:"";position:absolute;inset:0 16px auto;border-top:1px solid var(--color-outline-variant)}.row .t{font-size:13px;color:var(--color-on-surface-muted);white-space:nowrap}.row .btn{min-width:88px;text-align:center}.grp{margin-bottom:28px}.badline{display:flex;gap:8px;align-items:center;font-size:13px;line-height:20px}.newf{display:flex;gap:8px;padding:0 16px}
+/* 原文 */
+.src{grid-column:1/-1;display:grid;grid-template-rows:auto minmax(0,1fr);min-height:0}.err{display:flex;align-items:center;gap:10px;margin:0 20px 12px;padding:10px 14px;border-radius:10px;background:var(--color-fail-container);color:var(--color-on-fail-container)}.src pre{margin:0;padding:4px 0 24px;overflow:auto;font:14px/22px var(--font-mono)}.src pre span{display:block;padding:0 20px 0 0;white-space:pre}.src pre span::before{content:attr(data-n);display:inline-block;width:44px;margin-right:18px;text-align:right;color:var(--color-on-surface-muted)}.src pre .e{background:color-mix(in srgb,var(--color-fail) 12%,transparent)}
+@media (max-width:1180px){.app{grid-template-columns:320px minmax(0,1fr)}.sheet{width:296px}.bar .use .lg{display:none}}
+</style></head>
+<body><div class="app"><header><div class="brand"><b>NextEDA</b><span>温湿度小板</span></div><nav aria-label="页"><button>原理图</button><button>PCB</button><button>外观</button><button>3D</button><button>物料</button><button>检查</button><button class="on" aria-current="page" data-go="list">流程</button></nav></header>
+<section class="chat" aria-label="和 NextEDA 对话"></section><main class="stage" aria-label="流程"></main></div>
+<script>
+const $=(s,e=document)=>e.querySelector(s), esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const mark={done:'<svg class="m done" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/></svg>',ok:'<svg class="m ok" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5" fill="currentColor"/></svg>',bad:'<svg class="m bad" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.5 20.5 19.5h-17z" fill="currentColor"/></svg>',warn:'<svg class="m warn" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.75" fill="none" stroke="currentColor" stroke-width="2.25" stroke-dasharray="3.5 3.5"/></svg>',run:'<svg class="m run" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.5a7.5 7.5 0 1 1-7.5 7.5" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round"/></svg>',idle:'<svg class="m idle" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.75" fill="none" stroke="currentColor" stroke-width="1.75"/></svg>',you:'<svg class="m run" style="animation:none" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 20.5 12 12 20.5 3.5 12z" fill="currentColor"/></svg>'};
+const ic={back:'<path d="M12 5 7 10l5 5"/>',pen:'<path d="m4 16 .8-3.2L13 4.6l2.4 2.4-8.2 8.2L4 16z"/>',plus:'<path d="M10 4v12M4 10h12"/>',undo:'<path d="M7 5 3.5 8.5 7 12M4 8.5h7.5a4 4 0 0 1 0 8H9"/>',x:'<path d="m5 5 10 10M15 5 5 15"/>',up:'<path d="M10 16V5M5.5 9.5 10 5l4.5 4.5"/>'};
+const icon=n=>`<svg class="i" viewBox="0 0 20 20" aria-hidden="true">${ic[n]}</svg>`;
+const MODELS=['DeepSeek V4 Pro','通义千问 Qwen4 Max','Claude Sonnet 5.6','GPT-6.3 Astra'];
+const fresh=()=>({name:'原理图双模型复核',steps:{
+ prepare:{t:'改图并导出',who:'主程',model:'DeepSeek V4 Pro',write:1,needs:[],pass:'导出原理图跑成了',do:'导出最新的原理图网表。如果是退回来的，先逐条处理复核意见，改好再导出。'},
+ a:{t:'复核 A',who:'复核员',model:'通义千问 Qwen4 Max',needs:['prepare'],pass:'复核没有查出问题',redo:['prepare',3],do:'对着原理图和网表找反例，写明看过哪些文件。'},
+ b:{t:'复核 B',who:'复核员',model:'Claude Sonnet 5.6',needs:['prepare'],pass:'复核没有查出问题',redo:['prepare',3],do:'核对电源树、接口保护和引脚定义，写明看过哪些文件。'},
+ sign:{t:'冻结原理图？',cf:1,needs:['a','b'],redo:['prepare',2],do:'两家都看完了，没查出问题。确认冻结这一版原理图？'}}});
+const theirs=()=>({name:'投产前检查',steps:{out:{t:'导出生产文件',who:'主程',model:'DeepSeek V4 Pro',write:1,needs:[],pass:'导出生产文件跑成了',do:'导出 Gerber、钻孔、物料和坐标。'},rec:{t:'对账',who:'复核员',model:'通义千问 Qwen4 Max',needs:['out'],pass:'对账没查出问题',redo:['out',2],do:'对一遍料号、数量和坐标。'},dfm:{t:'查工艺',who:'复核员',model:'Claude Sonnet 5.6',needs:['out'],pass:'复核没有查出问题',redo:['out',2],do:'查线宽、间距和孔。'},go:{t:'可以投产？',cf:1,needs:['rec','dfm'],do:'确认后才会整理下单要用的文件。'}}}); let trusted=false;
+let flow=fresh(), sel=null, past=[], view='list', toast='', timer;
+const W=224,H=96,GX=40,GY=76,LANE=100;
+function layout(){ const s=flow.steps, lv={}; const d=k=>lv[k]??=(s[k].needs.length?1+Math.max(...s[k].needs.map(d)):0); Object.keys(s).forEach(d); const rows=[]; for(const k in s)(rows[lv[k]]??=[]).push(k); const wide=Math.max(...rows.map(r=>r.length)); const inner=wide*W+(wide-1)*GX, pos={}; rows.forEach((r,y)=>{ const w=r.length*W+(r.length-1)*GX; r.forEach((k,i)=>pos[k]={x:LANE+(inner-w)/2+i*(W+GX),y:y*(H+GY),row:y}); }); return {pos,w:inner+2*LANE,h:rows.length*(H+GY)-GY}; }
+// 走线：竖着出，45° 拐一次，竖着进
+function wire(a,b){ const x1=a.x+W/2,y1=a.y+H,x2=b.x+W/2,y2=b.y; const dx=x2-x1; if(!dx) return `M${x1} ${y1}V${y2}`; const s=Math.sign(dx), d=Math.min(Math.abs(dx),22), m=(y1+y2)/2; return Math.abs(dx)<=y2-y1-16?`M${x1} ${y1}V${m-Math.abs(dx)/2}L${x2} ${m+Math.abs(dx)/2}V${y2}`:`M${x1} ${y1}V${m-d}L${x1+s*d} ${m}H${x2-s*d}L${x2} ${m+d}V${y2}`; }
+function back(a,b,side,i,w){ const c=9, x0=side<0?a.x:a.x+W, xl=side<0?LANE-22-i*16:w-LANE+22+i*16, xt=side<0?b.x:b.x+W, y0=a.y+H/2, y1=b.y+H/2+(i?14:0); return `M${x0} ${y0}H${xl-side*c}L${xl} ${y0-c}V${y1+c}L${xl-side*c} ${y1}H${xt+side*7}`; }
+const states={run:{prepare:['done','已完成，改了 2 处'],a:['run','正在核对，2 分 10 秒'],b:['ok','没查出问题'],sign:['idle','还没到']},ask:{prepare:['done','已完成，改了 2 处'],a:['ok','没查出问题'],b:['ok','没查出问题'],sign:['you','等你决定']},redo:{prepare:['run','第 2 轮，正在改，40 秒'],a:['bad','查出 2 处，已退回'],b:['idle','图改了，要重看'],sign:['idle','还没到']},pause:{prepare:['done','已完成，改了 2 处'],a:['idle','停了，接着跑时重做'],b:['ok','没查出问题'],sign:['idle','还没到']}};
+function graph(mode){ const {pos,w,h}=layout(), s=flow.steps, st=states[mode]; let e='',lab=''; const left={};
+ for(const k in s) for(const n of s[k].needs){ const d=wire(pos[n],pos[k]); e+=`<path class="tr" d="${d}"/>`; if(st&&st[k]?.[0]==='run') e+=`<path class="tr sig" d="${d}"/>`; }
+ for(const k in s){ if(s[k].needs.length) e+=`<circle class="via" cx="${pos[k].x+W/2}" cy="${pos[k].y}" r="4.5"/>`; if(Object.values(s).some(t=>t.needs.includes(k))&&mode!=='edit') e+=`<circle class="via" cx="${pos[k].x+W/2}" cy="${pos[k].y+H}" r="4.5"/>`; }
+ const lanes={'-1':0,'1':0}; for(const k in s){ const r=s[k].redo; if(!r||!pos[r[0]]) continue; const side=pos[k].x+W/2>w/2+1?1:-1, i=lanes[side]++; e+=`<path class="rd ${sel===k?'hot':''}" marker-end="url(#ar)" d="${back(pos[k],pos[r[0]],side,i,w)}"/>`; const txt=s[k].cf?`你退回，最多 ${r[1]} 次`:`没过退回，最多 ${r[1]} 轮`, ty=pos[r[0]].y+H/2+(i?14:0), xl=side<0?LANE-22+14:pos[r[0]].x+W+14; if(i<2) lab+=`<span class="rlab" style="left:${xl}px;top:${i?ty+4:ty-23}px">${txt}</span>`; }
+ const c=14; const nodes=Object.entries(s).map(([k,n])=>{ const p=pos[k], q=st?.[k]; const path=n.cf?`M${c} .5H${W-c}L${W-.5} ${c}V${H-c}L${W-c} ${H-.5}H${c}L.5 ${H-c}V${c}Z`:`M10 .5H${W-10}a9.5 9.5 0 0 1 9.5 9.5V${H-10}a9.5 9.5 0 0 1-9.5 9.5H10A9.5 9.5 0 0 1 .5 ${H-10}V10A9.5 9.5 0 0 1 10 .5Z`; const line3=q?`<span class="s">${mark[q[0]]}${q[1]}</span>`:`<span class="s">${n.cf?'停下来问你':n.pass?'要过：'+esc(n.pass):'做完就往下走'}</span>`; return `<button class="nd ${n.cf?'cf':''} ${sel===k?'sel':''}" data-k="${k}" aria-pressed="${sel===k}" style="left:${p.x}px;top:${p.y}px"><svg aria-hidden="true"><path d="${path}"/></svg>${n.write?`<svg class="i w" viewBox="0 0 20 20" role="img" aria-label="能改工程">${ic.pen}</svg>`:''}<b>${esc(n.t)}</b><small>${n.cf?'要你确认':esc(n.who+' · '+n.model)}</small>${line3}${mode==='edit'?'<i class="pin" title="拖到后面的步骤：排在它前面；拖回前面的：没过退回到那里"></i>':''}</button>`; }).join('');
+ return `<div class="world" style="width:${w}px;height:${h}px"><svg width="${w}" height="${h}" aria-hidden="true"><defs><marker id="ar" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1 6.5 4 1 7" fill="none" stroke="var(--color-outline)" stroke-width="1.5"/></marker></defs>${e}<path class="tr" id="rub" style="stroke:var(--color-accent)"/></svg>${lab}${nodes}</div>`; }
+const opts=(list,v)=>list.map(x=>`<option ${x===v?'selected':''}>${esc(x)}</option>`).join('');
+function sheetStart(){ const same=flow.steps.a.model.split(' ')[0]===flow.steps.b.model.split(' ')[0]; return `<aside class="sheet" aria-label="开始前填好"><div class="hd"><h3>开始前填好</h3></div><label><span>原理图工程</span><input value="hardware/main.eprj3"></label><label><span>复核 A 用哪个模型</span><select data-m="a">${opts(MODELS,flow.steps.a.model)}</select></label><label><span>复核 B 用哪个模型</span><select data-m="b">${opts(MODELS,flow.steps.b.model)}</select></label>${same?`<p class="find">${mark.warn}<span>两个复核是同一家的模型，容易漏掉同样的问题。</span></p>`:''}<div class="sep"><h3>最多花多少</h3><div class="two"><label><span>请求次数</span><input value="80" inputmode="numeric"></label><label><span>用量（万）</span><input value="40" inputmode="numeric"></label></div><label><span>费用</span><input disabled value="填不了"></label><p class="hint">这几家没有公布单价，只能限次数和用量。到了上限会停下来问你。</p></div><div class="acts"><button class="btn p" data-go="redo">开始跑</button></div></aside>`; }
+function sheetStep(mode){ const n=flow.steps[sel], q=states[mode][sel]; if(!n) return ''; const body=view==='redo'&&sel==='prepare'?`<p class="hint">正在照复核 A 说的两处改。改图前会先问你。</p>`:view==='redo'&&sel==='b'?`<p class="hint">上一轮没查出问题，可是图又改了，那份结论不能再用，等改完重看。</p>`:view==='redo'&&sel==='a'?`<p class="find">${mark.bad}<span><u>C7</u> 离 <u>U2</u> 的输出脚太远。</span></p><p class="find">${mark.bad}<span><u>J1</u> 的 CC 电阻只有一个。</span></p><p class="hint">退回给「改图并导出」，还能再退 2 轮。</p>`:sel==='a'?(q[0]==='ok'?`<p class="find">${mark.ok}<span>第 2 轮没查出问题，看过原理图和网表。</span></p><p class="find">${mark.bad}<span>第 1 轮：<u>C7</u> 离 <u>U2</u> 的输出脚太远；<u>J1</u> 的 CC 电阻只有一个。已退回改好。</span></p>`:`<p class="find">${mark.bad}<span>第 1 轮查出 2 处：<u>C7</u> 离 <u>U2</u> 的输出脚太远；<u>J1</u> 的 CC 电阻只有一个。已退回改好。</span></p>`):sel==='prepare'?`<p class="find">${mark.done}<span>改了 <u>J1</u> 的 CC 电阻和 <u>C7</u> 的位置，你在 14:06 同意写进工程。</span></p><p class="hint">导出工具跑成了，不等于检查通过。</p>`:sel==='b'?`<p class="find">${mark.ok}<span>两轮都没查出问题，看过电源树、<u>J1</u> 和 <u>U1</u> 的引脚。</span></p>`:`<p class="hint">前面两步都过了才会问你。</p>`; return `<aside class="sheet" aria-label="这一步的情况"><div class="hd"><h3>${esc(n.t)}</h3><button class="back" data-sel="" aria-label="关上">${icon('x')}</button></div><span class="badline">${mark[q[0]]}${q[1]}</span><dl class="kv"><dt>谁来做</dt><dd>${n.cf?'你':esc(n.who)}</dd>${n.cf?'':`<dt>模型</dt><dd>${esc(n.model)}</dd><dt>用了</dt><dd>${sel==='prepare'?'21 次，9.8 万':sel==='a'?'8 次，6.1 万':'5 次，5.5 万'}</dd>`}</dl><div class="sep"><h3>结果</h3>${body}</div><div class="sep"><h3>交代的事</h3><p style="margin-top:6px">${esc(n.do)}</p></div></aside>`; }
+function sheetTrust(){ return `<aside class="sheet" aria-label="先看过再跑"><div class="hd"><h3>先看过再跑</h3></div><p>这个流程跟着项目来，不是你写的。看清它要做什么，同意了才能跑。</p><ol class="plan" style="list-style:none;padding:0">${Object.values(flow.steps).map((n,i)=>`<li><i>${i+1}</i><span>${esc(n.t)}${n.write?'，能改工程':''}</span><small>${n.cf?'停下来问你':esc(n.model)}</small></li>`).join('')}</ol><div class="sep"><p>最多 60 次请求、30 万用量。改工程前照常问你。</p><p class="hint">以后它的内容变了，会再让你看一遍。</p></div><div class="acts"><button class="btn p" data-trust>同意</button><button class="btn" data-go="list">先不跑</button></div></aside>`; }
+function above(k){ const out=new Set(), f=x=>flow.steps[x].needs.forEach(n=>{ if(!out.has(n)){ out.add(n); f(n);} }); f(k); return [...out]; }
+function sheetEdit(){ const n=flow.steps[sel]; if(!n) return `<aside class="sheet" aria-label="流程"><div class="hd"><h3>流程</h3></div><label><span>名字</span><input data-f="name" value="${esc(flow.name)}"></label><label><span>干什么用</span><textarea rows="3">两家不同的模型各自审原理图，查出问题就改，改完再审。</textarea></label><p class="hint sep">点一步来改它。按住一步下面的圆点拖到另一步，那一步就排在它后面；拖回前面的步骤，就是没过退回到那里。</p></aside>`; const up=above(sel); const twin=n.who==='主程'&&Object.keys(flow.steps).find(k=>k!==sel&&flow.steps[k].who==='主程'&&!up.includes(k)&&!above(k).includes(sel)); return `<aside class="sheet" aria-label="改这一步"><div class="hd"><h3>${n.cf?'要你确认的一步':'这一步'}</h3><button class="back" data-sel="" aria-label="关上">${icon('x')}</button></div><label><span>名字</span><input data-f="t" value="${esc(n.t)}"></label>${n.cf?'':`<div class="two w"><label><span>谁来做</span><select data-f="who">${opts(['主程','复核员','选型员'],n.who)}</select></label><label><span>模型</span><select data-f="model">${opts(MODELS,n.model)}</select></label></div>`}<label><span>${n.cf?'问你什么':'交代什么'}</span><textarea rows="4" data-f="do">${esc(n.do)}</textarea></label><fieldset><legend>排在谁后面</legend>${Object.keys(flow.steps).filter(k=>k!==sel).map(k=>{ const late=above(k).includes(sel); return `<label class="ck"><input type="checkbox" data-after="${k}" ${n.needs.includes(k)?'checked':''} ${late?'disabled':''}>${esc(flow.steps[k].t)}${late?'<small>在这一步后面</small>':''}</label>`; }).join('')}</fieldset>${twin?`<p class="hint">和「${esc(flow.steps[twin].t)}」都能改工程，会一个做完再做另一个。</p>`:''}${n.cf?'':`<label><span>怎样算过</span><select data-f="pass">${opts(['做完就算','复核没有查出问题','导出原理图跑成了','生产文件检查通过'],n.pass||'做完就算')}</select></label>`}${up.length?`<div class="two"><label><span>没过退回到</span><select data-f="redo"><option value="">不退回</option>${up.map(k=>`<option value="${k}" ${n.redo?.[0]===k?'selected':''}>${esc(flow.steps[k].t)}</option>`).join('')}</select></label><label><span>最多几轮</span><input data-f="times" value="${n.redo?.[1]??''}" ${n.redo?'':'disabled'}></label></div>`:''}<div class="acts sep"><button class="btn q" data-del>删掉这一步</button></div></aside>`; }
+const yaml=`name: 选型五关
+description: 先定指标，再查库存、手册和替代料，最后由你定。
+inputs:
+  part: { label: 要选什么, default: 3.3V 稳压器 }
+limits:
+  steps: 60
+steps:
+  targets:
+    role: lead
+    do: 写下 {{part}} 的指标和依据。
+  stock:
+    role: selection-checker
+    needs: targets
+    redo: { step: sheet, times: 2 }
+    do: 查库存和价格，缺货的划掉。
+  sheet:
+    role: selection-checker
+    needs: stock
+    do: 从手册里找原文，注明在哪一页。`.split('\n');
+function right(){ const bar=(t,s,x)=>`<div class="bar"><button class="back" data-go="list" aria-label="回到流程列表">${icon('back')}</button><h2>${t}</h2><span class="st">${s}</span><i></i>${x}</div>`; const seg=on=>`<span class="seg" role="group" aria-label="看法"><button aria-pressed="${on===0}" data-go="${on===0?'':'edit'}">流程图</button><button aria-pressed="${on===1}" data-go="${on===1?'':'yaml'}">原文</button></span>`;
+ if(view==='list') return `<div class="list"><div>
+  <div class="now">${mark.you}<span><b>原理图双模型复核</b><small>跑到「冻结原理图？」，等你决定</small></span><button class="btn p" data-go="ask">去看看</button></div>
+  <section class="grp"><h2>这个项目的</h2><div class="row"><span><b>原理图双模型复核</b><small>两家不同的模型各自审，查出问题就改，改完再审</small></span><button class="btn q" data-go="edit">改</button><button class="btn" data-go="start">跑</button></div><div class="row"><span><b>投产前检查</b><small>导出生产文件，对账、查工艺，再由你放行</small></span>${trusted?'<span class="t">跟着项目来的，你同意过</span><button class="btn">跑</button>':'<span class="t">跟着项目来的，你还没看过</span><button class="btn" data-go="trust">先看看</button>'}</div></section>
+  <section class="grp"><h2>我自己的</h2><div class="row"><span><b>选型五关</b><span class="badline">${mark.bad}第 14 行写错了，改好才能跑</span></span><span></span><button class="btn" data-go="yaml">去改</button></div><div class="row"><span><b>画完先自查</b><small>改完图就跑规则检查，没过自己改，最多三轮</small></span><button class="btn q" data-go="edit">改</button><button class="btn" data-go="start">跑</button></div></section>
+  <div class="newf"><button class="btn" data-go="new">新建流程</button><button class="btn q">让 NextEDA 写一个</button></div></div></div>`;
+ if(view==='yaml') return bar('选型五关','','<button class="btn p" disabled style="opacity:.5">保存</button>'.replace('<button',seg(1)+'<button'))+`<div class="src"><p class="err" role="alert">${mark.bad}第 14 行：「sheet」排在「stock」后面，不能退回到后面的步骤。能退回的只有「targets」。</p><pre tabindex="0">${yaml.map((l,i)=>`<span data-n="${i+1}" class="${i===13?'e':''}">${esc(l)}</span>`).join('')}</pre></div>`;
+ const cv=(m,x='')=>`<div class="cvw"><div class="cv" tabindex="-1">${graph(m)}</div>${x}${toast?`<div class="toast" role="status">${toast}</div>`:''}</div>`;
+ if(view==='trust') return bar(esc(flow.name),'跟着项目来的，你还没看过','')+cv('start')+sheetTrust();
+ if(view==='start') return bar(esc(flow.name),'还没开始','')+cv('start')+sheetStart();
+ if(view==='edit') return bar(esc(flow.name),past.length?'改过，没保存':'',seg(0)+`<button class="btn p" data-save>保存</button>`)+cv('edit',`<div class="tools"><button data-add="step">${icon('plus')}加一步</button><button data-add="cf">${icon('plus')}加一次确认</button><button data-undo ${past.length?'':'disabled'}>${icon('undo')}撤销</button></div>`)+sheetEdit();
+ const use=view==='redo'?'请求 23 / 80<span class="lg">，用量 15.9 / 40 万</span>':view==='ask'?'请求 36 / 80<span class="lg">，用量 22.8 / 40 万</span>':'请求 34 / 80<span class="lg">，用量 21.4 / 40 万</span>'; const s={redo:'第 1 轮没过，正在改',run:'第 2 轮，正在复核',ask:'第 2 轮，等你决定',pause:'你停下了，可以接着跑'}[view];
+ return bar(esc(flow.name),s,`<span class="use">${use}</span>`+(view==='run'||view==='redo'?'<button class="btn" data-go="pause">停一下</button>':view==='pause'?'<button class="btn p" data-go="run">接着跑</button>':'')+'<button class="btn q" data-go="list">不跑了</button>')+cv(view)+(sel?sheetStep(view):''); }
+function left(){ const live=['run','ask','pause','redo'].includes(view); const msgs=live?`<p class="me">跑一遍双模型复核</p><p>开始了。复核查出问题会退回去改，改图前照常问你。</p><ul class="trail">${Object.entries(flow.steps).map(([k,n])=>{ const q=states[view][k]; return `<li><button data-sel="${k}">${mark[q[0]]}<span>${esc(n.t)}</span><small>${q[1]}</small></button></li>`; }).join('')}</ul>`:`<p class="me">原理图画完了，帮我把把关</p><p>可以跑「原理图双模型复核」：两家不同的模型各自看一遍，查出问题我来改，改完再看，最后由你定。</p><p>我改图的时候，照常先问你。</p>`;
+ const ask=view==='ask'?`<section class="ask" aria-label="要你决定"><h2>冻结这一版原理图？</h2><ul><li>${mark.ok}<span>两家复核第 2 轮都没查出问题</span></li><li>${mark.warn}<span>电源的温升没算，复核员说要上板量</span></li></ul><textarea rows="2" placeholder="要退回的话，写一句改什么"></textarea><div class="acts"><button class="btn p" data-go="done">冻结，往下走</button><button class="btn" data-go="redo">退回修改</button></div></section>`:'';
+ const busy=view==='run'||view==='redo'; return `<div class="msgs">${msgs}${view==='done'?'':''}</div><div>${ask}<div class="composer"><div class="ph">${busy?'流程在跑，停一下才能说话':'说说要改什么'}</div><div class="crow"><button class="send" aria-label="发送">${icon('up')}</button></div></div></div>`; }
+function draw(){ if(view==='done'){ view='list'; } const was=$('.cv'), x=was?.scrollLeft, y=was?.scrollTop; $('.chat').innerHTML=left(); $('.stage').innerHTML=right(); const cv=$('.cv'); if(!cv) return; if(was){ cv.scrollLeft=x; cv.scrollTop=y; } const n=sel&&$(`.cv .nd[data-k="${sel}"]`); if(n){ const a=n.getBoundingClientRect(), b=cv.getBoundingClientRect(); if(a.left<b.left+8||a.right>b.right-8) cv.scrollLeft+=a.left-b.left-(b.width-a.width)/2; if(a.top<b.top+8||a.bottom>b.bottom-60) cv.scrollTop+=a.top-b.top-(b.height-a.height)/2; } else if(!was) cv.scrollLeft=(cv.scrollWidth-cv.clientWidth)/2; }
+function go(v){ clearTimeout(timer); if(!v) return; if(v==='new'){ flow={name:'新流程',steps:{s1:{t:'第一步',who:'主程',model:MODELS[0],needs:[],do:''}}}; past=[]; v='edit'; sel='s1'; } else { const from=view; if(['start','run','ask','pause','redo'].includes(v)) { const m=flow.steps.a?.model,n=flow.steps.b?.model; flow=fresh(); if(from==='start'&&m){ flow.steps.a.model=m; flow.steps.b.model=n; } } if(v==='trust') flow=theirs(); if(v==='edit'&&from!=='yaml'){ flow=fresh(); past=[]; } sel={run:'a',redo:'a',edit:null}[v]??null; const next={redo:'run',run:'ask'}[v]; if(next&&from!==v) timer=setTimeout(()=>{ if(view===v) go(next); },9000); } view=v; toast=''; history.replaceState(null,'','#'+v); draw(); }
+function say(t){ toast=t; draw(); setTimeout(()=>{ if(toast===t){ toast=''; draw(); } },3200); }
+const keep=()=>past.push(structuredClone(flow));
+document.addEventListener('click',e=>{ const b=e.target.closest('button'); if(!b||b.disabled) return; const d=b.dataset; if('go' in d) return go(d.go); if('sel' in d){ sel=d.sel||null; return draw(); } if(d.k){ sel=sel===d.k?null:d.k; draw(); $(`.nd[data-k="${d.k}"]`)?.focus(); return; }
+ if(d.add){ keep(); const k='n'+Date.now().toString(36); const last=sel||Object.keys(flow.steps).at(-1); flow.steps[k]=d.add==='cf'?{t:'要你确认',cf:1,needs:[last],do:'看过上面的结果，可以往下走吗？'}:{t:'新的一步',who:'主程',model:MODELS[0],needs:[last],do:''}; sel=k; return draw(); }
+ if('trust' in d){ trusted=true; return go('list'); } if('undo' in d){ flow=past.pop(); if(!flow.steps[sel]) sel=null; return draw(); } if('save' in d){ past=[]; return say('存好了'); }
+ if('del' in d){ keep(); const up=flow.steps[sel].needs; delete flow.steps[sel]; for(const n of Object.values(flow.steps)){ if(n.needs.includes(sel)) n.needs=[...new Set([...n.needs.filter(x=>x!==sel),...up])]; if(n.redo?.[0]===sel) delete n.redo; } sel=null; draw(); } });
+document.addEventListener('change',e=>{ const f=e.target.dataset.f, m=e.target.dataset.m, after=e.target.dataset.after; if(after){ keep(); const n=flow.steps[sel]; n.needs=e.target.checked?[...n.needs,after]:n.needs.filter(k=>k!==after); if(n.redo&&!above(sel).includes(n.redo[0])) delete n.redo; draw(); $(`[data-after="${after}"]`)?.focus(); return; } if(m){ flow.steps[m].model=e.target.value; return draw(); } if(!f) return; keep(); if(f==='name') flow.name=e.target.value; else { const n=flow.steps[sel]; if(f==='redo'){ if(e.target.value) n.redo=[e.target.value,n.redo?.[1]||3]; else delete n.redo; } else if(f==='times') n.redo[1]=Math.min(10,Math.max(1,+e.target.value||1)); else if(f==='pass'&&e.target.value==='做完就算'){ delete n.pass; delete n.redo; } else n[f]=e.target.value; } draw(); });
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&sel){ sel=null; draw(); } });
+// 从圆点拖到另一步：排在它后面；会绕成圈的当场拒绝并说为什么
+document.addEventListener('pointerdown',e=>{ const pin=e.target.closest('.pin'); if(!pin) return; e.preventDefault(); const from=pin.parentElement.dataset.k, world=$('.world'), rub=$('#rub'); const up0=new Set(above(from)); const {pos}=layout(), a=pos[from]; let over=null;
+ const move=ev=>{ const r=world.getBoundingClientRect(); rub.setAttribute('d',`M${a.x+W/2} ${a.y+H}L${ev.clientX-r.x} ${ev.clientY-r.y}`); const t=document.elementFromPoint(ev.clientX,ev.clientY)?.closest('.nd'); if(over!==t){ over?.classList.remove('drop'); over=t; if(t&&t.dataset.k!==from) t.classList.add('drop'); } };
+ const up=()=>{ removeEventListener('pointermove',move); removeEventListener('pointerup',up); const k=over?.dataset.k; if(!k||k===from) return draw(); const s=flow.steps; if(up0.has(k)){ const n=s[from]; if(!n.cf&&!n.pass) return say(`先写好「${esc(n.t)}」怎样算过，才知道什么时候退回`); keep(); n.redo=[k,n.redo?.[1]||3]; sel=from; return say(`没过就退回「${esc(s[k].t)}」，最多 ${n.redo[1]} 轮`); } if(s[k].needs.includes(from)) return say('已经连着了'); keep(); s[k].needs.push(from); draw(); };
+ addEventListener('pointermove',move); addEventListener('pointerup',up); });
+const h=location.hash.slice(1); view=['list','start','redo','run','ask','pause','edit','yaml','trust'].includes(h)?h:'list'; if(view==='run'||view==='redo') sel='a'; if(view==='edit') sel='b'; if(view==='trust') flow=theirs(); if(new URLSearchParams(location.search).get('dark')!==null) document.documentElement.style.colorScheme='dark'; draw(); addEventListener('hashchange',()=>{ const v=location.hash.slice(1); if(v!==view) go(v); });
+</script></body></html>
