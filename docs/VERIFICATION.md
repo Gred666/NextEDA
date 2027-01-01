@@ -265,6 +265,7 @@ pnpm -C packages/agent-runtime test
 - 锚定设计契约（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/pinned-contract.test.ts`。
 - 水位折叠与交接单（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/compaction.test.ts`。
 - 技能包目录（#254）：`pnpm -C packages/agent-runtime exec vitest run tests/pack-catalog.test.ts`；桌面端 e2e 里「技能包目录」一例（真实宿主 + 假网关）验证目录进前缀、前缀逐请求不变、会话记录里有真实 `pack_read`。
+- 等模型的上限和重试（#657）：`pnpm -C packages/agent-runtime exec vitest run tests/wait-and-retry.test.ts`（本机假服务端走真的官方 SDK，约 25 s）、`pnpm -C apps/desktop exec vitest run src/worker/model-errors.test.ts`、`pnpm -C apps/desktop e2e e2e/chat-ui.spec.ts`（真窗口，「模型忙」一例）。没有密钥，真实服务端未验证。
 - 缓存前缀稳定与断点（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/cache-prefix.test.ts`。真实 API 缓存命中数据未验证（环境无有效 Key）。
 
 - 自定义模型与第三方网关（#238）：`pnpm -C packages/agent-runtime exec vitest run tests/optional-fields.test.ts tests/gateway-affinity.test.ts tests/ollama-native.test.ts tests/models-catalog.test.ts`（models.dev 快照给的窗口、未知模型按 32K 和折叠水位联动；都是本机假网关抓真实 HTTP 请求：严格网关拒收可选字段后去掉再发；OpenRouter `session_id` 与缓存标记、Magpie 会话头、OrcaRouter 预设与 `auto` 警告；Ollama 原生线路的 `num_ctx`、`keep_alive`、工具往返与 NDJSON 流）。**没连真实的 OpenRouter、Magpie、OrcaRouter 和本机 Ollama，真实回包与缓存命中率未验证。**

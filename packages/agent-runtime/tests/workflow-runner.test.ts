@@ -1,5 +1,6 @@
 // The order of a workflow, its checks and its limits are kept by the program (#546), whatever a model says.
 import { describe, expect, it, vi } from "vitest";
+import type { AgentEvent } from "../src/agent.js";
 import type { AssistantBlock } from "../src/models/types.js";
 import type { WorkflowFile } from "../src/workflow/discover.js";
 import { WorkflowRunner, type WorkflowRunOptions } from "../src/workflow/runner.js";
@@ -578,6 +579,33 @@ describe("the limits", () => {
     expect(paused).toEqual({ reason: "budget", message: "token 用完了（33/25）。" });
     expect(spent.requests).toBe(3);
     expect(b.kinds().filter((k) => k.startsWith("step_"))).toEqual(["step_started", "step_interrupted"]);
+  });
+
+  it("count a request the model was too busy for once, and stop ends the pause before it goes again", async () => {
+    let busy = true;
+    const b = bed({
+      script: () => {
+        if (busy) throw Object.assign(new Error("Overloaded"), { status: 529 });
+        return undefined;
+      },
+    });
+    const waits: AgentEvent[] = [];
+    const runner = await open(steps(["a: { role: looker, do: 看 }"]), {
+      ...b.options,
+      onEvent: (event) => {
+        if (event.kind !== "agent" || event.event.type !== "model_retry_wait") return;
+        waits.push(event.event);
+        if (waits.length === 1) runner.pause();
+        else busy = false;
+      },
+    });
+    expect((await runner.run()).paused?.reason).toBe("person");
+    expect(b.turns).toHaveLength(1);
+    expect(runner.state.steps.get("a")?.interrupted).toBe(true);
+    expect((await runner.run()).status).toBe("completed");
+    expect(b.turns).toHaveLength(3);
+    expect(waits).toMatchObject([{ attempt: 2 }, { attempt: 2, reason: "overloaded" }]);
+    expect(runner.state.spent.requests).toBe(2);
   });
 
   it("do not take the answer of a model that went on although it was stopped", async () => {

@@ -19,12 +19,14 @@ import type { HostImage, HostMcpGateway, HostToolResult } from "./mcp-client.js"
 import type { ModelTransport } from "./models/client.js";
 import { contextOverflow } from "./models/overflow.js";
 import {
-  estimateHistoryChars,
+  DEFAULT_RETRY_POLICY,
   isAbortError,
-  type ModelRouter,
-  parseModelSpec,
-  type RouteTarget,
-} from "./models/router.js";
+  type RetryPolicy,
+  type RetryWait,
+  type TurnRetries,
+  withRetries,
+} from "./models/retry.js";
+import { estimateHistoryChars, type ModelRouter, parseModelSpec, type RouteTarget } from "./models/router.js";
 import type {
   AssistantMessage,
   EffortAdjusted,
@@ -151,6 +153,8 @@ export type AgentEvent =
   /** The turn stopped at its step limit with an answer, not an error; the conversation can go on from there. */
   | { type: "step_limit_reached"; role: string; steps: number }
   | { type: "turn_aborted"; role: string; step: number }
+  /** A request failed in a way worth trying again; `seconds` is the pause before it. */
+  | ({ type: "model_retry_wait"; role: string } & RetryWait)
   /**
    * The lead runs on a model that picks a different upstream provider per request (`orcarouter/auto`): every
    * switch starts the prompt cache over. Said once per agent (#238).
@@ -337,6 +341,8 @@ export interface LeadAgentOptions {
    * mark, then the older part is folded once into a handoff note. `false` never folds.
    */
   compaction?: CompactionOptions | false;
+  /** How a failed model request is sent again (`DEFAULT_RETRY_POLICY`). */
+  retry?: Partial<RetryPolicy>;
   /**
    * Progressive tool disclosure (#595): when allowed tools exceed the activation threshold, defer
    * plugin and secondary host tools behind a compact directory and `search_tools`, monotonically
@@ -358,6 +364,8 @@ export class LeadEngineerAgent {
   private readonly commandGuard?: CommandGuard | "none";
   private target: TurnTarget;
   private readonly transport: ModelTransport;
+  /** The running turn's, which its subagents draw on too. */
+  private retries: TurnRetries;
   private readonly policy: PolicyEngine;
   private readonly host?: HostMcpGateway;
   private readonly router?: ModelRouter;
@@ -407,6 +415,7 @@ export class LeadEngineerAgent {
     this.commandGuard = options.commandGuard;
     this.target = options.target;
     this.transport = options.transport;
+    this.retries = { ...DEFAULT_RETRY_POLICY, ...options.retry, used: 0 };
     this.policy = options.policy;
     this.host = options.host;
     this.router = options.router;
@@ -594,6 +603,7 @@ export class LeadEngineerAgent {
   ): Promise<AssistantMessage> {
     this.turnRunning = true;
     this.turn = { id: randomUUID() };
+    this.retries = { ...this.retries, used: 0 };
     try {
       // Before the first request, so what the user said is on disk however the turn ends.
       const role = this.profile.name;
@@ -776,7 +786,7 @@ export class LeadEngineerAgent {
         this.onEvent?.({ type: "optional_fields_dropped", role: this.profile.name, ...info });
       const effortAdjusted = (info: EffortAdjusted) =>
         this.onEvent?.({ type: "effort_adjusted", role: this.profile.name, ...info });
-      const send = (history: NeutralMessage[], onDelta?: (delta: StreamDelta) => void) =>
+      const sendOnce = (history: NeutralMessage[], onDelta?: (delta: StreamDelta) => void) =>
         this.router
           ? this.router.completeForRole(this.profile.name, {
               system,
@@ -802,6 +812,13 @@ export class LeadEngineerAgent {
               onOptionalFieldsDropped: fieldsDropped,
               onEffortAdjusted: effortAdjusted,
             });
+      const send = (history: NeutralMessage[], onDelta?: (delta: StreamDelta) => void) =>
+        withRetries((show) => sendOnce(history, show), {
+          retries: this.retries,
+          onWait: (wait) => this.onEvent?.({ type: "model_retry_wait", role: this.profile.name, ...wait }),
+          ...(onDelta ? { onDelta } : {}),
+          ...(signal ? { signal } : {}),
+        });
       let assistant: AssistantMessage;
       const sentAt = performance.now();
       try {
@@ -1857,6 +1874,8 @@ export class LeadEngineerAgent {
       maxDepth: this.maxSubagentDepth,
       doomLoopThreshold: this.doomLoopThreshold,
       signal,
+      // A review outside any turn has no `parentCallId`, and retries of its own.
+      retries: parentCallId ? this.retries : { ...this.retries, used: 0 },
       ...(onReview ? { onReview } : {}),
       // Subagent tokens are billed to this session too, so they count toward its total and its JSONL record.
       onEvent: (event) => {
@@ -1941,6 +1960,8 @@ export interface SubAgentRunOptions {
   linkedFiles?: LinkedRunFiles;
   /** Folds a long subagent run like the lead's (default on; `false` never folds). */
   compaction?: CompactionOptions | false;
+  /** Shared with the lead, whose turn has one count of retries. */
+  retries?: TurnRetries;
   /** Progressive tool disclosure for large subagent tool surfaces (default threshold-triggered). */
   progressiveTools?: ProgressiveToolsOptions | false;
   artifacts?: Array<{ path: string; content: string }>;
@@ -2067,6 +2088,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
   ];
 
   const maxTurns = options.profile.maxTurns;
+  const retries = options.retries ?? { ...DEFAULT_RETRY_POLICY, used: 0 };
   const rawDoomThreshold = options.doomLoopThreshold ?? DEFAULT_DOOM_LOOP_THRESHOLD;
   const doomThreshold = Math.max(
     2,
@@ -2127,7 +2149,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       options.onEvent?.({ type: "optional_fields_dropped", role: options.profile.name, ...info });
     const effortAdjusted = (info: EffortAdjusted) =>
       options.onEvent?.({ type: "effort_adjusted", role: options.profile.name, ...info });
-    const send = (messages: NeutralMessage[]) =>
+    const sendOnce = (messages: NeutralMessage[]) =>
       options.router
         ? options.router.completeForRole(options.profile.name, {
             system: systemPrompt,
@@ -2151,6 +2173,13 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
             onOptionalFieldsDropped: fieldsDropped,
             onEffortAdjusted: effortAdjusted,
           });
+    const send = (messages: NeutralMessage[]) =>
+      withRetries(() => sendOnce(messages), {
+        retries,
+        onWait: (wait) =>
+          options.onEvent?.({ type: "model_retry_wait", role: options.profile.name, ...wait }),
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
     let reply: AssistantMessage;
     try {
       reply = await send([...history]);

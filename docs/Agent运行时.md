@@ -586,6 +586,106 @@ Claude 另有 [Resumable Messages](https://platform.claude.com/docs/en/build-wit
 
 **没验证**：没有密钥，五家都没有用真实模型跑过，所以不知道：模型接着写时实际会不会重复、改写或加开场白；中转站接不接受 64000 的 `max_tokens`；各网关缺结束原因时发不发 `[DONE]`。打包后的桌面端没有跑过。思考块已经显示过的，续写段的思考在界面上照样显示，重开会话后没有。
 
+## 等模型的上限和重试（2027-01-01）
+
+alma 借鉴清单第 6 项。模型太久没有新内容就停下并说等了多久；忙、断线、限流时自动再试，每次都说一声。
+
+### 改之前（`main` `1d337afd`，本机假服务端走真的官方 SDK）
+
+| 场景 | chat | Responses | Claude | Gemini | Ollama |
+|---|---|---|---|---|---|
+| 半句后不出声，或只发心跳 | 40 s 时还在等（测量到此为止） | 同左 | 同左 | 同左 | 同左 |
+| 一直 529 | 3 次，1.4 s 后报错 | 3 次，1.6 s | 3 次，1.5 s | 1 次 | 1 次 |
+| 一直断线 | 3 次，1.5 s | 3 次，1.3 s | 3 次，1.5 s | 1 次 | 1 次 |
+| 529 带 `retry-after: 20` | 不出声等满 21 s | 没测 | 不出声等满 21 s | 没测 | 没测 |
+| 529 带 `retry-after: 3600` | 不理会，1.5 s 内试完 3 次 | 没测 | 不出声地等（40 s 时还在等） | 没测 | 没测 |
+| 余额用完的 429 | 3 次，1.4 s | 没测 | 没测 | 没测 | 没测 |
+
+310 s 里一个字节都不发（Electron 45.6.1 的 Node 模式跑 `main` 的构建产物）：
+
+- 响应头一直不来：chat 和 Claude 每 300 s 断一次，不出声地再发，919 s、3 次后报错；Ollama 304 s 报错。这是 `fetch` 自己的时限。
+- 响应头先到：三条线路都在 300 到 304 s 报错，Claude 那条是它的 SDK 自己的时限。
+
+### 调研（网页都是 2027-01-01 打开的）
+
+| 问题 | 结论 | 来源 |
+|---|---|---|
+| 多久算太久 | Claude 和 OpenAI 的 SDK 默认超时都是 10 分钟。Claude 的 SDK 另有流开始后 5 分钟无数据就失败的一条，可以关 | [Claude TypeScript SDK](https://platform.claude.com/docs/en/cli-sdks-libraries/sdks/typescript)、两家 SDK 源码 |
+| 思考时发什么 | Claude 用不带文字的事件（如空的 `thinking_delta`）撑住流；Opus 5.6、Sonnet 5.6 的摘要思考完才到。OpenAI 思考期间发什么：未找到官方说明 | [Thinking blocks](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks) |
+| 国内各家 | DeepSeek 排队时发 `: keep-alive`，10 分钟还没开始推理就断开。百炼 300 秒超时。Kimi 非流式 900 秒没有响应时网关回 504。智谱、MiniMax 的时限：未找到官方说明 | [DeepSeek](https://api-docs.deepseek.com/quick_start/rate_limit)、[百炼](https://help.aliyun.com/zh/model-studio/error-code)、[Kimi](https://platform.kimi.com/docs/api/errors) |
+| 本机模型 | 装载要多久：未找到官方说明。Ollama 队列满时回 503 | [Ollama FAQ](https://docs.ollama.com/faq) |
+| 试几次、隔多久 | OpenAI 的示例是最多 6 次、间隔 1 到 60 s、带抖动，并要求只有一层重试、同时限次数和总时间。Gemini 建议约 1 s 起翻倍、加抖动、设上限 | [OpenAI 错误码](https://developers.openai.com/api/docs/guides/error-codes)、[OpenAI 示例](https://developers.openai.com/cookbook/examples/how_to_handle_rate_limits)、[Gemini](https://aistudio.google.com/docs/troubleshooting) |
+| 哪些能再试 | Claude 的 SDK 重试连接错误、408、409、429、5xx，听 `x-should-retry`。流里报的错 SDK 不重试；流中途断开时不报错，要自己看有没有 `message_stop` | [Claude errors](https://platform.claude.com/docs/en/api/errors) |
+| 哪些再试没用 | 余额或消费上限用完。百炼的 `insufficient_quota` 例外：也可能只是每分钟限流。OpenAI、Groq 的每分钟限流话里带充值页的链接（`…/account/billing`），不能凭 `billing` 一个词就当没钱 | [OpenAI 限流](https://developers.openai.com/api/docs/guides/rate-limits)、百炼同上、[OpenAI 原话](https://community.openai.com/t/rate-limit-reached-for-gpt-4o-mini-when-5-dollar-on-account/1059860) |
+| Gemini 要等多久 | 写在错误正文的 `retryDelay` 里，官方文档里没找到。一天的额度用完时也写（社区帖里是 1 s），等了没用，要看 `quotaId` 里有没有 `PerDay`。应答没标成 JSON 时，Google 的 SDK 把正文再包一层字符串 | [社区帖](https://discuss.ai.google.dev/t/429-errors-despite-waiting-after-retrydelay/96899)、[gemini-cli 的判断](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/utils/googleQuotaErrors.ts)、SDK 源码 `throwErrorIfNotOK` |
+| Ollama 装不下模型 | 回 500，话里是 `model requires more system memory` 或 `unable to load full model on GPU`，再试也一样 | [Ollama 源码](https://github.com/ollama/ollama/blob/main/server/routes.go) `scheduleError`、`server/sched.go` |
+
+### 上限（`models/stall.ts`）
+
+- **云端 10 分钟，本机和局域网 60 分钟**（环回、私网、链路本地地址，`localhost`、`.local`）。连续这么久没有新内容就关掉请求，抛 `ModelStalledError`。60 分钟是自己定的：停止键一直能用，误停一个正在装载的大模型代价更大。本机上转发到云端的网关也按 60 分钟。
+- **算内容的**：正文、思考、工具参数；Claude 任何 `content_block*` 事件，含空的思考增量。**不算的**：注释行、`ping`、`response.created` 和 `in_progress`、空的首块。
+- 不流式的请求（子助手）管整条回复。
+- 只给请求计时：工具执行、等人确认时没有请求在跑。
+- **停顿不重发**：同一个模型已经等满了时间。配了备用模型的，路由跳过这个模型剩下的密钥，直接换过去。
+- `fetch` 的 300 s 和两家 SDK 自己的时限都关掉，只剩这一条。做法是给请求套一层，转交给进程自己的 `dispatcher`，时限写 0；用户给 Node 设的代理（`NODE_USE_ENV_PROXY`）照用。哪天拿不到这个 `dispatcher`，请求立刻失败，不会干等到上限。
+
+没有加 `undici` 依赖，因为版本对不上就全坏。实测（本机假服务端）：
+
+| | Node 24.10.0（内置 undici 7.16.0） | Electron 45.6.1（Node 24.23.0，undici 7.30.2） |
+|---|---|---|
+| npm `undici` 7.30.5 的 `Agent` | 能用 | 能用 |
+| npm `undici` 8.14.1 的 `Agent` | 每个请求都失败，`UND_ERR_INVALID_ARG` | 同左 |
+| 套一层进程自己的 `dispatcher` | 能用 | 能用 |
+| 310 s 没有一个字节（头晚到、体晚到各一次） | chat、Claude、Ollama 都收到回复，各 1 次请求 | 同左 |
+| 同上，头晚到，直连和经本机假代理（`NODE_USE_ENV_PROXY=1`）各一次 | chat、Claude、Gemini、Ollama 都收到回复，各 1 次请求 | 同左 |
+
+### 重试（`models/retry.ts`）
+
+SDK 自带的重试关掉：它们等的时候什么都不说。只留这一层，主程和子助手一样。
+
+- **试的**：408、409、429、5xx、网络断开或解析不到、代理没接通、流没说完就结束、流里报的过载和服务端错误；`x-should-retry` 优先。
+- **不试的**：正文或思考已经给人看过的（再发会在半句后面接一份完整回答）；余额或一天的额度用完；没人监听的地址（Ollama 没开）；内存装不下的本机模型；停顿。
+- **只来过工具参数就断线的会重发**：界面上什么都没出现，工具也还没执行，不会重复输出。已经生成的那部分厂商可能照样计费，次数受下面三道上限管。
+- **间隔**：1、2、4、8、16 s，各向下抖动一半以内；服务端给了 `retry-after`、`retry-after-ms` 或 `retryDelay` 就至少等那么久。要求超过 60 s 的不等，直接说要等多久。
+- **三道上限**：一个请求最多 6 次；第一次发出 5 分钟后不再重发；一轮连同子助手最多重试 10 次。后两个数是自己定的。
+- 每次重试前发 `model_retry_wait` 事件，桌面端写成一行提示。停止键同时打断请求和间隔。
+- 试满了还是不行，桌面端（`model-errors.ts`）按同一个原因说：对方正忙、对方的服务出错了、连接断了，和前面的提示对得上；英文原话只在「技术细节」里。
+
+### 最坏情况
+
+设每个模型有 K 把密钥，连备用共 M 个模型。桌面端现在 K = M = 1（设置里每家一把密钥，没有备用模型）。
+
+| | 一般 | 桌面端 |
+|---|---|---|
+| 同一个请求发几次 | 6 × K × M | 6 |
+| 重试的间隔合计 | 不到 31 s；服务端要求等待时不到 5 分钟 | 同左 |
+| 从第一次发出到放弃 | 5 分钟 + 最后一圈。一圈里每个模型停顿最多 10 分钟 | 15 分钟（本机模型 65 分钟） |
+| 一轮最多多发几次 | 10 × K × M | 10 |
+| 一轮里所有间隔合计 | 最多 10 分钟 | 同左 |
+
+- 停顿过的那一圈已经超过 5 分钟，所以不会再来第二圈。
+- chat 线路遇到不认识可选字段的网关（400），每次多发最多 2 次；400 本身不重试。
+- 只要一直有新内容，请求就不限时长。
+
+### 对别处的影响
+
+- **提示缓存**：重发的请求体逐字节相同，前缀不变。
+- **折叠**：「太长」的 400 不重试，照旧折叠后再发；次数按整轮算，不因为折叠归零。
+- **续写**：续写的请求同样重试。续写段只要来过文字就不重发，已经显示的保留，标「回复中断了」。
+- **路由**：全部失败时抛最快能再试的那个错误，免得备用模型的长等待挡住主模型。
+- **流程编排**（#655，`workflow/runner.ts`）：每一步就是一个子助手，上限、重试、提示、停止都同样有效。流程的预算按请求算，重发不另算一次（失败的请求没有用量）。每一步各有自己的 10 次重试，不跨步合计：一步试满仍失败，流程就停下等人，不会一直往下试。流程现在还没有界面入口。
+- **账本**：重试的时间算进那一步的 `ms`。停顿记 `failed`，`message` 写等了多久。
+
+### 实现记录
+
+- 关掉 SDK 重试后会变差、已经补上的：409；流里报的错；`ENOTFOUND` 这类网络错误（藏在 `cause` 里）。Gemini 和 Ollama 原来一次都不重试，现在一样重试。
+- 改之后实测（同一套假服务端）：一直 529 或断线，五条线路都是 6 次、19–26 s，每次有提示；`retry-after: 20` 时 6 次、39 s；`retry-after: 3600` 和余额用完，1 次，0.1 s 内报错；没人监听 0.1 s 内报错。
+- 顺带修了一处：chat 网关先因可选字段回 400、去掉后回 529 时，原来报旧的 400，现在报 529。
+- 审查时实测后补的：Gemini 的 `retryDelay` 被包进字符串时认不出，当成没钱；它一天的额度用完还按 1 s 重试；OpenAI 每分钟限流的话里有 `account/billing` 链接，当成没钱不重试；缺权限（`insufficient permissions`）和缺资源也当成没钱；代理没接通（`UND_ERR_ABORTED`）不重试，SDK 原来会试；重试完仍失败时，界面说的是「出了没有料到的错，把技术细节发给维护者」。
+- 测试：`tests/wait-and-retry.test.ts`（110 项，五条线路）、桌面端 `model-errors.test.ts`、真窗口 `chat-ui.spec.ts`；流程编排的一条在 `tests/workflow-runner.test.ts`。46 处逐一改坏，都有测试变红；其中 3 处第一遍没红（Responses 每个事件都算内容、没人监听也重试、子助手自己另算次数），补了测试再验的。审查时另改坏 23 处，也都变红。
+- **没验证**：没有密钥，任何真实模型都没跑过，所以不知道各家长思考时多久来一次内容、限流时实际给不给 `retry-after`；真实的代理软件（只用本机假代理试过）；打包后的应用；真的等满 10 分钟和 60 分钟（测试里把上限调短）。
+- **没做**：正文写到一半停住时，界面在 10 分钟内没有提示。代理接了连接又马上掐断时，Node 自己的 `fetch` 会一直重连、不报错（6 s 连了一万次，不套 `dispatcher` 也一样），只能等到上限才停。
+
 ## 密钥不进模型和会话文件（2026-12-25）
 
 **原来**：项目里 `.env`、`config.json` 的密钥被读到、被命令打印出来、或用户直接打字输入时，原样发给模型，原样写进 `.nexteda/sessions/*.jsonl`。桌面端只抹发给窗口的文字。#499 只管应用自己的密钥进不了命令。

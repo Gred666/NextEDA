@@ -2,6 +2,7 @@
 // 只引用运行时的类型（不进产物），所以单测用假 Agent 就能测取消、并发、出错的各种路径。
 import {
   type AgentEvent,
+  type RetryReason,
   repeatedFailureReply,
   secretValues,
   stepLimitReply,
@@ -326,6 +327,13 @@ function record(replay: TurnReplay[], message: TurnReplay): void {
   }
 }
 
+const RETRY_REASONS: Record<RetryReason, string> = {
+  rate_limit: "模型说请求太频繁",
+  overloaded: "模型服务正忙",
+  server_error: "模型服务出错了",
+  connection: "和模型的连接断了",
+};
+
 export function toTurnEvent(event: AgentEvent): TurnEvent | undefined {
   switch (event.type) {
     case "text_delta":
@@ -357,6 +365,10 @@ export function toTurnEvent(event: AgentEvent): TurnEvent | undefined {
             ? repeatedFailureReply(event.repeats)
             : `子助手的同一个操作连续失败了 ${event.repeats} 次，已经让它停下。`,
       };
+    case "model_retry_wait": {
+      const waits = `${RETRY_REASONS[event.reason]}，${event.seconds} 秒后再试（第 ${event.attempt} 次）。`;
+      return { kind: "notice", text: event.role === LEAD_ROLE ? waits : `子助手在等：${waits}` };
+    }
     case "step_limit_reached":
       return {
         kind: "notice",

@@ -121,10 +121,19 @@ export {
   UNKNOWN_MODEL_WINDOW,
 } from "./models/registry.js";
 export {
+  DEFAULT_RETRY_POLICY,
+  isAbortError,
+  isOutOfCredit,
+  isRetryableProviderError,
+  isTooBigToLoad,
+  type RetryPolicy,
+  type RetryReason,
+  retryDelayMs,
+  retryReason,
+} from "./models/retry.js";
+export {
   type AgentRole,
   estimateHistoryChars,
-  isAbortError,
-  isRetryableProviderError,
   ModelRouter,
   type ModelRouterOptions,
   parseModelSpec,
@@ -132,6 +141,7 @@ export {
   type RouteTarget,
   type RoutingConfig,
 } from "./models/router.js";
+export { DEFAULT_WAIT_LIMITS, ModelStalledError, type WaitLimits } from "./models/stall.js";
 export type {
   AssistantBlock,
   AssistantMessage,

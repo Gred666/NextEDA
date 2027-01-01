@@ -1,5 +1,5 @@
 // 本机假的 Anthropic 网关：说真的 SSE 协议，官方 SDK 照常往返。按最后一句用户话的内容决定怎么回：
-//   含「欠费」或密钥为 bad-key：回错误；含「写很长」：写到一半撞输出上限，请它接着写时写完；含「慢」：每 40 ms 吐一个字，吐不完，用来测中途取消；其余：回「收到：」加原话，分三段吐。
+//   含「欠费」或密钥为 bad-key：回错误；含「忙」：头两次回 529，含「一直忙」每次都回；含「写很长」：写到一半撞输出上限，请它接着写时写完；含「慢」：每 40 ms 吐一个字，吐不完，用来测中途取消；其余：回「收到：」加原话，分三段吐。
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -118,7 +118,10 @@ export async function startGateway(script?: Script): Promise<Gateway> {
                 type: "invalid_request_error",
                 message: "Your credit balance is too low to access the API",
               }
-            : undefined;
+            : lastUserText(body).includes("一直忙") ||
+                (lastUserText(body).includes("忙") && requests.length <= 2)
+              ? { status: 529, type: "overloaded_error", message: "Overloaded" }
+              : undefined;
       if (failure) {
         res.writeHead(failure.status, { "content-type": "application/json" });
         res.end(JSON.stringify({ type: "error", error: { type: failure.type, message: failure.message } }));

@@ -168,6 +168,34 @@ test("停止：同一个位置的按钮变成停止，点了回复停在半截�
   await app.close();
 });
 
+test("模型忙：每次重试前说一声，接通后照常回；等着的时候停止立刻有效", async () => {
+  const { app, page } = await launch();
+  const log = pane(page).getByRole("log");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+  await box(page).fill("你忙吗");
+  await box(page).press("Enter");
+  await expect(log).toContainText("模型服务正忙，1 秒后再试（第 2 次）。");
+  await expect(log).toContainText(/模型服务正忙，[12] 秒后再试（第 3 次）。/);
+  await expect(log).toContainText("收到：你忙吗");
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  await shot(page, "retry");
+  if (SHOTS) {
+    await page.setViewportSize({ width: 480, height: 720 });
+    await shot(page, "retry-narrow");
+  }
+
+  await box(page).fill("一直忙");
+  await box(page).press("Enter");
+  // 第 4 次之前要等 2 到 4 秒
+  await expect(log).toContainText("后再试（第 4 次）。");
+  await shot(page, "retry-waiting-narrow");
+  const sent = gateway.requests.length;
+  await page.getByRole("button", { name: "停止" }).click();
+  await expect(log).toContainText("已停止", { timeout: 1_500 });
+  expect(gateway.requests).toHaveLength(sent);
+  await app.close();
+});
+
 test("杀掉 Worker：窗口不崩，出现退出提示和重新启动；重启后对话恢复、能接着说", async () => {
   const { app, page } = await launch();
   await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
