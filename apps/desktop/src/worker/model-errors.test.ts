@@ -89,6 +89,41 @@ describe("等模型和重试", () => {
     expect(explainModelError(busy("3600", "check your billing details"), "gemini", "m").message).toContain(
       "要求 60 分钟后才能再试",
     );
+    expect(explainModelError(busy("18000", "rate limited"), "openai", "m").message).toContain(
+      "要求 5 小时后",
+    );
+  });
+
+  it("再试过还是不行：说是对方忙、对方出错还是断线，不说成没料到的错", () => {
+    const say = (err: unknown) => explainModelError(err, "openai", "m");
+    const busy = "OpenAI 正忙，没能答完。过几分钟再发一次，或到设置里换模型。";
+    expect(say(http(529, "529 Overloaded"))).toMatchObject({ message: busy, action: "open-settings" });
+    // 流里报的错没有状态码；运行记录里读回来的只剩文字
+    expect(say(new Error("Overloaded (type: overloaded_error)")).message).toBe(busy);
+    expect(say(Object.assign(new Error("Rate limited"), { code: 429 })).message).toContain("请求太频繁");
+
+    const broken = "这一轮没有做完。OpenAI 的服务出错了。过几分钟再发一次。";
+    expect(say(http(504, "504 Gateway Timeout")).message).toBe(broken);
+    expect(say(Object.assign(new Error("Provider disconnected"), { code: 502 })).message).toBe(broken);
+
+    const cut = "这一轮没有做完。和 OpenAI 的连接断了。再发一次。";
+    expect(say(new TypeError("terminated")).message).toBe(cut);
+    expect(say(new Error("Anthropic stream ended without a message_stop event.")).message).toBe(cut);
+  });
+
+  it("本机装不下的模型：说内存不够", () => {
+    const err = http(500, "model requires more system memory (8.0 GiB) than is available (5.2 GiB)");
+    expect(explainModelError(err, "custom", "big:70b").message).toBe(
+      "内存不够，装不下模型「big:70b」。关掉占内存的程序再试，或到设置里换小一点的模型。",
+    );
+  });
+
+  it("文字里碰巧带 billing、insufficient、timeout 的错，不说成没钱或超时", () => {
+    const say = (status: number, message: string) =>
+      explainModelError(http(status, message), "openai", "m").message;
+    expect(say(401, "You have insufficient permissions for this operation.")).toContain("拒绝了这个密钥");
+    expect(say(429, "Rate limit reached. See https://a.test/account/billing.")).toContain("请求太频繁");
+    expect(say(400, "Unknown parameter: 'timeout'")).toContain("OpenAI 没有接受这次请求（HTTP 400）");
   });
 
   it("每次重试一行提示，子助手的写明是谁在等", () => {
