@@ -58,6 +58,12 @@ SDK 默认自己重试 2 次，等的时候什么都不说；外面再包一层�
 
 守它的测试：`packages/agent-runtime/tests/wait-and-retry.test.ts` 的 `six tries in all, each pause up to twice the one before`
 
+## 厂商的限流话里也有 `billing`、`quota`（2027-01-01）
+
+凭一个词判断「没钱了」会两头错。OpenAI 和 Groq 的每分钟限流，话里带着充值页的链接 `…/account/billing`；Gemini 的每分钟限流写的是「exceeded your current quota」；`insufficient` 还会是缺权限、缺资源。反过来，Gemini 一天的额度用完，也照样给 `retryDelay: "1s"`。当成没钱，就不重试，还叫人去充值；当成限流，就白等。改 `isOutOfCredit`、`retryDelayMs` 里的词，先把厂商的原话加进测试。
+
+守它的测试：`packages/agent-runtime/tests/wait-and-retry.test.ts` 的 `what the vendors write when the account is used up`
+
 ## 宿主读不到 `.nexteda/`，落盘的工具输出要运行时自己读回
 
 #237 里写「落盘后用 `workspace_read_file` 分片读」，实测不成立：宿主的文件列表与读取一律拒绝 `.nexteda`（`workspace.rs`），只读模式的落盘目录又在应用缓存里。运行时必须自带读回工具（`read_tool_output`），并且只在调用方的工具白名单里确有这个工具时才落盘，否则模型拿到路径也读不了。
