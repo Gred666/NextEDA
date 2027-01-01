@@ -58,6 +58,7 @@ const stage = (board: ChatBoard | null) =>
       offline: false,
       hasProject: true,
       shown: { pages: {}, latest: null },
+      flows: { items: [], workflows: null, models: null, act: () => {} },
       pageLink: { desk: new PageDesk(), open: () => {}, call: () => {} },
       wanted: null,
       onAuthorize: () => {},

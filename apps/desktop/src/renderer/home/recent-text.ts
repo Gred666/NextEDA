@@ -1,6 +1,7 @@
 // 首页「最近的项目」用到的纯函数：状态怎么从对话里看出来、状态和时间怎么写。
 import type { RecentStatus } from "../../shared/project";
 import type { ChatState } from "../chat/chat-state";
+import { askingStep } from "../flow/words";
 
 export const STATUS_TEXT: Record<RecentStatus, string> = {
   new: "还没聊过",
@@ -17,7 +18,8 @@ export function chatStatus(state: ChatState): RecentStatus | null {
   if (agents.some((i) => i.parts.some((p) => p.type === "decision" && p.state === "pending"))) {
     return "waiting";
   }
-  if (state.activeTurnId !== null) return "working";
+  if (askingStep(state.workflows)) return "waiting";
+  if (state.activeTurnId !== null || state.workflows?.busy) return "working";
   const last = agents.at(-1);
   if (!last) return null;
   return last.status === "failed" ? "failed" : last.status === "aborted" ? "stopped" : "answered";

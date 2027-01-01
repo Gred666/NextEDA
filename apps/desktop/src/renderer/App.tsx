@@ -5,8 +5,10 @@ import type { SettingsView } from "../shared/settings";
 import styles from "./App.module.css";
 import { type HostView, hostLabel, hostView } from "./board/labels";
 import { ChatPane } from "./chat/ChatPane";
+import { canSend, shownPhase } from "./chat/chat-state";
 import { useAgentChat } from "./chat/useAgentChat";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { useFlowFocus } from "./flow/focus";
 import { Guide } from "./guide/Guide";
 import { type GuideActionId, guideSteps } from "./guide/steps";
 import { Recent } from "./home/Recent";
@@ -54,10 +56,25 @@ export function App() {
   useEffect(() => {
     if (lastDir.current !== undefined && lastDir.current !== dir) {
       forgetProject(lastDir.current !== null);
+      useFlowFocus.getState().forget();
       setWantedPage(null);
     }
     lastDir.current = dir;
   }, [dir, forgetProject]);
+
+  // 有哪些流程、上次有没有没跑完的：打开项目时看一遍；回到窗口、翻到流程页时文件可能改过，再看一遍
+  const { flow } = chat;
+  const flowOpened = useFlowFocus((s) => s.opened);
+  const flowTurn = useFlowFocus((s) => s.turn);
+  const canLoad = shownPhase(chat.state) === "ready" && typeof dir === "string";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 换了项目、又点开一次都要重新读
+  useEffect(() => {
+    if (!canLoad) return;
+    const load = () => flow({ do: "load" });
+    load();
+    window.addEventListener("focus", load);
+    return () => window.removeEventListener("focus", load);
+  }, [canLoad, dir, flow, flowTurn]);
 
   // 会换掉助手进程的动作都经这里：有一轮在跑就先问
   const gate = useStopGate(chat, project);
@@ -95,6 +112,7 @@ export function App() {
     chat.state.shown.latest !== null ||
     wantedPage !== null ||
     chat.state.parts !== null ||
+    (flowOpened && project.dir !== null) ||
     (chat.state.board?.snapshot?.evidence.length ?? 0) > 0 ||
     (chat.state.board?.snapshot?.logProblems.length ?? 0) > 0;
 
@@ -130,6 +148,19 @@ export function App() {
               打开项目文件夹
             </button>
           )
+        )}
+        {/* 右边还没分出来时没有「流程」那一页可点 */}
+        {project.dir !== null && !hasStage && (
+          <button
+            type="button"
+            className={styles.open}
+            onClick={() => {
+              setShopOpen(false);
+              useFlowFocus.getState().open({ at: "list" });
+            }}
+          >
+            流程
+          </button>
         )}
         <HostStatus host={host} hasProject={project.dir !== null} />
         <button
@@ -216,15 +247,12 @@ export function App() {
               figure={chat.state.figure}
               board={chat.state.board}
               parts={chat.state.parts}
-              onRedo={
-                chat.state.worker.phase === "ready" && chat.state.activeTurnId === null && !keyMissing
-                  ? () => chat.send(REDO)
-                  : undefined
-              }
+              onRedo={canSend(chat.state) && !keyMissing ? () => chat.send(REDO) : undefined}
               offline={chat.state.worker.phase !== "ready"}
               hasProject={project.dir !== null}
               actions={actions}
               shown={chat.state.shown}
+              flows={{ ...chat.state, act: flow }}
               pageLink={chat.pageLink}
               wanted={wantedPage}
               onAuthorize={chat.authorizePlugin}

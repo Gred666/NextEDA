@@ -5,6 +5,7 @@ import type {
   DecisionRequest,
   DiffImage,
   ExportStatus,
+  ModelsReport,
   PageResult,
   PartFact,
   RoleProblem,
@@ -19,6 +20,7 @@ import type {
 } from "../../shared/agent-protocol";
 import type { Paste } from "../../shared/paste";
 import type { ShopState } from "../../shared/plugin-shop";
+import { isOver, type WorkflowRunNow, type WorkflowsState } from "../../shared/workflows";
 
 export type AgentPart =
   | { type: "text"; text: string }
@@ -62,6 +64,8 @@ export type ChatItem =
       /** 失败多半要去设置里改：界面给一个「打开设置」 */
       action?: "open-settings";
     }
+  /** 跑了一次流程，`id` 是它的 `runId`；跟着最新的状态走。`cut`：助手进程没了，停在这里 */
+  | { kind: "flow"; id: string; run: WorkflowRunNow; cut?: true }
   /** 带 `mark` 的是上一轮没做完的那一句，画成和一轮的结局一样 */
   | { kind: "note"; id: string; text: string; mark?: UnfinishedTurn["mark"] };
 
@@ -107,6 +111,10 @@ export interface ChatState {
   roleProblems: RoleProblem[];
   /** 现在这个助手进程里，「看不了图」已经说到几张 */
   imagesSaid: Readonly<Record<string, number>>;
+  /** 流程：有哪些、这一次跑到哪了；现在这个助手进程还没说过是 null */
+  workflows: WorkflowsState | null;
+  /** 各家有哪些模型；还没读到是 null */
+  models: ModelsReport | null;
   /** 导出交付包的进度和结果（最近一次） */
   exportStatus: ExportStatus | null;
 }
@@ -151,6 +159,8 @@ export const initialChatState: ChatState = {
   shop: null,
   roleProblems: [],
   imagesSaid: {},
+  workflows: null,
+  models: null,
   exportStatus: null,
 };
 
@@ -174,16 +184,20 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "authorize":
       return { ...state, authorizeError: null };
     case "forget-project": {
-      if (!action.chat) return { ...state, board: null, parts: null, shown: NOTHING_SHOWN, figure: null };
-      return {
+      const cleared = {
         ...state,
-        items: [],
-        activeTurnId: null,
-        cancelling: false,
+        workflows: null,
         board: null,
         parts: null,
         shown: NOTHING_SHOWN,
         figure: null,
+      };
+      if (!action.chat) return cleared;
+      return {
+        ...cleared,
+        items: [],
+        activeTurnId: null,
+        cancelling: false,
       };
     }
     case "cancel":
@@ -200,8 +214,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 export const shownPhase = (state: ChatState): WorkerState["phase"] =>
   state.worker.phase === "ready" && !state.synced ? "starting" : state.worker.phase;
 
-/** 可以发新的一轮：接上了就绪的 Worker 且没有正在跑的 */
-export const canSend = (state: ChatState) => shownPhase(state) === "ready" && state.activeTurnId === null;
+/** 可以发新的一轮：接上了就绪的 Worker，没有正在跑的一轮，也没有流程在跑 */
+export const canSend = (state: ChatState) =>
+  shownPhase(state) === "ready" && state.activeTurnId === null && !state.workflows?.busy;
 
 /** 导出进行中时助手进程没了，结果再也不会来：不能一直写「正在导出」。宿主是整份写好再改名的，不会留下半个文件 */
 function exportLost(status: ExportStatus | null): ExportStatus | null {
@@ -214,10 +229,24 @@ function exportLost(status: ExportStatus | null): ExportStatus | null {
     : status;
 }
 
+/** 没跑完的流程停在这里了 */
+const cutOff = (items: ChatItem[]): ChatItem[] =>
+  items.some((i) => i.kind === "flow")
+    ? items.map((i) => (i.kind === "flow" && !isOver(i.run) ? { ...i, cut: true as const } : i))
+    : items;
+
 function onWorker(before: ChatState, worker: WorkerState): ChatState {
   if (worker.phase === "ready") return { ...before, worker };
-  // 插件页、角色文件是旧进程读的，新进程要重新读
-  const state = { ...before, shop: null, roleProblems: [], imagesSaid: {} };
+  // 插件页、角色文件、流程是旧进程读的，新进程要重新读；没跑完的流程停在这里，以后从流程页接着跑
+  const state = {
+    ...before,
+    shop: null,
+    roleProblems: [],
+    workflows: null,
+    models: null,
+    imagesSaid: {},
+    items: cutOff(before.items),
+  };
   // 「正在启动」只在换新进程时出现（打开项目、信任、改设置、手动重启）：旧进程连同它手里的一轮都没了
   const hasPending = state.items.some(
     (i) => i.kind === "agent" && i.parts.some((p) => p.type === "decision" && p.state === "pending"),
@@ -292,6 +321,12 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
   if (message.type === "plugin/authorize-failed") return { ...state, authorizeError: message.message };
   if (message.type === "shop") return { ...state, shop: message.state };
   if (message.type === "roles") return { ...state, roleProblems: message.problems };
+  if (message.type === "models") {
+    const { type: _, ...models } = message;
+    return { ...state, models };
+  }
+  if (message.type === "workflows")
+    return { ...state, workflows: message.state, items: withRun(state.items, message.state.run) };
   if (message.type === "export") return { ...state, exportStatus: message.status };
   if (message.type === "decision/request") return onDecisionRequest(state, message);
   if (message.type === "decision/closed")
@@ -361,6 +396,15 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
         ? {}
         : state.imagesSaid,
   };
+}
+
+/** 这一次的流程在对话里占一条：第一次见到时加在最后，以后就地更新 */
+function withRun(items: ChatItem[], run: WorkflowRunNow | undefined): ChatItem[] {
+  if (!run) return items;
+  const item: ChatItem = { kind: "flow", id: run.runId, run };
+  return items.some((i) => i.id === item.id)
+    ? items.map((i) => (i.id === item.id ? item : i))
+    : [...items, item];
 }
 
 type NoticeLine = Extract<AgentPart, { type: "notice" }>;
@@ -541,17 +585,19 @@ function onHello(state: ChatState, hello: ServerMessage & { type: "hello" }): Ch
   const synced = { ...state, synced: true, restarted: false };
   if (state.activeTurnId) return synced;
   const note: ChatItem[] = unfinished ? [{ kind: "note", id: "h-unfinished", ...unfinished }] : [];
-  const past = [...restored(transcript), ...note];
+  // 流程不在存下来的对话里：界面上还留着的接在后面
+  const flows = state.items.filter((i) => i.kind === "flow");
+  const past = [...restored(transcript), ...note, ...flows];
   if (running) return replayed({ ...synced, items: past }, running);
   if (transcript.length > 0) return { ...synced, items: past };
   // 对话是空的，界面上却有说过的话：换了进程，那些话没保存，新的助手不知道
-  if (state.items.some((i) => i.kind !== "note")) {
+  if (state.items.some((i) => i.kind !== "note" && i.kind !== "flow")) {
     const last = state.items.at(-1);
     const told = last?.kind === "note" && last.text === FORGOTTEN;
     const line: ChatItem[] = told ? [] : [{ kind: "note", id: `n${state.noteSeq}`, text: FORGOTTEN }];
     return { ...synced, items: [...state.items, ...line], noteSeq: state.noteSeq + line.length };
   }
-  return { ...synced, items: note };
+  return { ...synced, items: past };
 }
 
 function applyEvent(

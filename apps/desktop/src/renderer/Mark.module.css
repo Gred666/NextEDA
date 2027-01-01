@@ -14,8 +14,17 @@
 
 .none,
 .progress,
-.off {
+.off,
+.done {
   color: var(--color-on-surface-variant);
+}
+
+.ask {
+  color: var(--color-on-surface);
+}
+
+.wait {
+  color: var(--color-on-surface-muted);
 }
 
 /* 覆盖条：只说规则跑到了多少，不说好坏，不用 ● 和绿色 */

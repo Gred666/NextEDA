@@ -1,8 +1,12 @@
 import { type CSSProperties, type KeyboardEvent, useState } from "react";
 import type { BoardEvidence, ChatBoard } from "../../shared/agent-protocol";
 import { explainProblem } from "../../shared/problem";
+import { isOver, type WorkflowAction } from "../../shared/workflows";
 import type { ChatState, Figure } from "../chat/chat-state";
 import type { PageLink } from "../chat/useAgentChat";
+import { Flows } from "../flow/Flows";
+import { useFlowFocus } from "../flow/focus";
+import { runSaid } from "../flow/words";
 import { Mark } from "../Mark";
 import { PageFrame } from "../page/PageFrame";
 import { clock } from "../project/ProjectMenu";
@@ -21,11 +25,13 @@ const TABS = [
   ["bom", "物料"],
   ["chk", "检查"],
 ] as const;
-/** 桌面端自己的四页，或者插件页面的地址 */
-export type Tab = (typeof TABS)[number][0] | `ui://${string}`;
+/** 打开了项目才有 */
+const FLOW_TAB = ["flow", "流程"] as const;
+/** 桌面端自己的页，或者插件页面的地址 */
+export type Tab = (typeof TABS)[number][0] | "flow" | `ui://${string}`;
 
 /**
- * 右边的图和结论：原理图、PCB、物料、检查四页，后面跟着插件带的页，下面一行状态。只放真实数据：
+ * 右边的图和结论：原理图、PCB、物料、检查四页，打开了项目还有流程，后面跟着插件带的页，下面一行状态。只放真实数据：
  * 现在图只来自决策卡的改前改后渲染图，检查来自宿主记的证据；没有的照实说没有。
  */
 export function Stage({
@@ -37,6 +43,7 @@ export function Stage({
   hasProject,
   actions,
   shown,
+  flows,
   pageLink,
   wanted,
   onAuthorize,
@@ -50,6 +57,7 @@ export function Stage({
   hasProject: boolean;
   actions: ProjectActions;
   shown: ChatState["shown"];
+  flows: Pick<ChatState, "items" | "workflows" | "models"> & { act: (action: WorkflowAction) => void };
   pageLink: PageLink;
   /** 用户在项目菜单里点开的插件页面；每点一次是一个新对象 */
   wanted: { uri: string } | null;
@@ -61,9 +69,13 @@ export function Stage({
   );
   const tabs: readonly (readonly [Tab, string])[] = [
     ...TABS,
+    ...(hasProject ? [FLOW_TAB] : []),
     ...pages.map((page) => [page.uri, page.title] as const),
   ];
-  const [chosen, setTab] = useState<Tab>(figure ? "sch" : "chk");
+  // 还没有图就点开了流程：右边是为它分出来的
+  const flowTurn = useFlowFocus((s) => s.turn);
+  const flowOpened = useFlowFocus((s) => s.opened);
+  const [chosen, setTab] = useState<Tab>(flowOpened ? "flow" : figure ? "sch" : "chk");
   // 插件停用或卸掉了，它的页就没了
   const tab = tabs.some(([key]) => key === chosen) ? chosen : "chk";
   // 打开过的插件页面留着，翻回来不用重新加载
@@ -94,6 +106,17 @@ export function Stage({
     setHeard(turn);
     setTab("sch");
   }
+  // 对话里点了流程的一步
+  const [heardFlow, setHeardFlow] = useState(flowTurn);
+  if (flowTurn !== heardFlow) {
+    setHeardFlow(flowTurn);
+    setTab("flow");
+  }
+  const run = flows.workflows?.run;
+  const runs = new Map(flows.items.flatMap((i) => (i.kind === "flow" ? [[i.id, i] as const] : [])));
+  // 打开过就留着：翻到图上看一眼再回来，填了一半的还在
+  const [flowSeen, setFlowSeen] = useState(false);
+  if (tab === "flow" && !flowSeen) setFlowSeen(true);
   const evidence = board?.snapshot?.evidence ?? [];
   const worst = worstMark(board?.snapshot ?? null);
   // 检查页左边还看得见图
@@ -141,6 +164,7 @@ export function Stage({
             >
               {name}
               {key === "chk" && worst && <Mark kind={worst} />}
+              {key === "flow" && run && !isOver(run) && <Mark kind={runSaid(run).mark} />}
             </button>
           ))}
           {/* 当前页指示条：每格等宽，只平移，换页时用弹簧滑过去 */}
@@ -179,7 +203,10 @@ export function Stage({
           aria-labelledby="stage-tab-sch"
           aria-hidden={(tab !== "sch" && !beside) || undefined}
         >
-          <Schematic figure={figure} evidence={evidence} active={tab === "sch" || beside} listed={beside} />
+          {/* 没有图时只是一句话，别从淡入的那一页底下透出来 */}
+          {(figure || tab === "sch" || beside) && (
+            <Schematic figure={figure} evidence={evidence} active={tab === "sch" || beside} listed={beside} />
+          )}
         </div>
         {pages
           .filter((page) => opened.includes(page.uri))
@@ -205,7 +232,24 @@ export function Stage({
               />
             </div>
           ))}
-        {tab !== "sch" && !tab.startsWith("ui://") && (
+        {hasProject && (flowSeen || tab === "flow") && (
+          <div
+            id="stage-panel-flow"
+            className={styles.panel}
+            role="tabpanel"
+            aria-labelledby="stage-tab-flow"
+            hidden={tab !== "flow"}
+          >
+            <Flows
+              state={flows.workflows}
+              runs={runs}
+              models={flows.models}
+              offline={offline}
+              act={flows.act}
+            />
+          </div>
+        )}
+        {tab !== "sch" && tab !== "flow" && !tab.startsWith("ui://") && (
           <div
             key={tab}
             id={`stage-panel-${tab}`}

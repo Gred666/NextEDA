@@ -633,8 +633,57 @@ describe("chatReducer", () => {
 describe("还没用到的消息", () => {
   it("不改动对话状态", () => {
     const before = run([ready]);
-    const message = { type: "models", providers: [] } as unknown as ServerMessage;
+    const message = { type: "以后才有的" } as unknown as ServerMessage;
     expect(chatReducer(before, { type: "server", messages: [message] })).toBe(before);
+  });
+});
+
+describe("流程", () => {
+  const flow = (status: string, runId = "r1", busy = true): ChatAction => ({
+    type: "server",
+    messages: [
+      {
+        type: "workflows",
+        state: { listed: [], run: { runId, status, steps: [] }, ...(busy ? { busy: true } : {}) },
+      } as unknown as ServerMessage,
+    ],
+  });
+  const flows = (s: ChatState) => s.items.filter((i) => i.kind === "flow");
+  const said: ChatAction = { type: "send", turnId: "t1", text: "a" };
+
+  it("一次占对话里的一条，就地更新；在跑时不能说话，停了就能", () => {
+    const going = run([ready, greeting, said, end("t1", "done"), flow("running")]);
+    expect(canSend(going)).toBe(false);
+    const paused = run([flow("paused", "r1", false)], going);
+    expect(canSend(paused)).toBe(true);
+    expect(flows(paused)).toMatchObject([{ id: "r1", run: { status: "paused" } }]);
+    const again = run([flow("running", "r2")], paused);
+    expect(again.items.map((i) => i.id)).toEqual(["u-t1", "t1", "r1", "r2"]);
+  });
+
+  it("助手进程没了：没跑完的停在那里，跑完的不算；新进程接上后还在，也不说「不记得」", () => {
+    const crashed = run(
+      [
+        flow("completed", "r0", false),
+        flow("running"),
+        { type: "worker", state: { phase: "crashed", reason: "x" } },
+      ],
+      run([ready, greeting]),
+    );
+    expect(flows(crashed).map((i) => [i.id, i.cut])).toEqual([
+      ["r0", undefined],
+      ["r1", true],
+    ]);
+    expect(crashed.workflows).toBeNull();
+    const back = run([{ type: "worker", state: { phase: "starting" } }, ready, greeting], crashed);
+    expect(back.items.map((i) => i.kind)).toEqual(["flow", "flow"]);
+    // 接着跑：还是那一条
+    expect(flows(run([flow("paused", "r1", false)], back)).map((i) => i.cut)).toEqual([undefined, undefined]);
+  });
+
+  it("换了项目：上一个项目的流程不留", () => {
+    const gone = run([{ type: "forget-project", chat: true }], run([ready, greeting, flow("running")]));
+    expect([gone.items, gone.workflows]).toEqual([[], null]);
   });
 });
 
@@ -761,7 +810,8 @@ describe("说了要做却停下，自动提醒过一次", () => {
         ],
       },
     ]);
-    const shown = (s: ChatState) => s.items.map((i) => (i.kind === "agent" ? i.parts : i.text));
+    const shown = (s: ChatState) =>
+      s.items.map((i) => (i.kind === "agent" ? i.parts : i.kind === "flow" ? i.run : i.text));
     expect(shown(reopened)).toEqual(shown(done));
     expect(reopened.items.map((i) => i.kind)).toEqual(["user", "agent"]);
   });

@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { ProjectView } from "../../shared/project";
 import { type ChatState, chatReducer, initialChatState } from "../chat/chat-state";
 import { SettingsDialog } from "../settings/SettingsDialog";
-import { atStake, type Leaving, STOP_WAIT_MS, stopWords, useStopGate } from "./StopGate";
+import { atStake, type Leaving, STOP_WAIT_MS, type Stake, stopWords, useStopGate } from "./StopGate";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -30,6 +30,16 @@ const ended = chatReducer(running, {
   type: "server",
   messages: [{ type: "turn/end", turnId: "t1", outcome: "done" }],
 });
+const flows = (busy: boolean): ChatState =>
+  chatReducer(ready, {
+    type: "server",
+    messages: [
+      {
+        type: "workflows",
+        state: { listed: [], skipped: [], projectOff: false, unfinished: [], ...(busy ? { busy } : {}) },
+      },
+    ],
+  });
 /** 界面上点授权弹的卡不属于任何一轮 */
 const askingAlone = chatReducer(ready, {
   type: "server",
@@ -64,7 +74,7 @@ describe("有没有东西会丢", () => {
 
 describe("问的话", () => {
   const body = (state: ChatState, project: ProjectView, leaving: Leaving) =>
-    stopWords(leaving, atStake(state, project) ?? { turn: false, stepped: false, saved: false }).body;
+    stopWords(leaving, atStake(state, project) as Stake).body;
 
   it("做过一步、对话有保存，才说「继续」接得上", () => {
     expect(body(stepped, trusted, "switch")).toContain("以后打开这个项目，说「继续」可以接着做");
@@ -75,6 +85,13 @@ describe("问的话", () => {
     expect(body(running, trusted, "switch")).toContain("要重新说");
     expect(body(running, trusted, "switch")).not.toContain("继续");
   });
+  it("流程在跑：说它停在哪、以后在哪里接着跑，和对话存没存无关", () => {
+    expect(atStake(flows(false), trusted)).toBeNull();
+    for (const project of [trusted, readonly]) {
+      expect(body(flows(true), project, "switch")).toContain("以后打开这个项目，在「流程」里接着跑");
+      expect(body(flows(true), project, "settings")).toContain("然后在「流程」里接着跑");
+    }
+  });
   it("没保存的对话说清会丢，不说「继续」", () => {
     for (const leaving of ["switch", "close", "trust", "settings"] as const) {
       expect(body(stepped, readonly, leaving)).toContain("这段对话没有保存，停下后就丢了");
@@ -84,8 +101,9 @@ describe("问的话", () => {
 });
 
 let gate: ReturnType<typeof useStopGate>;
+const flow = vi.fn();
 function Harness({ state, cancel }: { state: ChatState; cancel: () => void }) {
-  gate = useStopGate({ state, cancel }, trusted);
+  gate = useStopGate({ state, cancel, flow }, trusted);
   return gate.dialog;
 }
 
@@ -126,6 +144,18 @@ describe("停下再做", () => {
     };
     return { host, show, ask, press, cancel, answered };
   }
+  it("流程在跑：停的是流程，等它停下再放行", async () => {
+    const m = mount(flows(true));
+    await m.ask();
+    await m.press("停下并换项目");
+    expect(flow).toHaveBeenCalledWith({ do: "pause" });
+    expect(m.cancel).not.toHaveBeenCalled();
+    expect(m.answered).not.toHaveBeenCalled();
+    m.show(flows(false));
+    await tick(0);
+    expect(m.answered).toHaveBeenCalledWith(true);
+  });
+
   const tick = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
 
   it("没有一轮在跑：马上做，不弹框", async () => {

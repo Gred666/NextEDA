@@ -43,6 +43,7 @@ function mount() {
     pageLink,
     wanted: null as { uri: string } | null,
     onAuthorize: vi.fn(),
+    flows: { items: [], workflows: null, models: null, act: () => {} },
     shown: { pages: {} as Record<string, PageResult>, latest: null as string | null },
   };
   const draw = (pages: Record<string, string>, over: Partial<typeof props> = {}) =>

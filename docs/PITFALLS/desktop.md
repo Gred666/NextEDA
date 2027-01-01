@@ -363,3 +363,9 @@ Worker 比页面活得久。刷新后的窗口只靠 `hello.running.replay` 摆�
 `explainModelError` 靠关键词猜对方的原话是什么意思。步骤没做完的原因有两种：请求模型时出的错，和运行时自己写的中文。两种都交给它，「同一个操作（psu_connect）连续失败了」里有 `connect`，用户看到的是「连不上 DeepSeek」。出错的地方打上标记（`StepState.error`），只翻译带标记的。
 
 守它的测试：`apps/desktop/src/worker/workflows.test.ts` 的 `没做完但不是模型出错：原样说，不按模型的错去猜`
+
+## 窗口测试里，助手开了项目不等于界面知道（2027-01-01，#546）
+
+`NEXTEDA_PROJECT_DIR` 只把文件夹交给助手进程，界面的「当前项目」还是空的：凡是看有没有项目才显示的东西（换项目前先问、只读标记、流程页）都按没开项目走，测试过了也说明不了真实情况。要测这些，就从界面打开：换掉 `dialog.showOpenDialog`，点「打开项目文件夹」，再点信任。
+
+守它的测试：`apps/desktop/e2e/workflows.spec.ts` 的 `关掉应用再打开：从没跑完的里接着看，做过的不重做`

@@ -141,6 +141,10 @@ export interface WorkflowRunNow {
   changed?: { workflow: boolean; roles: string[] };
 }
 
+/** 跑完了，或者不跑了：不能再接着 */
+export const isOver = ({ status }: Pick<WorkflowRunNow, "status">): boolean =>
+  status === "completed" || status === "cancelled";
+
 export interface WorkflowsState {
   listed: WorkflowListed[];
   /** 没有列出来的文件和原因 */

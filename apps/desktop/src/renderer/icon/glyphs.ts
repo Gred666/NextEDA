@@ -5,6 +5,7 @@ import arrowUpwardSvg from "@material-symbols/svg-400/outlined/arrow_upward.svg?
 import blockSvg from "@material-symbols/svg-400/outlined/block.svg?raw";
 import chevronRightSvg from "@material-symbols/svg-400/outlined/chevron_right.svg?raw";
 import closeSvg from "@material-symbols/svg-400/outlined/close.svg?raw";
+import editSvg from "@material-symbols/svg-400/outlined/edit.svg?raw";
 import memorySvg from "@material-symbols/svg-400/outlined/memory.svg?raw";
 import progressActivitySvg from "@material-symbols/svg-400/outlined/progress_activity.svg?raw";
 import settingsSvg from "@material-symbols/svg-400/outlined/settings.svg?raw";
@@ -21,6 +22,8 @@ export const arrowUpward = /* @__PURE__ */ symbol(arrowUpwardSvg);
 export const stop: Glyph = { viewBox: "0 0 24 24", fill: "M7 7h10v10H7Z" };
 /** 去掉：输入框上「选中」那一行的叉 */
 export const close = /* @__PURE__ */ symbol(closeSvg);
+/** 能改工程的步骤 */
+export const edit = /* @__PURE__ */ symbol(editSvg);
 /** 关闭：覆盖里「包被关了」 */
 export const block = /* @__PURE__ */ symbol(blockSvg);
 /** 进行中：M3 环形进度的那段弧 */

@@ -4,19 +4,34 @@ import styles from "./Mark.module.css";
 
 // 状态的形状标记，和文字一起用（颜色 + 形状 + 文字三重区分）。
 // 同一个形状只有一种意思：
-// 通过 ●、失败 ▲、未完成 ◌（虚线）、进行中（环形进度的弧）；覆盖用三格条 ▰▰▰ / ▰▱▱ / ▱▱▱（虚线），关闭 ⊘
+// 通过 ●、失败 ▲、未完成 ◌（虚线）、进行中（环形进度的弧）；覆盖用三格条 ▰▰▰ / ▰▱▱ / ▱▱▱（虚线），关闭 ⊘；
+// 流程的步骤另有三种：做完了（没有检查可过，不能用 ●）✓、等你决定 ◆、还没到 ○（细实线）
 // 都画在图标的 24 网格上（design/设计.md 7.2.1），16 px 见方，跟在 13–14 px 的字旁边；颜色由类名给 currentColor。
-export type MarkKind = "pass" | "fail" | "none" | "progress" | "full" | "partial" | "blind" | "off";
+export type MarkKind =
+  | "pass"
+  | "fail"
+  | "none"
+  | "progress"
+  | "full"
+  | "partial"
+  | "blind"
+  | "off"
+  | "done"
+  | "ask"
+  | "wait";
+
+const BARS = { full: 3, partial: 1, blind: 0 } as const;
 
 /** ● 直径 15 个单位，16 px 下 10 px；▲ 比圆宽高各多一点，面积看上去和圆相当 */
-const SHAPES: Record<"pass" | "fail" | "progress" | "off", Glyph> = {
+const SHAPES: Record<Exclude<MarkKind, keyof typeof BARS | "none">, Glyph> = {
   pass: { viewBox: "0 0 24 24", fill: "M19.5 12a7.5 7.5 0 1 1-15 0a7.5 7.5 0 1 1 15 0Z" },
   fail: { viewBox: "0 0 24 24", fill: "M12 4 20.5 19h-17Z" },
   progress: progressActivity,
   off: block,
+  done: { viewBox: "0 0 24 24", stroke: "m5 12.5 4.5 4.5L19 7.5" },
+  ask: { viewBox: "0 0 24 24", fill: "M12 3.5 20.5 12 12 20.5 3.5 12Z" },
+  wait: { viewBox: "0 0 24 24", stroke: "M18.75 12a6.75 6.75 0 1 1-13.5 0a6.75 6.75 0 1 1 13.5 0Z" },
 };
-
-const BARS = { full: 3, partial: 1, blind: 0 } as const;
 const isBar = (kind: MarkKind): kind is keyof typeof BARS => kind in BARS;
 
 export function Mark({ kind }: { kind: MarkKind }) {

@@ -3,6 +3,9 @@ import { MAX_INPUT_CHARS, type Paste, pasteOf, pasteSize } from "../../shared/pa
 import { explainProblem } from "../../shared/problem";
 import { modelLabel } from "../../shared/settings";
 import { ErrorBoundary } from "../ErrorBoundary";
+import { FlowAsk } from "../flow/FlowAsk";
+import { FlowTrail } from "../flow/FlowTrail";
+import { askingStep } from "../flow/words";
 import homeStyles from "../home/Home.module.css";
 import { Traces } from "../home/Traces";
 import { arrowUpward, close, stop } from "../icon/glyphs";
@@ -46,7 +49,7 @@ export function ChatPane({
   /** 首页（还没聊过、也没有图）：标题和走线；`below` 是输入框下面的内容。不是首页时是 null */
   home: { below: ReactNode } | null;
 }) {
-  const { state, send, cancel, restart, decide } = chat;
+  const { state, send, cancel, restart, decide, flow } = chat;
   const thread = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLDivElement>(null);
   const answered = useRef(Number.NEGATIVE_INFINITY);
@@ -56,12 +59,13 @@ export function ChatPane({
       : [],
   );
   const asking = pending[0];
+  const run = state.workflows?.run;
+  const step = askingStep(state.workflows);
   useComposerMove(dock, home !== null);
-  const answer = (id: string, approved: boolean) => {
+  const afterAnswer = () => {
     answered.current = performance.now();
-    decide(id, approved);
     // 按钮跟着卡消失：焦点回到输入框，不掉到页面开头
-    dock.current?.querySelector("textarea")?.focus();
+    dock.current?.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus();
   };
   return (
     // 首页和对话中是同一棵树，只换样子：输入框不重建，打到一半的字和焦点不会丢
@@ -82,7 +86,21 @@ export function ChatPane({
               decision={asking}
               shownBeside={state.figure?.id === asking.id}
               notBefore={answered.current + 600}
-              onDecide={(approved) => answer(asking.id, approved)}
+              onDecide={(approved) => {
+                decide(asking.id, approved);
+                afterAnswer();
+              }}
+            />
+          )}
+          {!asking && run && step && (
+            <FlowAsk
+              key={`${run.runId} ${step.id} ${step.runs}`}
+              step={step}
+              run={run}
+              chatting={state.activeTurnId !== null}
+              notBefore={answered.current + 600}
+              act={flow}
+              onAnswered={afterAnswer}
             />
           )}
           {pending.length > 1 && (
@@ -108,7 +126,12 @@ export function ChatPane({
             </div>
           )}
           {guide}
-          <Composer state={state} onSend={send} onCancel={cancel} large={home !== null}>
+          <Composer
+            state={state}
+            onSend={send}
+            onCancel={() => (state.activeTurnId === null ? flow({ do: "pause" }) : cancel())}
+            large={home !== null}
+          >
             <span className={styles.meta}>
               {model !== null && (
                 <button
@@ -152,9 +175,18 @@ function useComposerMove(dock: RefObject<HTMLDivElement | null>, home: boolean) 
   });
 }
 
+const FLOW_RUNNING = "流程在跑，停一下才能说话";
+
 /** 助手进程的状态。就绪时只给读屏（界面上没有要说的），有事时写在输入框左下角 */
 function WorkerStatus({ state, keyMissing }: { state: ChatState; keyMissing: boolean }) {
   const phase = shownPhase(state);
+  if (phase === "ready" && state.workflows?.busy)
+    return (
+      <span role="status" aria-label="助手状态" className={styles.status}>
+        <Mark kind="progress" />
+        {FLOW_RUNNING}
+      </span>
+    );
   // 助手进程起来了，但没有密钥就回答不了：状态要说实话，不能写「就绪」
   const blocked = phase === "ready" && keyMissing;
   const text = blocked
@@ -245,6 +277,7 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
       </p>
     );
   }
+  if (item.kind === "flow") return <FlowTrail run={item.run} cut={item.cut} />;
   const last = item.parts.at(-1);
   // 有卡开着：这一轮在等你，不是在处理
   const asking = item.parts.some((p) => p.type === "decision" && p.state === "pending");
@@ -426,7 +459,9 @@ function Composer({
   const [text, setText] = useState("");
   const [pastes, setPastes] = useState<{ id: string; text: string; size: Paste }[]>([]);
   const field = useRef<HTMLTextAreaElement>(null);
-  const running = state.activeTurnId !== null;
+  // 流程在跑时整个助手都在忙：写了一半的话留着，停下来再接着写
+  const flowing = state.workflows?.busy === true;
+  const running = state.activeTurnId !== null || flowing;
   // 图上指着的器件附在每句话后面：哪句没有，就是那时没选。去掉只管到下一次点选，图上的亮不动
   const picked = useSheetFocus((s) => s.pointing);
   const asked = useSheetFocus((s) => s.asked);
@@ -508,13 +543,17 @@ function Composer({
       )}
       <textarea
         ref={field}
+        data-composer=""
         className={styles.field}
         aria-label="给 NextEDA 的话"
-        placeholder={large ? HOME_PLACEHOLDER : "给 NextEDA 的话"}
+        placeholder={flowing ? FLOW_RUNNING : large ? HOME_PLACEHOLDER : "给 NextEDA 的话"}
+        // 不用 disabled：那样焦点会掉，读屏也找不到它
+        readOnly={flowing}
         rows={1}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onPaste={(e) => {
+          if (flowing) return;
           const pasted = e.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n");
           if (pasted.length <= LONG_PASTE_CHARS) return;
           e.preventDefault();
@@ -536,8 +575,8 @@ function Composer({
           <button
             type="button"
             className={styles.action}
-            aria-label="停止"
-            title="停止"
+            aria-label={flowing ? "停一下流程" : "停止"}
+            title={flowing ? "停一下流程" : "停止"}
             disabled={state.cancelling}
             onClick={onCancel}
           >

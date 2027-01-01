@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ProjectView } from "../../shared/project";
+import type { WorkflowAction } from "../../shared/workflows";
 import type { ChatState } from "../chat/chat-state";
 import { Mark } from "../Mark";
 import styles from "../project/Project.module.css";
@@ -16,6 +17,8 @@ export interface Stake {
   stepped: boolean;
   /** 对话落盘：只有信任了、又连得上的项目才写 */
   saved: boolean;
+  /** 有流程在跑；停在哪一步记在运行记录里，和对话存不存没有关系 */
+  flow: boolean;
 }
 
 /** 停下最多等这么久；等不到也照做，换进程本来就会把它停掉 */
@@ -24,7 +27,8 @@ export const STOP_WAIT_MS = 5000;
 export function atStake(state: ChatState, project: ProjectView): Stake | null {
   const turns = state.items.filter((i) => i.kind === "agent");
   const asking = turns.some((i) => i.parts.some((p) => p.type === "decision" && p.state === "pending"));
-  if (state.activeTurnId === null && !asking) return null;
+  const flow = state.workflows?.busy === true;
+  if (state.activeTurnId === null && !asking && !flow) return null;
   const current = turns.find((i) => i.id === state.activeTurnId);
   return {
     turn: state.activeTurnId !== null,
@@ -33,6 +37,7 @@ export function atStake(state: ChatState, project: ProjectView): Stake | null {
       project.dir !== null &&
       project.trusted &&
       !(state.worker.phase === "ready" && state.worker.host.state === "failed"),
+    flow,
   };
 }
 
@@ -58,6 +63,18 @@ function afterwards(leaving: Leaving, { turn, stepped, saved }: Stake): string {
 
 export function stopWords(leaving: Leaving, stake: Stake) {
   const { title, keep, go } = WORDS[leaving];
+  if (stake.flow) {
+    const back =
+      leaving === "settings" || leaving === "trust"
+        ? "然后在「流程」里接着跑。"
+        : "以后打开这个项目，在「流程」里接着跑。";
+    return {
+      title: `停下流程，${title}吗？`,
+      body: `做完的步骤留着，正在做的那一步以后要重做。${back}`,
+      keep,
+      go,
+    };
+  }
   const now = !stake.turn
     ? "有一件事还在等你决定，停下的话它就作废了。"
     : stake.stepped
@@ -67,7 +84,10 @@ export function stopWords(leaving: Leaving, stake: Stake) {
 }
 
 /** `ask` 在没有东西会丢时立刻放行；否则弹框问，同意就先按停止、等这一轮结束再放行 */
-export function useStopGate(chat: { state: ChatState; cancel: () => void }, project: ProjectView) {
+export function useStopGate(
+  chat: { state: ChatState; cancel: () => void; flow: (action: WorkflowAction) => void },
+  project: ProjectView,
+) {
   const [asked, setAsked] = useState<{ leaving: Leaving; answer: (go: boolean) => void } | null>(null);
   const pending = useRef<((go: boolean) => void) | null>(null);
   const stake = atStake(chat.state, project);
@@ -101,8 +121,8 @@ export function useStopGate(chat: { state: ChatState; cancel: () => void }, proj
   const dialog = asked && last.current && (
     <StopDialog
       words={stopWords(asked.leaving, last.current)}
-      running={chat.state.activeTurnId !== null}
-      onStop={chat.cancel}
+      running={chat.state.activeTurnId !== null || chat.state.workflows?.busy === true}
+      onStop={() => (chat.state.workflows?.busy ? chat.flow({ do: "pause" }) : chat.cancel())}
       onAnswer={asked.answer}
     />
   );

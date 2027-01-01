@@ -1,0 +1,666 @@
+/* 流程页（design/设计.md 第 15 节，样稿 546-workflows.html） */
+.empty {
+  margin: 0;
+  height: 100%;
+  display: grid;
+  place-content: center;
+  color: var(--color-on-surface-variant);
+}
+
+/* 列表 */
+.list {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 20px 24px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.list :where(h2, h3, p, ul) {
+  margin: 0;
+}
+
+.list h2 {
+  padding: 0 16px 4px;
+  font-size: var(--text-md);
+  line-height: var(--text-md-line);
+  font-weight: 600;
+}
+
+.list h3 {
+  font-size: var(--text-md);
+  line-height: var(--text-md-line);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.list ul {
+  padding: 0;
+  list-style: none;
+}
+
+.list li,
+.current {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+}
+
+.list :where(li + li) {
+  border-top: 1px solid var(--color-outline-variant);
+}
+
+.list :where(li) > div,
+.current > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.list :where(li) p,
+.current p {
+  display: flex;
+  gap: 8px;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  color: var(--color-on-surface-variant);
+  overflow-wrap: anywhere;
+}
+
+.list :where(li p) > :first-child,
+.problem > :first-child,
+.note > :first-child,
+.failed > :first-child {
+  margin-top: 2px;
+}
+
+.list :where(li) > button {
+  flex: none;
+  min-width: 80px;
+}
+
+/* 在跑或在等你的那一次：一眼先看见它 */
+.current {
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container);
+}
+
+.aside {
+  flex: 0 1 auto;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.none {
+  padding: 48px 16px;
+  text-align: center;
+}
+
+.none p {
+  color: var(--color-on-surface-variant);
+}
+
+.hint {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  color: var(--color-on-surface-variant);
+  overflow-wrap: anywhere;
+}
+
+.list > .hint {
+  padding: 0 16px;
+}
+
+/* 一个流程：顶上一条，中间是图，右边一栏 */
+.page {
+  height: 100%;
+  display: grid;
+  grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.bar {
+  min-height: 48px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 4px 16px 4px 12px;
+}
+
+.bar h2 {
+  min-width: 0;
+  margin: 0 0 0 -4px;
+  font-size: var(--text-lg);
+  line-height: var(--text-lg-line);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.barSaid {
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.used {
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+  white-space: nowrap;
+}
+
+.said {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  color: var(--color-on-surface-variant);
+}
+
+.notes {
+  display: flex;
+  flex-direction: column;
+}
+
+.note,
+.failed,
+.problem {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  overflow-wrap: anywhere;
+}
+
+.note,
+.failed {
+  padding: 10px 16px;
+  background: var(--color-surface-container);
+}
+
+.list > .failed {
+  border-radius: var(--radius-sm);
+}
+
+/* 原因可能是一大段复核结论：在这一条里滚，别把图挤没了 */
+.note > p {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 120px;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.note > button {
+  flex: none;
+}
+
+.work {
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr) auto;
+  border-top: 1px solid var(--color-outline-variant);
+}
+
+.sideSlot {
+  min-height: 0;
+  display: grid;
+}
+
+.sideSlot[hidden] {
+  display: none;
+}
+
+.side {
+  width: 332px;
+  box-sizing: border-box;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px 24px;
+  border-inline-start: 1px solid var(--color-outline-variant);
+}
+
+.side :where(h3, h4) {
+  margin: 0;
+  font-size: var(--text-md);
+  line-height: var(--text-md-line);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.side h3 {
+  font-size: var(--text-lg);
+  line-height: var(--text-lg-line);
+}
+
+.side form h3:not(:first-child),
+.side section {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-outline-variant);
+}
+
+.sideHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sideHead > button {
+  margin: -4px -8px 0 0;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 12px 0 0;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+}
+
+.facts dt {
+  color: var(--color-on-surface-variant);
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.prose {
+  color: var(--color-on-surface-variant);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.prose,
+.markdown {
+  margin: 8px 0 0;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  overflow-wrap: anywhere;
+}
+
+.calls {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  color: var(--color-on-surface-variant);
+}
+
+.calls li,
+.before li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.calls svg,
+.before svg {
+  margin-top: 2px;
+}
+
+.side .hint,
+.side .problem {
+  margin-top: 8px;
+}
+
+.plan {
+  margin: 12px 0;
+  padding-inline-start: 20px;
+  display: grid;
+  gap: 10px;
+}
+
+.plan li::marker {
+  color: var(--color-on-surface-muted);
+}
+
+.plan small {
+  display: block;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  color: var(--color-on-surface-variant);
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.field {
+  display: block;
+  margin-top: 12px;
+}
+
+.field > span {
+  display: block;
+  margin-bottom: 4px;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  color: var(--color-on-surface-variant);
+}
+
+.field :where(input, select, textarea) {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: var(--control-height);
+  padding: 4px 10px;
+  border: 1px solid var(--color-outline);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-container-lowest);
+  color: var(--color-on-surface);
+  font: inherit;
+}
+
+.field textarea {
+  display: block;
+  resize: none;
+}
+
+.note .field {
+  width: 120px;
+  margin: 0;
+}
+
+/* 上下箭头一次只加一，几十万的用量用不上 */
+.field input::-webkit-inner-spin-button {
+  display: none;
+}
+
+.limits {
+  display: flex;
+  gap: 10px;
+}
+
+.limits .field {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 按钮：主按钮一处最多一个 */
+.button,
+.solid,
+.quiet,
+.iconButton {
+  height: var(--control-height);
+  padding: 0 14px;
+  border: 1px solid var(--color-outline);
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-on-surface);
+  font: inherit;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.solid {
+  border: 0;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.quiet,
+.iconButton {
+  border: 0;
+  padding: 0 10px;
+  color: var(--color-on-surface-variant);
+}
+
+.iconButton {
+  flex: none;
+  width: var(--control-height);
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+}
+
+.button:hover:enabled,
+.quiet:hover:enabled,
+.iconButton:hover:enabled {
+  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
+}
+
+:is(.button, .solid, .quiet, .iconButton):disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* 图：底上一层格点，和画板子的软件一样 */
+.canvas {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background:
+    radial-gradient(circle, var(--color-surface-container-highest) 1px, transparent 1.2px) 0 0 / 20px 20px;
+}
+
+.world {
+  position: relative;
+  margin: 28px auto 56px;
+}
+
+.lines {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke-linejoin: round;
+}
+
+.wire {
+  stroke: var(--color-outline);
+  stroke-width: 2;
+}
+
+/* 正在做的那一步，信号沿着线跑过去 */
+.signal {
+  stroke: var(--color-accent);
+  stroke-width: 2;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .signal {
+    stroke-dasharray: 26 400;
+    animation: signal 1.6s linear infinite;
+  }
+}
+
+@keyframes signal {
+  from {
+    stroke-dashoffset: 26;
+  }
+
+  to {
+    stroke-dashoffset: -374;
+  }
+}
+
+.via {
+  fill: var(--color-surface);
+  stroke: var(--color-outline);
+  stroke-width: 2;
+}
+
+.back,
+.arrow {
+  stroke: var(--color-outline);
+  stroke-width: 1.5;
+  fill: none;
+}
+
+.hot {
+  stroke: var(--color-on-surface);
+  stroke-width: 2;
+}
+
+.backLabel {
+  position: absolute;
+  font-size: var(--text-sm);
+  line-height: 18px;
+  color: var(--color-on-surface-variant);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.node {
+  position: absolute;
+  isolation: isolate;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px 0;
+  border: 0;
+  background: none;
+  color: var(--color-on-surface);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  scroll-margin: 24px;
+}
+
+.confirm {
+  padding-inline: 24px;
+}
+
+.shape {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: var(--color-surface-container-lowest);
+  stroke: var(--color-outline);
+}
+
+.node:hover .shape {
+  fill: var(--color-surface-container-low);
+}
+
+.node[aria-pressed="true"] .shape {
+  stroke: var(--color-on-surface);
+  stroke-width: 2;
+}
+
+.nodeName,
+.nodeState {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.nodeName {
+  justify-content: space-between;
+  font-weight: 600;
+}
+
+.nodeName > svg {
+  color: var(--color-on-surface-muted);
+}
+
+.nodeWho,
+.nodeState {
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+}
+
+.nodeWho {
+  color: var(--color-on-surface-variant);
+}
+
+.nodeState {
+  margin-top: 5px;
+}
+
+.nodeWho,
+.nodeName > span,
+.nodeState > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 舞台窄的时候边栏也窄一点 */
+@container (max-width: 820px) {
+  .side {
+    width: 288px;
+  }
+}
+
+/* 对话里的那几行 */
+.trail :where(p, ul) {
+  margin: 0;
+}
+
+.trail ul {
+  padding: 4px 0;
+  list-style: none;
+}
+
+.trail button {
+  width: calc(100% + 16px);
+  min-height: var(--control-height);
+  margin: 0 -8px;
+  padding: 4px 8px;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.trail button:hover {
+  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
+}
+
+.trail button > span:nth-child(2) {
+  overflow-wrap: anywhere;
+}
+
+.trail small {
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.question {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.before {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+}

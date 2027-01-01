@@ -1,5 +1,6 @@
 // 本机假的 Anthropic 网关：说真的 SSE 协议，官方 SDK 照常往返。按最后一句用户话的内容决定怎么回：
 //   含「欠费」或密钥为 bad-key：回错误；含「忙」：头两次回 529，含「一直忙」每次都回；含「写很长」：写到一半撞输出上限，请它接着写时写完；含「慢」：每 40 ms 吐一个字，吐不完，用来测中途取消；其余：回「收到：」加原话，分三段吐。
+import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -150,6 +151,10 @@ export async function startGateway(script?: Script): Promise<Gateway> {
       });
       // 子 Agent 的请求不是流式的：回一整条消息
       if (body.stream !== true) {
+        // 慢的那种和流式的一样要二十多秒，中途断开就不回了
+        if (slow && !scripted)
+          await Promise.race([once(res, "close"), new Promise((r) => setTimeout(r, 24_000))]);
+        if (closed) return;
         const callsTool = toolCall && toolResult === undefined;
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
