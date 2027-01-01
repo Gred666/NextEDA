@@ -34,7 +34,7 @@ export function Bom({
   const read = parts !== null;
   const notes = [
     !read && "料号还没读到：让助手读一次原理图就有了。",
-    parts?.edited && "读过之后工程又改过，型号和料号可能旧了：让助手重新读一次原理图。",
+    parts?.edited && "读过之后工程又改过，型号和料号可能旧了：让助手照现在的工程重新读一次原理图。",
     figure?.state === "pending" && "按还没写进工程的那张图列出。",
     drawn.length === 0 && "现在没有图可对照，下面是上次读原理图时的器件。",
   ].filter((n): n is string => Boolean(n));

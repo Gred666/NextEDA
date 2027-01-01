@@ -22,7 +22,7 @@ import {
 } from "../shared/agent-protocol";
 import { KEY_ENV } from "../shared/settings";
 import { AgentSession, secretRedactor, sessionUsage } from "./agent-session";
-import { BoardFeed, boardOptions } from "./board";
+import { BoardFeed, type BoardMessage, boardOptions } from "./board";
 import { askedBy, type CardParts, diffOf } from "./diff-card";
 import { authorizePlugin, EDA_PLUGIN_ID, EdaProbe } from "./eda-probe";
 import { exportBundle } from "./export-bundle";
@@ -250,7 +250,11 @@ async function createSession(
   );
   // 看板：宿主连上了才有数据；不等第一份取完，免得拖慢就绪
   if (rawHost) {
-    board = new BoardFeed(rawHost, (m) => send({ type: "board", ...m }), boardOptions(config));
+    const show = (message: BoardMessage) => {
+      send({ type: "board", ...message });
+      void parts.recheck();
+    };
+    board = new BoardFeed(rawHost, show, boardOptions(config));
     void board.start();
   }
   const exportTo = (outputPath: string) => {

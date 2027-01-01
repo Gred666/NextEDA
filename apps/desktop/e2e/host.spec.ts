@@ -1349,6 +1349,23 @@ test("检查页和物料页：点结论图上标出器件；料号来自读原�
   await page.reload();
   await stage(page).getByRole("tab", { name: "物料" }).click();
   await expect(bom.getByRole("row", { name: /R7、R8/ })).toContainText("C23162");
+
+  // 用户在 EDA 里改了存盘：没有工具来报，也要说料号可能旧了；照现在的工程建一份副本、重新读过就不说
+  const copyAs = async (runId: string) => {
+    await tool(page, `工具 workspace_create_workcopy {"runId":"${runId}","scope":"hardware/board1"}`);
+    const copy = join(project, ".nexteda", "workcopy", runId, "hardware", "board1", "board.txt");
+    return `工具 nexteda_eda_jlceda__jlceda_read_board ${JSON.stringify({ workcopyManifest: copy })}`;
+  };
+  const read = await copyAs("bom");
+  await tool(page, read);
+  await expect(bom).not.toContainText("读过之后工程又改过");
+  writeFileSync(join(project, "hardware", "board1", "board.txt"), "rev2\n");
+  await expect(bom).toContainText("读过之后工程又改过", { timeout: 15_000 });
+  // 旧的副本里还是改之前的：看到它先撤掉、再标上，才算真的重新判过
+  await tool(page, await copyAs("bom2"));
+  await expect(bom).not.toContainText("读过之后工程又改过");
+  await tool(page, read);
+  await expect(bom).toContainText("读过之后工程又改过");
   await app.close();
 });
 
