@@ -54,7 +54,7 @@ fn write_index(dir: &Path, entries: &[Value]) -> Result<()> {
 }
 
 fn write_numbered(dir: &Path, sequence: u64, entries: &[Value]) -> Result<()> {
-    let index = json!({ "schemaVersion": 2, "sequence": sequence, "plugins": entries });
+    let index = json!({ "schemaVersion": 3, "sequence": sequence, "plugins": entries });
     fs::write(dir.join("marketplace.json"), index.to_string())?;
     Ok(())
 }
@@ -196,13 +196,13 @@ fn a_bad_index_says_what_is_wrong() -> Result<()> {
     for (text, said) in [
         // A newer file says so even though it has fields this program has never heard of.
         (r#"{"schemaVersion":4,"future":true}"#, "不认识"),
-        (r#"{"schemaVersion":1,"plugins":[]}"#, "旧格式"),
+        (r#"{"schemaVersion":2,"sequence":1,"plugins":[]}"#, "旧格式"),
         (r#"{"plugins":[]}"#, "不认识"),
         (
-            r#"{"schemaVersion":2,"sequence":0,"plugins":[]}"#,
+            r#"{"schemaVersion":3,"sequence":0,"plugins":[]}"#,
             "从 1 开始",
         ),
-        (r#"{"schemaVersion":2,"plugins":[]}"#, "读不懂"),
+        (r#"{"schemaVersion":3,"plugins":[]}"#, "读不懂"),
     ] {
         fs::write(market.join("marketplace.json"), text)?;
         let problem = refusal(load());
@@ -601,7 +601,7 @@ fn market_index_with_utf8_bom_reports_bom_fix() -> Result<()> {
     let installer = installer(&data);
     let raw = format!(
         "\u{feff}{}",
-        json!({ "schemaVersion": 2, "sequence": 1, "plugins": [] })
+        json!({ "schemaVersion": 3, "sequence": 1, "plugins": [] })
     );
     fs::write(market.join("marketplace.json"), raw)?;
     let said = refusal(Market::load(&installer, &market.display().to_string()));

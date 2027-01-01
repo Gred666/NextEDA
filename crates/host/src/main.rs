@@ -51,15 +51,6 @@ fn main() -> Result<()> {
     }
 }
 
-/// For the long-running servers: also says where older data was left.
-fn user_data_dir() -> Result<PathBuf> {
-    let dir = nexteda_host::data_dir::default_data_dir()?;
-    if let Some(note) = nexteda_host::data_dir::left_behind(&dir) {
-        eprintln!("nexteda-host warning: {note}");
-    }
-    Ok(dir)
-}
-
 /// Forward package/market/conformance subcommands directly to `nexteda-pkg`.
 fn forward_pkg(args: &[String]) -> Result<i32> {
     let exe = nexteda_host::pkg_helper::pkg_exe()?;
@@ -234,7 +225,7 @@ fn run_mcp(args: &[&str]) -> Result<()> {
         idx += 1;
     }
     let project = project.ok_or_else(|| anyhow::anyhow!("mcp requires --project <dir>"))?;
-    let data_dir = user_data_dir()?;
+    let data_dir = nexteda_host::data_dir::default_data_dir()?;
     spawn_plugin_upkeep(&data_dir, plugins.as_deref());
     nexteda_host::serve_stdio(
         &project,

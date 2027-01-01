@@ -31,8 +31,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const MARKET_FILE: &str = "marketplace.json";
-/// 3 added signatures, mirrors and endorsements; 2 is still read.
-const MARKET_VERSIONS: [u64; 2] = [2, 3];
+const MARKET_VERSION: u64 = 3;
 const MAX_INDEX_BYTES: u64 = 1 << 20;
 const MAX_LISTED: usize = 500;
 const MAX_MIRRORS: usize = 8;
@@ -181,7 +180,6 @@ fn write_seen(installer: &Installer, seen: &Seen) -> Result<()> {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Index {
-    schema_version: u64,
     /// Goes up every time the file changes.
     sequence: u64,
     /// Nothing is installed from this copy after that; a signed file always says when. Without
@@ -868,17 +866,20 @@ fn parse(location: &str, value: &Value) -> Result<Index> {
     let shown = shown(location);
     let unknown = |why: &str, fix: &str| Err(problem(&shown, why, fix));
     match value["schemaVersion"].as_u64() {
-        Some(v) if MARKET_VERSIONS.contains(&v) => {}
-        Some(1) => {
+        Some(MARKET_VERSION) => {}
+        Some(older) if older < MARKET_VERSION => {
             return unknown(
-                "是旧格式（schemaVersion 1），没有版本号，防不了拿旧目录冒充",
-                "让目录的维护者照 docs/插件市场.md 改成 3",
+                "是旧格式",
+                "让目录的维护者照 docs/插件市场.md 改成 schemaVersion 3",
             );
         }
         _ => return unknown("schemaVersion 这个程序不认识", "升级 NextEDA"),
     }
     let unreadable = |e| problem(&shown, format!("读不懂：{e}"), "照 docs/插件市场.md 改");
     let mut known = value.clone();
+    if let Some(index) = known.as_object_mut() {
+        index.remove("schemaVersion");
+    }
     let mut newer = Vec::new();
     if let Some(listed) = known["plugins"].as_array_mut() {
         for entry in listed.extract_if(.., |entry| needs_newer_app(entry).is_some()) {
@@ -890,7 +891,7 @@ fn parse(location: &str, value: &Value) -> Result<Index> {
     if index.sequence == 0 {
         return unknown("sequence 要从 1 开始", "让目录的维护者改");
     }
-    if let Err((why, fix)) = check_v3(&index) {
+    if let Err((why, fix)) = check_signing(&index) {
         return unknown(why, fix);
     }
     check(&index.plugins)
@@ -1108,22 +1109,9 @@ impl Index {
 }
 
 /// `(what is wrong, how to fix)` with what version 3 added.
-fn check_v3(index: &Index) -> std::result::Result<(), (&'static str, &'static str)> {
+fn check_signing(index: &Index) -> std::result::Result<(), (&'static str, &'static str)> {
     let signed = (index.pubkey.is_some(), index.sig.is_some());
     let expires = index.expires.as_deref();
-    let used = signed != (false, false)
-        || expires.is_some()
-        || index.trust_roots.is_some()
-        || index
-            .plugins
-            .iter()
-            .any(|e| !e.mirrors.is_empty() || e.endorsement.is_some());
-    if used && index.schema_version < 3 {
-        return Err((
-            "用了 3 版才有的字段（expires、trustRoots、pubkey、sig、mirrors、endorsement）",
-            "把 schemaVersion 改成 3",
-        ));
-    }
     let sign = "用 nexteda-pkg plugin sign-index 签";
     if signed.0 != signed.1 {
         return Err(("pubkey 和 sig 要么都有，要么都没有", sign));

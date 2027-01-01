@@ -154,7 +154,7 @@ fn a_python_plugin_is_checked_for_its_author_but_not_for_a_market() {
     let mark = format!("open({:?}, 'w').close()\n", ran.to_string_lossy());
     fs::write(folder.join("server.py"), mark + &server).unwrap();
     let found = nexteda_host::user_plugins::inspect_plugin(&folder).unwrap();
-    let index = serde_json::json!({ "schemaVersion": 2, "sequence": 1, "plugins": [{
+    let index = serde_json::json!({ "schemaVersion": 3, "sequence": 1, "plugins": [{
         "id": found.manifest.id, "name": found.manifest.name, "version": found.manifest.version,
         "digest": found.digest, "permissions": found.manifest.permissions, "source": "py" }] });
     fs::write(market.path().join("marketplace.json"), index.to_string()).unwrap();
@@ -221,7 +221,7 @@ fn a_market_lists_closed_plugins_but_none_that_fail_their_self_check() {
             "source": folder }),
         );
     }
-    let index = serde_json::json!({ "schemaVersion": 2, "sequence": 1, "plugins": entries });
+    let index = serde_json::json!({ "schemaVersion": 3, "sequence": 1, "plugins": entries });
     fs::write(market.path().join("marketplace.json"), index.to_string()).unwrap();
 
     let out = Command::new(env!("CARGO_BIN_EXE_nexteda-pkg"))

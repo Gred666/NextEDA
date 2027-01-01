@@ -229,7 +229,6 @@ function detailsOf(e: BoardEvidence): string[] {
     ...(e.review ? [reviewLabel(e.review)] : []),
     ...(e.madeAgain ? ["设计改过，但重新导出的内容和当时查的一样，所以还有效"] : []),
     ...(e.signer?.name ? [`${e.signer.name} 签的（密钥编号 ${e.signer.keyId}）`] : []),
-    ...(e.integrity === "beforeMarks" ? ["是旧版记的，没有签名，看不出有没有改过"] : []),
     ...(e.originalsNote ? [e.originalsNote] : []),
   ];
 }

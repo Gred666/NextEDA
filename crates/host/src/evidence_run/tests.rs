@@ -4,7 +4,7 @@ use crate::receipts::ReceiptBook;
 use crate::receipts::tests::manifest;
 use crate::receipts::{CallEnd, OpenReceipt};
 use crate::runs::{RunDir, allocate_run_dir};
-use crate::workspace::{EvidenceRecord, ManagedWorkspace, RequirementState};
+use crate::workspace::{EvidenceRecord, ManagedWorkspace};
 use nexteda_plugin_sdk::{FILES_READ_META_KEY, OutputScope, PluginManifest};
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Value, json};
@@ -602,31 +602,6 @@ fn a_tool_that_found_problems_passes_only_what_they_do_not_touch() -> Result<()>
         "loop gain (unverified)",
     );
     lab.record("fail", Some(&on_r1), &["hw/a.sch"], &["part:R1"])?;
-    Ok(())
-}
-
-#[test]
-fn records_from_before_are_kept_and_marked() -> Result<()> {
-    let mut lab = Lab::new()?;
-    fs::write(lab.root.join("project.md"), "- [R-1] 5 V.\n")?;
-    let mut old = serde_json::to_value(lab.record("fail", None, &["hw/a.sch"], &["req:R-1"])?)?;
-    old["verdict"] = json!("pass");
-    old.as_object_mut()
-        .expect("record")
-        .remove("recordedUnixMs");
-    assert!(old.get("run").is_none(), "as before #452: {old}");
-    let Lab { _dir, root, ws, .. } = lab;
-    drop(ws);
-    let runtime = root.join(".nexteda");
-    fs::write(runtime.join("evidence.jsonl"), format!("{old}\n"))?;
-    // Nothing is remembered about it yet.
-    fs::remove_dir_all(runtime.join("user-data"))?;
-    let list = ManagedWorkspace::open_or_init(&root)?.evidence_list()?;
-    let views = list.evidence;
-    assert_eq!(views[0].record.verdict, "pass");
-    assert!(views[0].source_unverified && !views[0].stale, "{views:?}");
-    let state = list.requirements[0].state;
-    assert_eq!(state, RequirementState::Open, "nobody saw it pass");
     Ok(())
 }
 

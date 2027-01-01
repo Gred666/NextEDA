@@ -1,8 +1,8 @@
 //! The conclusions of a workspace and `audit.jsonl`, open for writing.
 
 use super::*;
-use crate::chain::{Log, LogFile, Logged, Reading, Repairs};
-use crate::conclusions::{Conclusions, OLD_LOG};
+use crate::chain::{Log, LogFile, Logged, Reading};
+use crate::conclusions::Conclusions;
 
 const AUDIT: &str = "audit.jsonl";
 
@@ -60,23 +60,18 @@ impl Logs {
         conclusions: &Conclusions,
         new_dir: bool,
     ) -> Result<Self> {
-        let (audit, audits, audit_repairs) = Log::open(LogFile::new(AUDIT, dir, vault), new_dir)?;
-        let (old_number, repairs) = conclusions.tidy_old(new_dir)?;
+        let (audit, audits, repairs) = Log::open(LogFile::new(AUDIT, dir, vault), new_dir)?;
         let mut logs = Self {
             conclusions: conclusions.clone(),
-            next_id: conclusions.next_number(old_number)?,
+            next_id: conclusions.next_number()?,
             audit,
             next_seq: audits.next_number(),
         };
         // Logged now: the next open finds nothing to repair, and this would go unrecorded.
-        let said = |name: &'static str, repairs: Repairs| {
-            repairs.into_iter().map(move |(action, status)| {
-                AuditRecord::of(action, name, &status, EvidenceSource::Tool)
-            })
-        };
-        let mut said: Vec<_> = said(AUDIT, audit_repairs)
-            .chain(said(OLD_LOG, repairs))
-            .collect();
+        let said = repairs
+            .into_iter()
+            .map(|(action, status)| AuditRecord::of(action, AUDIT, &status, EvidenceSource::Tool));
+        let mut said: Vec<_> = said.collect();
         logs.add_audits(&mut said)?;
         Ok(logs)
     }
@@ -125,16 +120,6 @@ impl AuditRecord {
             at_unix_ms: None,
             integrity: Integrity::Sound,
         }
-    }
-}
-
-impl Logged for EvidenceRecord {
-    const KIND: &'static str = "evidence";
-    fn number(&self) -> u64 {
-        self.id
-    }
-    fn stamp(&mut self, unix_ms: u64) {
-        self.recorded_unix_ms = Some(unix_ms);
     }
 }
 

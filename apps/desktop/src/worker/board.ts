@@ -68,14 +68,7 @@ function parseStatus(raw: Record<string, unknown>): BoardStatus {
 
 const record = (v: unknown): Record<string, unknown> | undefined => records([v])[0];
 
-const INTEGRITY: readonly BoardIntegrity[] = [
-  "sound",
-  "beforeMarks",
-  "unconfirmed",
-  "otherKey",
-  "newer",
-  "altered",
-];
+const INTEGRITY: readonly BoardIntegrity[] = ["sound", "unconfirmed", "otherKey", "newer", "altered"];
 const REQUIREMENT_STATES: readonly BoardRequirement["state"][] = [
   "failed",
   "passed",

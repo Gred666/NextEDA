@@ -368,7 +368,7 @@ pub fn with_told(
 pub fn render_pin_prompt(plan: &ToolPinPlan) -> ConfirmationPrompt {
     let mut message = String::new();
     let plugin = escape_for_prompt(&plan.plugin_id);
-    let old_tools = plan.pinned.as_ref().and_then(|p| p.tools.as_deref());
+    let old_tools = plan.pinned.as_ref().map_or(&[][..], |p| &p.tools);
     let _ = writeln!(
         message,
         "NextEDA 宿主请求确认：{}插件 {plugin} 的 MCP 工具。工具描述会原样进入模型上下文，只在你认可下面全部内容时同意。",
@@ -387,12 +387,6 @@ pub fn render_pin_prompt(plan: &ToolPinPlan) -> ConfirmationPrompt {
                 short_digest(&plan.digest),
                 short_digest(&plan.approval_digest)
             );
-            if old_tools.is_none() {
-                message.push_str(
-                    "旧钉住只记了摘要，没有旧描述可对照；下面列出新的全部内容。
-",
-                );
-            }
         }
         None => {
             let _ = writeln!(
@@ -403,7 +397,7 @@ pub fn render_pin_prompt(plan: &ToolPinPlan) -> ConfirmationPrompt {
             );
         }
     }
-    let old_by_name = |name: &str| old_tools?.iter().find(|t| t.name == name);
+    let old_by_name = |name: &str| old_tools.iter().find(|t| t.name == name);
     let mut unchanged = Vec::new();
     for tool in &plan.tools {
         match old_by_name(&tool.name) {
@@ -432,7 +426,7 @@ pub fn render_pin_prompt(plan: &ToolPinPlan) -> ConfirmationPrompt {
             }
         }
     }
-    for old in old_tools.unwrap_or_default() {
+    for old in old_tools {
         if !plan.tools.iter().any(|t| t.name == old.name) {
             let _ = writeln!(message, "删除工具 {}", escape_for_prompt(&old.name));
         }

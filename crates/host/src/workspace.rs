@@ -423,7 +423,7 @@ pub struct EvidenceView {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_earlier_design: bool,
     /// Says a tool found this, but the host saw no such plugin call; or says a datasheet has it,
-    /// but the host was given nothing to look up there (also every such record before #452).
+    /// but the host was given nothing to look up there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub source_unverified: bool,
     /// Whether this is what NextEDA wrote. A record that may not be is also stale.
@@ -517,7 +517,7 @@ impl ReadonlyWorkspace {
             "readonly app cache directory must live outside target project root"
         );
         let fp_path = cache_dir.join("fingerprints.json");
-        let (fingerprint_index, _) = load_fingerprint_index(&fp_path)?;
+        let fingerprint_index = load_fingerprint_index(&fp_path)?;
         let _cache_lock = Self::lock_cache(&cache_dir)?;
         // Asked under the lock: another host may have made the folder and written in it meanwhile.
         let new_dir = holds_only_the_lock(&cache_dir)?;
@@ -840,7 +840,7 @@ impl ManagedWorkspace {
         };
 
         let fp_path = runtime_dir.join("fingerprints.json");
-        let (loaded_idx, legacy_baseline) = load_fingerprint_index(&fp_path)?;
+        let loaded_idx = load_fingerprint_index(&fp_path)?;
 
         let mut ws = Self {
             root,
@@ -860,12 +860,8 @@ impl ManagedWorkspace {
         // Ensure baseline & incremental fingerprint index are initialized.
         let baseline_path = ws.baseline_path();
         if !ensure_regular_file_or_absent(&baseline_path)? {
-            if let Some(legacy) = legacy_baseline {
-                write_json_atomic(&baseline_path, &legacy)?;
-            } else {
-                let fp = ws.fingerprints()?;
-                write_json_atomic(&baseline_path, &fp)?;
-            }
+            let fp = ws.fingerprints()?;
+            write_json_atomic(&baseline_path, &fp)?;
         }
         if ws.fingerprint_index.version != FINGERPRINT_INDEX_VERSION {
             let _ = ws.fingerprints()?;
@@ -2161,7 +2157,7 @@ fn put_files(
 }
 
 /// Keeps `.nexteda/` out of Git from inside it, so the managed host writes nothing at the project
-/// root. A `.nexteda/.gitignore` already there is the user's (say one that lets `evidence.jsonl`
+/// root. A `.nexteda/.gitignore` already there is the user's (say one that lets `evidence/`
 /// through) and is left alone; the workspace lock makes this host the only writer here.
 fn ensure_runtime_gitignore(runtime_dir: &Path) -> Result<()> {
     let path = runtime_dir.join(".gitignore");
@@ -2213,23 +2209,15 @@ pub(crate) fn hash_settled(modified: SystemTime, hashed_at: SystemTime) -> bool 
     mtime_ns > 0 && mtime_ns.saturating_add(racy_guard_ns(mtime_ns)) < ns(hashed_at)
 }
 
-fn load_fingerprint_index(
-    path: &Path,
-) -> Result<(FingerprintIndex, Option<BTreeMap<String, String>>)> {
+/// An index that cannot be used is made again.
+fn load_fingerprint_index(path: &Path) -> Result<FingerprintIndex> {
     if !ensure_regular_file_or_absent(path)? {
-        return Ok((FingerprintIndex::default(), None));
+        return Ok(FingerprintIndex::default());
     }
-    let raw = fs::read_to_string(path)?;
-    if let Ok(idx) = serde_json::from_str::<FingerprintIndex>(&raw)
-        && idx.version == FINGERPRINT_INDEX_VERSION
-    {
-        return Ok((idx, None));
-    }
-    // Backward compatibility: migrate legacy Map<String, String> baseline cleanly.
-    if let Ok(legacy) = serde_json::from_str::<BTreeMap<String, String>>(&raw) {
-        return Ok((FingerprintIndex::default(), Some(legacy)));
-    }
-    Ok((FingerprintIndex::default(), None))
+    let index: Option<FingerprintIndex> = serde_json::from_str(&fs::read_to_string(path)?).ok();
+    Ok(index
+        .filter(|index| index.version == FINGERPRINT_INDEX_VERSION)
+        .unwrap_or_default())
 }
 
 fn scan_fingerprints_incremental(
@@ -2897,7 +2885,6 @@ pub(crate) fn normalize_rel_path(raw: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conclusions::tests::BeforeSigning;
     use tempfile::tempdir;
 
     /// On Unix a child being started shares the lock's file until it runs its own program.
@@ -3042,111 +3029,91 @@ mod tests {
 
     #[test]
     fn managed_workspace_opens_with_a_torn_last_line_and_appends_after_it() -> Result<()> {
-        let _before = BeforeSigning::begin();
         for how in [Damage::Cut, Damage::Nuls, Damage::NoNewline] {
-            for file in ["evidence.jsonl", "audit.jsonl"] {
-                let dir = tempdir()?;
-                fs::write(dir.path().join("project.md"), "# Board\n")?;
-                let runtime = {
-                    let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
-                    for n in 1..=5 {
-                        ws.record_evidence(evidence(n))?;
-                    }
-                    ws.runtime_dir().to_path_buf()
-                };
-                let tail = damage(&runtime.join(file), how)?;
-
-                let mut ws = ManagedWorkspace::open_or_init(dir.path())
-                    .with_context(|| format!("{file} {how:?}"))?;
-                let evidence_before = ws.list_evidence()?.len();
-                let audit_before = ws.read_audit_log()?;
-                if file == "evidence.jsonl" {
-                    assert_eq!(evidence_before, 5 - lost(how), "{how:?}");
-                } else {
-                    assert_eq!(evidence_before, 5);
+            let file = "audit.jsonl";
+            let dir = tempdir()?;
+            fs::write(dir.path().join("project.md"), "# Board\n")?;
+            let runtime = {
+                let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+                for n in 1..=5 {
+                    ws.record_evidence(evidence(n))?;
                 }
-                let rec = ws.record_evidence(evidence(6))?;
-                assert_eq!(
-                    rec.id,
-                    evidence_before as u64 + 1,
-                    "{file} {how:?}: ids stay contiguous"
-                );
-                let audit = ws.read_audit_log()?;
-                let seqs: Vec<u64> = audit.iter().map(|r| r.seq).collect();
-                assert_eq!(
-                    seqs,
-                    (1..=seqs.len() as u64).collect::<Vec<_>>(),
-                    "{file} {how:?}"
-                );
-                assert!(audit.len() > audit_before.len());
-                check_repair_trace(&runtime, file, how, &tail, &audit)?;
-                drop(ws);
+                ws.runtime_dir().to_path_buf()
+            };
+            let tail = damage(&runtime.join(file), how)?;
 
-                assert_eq!(
-                    assert_clean::<EvidenceRecord>(&runtime.join("evidence.jsonl"))?,
-                    evidence_before + 1
-                );
-                assert_clean::<AuditRecord>(&runtime.join("audit.jsonl"))?;
-                ManagedWorkspace::open_or_init(dir.path())?;
-            }
+            let mut ws = ManagedWorkspace::open_or_init(dir.path())
+                .with_context(|| format!("{file} {how:?}"))?;
+            let evidence_before = ws.list_evidence()?.len();
+            let audit_before = ws.read_audit_log()?;
+            assert_eq!(evidence_before, 5);
+            let rec = ws.record_evidence(evidence(6))?;
+            assert_eq!(
+                rec.id,
+                evidence_before as u64 + 1,
+                "{file} {how:?}: ids stay contiguous"
+            );
+            let audit = ws.read_audit_log()?;
+            let seqs: Vec<u64> = audit.iter().map(|r| r.seq).collect();
+            assert_eq!(
+                seqs,
+                (1..=seqs.len() as u64).collect::<Vec<_>>(),
+                "{file} {how:?}"
+            );
+            assert!(audit.len() > audit_before.len());
+            check_repair_trace(&runtime, file, how, &tail, &audit)?;
+            drop(ws);
+
+            assert_clean::<AuditRecord>(&runtime.join("audit.jsonl"))?;
+            ManagedWorkspace::open_or_init(dir.path())?;
         }
         Ok(())
     }
 
     #[test]
     fn readonly_workspace_skips_a_torn_last_line_and_repairs_it_before_appending() -> Result<()> {
-        let _before = BeforeSigning::begin();
         for how in [Damage::Cut, Damage::Nuls, Damage::NoNewline] {
-            for file in ["evidence.jsonl", "audit.jsonl"] {
-                let dir = tempdir()?;
-                let cache = tempdir()?;
-                fs::write(dir.path().join("project.md"), "# Board\n")?;
-                let cache_dir = cache.path().join("ro");
-                {
-                    let mut ws = ReadonlyWorkspace::open_with_cache_dir(dir.path(), &cache_dir)?;
-                    for n in 1..=5 {
-                        ws.record_evidence(evidence(n))?;
-                    }
-                }
-                let tail = damage(&cache_dir.join(file), how)?;
-
-                // Opening mends it, under the lock.
+            let file = "audit.jsonl";
+            let dir = tempdir()?;
+            let cache = tempdir()?;
+            fs::write(dir.path().join("project.md"), "# Board\n")?;
+            let cache_dir = cache.path().join("ro");
+            {
                 let mut ws = ReadonlyWorkspace::open_with_cache_dir(dir.path(), &cache_dir)?;
-                // Reading never changes the file: another host may be writing a line right now.
-                let mended = fs::read(cache_dir.join(file))?;
-                let evidence_before = ws.list_evidence()?.len();
-                let recorded = |a: &&AuditRecord| a.action == "record_evidence_readonly";
-                let audit_before = ws.read_audit_log()?.iter().filter(recorded).count();
-                assert_eq!(fs::read(cache_dir.join(file))?, mended, "{file} {how:?}");
-                if file == "evidence.jsonl" {
-                    assert_eq!(evidence_before, 5 - lost(how), "{how:?}");
-                } else {
-                    assert_eq!(audit_before, 5 - lost(how), "{how:?}");
+                for n in 1..=5 {
+                    ws.record_evidence(evidence(n))?;
                 }
-
-                let rec = ws.record_evidence(evidence(6))?;
-                assert_eq!(rec.id, evidence_before as u64 + 1, "{file} {how:?}");
-                let audit = ws.read_audit_log()?;
-                let seqs: Vec<u64> = audit.iter().map(|r| r.seq).collect();
-                assert_eq!(
-                    seqs,
-                    (1..=seqs.len() as u64).collect::<Vec<_>>(),
-                    "{file} {how:?}"
-                );
-                check_repair_trace(&cache_dir, file, how, &tail, &audit)?;
-                assert_eq!(
-                    assert_clean::<EvidenceRecord>(&cache_dir.join("evidence.jsonl"))?,
-                    evidence_before + 1
-                );
-                assert_clean::<AuditRecord>(&cache_dir.join("audit.jsonl"))?;
             }
+            let tail = damage(&cache_dir.join(file), how)?;
+
+            // Opening mends it, under the lock.
+            let mut ws = ReadonlyWorkspace::open_with_cache_dir(dir.path(), &cache_dir)?;
+            // Reading never changes the file: another host may be writing a line right now.
+            let mended = fs::read(cache_dir.join(file))?;
+            let evidence_before = ws.list_evidence()?.len();
+            let recorded = |a: &&AuditRecord| a.action == "record_evidence_readonly";
+            let audit_before = ws.read_audit_log()?.iter().filter(recorded).count();
+            assert_eq!(fs::read(cache_dir.join(file))?, mended, "{file} {how:?}");
+            assert_eq!(evidence_before, 5);
+            assert_eq!(audit_before, 5 - lost(how), "{how:?}");
+
+            let rec = ws.record_evidence(evidence(6))?;
+            assert_eq!(rec.id, evidence_before as u64 + 1, "{file} {how:?}");
+            let audit = ws.read_audit_log()?;
+            let seqs: Vec<u64> = audit.iter().map(|r| r.seq).collect();
+            assert_eq!(
+                seqs,
+                (1..=seqs.len() as u64).collect::<Vec<_>>(),
+                "{file} {how:?}"
+            );
+            check_repair_trace(&cache_dir, file, how, &tail, &audit)?;
+            assert_clean::<AuditRecord>(&cache_dir.join("audit.jsonl"))?;
         }
         Ok(())
     }
 
     #[test]
     fn a_repair_is_logged_even_when_the_open_then_fails() -> Result<()> {
-        let _before = BeforeSigning::begin();
         // The cut happens at open; if a later step of the same open fails (here a broken state.json),
         // the next open finds a clean tail and repairs nothing, so the record must already be written.
         let dir = tempdir()?;
@@ -3158,7 +3125,7 @@ mod tests {
             }
             ws.runtime_dir().to_path_buf()
         };
-        damage(&runtime.join("evidence.jsonl"), Damage::Cut)?;
+        damage(&runtime.join("audit.jsonl"), Damage::Cut)?;
         let state = fs::read(runtime.join("state.json"))?;
         fs::write(runtime.join("state.json"), b"{")?;
         assert!(ManagedWorkspace::open_or_init(dir.path()).is_err());
@@ -3167,7 +3134,7 @@ mod tests {
         let audit = ws.read_audit_log()?;
         let repairs: Vec<_> = audit
             .iter()
-            .filter(|r| r.action == "repair_jsonl_tail" && r.target == "evidence.jsonl")
+            .filter(|r| r.action == "repair_jsonl_tail" && r.target == "audit.jsonl")
             .collect();
         assert_eq!(repairs.len(), 1, "{audit:?}");
         let seqs: Vec<u64> = audit.iter().map(|r| r.seq).collect();
@@ -3177,37 +3144,32 @@ mod tests {
 
     #[test]
     fn a_bad_line_in_the_middle_of_a_log_is_kept_and_said() -> Result<()> {
-        let _before = BeforeSigning::begin();
-        for file in ["evidence.jsonl", "audit.jsonl"] {
-            let dir = tempdir()?;
-            fs::write(dir.path().join("project.md"), "# Board\n")?;
-            let data = tempdir()?;
-            let open = || WorkspaceSession::open(dir.path(), false, data.path());
-            let mut ws = open()?;
-            for n in 1..=3 {
-                ws.record_evidence(evidence(n))?;
-            }
-            drop(ws);
-            let path = dir.path().join(".nexteda").join(file);
-            // A torn line followed by later records is a middle line too: nothing is dropped.
-            let mut text = fs::read_to_string(&path)?;
-            text.insert_str(text.find('\n').context("a line")? + 1, "{\"id\":2,\"subj\n");
-            fs::write(&path, &text)?;
-            let mut ws = open()?;
-            ws.record_evidence(evidence(4))?;
-            let list = ws.evidence_list()?;
-            assert_eq!(list.evidence.len(), 4, "{file}");
-            let said = match file {
-                "audit.jsonl" => ws.audit_list()?.log_problems,
-                _ => list.log_problems,
-            };
-            assert_eq!(said, ["line 2 left out: cannot be read"]);
-            assert!(fs::read_to_string(&path)?.starts_with(&text), "{file}");
-            assert!(
-                !path.with_file_name(format!("{file}.torn")).exists(),
-                "{file}"
-            );
+        let file = "audit.jsonl";
+        let dir = tempdir()?;
+        fs::write(dir.path().join("project.md"), "# Board\n")?;
+        let data = tempdir()?;
+        let open = || WorkspaceSession::open(dir.path(), false, data.path());
+        let mut ws = open()?;
+        for n in 1..=3 {
+            ws.record_evidence(evidence(n))?;
         }
+        drop(ws);
+        let path = dir.path().join(".nexteda").join(file);
+        // A torn line followed by later records is a middle line too: nothing is dropped.
+        let mut text = fs::read_to_string(&path)?;
+        text.insert_str(text.find('\n').context("a line")? + 1, "{\"id\":2,\"subj\n");
+        fs::write(&path, &text)?;
+        let mut ws = open()?;
+        ws.record_evidence(evidence(4))?;
+        let list = ws.evidence_list()?;
+        assert_eq!(list.evidence.len(), 4, "{file}");
+        let said = ws.audit_list()?.log_problems;
+        assert_eq!(said, ["line 2 left out: cannot be read"]);
+        assert!(fs::read_to_string(&path)?.starts_with(&text), "{file}");
+        assert!(
+            !path.with_file_name(format!("{file}.torn")).exists(),
+            "{file}"
+        );
         Ok(())
     }
 
@@ -3548,46 +3510,6 @@ mod tests {
         assert!(views[0].from_earlier_design);
         assert_eq!(views[0].files_changed_objects_unchanged, ["pcb/PCB1.epcb2"]);
         assert!(!views[1].stale && views[1].from_earlier_design);
-        Ok(())
-    }
-
-    #[test]
-    fn records_written_before_objects_existed_read_and_judge_as_before() -> Result<()> {
-        let dir = tempdir()?;
-        fs::write(dir.path().join("project.md"), REQS)?;
-        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
-        let fp = ws.fingerprints()?;
-        let path = ws.runtime_dir.join("evidence.jsonl");
-        drop(ws);
-        let legacy = json!({
-            "id": 1, "subject": "legacy", "verdict": "pass", "source": "tool",
-            "reference": "v0", "boundFiles": { "project.md": fp["project.md"] },
-            "projectDigest": canonical_sha256(&fp)?, "approvalEpoch": 0
-        });
-        fs::write(&path, format!("{legacy}\n"))?;
-        // Nothing is remembered about it yet.
-        fs::remove_dir_all(path.with_file_name("user-data"))?;
-        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
-        let views = ws.list_evidence()?;
-        assert!(!views[0].stale);
-        // Serialised as before: none of the new fields appear.
-        let out = serde_json::to_value(&views[0])?;
-        for key in [
-            "dependsOn",
-            "boundObjects",
-            "archived",
-            "madeAgainBy",
-            "supersedes",
-            "filesChangedObjectsUnchanged",
-            "fromEarlierDesign",
-        ] {
-            assert!(out.get(key).is_none(), "{key} in {out}");
-        }
-        rewrite(dir.path(), "project.md", &REQS.replace("500 mA", "800 mA"))?;
-        assert_eq!(
-            ws.list_evidence()?[0].stale_reasons,
-            ["bound file modified: project.md"]
-        );
         Ok(())
     }
 

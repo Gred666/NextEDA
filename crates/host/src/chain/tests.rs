@@ -118,7 +118,7 @@ fn says(reading: &Reading<Note>, parts: &[&str]) {
     }
 }
 
-use Integrity::{Altered, BeforeMarks, Newer, OtherKey, Sound};
+use Integrity::{Altered, Newer, OtherKey, Sound};
 
 #[test]
 fn what_the_host_wrote_is_sound() {
@@ -272,7 +272,7 @@ fn an_older_copy_put_back_is_a_hint_and_nothing_more() {
     assert_eq!(integrity(&reading), [Sound; 3]);
 }
 
-/// `evidence.jsonl` is in the user's git: switching branches takes lines away and brings them back.
+/// A project folder may be kept in git: switching branches takes lines away and brings them back.
 #[test]
 fn lines_brought_back_are_not_missed_any_more() {
     let lab = Lab::with(3);
@@ -401,50 +401,6 @@ fn a_genuine_line_of_another_project_does_not_count() {
     says(&reading, &["lines 3, 4 not counted"]);
 }
 
-#[test]
-fn records_from_before_there_were_marks_are_called_that() {
-    let lab = Lab::new();
-    let old = |id: u64| serde_json::to_string(&note(id)).unwrap();
-    lab.put(&[old(1), old(2), old(3)]);
-    let reading = lab.read();
-    assert_eq!(integrity(&reading), [BeforeMarks; 3]);
-    says(&reading, &[]);
-    lab.add(1);
-    assert_eq!(
-        integrity(&lab.read()),
-        [BeforeMarks, BeforeMarks, BeforeMarks, Sound]
-    );
-    assert_eq!(lab.read().next_number(), 5);
-    // From now on a change to one of them shows, and so does another put among them.
-    let mut lines = lab.lines();
-    lines[1] = old(9);
-    lines.insert(0, old(0));
-    lab.put(&lines);
-    let reading = lab.read();
-    assert_eq!(
-        integrity(&reading),
-        [Altered, BeforeMarks, Altered, BeforeMarks, Sound]
-    );
-}
-
-/// An old pass without a mark, said again after a later fail.
-#[test]
-fn a_copy_of_an_old_record_put_in_later_is_not_an_old_record() {
-    let lab = Lab::new();
-    let old = [1, 2].map(|id| serde_json::to_string(&note(id)).unwrap());
-    lab.put(&old);
-    lab.add(1);
-    let mut lines = lab.lines();
-    lines.push(old[0].clone());
-    lab.put(&lines);
-    let reading = lab.read();
-    assert_eq!(
-        integrity(&reading),
-        [BeforeMarks, BeforeMarks, Sound, Altered]
-    );
-    says(&reading, &["line 4 not counted"]);
-}
-
 /// Two projects of this computer trade places: each log is as good as before.
 #[test]
 fn another_project_moved_to_this_folder_is_as_sound_as_before() {
@@ -464,7 +420,7 @@ fn another_project_moved_to_this_folder_is_as_sound_as_before() {
     let (_, reading, repairs) = lab.open();
     says(&reading, &[]);
     assert_eq!((integrity(&reading), repairs), (vec![Sound; 3], vec![]));
-    // An unmarked line in front of it does not pass for an old one: this folder is known.
+    // An unmarked line in front of it is not the host's.
     let mut lines = lab.lines();
     lines.insert(0, serde_json::to_string(&note(0)).unwrap());
     lab.put(&lines);
@@ -504,7 +460,7 @@ fn a_foreign_line_in_front_does_not_make_the_others_foreign() {
 
 /// A project that comes with unmarked lines after marked ones.
 #[test]
-fn a_mark_left_out_is_not_an_old_record() {
+fn a_mark_left_out_makes_a_line_nobody_s() {
     let lab = Lab::with(2);
     let mut lines = lab.lines();
     let mut stripped: Value = serde_json::from_str(&lines[1]).unwrap();
@@ -516,64 +472,6 @@ fn a_mark_left_out_is_not_an_old_record() {
     fs::write(moved.join(NAME), lines.join("\n") + "\n").unwrap();
     let reading: Reading<Note> = lab.file_in(&moved).read().unwrap();
     assert_eq!(integrity(&reading), [Altered, Sound, Sound, Altered]);
-}
-
-/// In a project not seen here before, a line without a mark in front of the marked ones. The first
-/// of these names the line it was written after.
-#[test]
-fn a_line_put_before_the_first_mark_is_not_an_old_record() {
-    let old = |id: u64| serde_json::to_string(&note(id)).unwrap();
-    for (before, expected) in [
-        (vec![], vec![Altered, Sound, Sound]),
-        (vec![old(1), old(2)], {
-            vec![BeforeMarks, BeforeMarks, Altered, Sound, Sound]
-        }),
-    ] {
-        let lab = Lab::new();
-        lab.put(&before);
-        lab.add(2);
-        let mut lines = lab.lines();
-        lines.insert(before.len(), old(0));
-        // The same from another computer.
-        for (data, foreign) in [(lab.data(), false), (lab.dir.path().join("theirs"), true)] {
-            let moved = lab.dir.path().join(format!("moved-{foreign}"));
-            fs::create_dir(&moved).unwrap();
-            fs::write(moved.join(NAME), lines.join("\n") + "\n").unwrap();
-            let vault = Vault::open(&data, &moved).unwrap();
-            let read = || LogFile::new(NAME, &moved, &vault).read::<Note>().unwrap();
-            let expected: Vec<_> = expected
-                .iter()
-                .map(|i| if foreign && *i == Sound { OtherKey } else { *i })
-                .collect();
-            assert_eq!(integrity(&read()), expected);
-            drop(Log::<Note>::open(LogFile::new(NAME, &moved, &vault), false).unwrap());
-            assert_eq!(integrity(&read()), expected, "and it stays so");
-        }
-    }
-    // Nor does a made-up mark of another key that names it help.
-    let lab = Lab::with(2);
-    let foreign = format!(
-        r#"{{"id":0,"text":"x","schemaVersion":2,"log":"1","prev":"{}","keyId":"0123456789abcdef","mac":"{}"}}"#,
-        hex(&hash_of(old(0).as_bytes())),
-        "0".repeat(64)
-    );
-    let lines = [vec![old(0), foreign], lab.lines()].concat();
-    let moved = lab.dir.path().join("moved");
-    fs::create_dir(&moved).unwrap();
-    fs::write(moved.join(NAME), lines.join("\n") + "\n").unwrap();
-    let reading: Reading<Note> = lab.file_in(&moved).read().unwrap();
-    assert_eq!(integrity(&reading), [Altered, OtherKey, Sound, Sound]);
-    // The line it was written after is gone: the ones that are left are not blamed for that.
-    let lab = Lab::new();
-    lab.put(&[old(1), old(2)]);
-    lab.add(1);
-    let moved = lab.dir.path().join("moved");
-    fs::create_dir(&moved).unwrap();
-    let lines = lab.lines();
-    fs::write(moved.join(NAME), format!("{}\n{}\n", lines[0], lines[2])).unwrap();
-    let reading: Reading<Note> = lab.file_in(&moved).read().unwrap();
-    assert_eq!(integrity(&reading), [BeforeMarks, Sound]);
-    says(&reading, &["line 2 not where it was written"]);
 }
 
 #[test]
@@ -860,11 +758,7 @@ fn a_note_of_the_last_line_cut_short_loses_only_that() {
     let mut more = lines.clone();
     more.insert(0, json!({ "id": 0, "text": "x" }).to_string());
     lab.put(&more);
-    assert_eq!(
-        integrity(&lab.read())[0],
-        Altered,
-        "not taken for an old one"
-    );
+    assert_eq!(integrity(&lab.read())[0], Altered);
     lab.put(&lines);
     lab.add(1);
     lab.put(&lines);
@@ -879,23 +773,6 @@ fn notes_of_the_last_line_do_not_pile_up() {
         assert!(fs::metadata(lab.anchor()).unwrap().len() < ANCHORS_AT_MOST + 512);
     }
     says(&lab.read(), &[]);
-}
-
-/// The first time, the host may stop while it lists the lines that have no mark.
-#[test]
-fn a_list_of_old_records_cut_short_is_made_again() {
-    let lab = Lab::new();
-    lab.put(&[1, 2].map(|id| serde_json::to_string(&note(id)).unwrap()));
-    let vault = Vault::open(&lab.data(), &lab.project()).unwrap();
-    let list = LogFile::unmarked_path(&vault, NAME);
-    drop(lab.open());
-    let whole = fs::read(&list).unwrap();
-    for cut in 0..=whole.len() {
-        fs::write(&list, &whole[..cut]).unwrap();
-        assert_eq!(integrity(&lab.read()), [BeforeMarks; 2], "{cut} bytes");
-        drop(lab.open());
-        assert_eq!(fs::read(&list).unwrap(), whole, "{cut} bytes");
-    }
 }
 
 /// Appending while others read: a reader sees whole records and no problem.

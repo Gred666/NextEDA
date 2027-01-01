@@ -147,11 +147,6 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "approve": {
-            "deprecated": true,
-            "description": "Ignored: the host asks the user itself.",
-            "type": "boolean"
-          },
           "pluginId": {
             "type": "string"
           },

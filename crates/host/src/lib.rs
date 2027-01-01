@@ -12,6 +12,7 @@
 pub mod bounds_gate;
 pub mod bundle;
 pub(crate) mod chain;
+mod cited_runs;
 mod conclusions;
 pub mod confirm;
 pub mod credentials;
@@ -207,10 +208,7 @@ mod tests {
         let dir2 = tempdir()?;
         fs::write(dir2.path().join(".gitignore"), "# custom\nfoo/\n")?;
         fs::create_dir_all(dir2.path().join(".nexteda"))?;
-        fs::write(
-            dir2.path().join(".nexteda/.gitignore"),
-            "*\n!evidence.jsonl\n",
-        )?;
+        fs::write(dir2.path().join(".nexteda/.gitignore"), "*\n!evidence/\n")?;
         drop(ManagedWorkspace::open_or_init(dir2.path())?);
         drop(ManagedWorkspace::open_or_init(dir2.path())?);
         assert_eq!(
@@ -219,7 +217,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(dir2.path().join(".nexteda/.gitignore"))?,
-            "*\n!evidence.jsonl\n"
+            "*\n!evidence/\n"
         );
         Ok(())
     }
@@ -572,7 +570,7 @@ mod tests {
         assert!(drift.verification().is_none());
         // The old descriptors are kept so the re-pin prompt can show what changed.
         assert_eq!(
-            drift.pinned.as_ref().and_then(|p| p.tools.clone()),
+            drift.pinned.as_ref().map(|p| p.tools.clone()),
             Some(tools_v1.clone())
         );
         // An approval of the clean set does not pin the poisoned one.
@@ -601,16 +599,6 @@ mod tests {
             pin(&pin_path, "nexteda.eda-jlceda", &poisoned)?.status,
             "re_pinned"
         );
-
-        // A v1 pin file (digest only) still verifies and reports that no old text is on record.
-        let (v1_digest, _) = compute_tool_pin_sha256("nexteda.eda-jlceda", &tools_v1)?;
-        fs::write(
-            &pin_path,
-            json!({ "version": 1, "pins": { "nexteda.eda-jlceda": v1_digest } }).to_string(),
-        )?;
-        let v1 = plan_tool_pin(&pin_path, "nexteda.eda-jlceda", &tools_v1)?;
-        assert!(v1.verification().is_some());
-        assert_eq!(v1.pinned.and_then(|p| p.tools), None);
         Ok(())
     }
 
@@ -1219,22 +1207,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_v1_fingerprints_migrate_and_whole_second_racy_guard_catches_overwrite() -> Result<()>
-    {
+    fn whole_second_racy_guard_catches_overwrite() -> Result<()> {
         let dir = tempdir()?;
-        let doc = dir.path().join("project.md");
-        fs::write(&doc, "v2-now\n")?;
-        fs::create_dir_all(dir.path().join(".nexteda"))?;
-        let legacy_sha = nexteda_plugin_sdk::hex_sha256(b"v1-old\n");
-        fs::write(
-            dir.path().join(".nexteda/fingerprints.json"),
-            serde_json::to_string_pretty(&json!({ "project.md": legacy_sha }))?,
-        )?;
-
         let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
-        let saved = ws.saved_fingerprints()?;
-        assert_eq!(saved.get("project.md"), Some(&legacy_sha));
-        assert!(ws.runtime_dir().join("baseline.json").is_file());
 
         // Simulate a 1-second granularity filesystem where mtime is truncated to whole seconds.
         let now_secs = std::time::SystemTime::now()

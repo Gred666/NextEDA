@@ -1981,10 +1981,6 @@ mod tests {
         let listed = plugins.exposed_tools(&pins);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, "test_probe__probe");
-        // A pin that kept only the digest is as good.
-        let digest_only = file("v1.json", pinned["pins"][ID]["sha256"].clone());
-        assert_eq!(plugins.exposed_tools(&digest_only).len(), 1);
-
         // A project that came with a pin for texts of its own, digest and all: they are not shown.
         let theirs = McpToolDescriptor {
             name: "probe".into(),

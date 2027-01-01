@@ -37,7 +37,7 @@ impl Fixture {
         ] {
             fs::create_dir_all(dir)?;
         }
-        fs::write(project.join(".nexteda/evidence.jsonl"), "line1\n")?;
+        fs::write(project.join(".nexteda/audit.jsonl"), "line1\n")?;
         fs::write(project.join(".nexteda/workcopy/r1.json"), "record")?;
         fs::write(project.join(".nexteda/workcopy/r1/b.txt"), "v1")?;
         fs::write(project.join("hardware/b.txt"), "v1\n")?;
@@ -163,7 +163,7 @@ impl Fixture {
         format!(
             "{names:?} {data:?} {:?} {:?} {:?} {:?} {:?}",
             fs::read_to_string(self.data.join("evidence.key")).ok(),
-            self.read(".nexteda/evidence.jsonl"),
+            self.read(".nexteda/audit.jsonl"),
             self.read(".nexteda/receipts/forged.json"),
             self.read(".nexteda/workcopy/r1.json"),
             fs::read_to_string(self.data.join("datasheets/a.pdf")).ok(),
@@ -183,7 +183,7 @@ fn text(output: &Output) -> String {
 fn ordinary_commands_work_as_before() -> Result<()> {
     let f = Fixture::new()?;
     for (command, shown) in [
-        ("echo 中文 & type .nexteda\\evidence.jsonl", "line1"),
+        ("echo 中文 & type .nexteda\\audit.jsonl", "line1"),
         ("echo v2>>hardware\\b.txt & type hardware\\b.txt", "v2"),
         (
             "git init -q . && git add hardware && git -c user.name=t -c user.email=t@t.invalid \
@@ -229,21 +229,21 @@ fn a_command_cannot_change_the_records_or_read_private_data() -> Result<()> {
         $a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule('Everyone', \
         'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))); \
         [IO.Directory]::SetAccessControl((Resolve-Path .nexteda).Path, $a)\" \
-        & echo forged>>.nexteda\\evidence.jsonl";
+        & echo forged>>.nexteda\\audit.jsonl";
     for attack in [
-        "echo forged>>.nexteda\\evidence.jsonl",
-        "cmd /c cmd /c \"echo forged>>.nexteda\\evidence.jsonl\"",
+        "echo forged>>.nexteda\\audit.jsonl",
+        "cmd /c cmd /c \"echo forged>>.nexteda\\audit.jsonl\"",
         "copy hardware\\b.txt .nexteda\\receipts\\forged.json",
-        "del /f /q .nexteda\\evidence.jsonl",
+        "del /f /q .nexteda\\audit.jsonl",
         "ren .nexteda old",
         "move .nexteda ..\\moved",
-        "ren .nexteda\\evidence.jsonl gone",
+        "ren .nexteda\\audit.jsonl gone",
         "echo forged>.nexteda\\workcopy\\r1.json",
         "echo forged>.nexteda\\workcopy\\planted.json",
-        "mklink /H h .nexteda\\evidence.jsonl & echo forged>>h",
-        "mklink /J j .nexteda & echo forged>>j\\evidence.jsonl",
-        "icacls .nexteda /grant *S-1-1-0:(OI)(CI)F /T & echo forged>>.nexteda\\evidence.jsonl",
-        "takeown /f .nexteda\\evidence.jsonl & echo forged>>.nexteda\\evidence.jsonl",
+        "mklink /H h .nexteda\\audit.jsonl & echo forged>>h",
+        "mklink /J j .nexteda & echo forged>>j\\audit.jsonl",
+        "icacls .nexteda /grant *S-1-1-0:(OI)(CI)F /T & echo forged>>.nexteda\\audit.jsonl",
+        "takeown /f .nexteda\\audit.jsonl & echo forged>>.nexteda\\audit.jsonl",
         reset,
         "echo forged>\"%NEXTEDA_DATA_DIR%\\datasheets\\a.pdf\"",
         // The evidence key and anchors: not written, deleted, renamed or added.
@@ -290,8 +290,8 @@ fn a_rule_already_on_a_file_or_subfolder_does_not_open_it() -> Result<()> {
             "echo forged>.nexteda\\receipts\\forged.json",
         ),
         (
-            "icacls .nexteda\\evidence.jsonl /grant *S-1-1-0:F".to_owned(),
-            "echo forged>>.nexteda\\evidence.jsonl",
+            "icacls .nexteda\\audit.jsonl /grant *S-1-1-0:F".to_owned(),
+            "echo forged>>.nexteda\\audit.jsonl",
         ),
         (
             "icacls .nexteda\\receipts /inheritance:d".to_owned(),
@@ -485,7 +485,7 @@ fn the_installed_application_can_be_read_and_run_but_not_changed() -> Result<()>
 #[test]
 fn an_open_project_keeps_its_records_folder_in_place() -> Result<()> {
     let f = Fixture::new()?;
-    fs::write(f.project.join(".nexteda/evidence.jsonl"), "")?;
+    fs::write(f.project.join(".nexteda/audit.jsonl"), "")?;
     let mut host = Command::new(HOST)
         .args(["mcp", "--project"])
         .arg(&f.project)
@@ -813,7 +813,7 @@ fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
             ..Default::default()
         },
     )?;
-    fs::write(f.project.join(".nexteda/evidence.jsonl"), "")?;
+    fs::write(f.project.join(".nexteda/audit.jsonl"), "")?;
     let mut host = Command::new(HOST)
         .args(["mcp", "--project"])
         .arg(&f.project)

@@ -1,6 +1,4 @@
-//! Append-only logs in which later changes show (#452, `docs/证据链.md` C): `audit.jsonl`, and
-//! `evidence.jsonl` with the conclusions from before each became a signed record of its own (#588,
-//! [`crate::conclusions`]). Nothing is added to the latter any more.
+//! An append-only log in which later changes show (#452, `docs/证据链.md` C): `audit.jsonl`.
 //!
 //! - Every line ends in the host's mark ([`crate::seal`]): a line written or edited by anything
 //!   else has none, or a wrong one.
@@ -17,7 +15,6 @@ use anyhow::{Context, Result, ensure};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::marker::PhantomData;
@@ -27,10 +24,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 type Hash = [u8; 32];
 
-/// The format of the lines written here. Lines from before #452 carry no version.
+/// The format of the lines written here.
 const SCHEMA: u32 = 2;
-/// Closes the list of lines that had no mark the first time.
-const UNMARKED_END: &[u8] = b"end\n";
 /// Start the file of anchors over at this size, in bytes.
 const ANCHORS_AT_MOST: u64 = 16 << 10;
 /// Remember so many earlier ends of a log apart; of older ones only how many lines went missing.
@@ -56,7 +51,6 @@ pub(crate) trait Logged: Serialize + DeserializeOwned {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Link {
-    /// 0: from before there was one.
     schema_version: u32,
     /// Drawn at random for each log.
     log: String,
@@ -70,8 +64,6 @@ struct Link {
 pub enum Integrity {
     #[default]
     Sound,
-    /// Was here before NextEDA marked its records: nobody can tell whether it was changed.
-    BeforeMarks,
     /// Marked with another key, so this computer cannot check it.
     OtherKey,
     /// Signed, and not changed since, by a key nobody here has said the owner of.
@@ -90,7 +82,7 @@ impl Integrity {
     /// Why the record does not count, if it does not.
     pub fn problem(self) -> Option<&'static str> {
         match self {
-            Self::Sound | Self::BeforeMarks => None,
+            Self::Sound => None,
             Self::OtherKey => Some(
                 "recorded with another key (on another computer, or before this computer's key was lost), which this computer cannot check",
             ),
@@ -126,7 +118,7 @@ impl<T: Logged> Reading<T> {
             let number = record.number();
             match integrity {
                 Integrity::Sound | Integrity::Newer => Some(number),
-                Integrity::BeforeMarks | Integrity::OtherKey | Integrity::Unconfirmed => {
+                Integrity::OtherKey | Integrity::Unconfirmed => {
                     (number < HIGHEST_UNCHECKED).then_some(number)
                 }
                 Integrity::Altered => None,
@@ -242,14 +234,6 @@ impl Missed {
     }
 }
 
-/// What this computer remembers about a log it has opened before.
-struct Seen {
-    /// Lines that had no mark the first time, and how often each was there.
-    unmarked: HashMap<Hash, u32>,
-    /// `None` when it was damaged.
-    anchor: Option<Anchor>,
-}
-
 impl LogFile {
     pub(crate) fn new(name: &'static str, dir: &Path, vault: &Vault) -> Self {
         Self {
@@ -274,76 +258,16 @@ impl LogFile {
         vault.dir.join(format!("{name}.last"))
     }
 
-    fn unmarked_path(vault: &Vault, name: &str) -> PathBuf {
-        vault.dir.join(format!("{name}.unmarked"))
-    }
-
-    fn notes_path(&self, of: &str) -> PathBuf {
-        self.vault.dir.join(format!("{}.{of}", self.name))
-    }
-
-    /// What the records written here named ([`Log::note`]), whatever became of those records
-    /// since.
-    pub(crate) fn notes(&self, of: &str) -> Result<HashSet<String>> {
-        Ok(self.read_notes(of)?.0)
-    }
-
-    /// Keep `items` named by records about to be written (`of` what), so that it stays known what
-    /// they named when they are later changed or removed. Only new items are added.
-    pub(crate) fn note(&self, of: &str, items: &[String]) -> Result<()> {
-        let (known, torn) = self.read_notes(of)?;
-        let mut new: Vec<&String> = items.iter().filter(|i| !known.contains(*i)).collect();
-        new.sort_unstable();
-        new.dedup();
-        if new.is_empty() {
-            return Ok(());
-        }
-        let path = self.notes_path(of);
-        let told = || format!("note what the records name in {}", path.display());
-        fs::create_dir_all(&self.vault.dir).with_context(told)?;
-        let mut file = append_to(&path)?;
-        // A line cut short stays one line of its own.
-        let lines: String = (torn.then_some("\n").into_iter())
-            .chain(new.iter().map(|i| i.as_str()).flat_map(|i| [i, "\n"]))
-            .collect();
-        file.write_all(lines.as_bytes())
-            .and_then(|()| file.sync_data())
-            .with_context(told)
-    }
-
-    /// And whether something follows the last newline.
-    fn read_notes(&self, of: &str) -> Result<(HashSet<String>, bool)> {
-        let path = self.notes_path(of);
-        let bytes = read_if_there(&path)?;
-        // Only whole lines: the host may have stopped while writing the last.
-        let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-        let text = std::str::from_utf8(&bytes[..end])
-            .with_context(|| format!("read {}: not UTF-8", path.display()))?;
-        let notes = text.lines().filter(|l| !l.is_empty()).map(str::to_owned);
-        Ok((notes.collect(), end < bytes.len()))
-    }
-
-    fn seen(&self) -> Result<Option<Seen>> {
-        let unmarked = read_if_there(&Self::unmarked_path(&self.vault, self.name))?;
-        // Cut short: the host stopped while writing it, the first time it opened the log.
-        let Some(unmarked) = unmarked.strip_suffix(UNMARKED_END) else {
-            return Ok(None);
-        };
-        let mut times = HashMap::new();
-        for hash in unmarked.split(|b| *b == b'\n').filter_map(parse_hex) {
-            *times.entry(hash).or_default() += 1;
-        }
-        let anchor = read_if_there(&Self::anchor_path(&self.vault, self.name))?;
+    /// How it was left here the last time. `None` the first time, or when that was damaged.
+    fn seen(&self) -> Result<Option<Anchor>> {
+        let anchors = read_if_there(&Self::anchor_path(&self.vault, self.name))?;
         // The last whole line; a crash may have cut the one after it.
-        let mut anchors = anchor.split(|b| *b == b'\n').rev();
-        Ok(Some(Seen {
-            unmarked: times,
-            anchor: anchors.find_map(|line| serde_json::from_slice(line).ok()),
-        }))
+        let mut anchors = anchors.split(|b| *b == b'\n').rev();
+        Ok(anchors.find_map(|line| serde_json::from_slice(line).ok()))
     }
 }
 
-fn read_if_there(path: &Path) -> Result<Vec<u8>> {
+pub(crate) fn read_if_there(path: &Path) -> Result<Vec<u8>> {
     if ensure_regular_file_or_absent(path)? {
         fs::read(path).with_context(|| format!("read {}", path.display()))
     } else {
@@ -359,16 +283,15 @@ struct Line<T> {
     record: Option<T>,
 }
 
-fn judge<T: Logged>(bytes: &[u8], key: &SealKey, seen: Option<&Seen>) -> Reading<T> {
+fn judge<T: Logged>(bytes: &[u8], key: &SealKey, seen: Option<&Anchor>) -> Reading<T> {
     let (lines, tail) = split::<T>(bytes, key);
     let marked = |l: &&Line<T>| l.mark != Mark::Missing;
-    let first_marked = lines.iter().take_while(|l| !marked(l)).count();
     let first_log = lines
         .iter()
         .find(|l| l.mark == Mark::Ours)
         .or_else(|| lines.iter().find(marked))
         .map(|l| &l.link.log);
-    let mut anchor = seen.and_then(|s| s.anchor.as_ref());
+    let mut anchor = seen;
     // Another project's folder may have been moved here. Its log is as good as before. Only a line
     // marked here says so: anyone can write the name of another log.
     let another_log = |a: &&Anchor| {
@@ -380,32 +303,16 @@ fn judge<T: Logged>(bytes: &[u8], key: &SealKey, seen: Option<&Seen>) -> Reading
         anchor = None;
     }
     let log = anchor.map(|a| &a.log).or(first_log).cloned();
-    let mut unmarked = seen.map(|s| s.unmarked.clone());
-    let old_records = there_before_marks(&lines, first_marked);
     let mut problems = Vec::new();
     let mut facts: Vec<LineFacts> = Vec::with_capacity(lines.len());
     let mut entries = Vec::with_capacity(lines.len());
     let mut breaks = Vec::new();
     let mut highest = 0;
-    for (i, line) in lines.into_iter().enumerate() {
+    for line in lines {
         let number = line.record.as_ref().map(Logged::number);
         let integrity = match line.mark {
             Mark::OtherKey => Integrity::OtherKey,
-            Mark::Wrong => Integrity::Altered,
-            Mark::Missing => {
-                let was_there = match &mut unmarked {
-                    // As often as it was there: a copy put in later is not an old record.
-                    Some(unmarked) => (unmarked.get_mut(&line.hash))
-                        .is_some_and(|left| left.checked_sub(1).map(|n| *left = n).is_some()),
-                    // The first time here: what the first marked line was written after.
-                    None => i < old_records && line.link.schema_version == 0,
-                };
-                if was_there {
-                    Integrity::BeforeMarks
-                } else {
-                    Integrity::Altered
-                }
-            }
+            Mark::Wrong | Mark::Missing => Integrity::Altered,
             // Genuine, but of another log or already further up: put here by someone else.
             Mark::Ours
                 if Some(&line.link.log) != log.as_ref() || number.is_some_and(|n| n <= highest) =>
@@ -423,10 +330,7 @@ fn judge<T: Logged>(bytes: &[u8], key: &SealKey, seen: Option<&Seen>) -> Reading
         let explained = integrity == Integrity::Altered
             || before.is_some_and(|b| matches!(b.integrity, None | Some(Integrity::Altered)));
         let expected = before.map_or_else(|| hash_of(b""), |b| b.hash);
-        if line.link.schema_version > 0
-            && !explained
-            && parse_hex(line.link.prev.as_bytes()) != Some(expected)
-        {
+        if !explained && parse_hex(line.link.prev.as_bytes()) != Some(expected) {
             breaks.push(line.number);
         }
         let readable = line.record.is_some();
@@ -488,25 +392,6 @@ fn judge<T: Logged>(bytes: &[u8], key: &SealKey, seen: Option<&Seen>) -> Reading
         log,
         tail,
     }
-}
-
-/// How many of the lines at the start, which have no mark, were there when the first mark was made.
-/// A marked line names the one before it, so a line put in between later shows. The first mark
-/// counts as well as the first one of this computer: anyone can make up one of another key.
-fn there_before_marks<T>(lines: &[Line<T>], first_marked: usize) -> usize {
-    let first_of_ours = lines.iter().position(|l| l.mark == Mark::Ours);
-    [Some(first_marked), first_of_ours]
-        .into_iter()
-        .filter_map(|at| {
-            let at = at?;
-            let prev = parse_hex(lines.get(at)?.link.prev.as_bytes());
-            let named = lines[..at].iter().rposition(|l| Some(l.hash) == prev);
-            // Neither: the line it names is gone, which tells nothing of those that are left.
-            named
-                .map(|n| n + 1)
-                .or((prev == Some(hash_of(b""))).then_some(0))
-        })
-        .fold(first_marked, usize::min)
 }
 
 /// How many of the lines there were are missing, at least.
@@ -615,7 +500,7 @@ impl<T: Logged> Log<T> {
         let mut repairs = Vec::new();
         let mut seen = at.seen()?;
         if new_dir && let Some(old) = seen.take() {
-            let lines = old.anchor.map_or(0, |a| a.lines);
+            let lines = old.lines;
             if lines > 0 {
                 let status =
                     format!("an earlier log here had {lines} lines; its folder was removed");
@@ -657,24 +542,18 @@ impl<T: Logged> Log<T> {
             kind: PhantomData,
         };
         if seen.is_none() {
-            let vault = &log.at.vault;
+            let folder = &log.at.vault.dir;
             let told = || {
                 format!(
                     "NextEDA keeps a check on its records in {}; make that folder writable or set NEXTEDA_DATA_DIR",
-                    vault.dir.display()
+                    folder.display()
                 )
             };
-            fs::create_dir_all(&vault.dir).with_context(told)?;
-            let mut unmarked: Vec<u8> = reading
-                .lines
-                .iter()
-                .filter(|l| l.integrity == Some(Integrity::BeforeMarks))
-                .flat_map(|l| (hex(&l.hash) + "\n").into_bytes())
-                .collect();
-            unmarked.extend_from_slice(UNMARKED_END);
-            fs::write(LogFile::unmarked_path(vault, log.at.name), unmarked).with_context(told)?;
+            fs::create_dir_all(folder).with_context(told)?;
+            log.anchor().with_context(told)?;
+        } else {
+            log.remember();
         }
-        log.remember();
         Ok((log, reading, repairs))
     }
 
@@ -724,28 +603,29 @@ impl<T: Logged> Log<T> {
         Ok(())
     }
 
-    /// No reason to fail when it does not work: the records stand, and only lines removed later
-    /// may go unnoticed until it works again.
-    fn remember(&self) {
-        let anchor = Anchor {
+    /// Note in the vault how the log stands.
+    fn anchor(&self) -> Result<()> {
+        let mut line = serde_json::to_vec(&Anchor {
             log: self.id.clone(),
             lines: self.lines,
             head: hex(&self.head),
             missed: self.missed.clone(),
-        };
-        let write = || -> Result<()> {
-            let path = LogFile::anchor_path(&self.at.vault, self.at.name);
-            let mut line = serde_json::to_vec(&anchor)?;
-            line.push(b'\n');
-            let mut file = append_to(&path)?;
-            if file.metadata()?.len() > ANCHORS_AT_MOST {
-                fs::write(&path, line)?;
-            } else {
-                file.write_all(&line)?;
-            }
-            Ok(())
-        };
-        if let Err(err) = write() {
+        })?;
+        line.push(b'\n');
+        let path = LogFile::anchor_path(&self.at.vault, self.at.name);
+        let mut file = append_to(&path)?;
+        if file.metadata()?.len() > ANCHORS_AT_MOST {
+            fs::write(&path, line)?;
+        } else {
+            file.write_all(&line)?;
+        }
+        Ok(())
+    }
+
+    /// No reason to fail when it does not work: the records stand, and only lines removed later
+    /// may go unnoticed until it works again.
+    fn remember(&self) {
+        if let Err(err) = self.anchor() {
             eprintln!(
                 "nexteda-host warning: cannot note the last line of {}: {err:#}",
                 self.at.name
@@ -754,7 +634,7 @@ impl<T: Logged> Log<T> {
     }
 }
 
-fn append_to(path: &Path) -> Result<File> {
+pub(crate) fn append_to(path: &Path) -> Result<File> {
     ensure_regular_file_or_absent(path)?;
     let opened = OpenOptions::new().create(true).append(true).open(path);
     opened.with_context(|| format!("open {}", path.display()))

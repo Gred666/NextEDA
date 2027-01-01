@@ -3636,7 +3636,7 @@ fn list_in_market(market: &Path, version: &str) -> Result<()> {
         .ok()
         .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
         .and_then(|index| index["sequence"].as_u64());
-    let index = json!({ "schemaVersion": 2, "sequence": before.unwrap_or(0) + 1, "plugins": [{
+    let index = json!({ "schemaVersion": 3, "sequence": before.unwrap_or(0) + 1, "plugins": [{
         "id": "liwei.parts", "name": "公司常用料", "version": version,
         "digest": checked["digest"], "permissions": checked["manifest"]["permissions"],
         "source": "parts"
@@ -4031,7 +4031,7 @@ fn mcp_stdio_a_withdrawn_version_leaves_the_project() -> Result<()> {
     let checked: Value = serde_json::from_slice(&checked.stdout)?;
     let digest = checked["digest"].clone();
     let publish = |sequence: u64, withdrawn: Value| -> Result<()> {
-        let index = json!({ "schemaVersion": 2, "sequence": sequence, "withdrawn": withdrawn,
+        let index = json!({ "schemaVersion": 3, "sequence": sequence, "withdrawn": withdrawn,
             "plugins": [{ "id": "d.probe", "name": "探针", "version": "1.0.0",
                 "digest": checked["digest"], "permissions": checked["manifest"]["permissions"],
                 "source": "probe" }] });
@@ -4216,28 +4216,6 @@ fn only_the_request_meta_can_mark_a_record_as_reviewed() -> Result<()> {
     );
     assert_eq!(entries[0]["review"]["independent"], true);
     assert!(entries[1].get("review").is_none(), "{listed}");
-    client.shutdown()
-}
-
-/// #437: a line without a mark could have been written by anyone, so the review it claims is
-/// not repeated, though the rest of it is still listed.
-#[test]
-fn a_line_from_before_marks_does_not_pass_for_a_review() -> Result<()> {
-    let tmp = tempdir()?;
-    let project = tmp.path().join("p");
-    fs::create_dir_all(project.join(".nexteda"))?;
-    fs::write(project.join("bom.csv"), "R1,10k\n")?;
-    let line = json!({ "id": 1, "projectDigest": "d", "approvalEpoch": 0, "subject": "written by hand",
-        "verdict": "unverified", "source": "inference", "reference": "r", "boundFiles": {},
-        "review": { "role": "reviewer", "model": "x/y", "independent": true,
-                    "outcome": "no_issues", "client": "c 1" } });
-    fs::write(project.join(".nexteda/evidence.jsonl"), format!("{line}\n"))?;
-    let cache = tmp.path().join("cache");
-    let mut client = McpClient::spawn(&project, tmp.path(), false, Some(&cache), &[])?;
-    client.initialize()?;
-    let listed = call_list(&mut client)?;
-    assert_eq!(listed[0]["subject"], "written by hand", "{listed}");
-    assert!(listed[0].get("review").is_none(), "{listed}");
     client.shutdown()
 }
 

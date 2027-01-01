@@ -147,8 +147,8 @@ fn a_market_once_signed_is_never_taken_without_its_signature() -> Result<()> {
     assert!(load(&installer, &site.address())?.signed);
 
     // Whoever took over the website has no key, so they leave the signature out.
-    for (version, fields) in [(2, json!({})), (3, json!({ "expires": LATER }))] {
-        let mut stripped = json!({ "schemaVersion": version, "sequence": 9, "plugins": [evil] });
+    for fields in [json!({}), json!({ "expires": LATER })] {
+        let mut stripped = json!({ "schemaVersion": 3, "sequence": 9, "plugins": [evil] });
         for (key, value) in fields.as_object().unwrap() {
             stripped[key] = value.clone();
         }
