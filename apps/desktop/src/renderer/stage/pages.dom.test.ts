@@ -159,6 +159,12 @@ it("点了位号：开着的板子上有就不翻；没有再找原理图，都�
   expect(m.selected()).toBe("PCB");
 });
 
+it("插件只画了成品两面、没有走线图：打开就是外观页，不停在空的 PCB 页", () => {
+  const m = mount();
+  m.draw(both, { drawing: { top: "<svg>1</svg>", maskColorChosen: true } });
+  expect(m.selected()).toBe("外观");
+});
+
 it("没有板子的图：给一个让助手画的按钮；助手没空时不给", () => {
   const m = mount();
   const onDraw = vi.fn();

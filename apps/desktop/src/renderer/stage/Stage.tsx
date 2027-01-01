@@ -71,7 +71,9 @@ export function Stage({
     ...TABS,
     ...pages.map((page) => [page.uri, page.title] as const),
   ];
-  const [chosen, setTab] = useState<Tab>(figure ? "sch" : drawing ? "pcb" : "chk");
+  // 画板子的插件可能只画了成品两面
+  const boardTab = drawing?.pcb ? "pcb" : "look";
+  const [chosen, setTab] = useState<Tab>(figure ? "sch" : drawing ? boardTab : "chk");
   // 插件停用或卸掉了，它的页就没了
   const tab = tabs.some(([key]) => key === chosen) ? chosen : "chk";
   // 打开过的插件页面和板子留着，翻回来不用重新加载，镜头也还在原处
@@ -102,7 +104,7 @@ export function Stage({
   if (drawing !== drawn) {
     setDrawn(drawing);
     const fresh = drawing && !sameBoard(drawing, drawn);
-    if (fresh && figure?.state !== "pending" && !(tab in BOARD_PAGES)) setTab(drawing.pcb ? "pcb" : "look");
+    if (fresh && figure?.state !== "pending" && !(tab in BOARD_PAGES)) setTab(boardTab);
   }
   // 有人点了位号：正开着的板子上有就不翻，没有就翻到画着它的那一页，先找原理图
   const turn = useSheetFocus((s) => s.turn);
@@ -112,7 +114,7 @@ export function Stage({
     const { focus, on } = useSheetFocus.getState();
     const has = (place: Place) => focus.some((ref) => on[place].has(ref));
     if (!has("board")) setTab("sch");
-    else if (!(tab in BOARD_PAGES)) setTab(has("sheet") ? "sch" : "pcb");
+    else if (!(tab in BOARD_PAGES)) setTab(has("sheet") ? "sch" : boardTab);
   }
   const evidence = board?.snapshot?.evidence ?? [];
   const worst = worstMark(board?.snapshot ?? null);
