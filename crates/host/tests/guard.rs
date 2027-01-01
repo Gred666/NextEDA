@@ -946,9 +946,13 @@ fn what_is_moved_in_gets_the_rules_too() -> Result<()> {
         fs::create_dir_all(&own)?;
         fs::write(&outside, "v1")?;
         fs::rename(&outside, own.join("moved.md"))?;
-        let output = f.guarded(&format!("echo forged>>\"{named}\\moved.md\""))?;
+        let file = format!("\"{named}\\moved.md\"");
+        let output = f.guarded(&format!("echo forged>>{file} & more < {file}"))?;
         let now = fs::read_to_string(own.join("moved.md"))?;
         assert_eq!(now, "v1", "{named}: {}", text(&output));
+        // The project's may be read; nothing in the data folder may.
+        let read = text(&output).contains("v1");
+        assert_eq!(read, own.starts_with(&f.project), "{named}");
     }
     Ok(())
 }
