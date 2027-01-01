@@ -6,6 +6,7 @@ use crate::types::AdapterOperation;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -15,12 +16,17 @@ use std::time::{Duration, Instant};
 const SCAN: Duration = Duration::from_secs(360);
 /// Each starts the editor's client once more.
 const AT_ONCE: usize = 8;
+/// The declarations that were reviewed.
+const REVIEWED: &str = include_str!("../templates/v1/api.json");
 
 /// The comparison of one build, kept in the plugin's own folder: it takes a while and says the same
 /// every time. One that was cut short goes on from the answers it has.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Scan {
     header: String,
+    /// SHA-256 of [`REVIEWED`]: the folder outlives the plugin's version, and the next one may have
+    /// reviewed what this one turns tools off for.
+    reviewed: [u8; 32],
     /// By the arguments, joined with spaces.
     answers: BTreeMap<String, Value>,
     /// Absent until a comparison of this build finishes.
@@ -31,6 +37,7 @@ impl Scan {
     pub(crate) fn of(header: &str) -> Self {
         Self {
             header: header.to_owned(),
+            reviewed: Sha256::digest(REVIEWED).into(),
             ..Self::default()
         }
     }
@@ -38,8 +45,9 @@ impl Scan {
     pub(crate) fn kept(data_dir: &Path, header: &str) -> Self {
         let kept = std::fs::read(Self::file(data_dir)).ok();
         let kept = kept.and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok());
-        kept.filter(|scan| scan.header == header)
-            .unwrap_or_else(|| Self::of(header))
+        let new = Self::of(header);
+        kept.filter(|scan| scan.header == new.header && scan.reviewed == new.reviewed)
+            .unwrap_or(new)
     }
 
     fn keep(&self, data_dir: &Path) -> Result<()> {
@@ -218,7 +226,7 @@ impl ApiDrift {
 }
 
 fn baseline() -> Result<Baseline> {
-    let baseline: Baseline = serde_json::from_str(include_str!("../templates/v1/api.json"))?;
+    let baseline: Baseline = serde_json::from_str(REVIEWED)?;
     ensure!(
         baseline.client == format!("JLCEDA Pro {TESTED}"),
         "stale CLI help baseline"
@@ -322,8 +330,7 @@ mod tests {
 
     /// What the reviewed build answers.
     fn reviewed(args: &[&str]) -> Value {
-        let baseline: Value =
-            serde_json::from_str(include_str!("../templates/v1/api.json")).unwrap();
+        let baseline: Value = serde_json::from_str(REVIEWED).unwrap();
         let listing = |names: &Value| -> Vec<Value> {
             let names = names.as_array().unwrap().iter();
             names.map(|name| json!({ "name": name })).collect()
@@ -414,6 +421,28 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_that_has_reviewed_more_compares_again() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut scan = Scan::of(HEADER);
+        compared(&mut scan, dir.path(), |args| Ok(reviewed(args)))?;
+        let drift = scan.drift.as_mut().context("drift")?;
+        (drift.changed_signatures).insert("PCB_Document.importChanges".into());
+        scan.keep(dir.path())?;
+        assert!(Scan::kept(dir.path(), HEADER).drift.is_some());
+        // The plugin that kept it had another `api.json`, or did not say which.
+        let kept: Value = serde_json::from_slice(&std::fs::read(Scan::file(dir.path()))?)?;
+        let mut unsaid = kept.clone();
+        unsaid.as_object_mut().context("scan")?.remove("reviewed");
+        let mut other = kept;
+        other["reviewed"] = json!([0_u8; 32].to_vec());
+        for scan in [unsaid, other] {
+            std::fs::write(Scan::file(dir.path()), scan.to_string())?;
+            assert!(Scan::kept(dir.path(), HEADER).drift.is_none(), "{scan}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn distinguish_hidden_class_method_list_and_signature_changes() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let result = compared(&mut Scan::of(HEADER), dir.path(), |args| {
@@ -456,7 +485,7 @@ mod tests {
 
     #[test]
     fn a_later_reviewed_build_is_taken_as_it_is_and_no_further() -> Result<()> {
-        let baseline: Value = serde_json::from_str(include_str!("../templates/v1/api.json"))?;
+        let baseline: Value = serde_json::from_str(REVIEWED)?;
         for build in baseline["later"].as_array().context("later")? {
             let signatures = build["signatures"].as_object().context("signatures")?;
             // `is_async` stands for any difference from what was reviewed.
@@ -484,7 +513,7 @@ mod tests {
 
     #[test]
     fn baseline_and_capabilities_cover_each_other() -> Result<()> {
-        let baseline: Baseline = serde_json::from_str(include_str!("../templates/v1/api.json"))?;
+        let baseline: Baseline = serde_json::from_str(REVIEWED)?;
         let mut used = Names::new();
         let mut missing = Vec::new();
         for cap in Capability::ALL {

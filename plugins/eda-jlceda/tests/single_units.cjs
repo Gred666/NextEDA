@@ -66,6 +66,8 @@ test('a part whose symbol has no outline still has its pins', async () => {
   for (const [rotation, mirror, first, side, body] of [
     [0, false, [120, 200], 'right', box(85, 192, 105, 217)], [90, false, [100, 220], 'top', box(83, 185, 108, 205)],
     [270, false, [100, 180], 'bottom', box(92, 195, 117, 215)], [180, true, [120, 200], 'right', box(85, 183, 105, 208)],
+    // Turned first and mirrored then; the other way round it would be upside down.
+    [90, true, [100, 220], 'top', box(92, 185, 117, 205)],
   ]) {
     editor.sch_SourcePrimitiveComponent.get = async ({primitiveId:id}) => ({ok:true, value:{primitiveId:id, designator:id,
       subPartName:name, x:100, y:200, rotation, mirror, properties:{}, pins:[
@@ -234,7 +236,7 @@ test('a project library exception is not an empty result or an invitation to que
   await assert.rejects(run(), /project worker unavailable/);
 });
 
-test('target.js waits until the session knows who is signed in, and takes only the version it was told', async () => {
+test('target.js waits until the session knows who is signed in, and takes only the version it was told', async t => {
   const targetFn = new AsyncFunction('eda', '__NEXTEDA_ARGS__', readFileSync(join(__dirname,
     '../templates/v1/target.js'), 'utf8'));
   // A new session does not know at first who is signed in, and opens no project before it does.
@@ -265,6 +267,13 @@ test('target.js waits until the session knows who is signed in, and takes only t
   const late = await targetFn(makeEditor('4.1.124', 2),
     { name: 'board', board: 'Board1', expectedVersion: '4.1.124', expectedBuild: '4.1.124.compat01' });
   assert.deepEqual(late, ok);
+  // With nobody signed in, the editor says so after 5 s.
+  const waits = [];
+  const clock = t.mock.method(globalThis, 'setTimeout', (go, ms) => { waits.push(ms); setImmediate(go); });
+  await assert.rejects(targetFn(makeEditor('4.1.124', Infinity),
+    { name: 'board', board: 'Board1', expectedVersion: '4.1.124', expectedBuild: '4.1.124.compat01' }), /not signed in/);
+  clock.mock.restore();
+  assert.equal(waits.reduce((sum, ms) => sum + ms, 0), 5000);
 
   await assert.rejects(
     targetFn(makeEditor('4.1.12'),

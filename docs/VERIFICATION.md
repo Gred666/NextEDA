@@ -201,7 +201,7 @@ NEXTEDA_EDA_SEED=<空白工程> NEXTEDA_EDA_PROJECT=<画好的工程> cargo test
 | `a_finished_project_is_rendered_and_exported_for_review` | 渲染、导出审图用的文件夹；拿官方四层板跑会超过一次 8 MiB（#365、#446） |
 | `one_page_of_several_is_drawn_on` | 多页工程只画一页（#375）；`NEXTEDA_EDA_PROJECT` 换成多页的，`NEXTEDA_EDA_PAGE` 写页名 |
 | `parts_are_found_in_the_library` | 查料，不开工程 |
-| `the_reviewed_api_is_the_one_on_file` | 4.1.123 上接口和存的基线逐项一致；别的版本不比，4.1.148 会列出变了的 6 个 |
+| `the_reviewed_api_is_the_one_on_file` | 4.1.123 上接口和存的基线逐项一致；别的版本不比，第一条断言就停。别的版本变了什么用 `jlceda_inspect_api_drift` 看，4.1.148 变的 6 个核对过了，不会列出来 |
 
 - 超长回答分段取、超长文字来回不坏：`cargo test --locked -p nexteda-eda-jlceda --lib session -- --include-ignored --nocapture`。
 - `NEXTEDA_KEEP=<目录>` 把渲染图和导出文件留一份出来看。
