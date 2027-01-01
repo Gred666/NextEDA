@@ -3428,7 +3428,8 @@ fn mcp_stdio_serves_a_plugin_page_with_its_policy() -> Result<()> {
         &source,
         "1.0.0",
         json!({ "files": ["parts.md", "board.html"],
-                "views": [{ "id": "board3d", "title": "3D", "file": "board.html", "shows": ["model/obj"] }] }),
+                "views": [{ "id": "board3d", "title": "3D", "file": "board.html", "shows": ["model/obj"] }],
+                "projectFiles": [{ "extension": "kicad_pro", "openWith": "KiCad" }] }),
     )?;
     fs::write(source.join("board.html"), html)?;
     let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
@@ -3467,6 +3468,10 @@ fn mcp_stdio_serves_a_plugin_page_with_its_policy() -> Result<()> {
     client.initialize_with(LEGACY_PROTOCOL, json!({}))?;
     let uri = "ui://liwei.parts/board3d";
     let list = client.call_tool("plugins_list", json!({}))?;
+    assert_eq!(
+        list["structuredContent"]["plugins"][0]["projectFiles"],
+        json!([{ "extension": "kicad_pro", "openWith": "KiCad" }])
+    );
     assert_eq!(
         list["structuredContent"]["plugins"][0]["views"],
         json!([{ "id": "board3d", "title": "3D", "uri": uri, "shows": ["model/obj"] }])

@@ -118,6 +118,7 @@ pub(crate) fn manifest() -> PluginManifest {
         script_tools: Vec::new(),
         output_tools: Vec::new(),
         views: Vec::new(),
+        project_files: Vec::new(),
     }
 }
 

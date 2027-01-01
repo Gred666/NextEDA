@@ -567,27 +567,16 @@ function hostWithNode(root: string): string {
 
 const fixture = (...path: string[]) => readFileSync(join(__dirname, "fixtures", ...path), "utf8");
 
-/**
- * 假的嘉立创插件（`nexteda.eda-jlceda`）。两种夹具：`fake-eda`（改图，说改了什么，带渲染图）和
- * `fake-eda-probe`（`jlceda_probe` 的结果由 mode.json 决定）。
- */
-function fakeEda(
-  root: string,
-  from: { dir: string; entry: string } = { dir: "fake-eda", entry: "fake-eda.mjs" },
-): {
-  pluginsDir: string;
-  hostBin: string;
-  setMode: (m: "ok" | "missing" | "old") => void;
-} {
+/** 假的嘉立创插件（`nexteda.eda-jlceda`）：改图，说改了什么，带渲染图 */
+function fakeEda(root: string): { pluginsDir: string; hostBin: string } {
   const pluginsDir = join(root, "plugins");
-  const dir = join(pluginsDir, "nexteda.eda-jlceda");
   writePlugin(
-    dir,
-    { [from.entry]: fixture(from.dir, from.entry) },
+    join(pluginsDir, "nexteda.eda-jlceda"),
+    { "fake-eda.mjs": fixture("fake-eda", "fake-eda.mjs") },
     {
       id: "nexteda.eda-jlceda",
       name: "假嘉立创（e2e）",
-      entry: from.entry,
+      entry: "fake-eda.mjs",
       permissions: {
         filesystem: "workcopy-only",
         output: "run-dir",
@@ -596,9 +585,7 @@ function fakeEda(
       },
     },
   );
-  const setMode = (m: string) => writeFileSync(join(dir, "mode.json"), JSON.stringify({ mode: m }));
-  setMode("ok");
-  return { pluginsDir, hostBin: hostWithNode(root), setMode };
+  return { pluginsDir, hostBin: hostWithNode(root) };
 }
 
 /** 一个会做 3D 模型、自己也带一页的插件，和随程序带的 3D 预览 */
@@ -1607,7 +1594,6 @@ test("第一次打开：没填密钥、没开项目，各有一句话和能点�
   await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("还不能回答：没填密钥");
   await expect(guide(page)).toContainText("还没有 Anthropic（Claude） 的密钥");
   await expect(guide(page)).toContainText("还没有打开项目，助手读不到你的工程文件");
-  await expect(guide(page)).toContainText("打开项目后，这里会检查你装没装嘉立创EDA 专业版");
   // 首页的「最近的项目」旁边已经有打开按钮，指引里不放第二个
   await expect(guide(page).getByRole("button", { name: "选项目文件夹" })).toHaveCount(0);
   await shot(page, "guide-first-run");
@@ -1626,45 +1612,57 @@ test("第一次打开：没填密钥、没开项目，各有一句话和能点�
   await app.close();
 });
 
-test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 / 就绪，每种说一句话；就绪后指引消失", async () => {
-  const { pluginsDir, hostBin, setMode } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
-  setMode("missing");
-  const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
-  await expect(guide(page)).toContainText("还没有打开项目"); // 有密钥：只列没做完的
-  await expect(guide(page)).not.toContainText("模型密钥");
+test("插件都没授权：指引带到项目菜单里的「授权」，授权一个就不再提；嘉立创插件自己的页面说没装和怎么办", async () => {
+  const pluginsDir = join(userData, "plugins");
+  cpSync(join(PLUGINS, "eda-jlceda"), join(pluginsDir, "eda-jlceda"), { recursive: true });
+  const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-
+  await expect(guide(page)).toContainText("有 1 个插件还没经你授权");
   await expect(guide(page)).toContainText("只读项目里也能授权");
-  await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeVisible();
-  await shot(page, "guide-eda-readonly");
+  await shot(page, "guide-plugins-readonly");
   await trustProject(app, page);
+  await expect(guide(page)).toContainText("有 1 个插件还没经你授权");
+  await expect(guide(page)).not.toContainText("只读");
 
-  await expect(guide(page)).toContainText("嘉立创插件还没有经你授权");
-  await shot(page, "guide-eda-authorize");
-  await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
-  await expect(guide(page)).toContainText("授权卡已经发到下面的对话里");
-  const card = asks(page).first();
-  await expect(card).toBeVisible();
-  await card.getByRole("button", { name: /^同意/ }).click();
-
-  await expect(guide(page)).toContainText("没找到嘉立创EDA 专业版");
-  await expect(guide(page).getByRole("button", { name: "下载嘉立创EDA" })).toBeVisible();
-  await shot(page, "guide-eda-missing");
-
-  setMode("old");
-  await guide(page).getByRole("button", { name: "重新检查" }).click();
-  await expect(guide(page)).toContainText("4.1.99.abcd");
-  await expect(guide(page)).toContainText("还没有验证过");
-  await shot(page, "guide-eda-unsupported");
-
-  setMode("ok");
-  await guide(page).getByRole("button", { name: "重新检查" }).click();
+  await guide(page).getByRole("button", { name: "去授权" }).click();
+  const authorize = plugins(page).getByRole("button", { name: "授权", exact: true });
+  await expect(authorize).toBeFocused();
+  await shot(page, "guide-plugins-menu");
+  await authorize.click();
+  await asks(page).first().getByRole("button", { name: /^同意/ }).click();
   await expect(guide(page)).toHaveCount(0);
+
+  await openProjectMenu(page);
+  await plugins(page).getByRole("button", { name: "打开「嘉立创EDA」" }).click();
+  const status = inside(page, "嘉立创EDA");
+  // 跑测试的机器上没有嘉立创：真插件、真宿主去找，页面把原因说成人话
+  await expect(status.getByRole("heading", { name: "现在用不了" })).toBeVisible({ timeout: 60_000 });
+  await expect(status.getByRole("status")).toContainText("没找到嘉立创EDA 专业版");
+  await expect(status.locator("pre")).toBeHidden();
+  await expect(status.getByRole("button", { name: "重新检查" })).toBeEnabled();
+  await shot(page, "jlceda-status");
   await app.close();
 });
 
-test("授权记录写不进去：说没有授权成功和原因，指引回到可以再点的样子", async () => {
-  const { pluginsDir, hostBin } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
+test("插件还没授权时点「先不管」：不再提，重开也不提", async () => {
+  const { pluginsDir, hostBin } = fakeEda(userData);
+  const env = { NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin };
+  const first = await launch(env);
+  await andWaitForRestart(first.app, first.page, () =>
+    first.page.getByRole("button", { name: "打开项目文件夹" }).click(),
+  );
+  await guide(first.page).getByRole("button", { name: "先不管" }).click();
+  await expect(guide(first.page)).toHaveCount(0);
+  await first.app.close();
+  const again = await launch(env);
+  await openProjectMenu(again.page);
+  await expect(plugins(again.page)).toContainText("还没有授权");
+  await expect(guide(again.page)).toHaveCount(0);
+  await again.app.close();
+});
+
+test("授权记录写不进去：说没有授权成功和原因，可以再点", async () => {
+  const { pluginsDir, hostBin } = fakeEda(userData);
   const dataDir = mkdtempSync(join(tmpdir(), "nexteda-blocked-"));
   const { app, page } = await launch({
     NEXTEDA_PLUGINS_DIR: pluginsDir,
@@ -1672,11 +1670,12 @@ test("授权记录写不进去：说没有授权成功和原因，指引回到�
     NEXTEDA_DATA_DIR: dataDir,
   });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeVisible();
+  await expect(guide(page).getByRole("button", { name: "去授权" })).toBeVisible();
   // 授权记录要写的位置被一个同名目录占住
   const [key] = readdirSync(join(dataDir, "readonly"));
   mkdirSync(join(dataDir, "readonly", key as string, "mcp-pins.json"), { recursive: true });
-  await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
+  await guide(page).getByRole("button", { name: "去授权" }).click();
+  await plugins(page).getByRole("button", { name: "授权", exact: true }).click();
   // 宿主可能先问人、写的时候才失败，也可能查记录时就失败
   const agree = asks(page).first().getByRole("button", { name: /^同意/ });
   await expect(agree.or(pane(page).getByRole("alert"))).toBeVisible();
@@ -1691,7 +1690,7 @@ test("授权记录写不进去：说没有授权成功和原因，指引回到�
   await alert.getByRole("button", { name: "复制" }).click();
   await expect(alert).toContainText("已复制");
   expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe(raw);
-  await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeEnabled();
+  await expect(guide(page).getByRole("button", { name: "去授权" })).toBeEnabled();
   await expect(pane(page)).not.toContainText("还在处理");
   await shot(page, "authorize-failed");
   await app.close();
@@ -1755,7 +1754,7 @@ test("回复写到一半撞上输出上限：自动接着写，界面上是完�
 });
 
 test("只读项目里授权：项目里一个文件都不写；记在应用缓存里，信任后要再授权一次", async () => {
-  const { pluginsDir, hostBin } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
+  const { pluginsDir, hostBin } = fakeEda(userData);
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
   const files = (dir: string, rel = ""): string[] =>
     readdirSync(join(dir, rel), { withFileTypes: true }).flatMap((e) => {
@@ -1768,7 +1767,8 @@ test("只读项目里授权：项目里一个文件都不写；记在应用缓�
   await expect(projectButton(page)).toContainText("只读");
   const before = files(project);
 
-  await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
+  await openProjectMenu(page);
+  await plugins(page).getByRole("button", { name: "授权", exact: true }).click();
   await asks(page).first().getByRole("button", { name: /^同意/ }).click();
   await openProjectMenu(page);
   await expect(plugins(page)).toContainText("已授权");
@@ -1776,7 +1776,7 @@ test("只读项目里授权：项目里一个文件都不写；记在应用缓�
 
   // 两种模式的钉住表分开：信任后要再授权一次（指引里已经说了）
   await trustProject(app, page);
-  await expect(guide(page)).toContainText("嘉立创插件还没有经你授权");
+  await expect(guide(page)).toContainText("插件还没经你授权");
   await openProjectMenu(page);
   await expect(plugins(page).getByRole("button", { name: "授权" })).toBeVisible();
   // 授权记录写在本次测试的目录里，不是用户真实的数据目录（playwright.config.ts）
@@ -1787,7 +1787,7 @@ test("只读项目里授权：项目里一个文件都不写；记在应用缓�
 });
 
 test("项目菜单里授权插件：没授权的插件有「授权」入口，同意后变成已授权", async () => {
-  const { pluginsDir, hostBin } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
+  const { pluginsDir, hostBin } = fakeEda(userData);
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
   await trustProject(app, page);
@@ -1962,7 +1962,7 @@ test("导出交付包：用户在保存对话框选位置，才导出；结果�
   await app.close();
 });
 
-test("在嘉立创打开：先说清后果再打开；只能打开项目里列出来的 .eprj3；打不开说原因（真机未验证，系统的打开动作是换掉的）", async () => {
+test("打开工程文件：清单里写了的才列，先说清后果再打开；只能打开列出来的；打不开说原因（真机未验证，系统的打开动作是换掉的）", async () => {
   writeFileSync(join(project, "hardware", "board1", "board1.eprj3"), "x");
   mkdirSync(join(project, ".nexteda", "workcopy", "r1", "hardware"), { recursive: true });
   writeFileSync(join(project, ".nexteda", "workcopy", "r1", "hardware", "copy.eprj3"), "x");
@@ -1980,21 +1980,21 @@ test("在嘉立创打开：先说清后果再打开；只能打开项目里列�
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
 
   await stubOpen("");
-  await projectAction(page, "在嘉立创打开");
+  await projectAction(page, "用嘉立创EDA打开");
   const dlg = page.getByRole("dialog");
   await expect(dlg).toContainText("可见的编辑器窗口");
-  await expect(dlg).toContainText("双向同步");
+  await expect(dlg).toContainText("别两边同时改");
   await expect(dlg.getByRole("radio")).toHaveCount(1); // 助手的工作副本不在列表里
   await expect(dlg).toContainText("hardware/board1/board1.eprj3");
   await expect(dlg).not.toContainText("copy.eprj3");
-  await shot(page, "open-in-eda");
+  await shot(page, "open-project-file");
   await dlg.getByRole("button", { name: "打开" }).click();
   await expect(dlg).toHaveCount(0);
   expect(await opened()).toEqual([join(project, "hardware", "board1", "board1.eprj3")]);
 
   // 系统打不开（没装、没关联）：说原因，对话框留着
   await stubOpen("No application is associated with the specified file");
-  await projectAction(page, "在嘉立创打开");
+  await projectAction(page, "用嘉立创EDA打开");
   await dlg.getByRole("button", { name: "打开" }).click();
   await expect(dlg.getByRole("alert")).toContainText("多半是这台电脑上没装嘉立创EDA");
   await dlg.getByRole("button", { name: "取消" }).click();
@@ -2003,9 +2003,9 @@ test("在嘉立创打开：先说清后果再打开；只能打开项目里列�
   const refused = await page.evaluate(() =>
     (
       globalThis as unknown as {
-        nexteda: { project: { openInEda(f: string): Promise<{ ok: boolean; reason?: string }> } };
+        nexteda: { project: { openFile(f: string): Promise<{ ok: boolean; reason?: string }> } };
       }
-    ).nexteda.project.openInEda("../../Windows/system32/calc.exe"),
+    ).nexteda.project.openFile("../../Windows/system32/calc.exe"),
   );
   expect(refused.ok).toBe(false);
   expect((await opened())?.length).toBe(1);

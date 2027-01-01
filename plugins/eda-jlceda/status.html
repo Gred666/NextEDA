@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>嘉立创EDA</title>
+<style>
+:root {
+  color-scheme: light dark;
+  font: 14px/22px var(--font-sans, system-ui, sans-serif);
+  color: var(--color-text-primary, light-dark(#111, #eee));
+  background: var(--color-background-primary, light-dark(#fff, #111));
+}
+body { margin: 0; padding: 16px; max-width: 560px; }
+h1 { margin: 0 0 4px; font-size: 14px; }
+p, details { margin: 0 0 12px; }
+button {
+  height: 32px; padding: 0 12px; font: inherit; color: inherit; background: none; cursor: pointer;
+  border: 1px solid var(--color-border-primary, #888); border-radius: var(--border-radius-md, 8px);
+}
+button:disabled { opacity: 0.5; cursor: default; }
+:focus-visible { outline: 2px solid var(--color-ring-primary, #a8823a); outline-offset: 1px; }
+details, .quiet { color: var(--color-text-secondary, light-dark(#555, #aaa)); }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/18px var(--font-mono, monospace); }
+</style>
+</head>
+<body>
+<div id="said" role="status"></div>
+<button id="again" type="button">重新检查</button>
+<script>
+// Says whether the editor on this computer can be used, by asking the plugin's own check.
+const waiting = new Map();
+let last = 0;
+const post = (message) => parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
+const ask = (method, params) => new Promise((resolve, reject) => {
+  waiting.set(++last, { resolve, reject });
+  post({ id: last, method, params });
+});
+const style = (host) => {
+  for (const [name, value] of Object.entries(host?.styles?.variables ?? {}))
+    document.documentElement.style.setProperty(name, value);
+};
+addEventListener("message", ({ source, data }) => {
+  if (source !== parent || data?.jsonrpc !== "2.0") return;
+  if (data.method === "ui/notifications/host-context-changed") style(data.params);
+  const asked = data.method === undefined && waiting.get(data.id);
+  if (!asked) return;
+  waiting.delete(data.id);
+  if (data.error) asked.reject(new Error(data.error.message));
+  else asked.resolve(data.result);
+});
+
+const UNTRIED = "你装的这个版本还没有验证过，所以不会用它改你的工程。换成验证过的版本再检查一次。";
+// What the check says when it fails, and what that means for the user.
+const REASONS = [
+  ["没找到 lceda-pro", "这台电脑上没找到嘉立创EDA 专业版。到官网 lceda.cn 下载装好，再检查一次。装了却找不到的，告诉助手它装在哪。"],
+  ["不止一个 lceda-pro", "这台电脑上装了不止一个，告诉助手用哪个。"],
+  ["below 4.1.118", UNTRIED],
+  ["older than reviewed baseline", UNTRIED],
+  ["new major version", UNTRIED],
+  ["breaking API drift", UNTRIED],
+];
+
+const make = (tag, text) => {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  return element;
+};
+const box = document.getElementById("said");
+const again = document.getElementById("again");
+function show(title, text, detail) {
+  const parts = [make("h1", title), make("p", text)];
+  if (detail) {
+    const more = make("details");
+    more.append(make("summary", "技术细节"), make("pre", detail));
+    parts.push(more);
+  }
+  box.replaceChildren(...parts);
+}
+function ready({ build, compatibility }) {
+  const off = compatibility?.degraded ?? [];
+  if (compatibility?.status === "exact_match") return show("可以用", `嘉立创EDA 专业版 ${build}，验证过的版本。`);
+  if (off.length === 0) return show("可以用", `嘉立创EDA 专业版 ${build}，比验证过的新，接口比对没发现问题。`);
+  show("大部分可以用", `嘉立创EDA 专业版 ${build} 比验证过的新，有 ${off.length} 类操作的接口变了，先不让助手用。`, off.join("\n"));
+}
+async function check() {
+  again.disabled = true;
+  show("正在检查", "第一次可能要等一两分钟。");
+  try {
+    const result = await ask("tools/call", { name: "jlceda_probe", arguments: {} });
+    const said = result.structuredContent ?? {};
+    if (result.isError) throw new Error(said.message ?? result.content?.[0]?.text ?? "没有说明原因");
+    ready(said);
+  } catch ({ message }) {
+    const known = REASONS.find(([says]) => message.includes(says));
+    show("现在用不了", known?.[1] ?? "检查没有成功，再试一次。", message);
+  }
+  again.disabled = false;
+}
+again.addEventListener("click", check);
+ask("ui/initialize", {
+  protocolVersion: "2026-01-26",
+  appInfo: { name: "nexteda.eda-jlceda", version: "1" },
+  appCapabilities: {},
+}).then((host) => {
+  style(host.hostContext);
+  post({ method: "ui/notifications/initialized" });
+  check();
+});
+</script>
+</body>
+</html>

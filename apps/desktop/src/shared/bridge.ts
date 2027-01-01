@@ -1,9 +1,9 @@
 import type { WorkerState } from "./agent-protocol";
 import type {
-  EdaFilesResult,
-  EdaOpenResult,
   ExportStart,
+  FileOpenResult,
   OpenRecentResult,
+  ProjectFilesResult,
   ProjectView,
   RecentProject,
   RecentStatus,
@@ -61,10 +61,10 @@ export interface ProjectBridge {
   forget(dir: string): Promise<RecentProject[]>;
   /** 记下这个项目现在的状态（只改列表里已有的条目） */
   noteStatus(dir: string, status: RecentStatus): Promise<void>;
-  /** 项目里的 `.eprj3` 嘉立创工程文件（只读列出） */
-  edaFiles(): Promise<EdaFilesResult>;
-  /** 用本机的嘉立创EDA 打开其中一个（`file` 必须是 `edaFiles` 列出来的）；会开出可见的编辑器窗口 */
-  openInEda(file: string): Promise<EdaOpenResult>;
+  /** 项目里的工程文件，哪些算由插件的清单说（只读列出） */
+  files(): Promise<ProjectFilesResult>;
+  /** 交给系统打开其中一个（`file` 必须是 `files` 列出来的）；会开出可见的编辑器窗口 */
+  openFile(file: string): Promise<FileOpenResult>;
   /** 弹出系统的保存对话框选位置，选了就让助手那一侧导出交付包；结果经对话端口回来（`export` 消息） */
   exportBundle(): Promise<ExportStart>;
 }

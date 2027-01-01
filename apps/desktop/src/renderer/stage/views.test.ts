@@ -76,19 +76,27 @@ describe("项目菜单", () => {
 
   it("有数据：项目名、信任状态、动作、工程状态、文档缺失", () => {
     const html = menu({ snapshot });
-    for (const text of [
-      "sensor",
-      "只读",
-      "信任此项目",
-      "在嘉立创打开",
-      "导出交付包",
-      "换一个项目文件夹",
-      "关闭这个项目",
-    ])
+    for (const text of ["sensor", "只读", "信任此项目", "导出交付包", "换一个项目文件夹", "关闭这个项目"])
       expect(html).toContain(text);
     expect(html).toContain("7 个");
     expect(html).toContain("缺 project.md");
     expect(html).toContain("第 3 轮");
+  });
+
+  it("有插件认得工程文件，才有打开它的按钮；认得的不止一种就不写用哪个", () => {
+    const plugin = (id: string, openWith: string) => ({
+      id,
+      name: id,
+      version: "1",
+      kind: "wasm",
+      vouched: "",
+      projectFiles: [{ extension: id, openWith }],
+    });
+    const html = (plugins: BoardSnapshot["plugins"]) => menu({ snapshot: { ...snapshot, plugins } });
+    expect(html([])).not.toContain("打开工程文件");
+    expect(html([plugin("a", "甲"), plugin("b", "甲")])).toContain("用甲打开");
+    expect(html([plugin("a", "甲"), plugin("b", "乙")])).toContain("打开工程文件");
+    expect(stage({ snapshot: { ...snapshot, plugins: [plugin("a", "甲")] } })).toContain("用甲打开");
   });
 
   it("取不到新状态：保留上一份并说明", () => {

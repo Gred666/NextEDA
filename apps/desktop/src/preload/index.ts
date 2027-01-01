@@ -15,9 +15,9 @@ import {
 } from "../shared/bridge";
 import {
   PROJECT_CLOSE_CHANNEL,
-  PROJECT_EDA_FILES_CHANNEL,
-  PROJECT_EDA_OPEN_CHANNEL,
   PROJECT_EXPORT_CHANNEL,
+  PROJECT_FILE_OPEN_CHANNEL,
+  PROJECT_FILES_CHANNEL,
   PROJECT_FORGET_CHANNEL,
   PROJECT_GET_CHANNEL,
   PROJECT_NOTE_CHANNEL,
@@ -50,8 +50,8 @@ const bridge: NextedaBridge = {
     openRecent: (dir) => ipcRenderer.invoke(PROJECT_OPEN_RECENT_CHANNEL, dir),
     forget: (dir) => ipcRenderer.invoke(PROJECT_FORGET_CHANNEL, dir),
     noteStatus: (dir, status) => ipcRenderer.invoke(PROJECT_NOTE_CHANNEL, dir, status),
-    edaFiles: () => ipcRenderer.invoke(PROJECT_EDA_FILES_CHANNEL),
-    openInEda: (file) => ipcRenderer.invoke(PROJECT_EDA_OPEN_CHANNEL, file),
+    files: () => ipcRenderer.invoke(PROJECT_FILES_CHANNEL),
+    openFile: (file) => ipcRenderer.invoke(PROJECT_FILE_OPEN_CHANNEL, file),
     exportBundle: () => ipcRenderer.invoke(PROJECT_EXPORT_CHANNEL),
   },
   agent: {

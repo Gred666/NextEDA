@@ -9,9 +9,16 @@ import type { Leaving } from "../shell/StopGate";
 import { Technical } from "../Technical";
 import styles from "./Project.module.css";
 import { baseName } from "./ProjectDialogs";
-import type { ProjectActions } from "./useProjectActions";
+import { openLabel, type ProjectActions } from "./useProjectActions";
 
 export const PROJECT_MENU_ID = "project-menu";
+
+/** 打开项目菜单，停在第一个「授权」上 */
+export function showPlugins(): void {
+  const menu = document.getElementById(PROJECT_MENU_ID);
+  menu?.showPopover();
+  menu?.querySelector<HTMLElement>("button[data-authorize]")?.focus();
+}
 
 /** 顶栏里的项目按钮：名字和信任状态；点开是项目菜单 */
 export function ProjectButton({ dir, trusted }: { dir: string; trusted: boolean }) {
@@ -35,7 +42,7 @@ export function ProjectButton({ dir, trusted }: { dir: string; trusted: boolean 
 }
 
 /**
- * 项目菜单：对项目做的事（信任、在嘉立创打开、导出、更换、关闭）和退到需要时才看的工程状态、插件。
+ * 项目菜单：对项目做的事（信任、打开工程文件、导出、更换、关闭）和退到需要时才看的工程状态、插件。
  * 用原生 popover：点外面、按 Esc 就收起，键盘顺序接在项目按钮后面。
  */
 export function ProjectMenu({
@@ -58,6 +65,7 @@ export function ProjectMenu({
   onOpenPage: (uri: string) => void;
 }) {
   const snapshot = board?.snapshot ?? null;
+  const open = openLabel(snapshot?.plugins);
   // 先收起菜单再做事：焦点回到顶栏的项目按钮，接着弹的对话框关掉时才有地方回（docs/PITFALLS/desktop.md）
   const closing = (act: () => void) => () => {
     document.getElementById(PROJECT_MENU_ID)?.hidePopover();
@@ -87,9 +95,11 @@ export function ProjectMenu({
             信任此项目
           </button>
         )}
-        <button type="button" className={styles.item} onClick={closing(() => actions.setOpenInEda(true))}>
-          在嘉立创打开
-        </button>
+        {open && (
+          <button type="button" className={styles.item} onClick={closing(() => actions.setPicking(true))}>
+            {open}
+          </button>
+        )}
         <button
           type="button"
           className={styles.item}
@@ -221,7 +231,12 @@ function Plugins({
           ))}
           {/* 排在最后，各行对齐在行尾 */}
           {p.authorized === false && (
-            <button type="button" className={styles.outlined} onClick={() => onAuthorize(p.id)}>
+            <button
+              type="button"
+              className={styles.outlined}
+              data-authorize
+              onClick={() => onAuthorize(p.id)}
+            >
               授权
             </button>
           )}

@@ -310,22 +310,6 @@ fn host_source_excludes_extracted_pkg_cred_and_network_modules() {
     );
 }
 
-/// Where the program still knows a plugin by name, and which step of #579 takes it out. The names
-/// a file may hold are listed, so the list can only get shorter: a name that is not here fails,
-/// and so does one that is here and gone from the source.
-const KNOWN_BY_NAME: &[(&str, &str, &[&str])] = &[
-    (
-        "apps/desktop/src/renderer/App.tsx",
-        "step 7, plugin pages",
-        &["nexteda.eda-jlceda"],
-    ),
-    (
-        "apps/desktop/src/worker/eda-probe.ts",
-        "step 7, plugin pages",
-        &["jlceda_probe", "nexteda.eda-jlceda", "nexteda_eda_jlceda"],
-    ),
-];
-
 /// Every plugin in this repository, by its id, the two ways the id is written in other names, and
 /// its tools. A new plugin joins by being there.
 fn plugin_names(root: &Path) -> BTreeSet<String> {
@@ -413,20 +397,6 @@ fn the_program_knows_no_plugin_by_name() {
         }
     }
     let mut wrong = Vec::new();
-    for (file, step, allowed) in KNOWN_BY_NAME {
-        let allowed: BTreeSet<String> = allowed.iter().map(|n| (*n).to_owned()).collect();
-        let hits = found.remove(*file).unwrap_or_default();
-        for name in hits.difference(&allowed) {
-            wrong.push(format!(
-                "{file} names {name}, which is not on its list ({step})"
-            ));
-        }
-        for name in allowed.difference(&hits) {
-            wrong.push(format!(
-                "{file} no longer names {name}: take it off the list"
-            ));
-        }
-    }
     for (file, hits) in found {
         wrong.push(format!("{file} names {hits:?}"));
     }

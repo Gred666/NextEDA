@@ -81,8 +81,7 @@ describe("端口消息", () => {
     });
   });
 
-  it("检查嘉立创和授权插件：插件 id 只认清单里的写法，多带的字段不透传", () => {
-    expect(parseClientMessage({ type: "eda/recheck", extra: 1 })).toEqual({ type: "eda/recheck" });
+  it("授权插件：插件 id 只认清单里的写法，多带的字段不透传", () => {
     expect(parseClientMessage({ type: "plugin/authorize", pluginId: "nexteda.eda-jlceda", x: 1 })).toEqual({
       type: "plugin/authorize",
       pluginId: "nexteda.eda-jlceda",

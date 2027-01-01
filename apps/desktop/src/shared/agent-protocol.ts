@@ -55,7 +55,11 @@ export interface WorkerConfig {
 }
 
 /** Worker 通过 `process.parentPort` 发给主进程的消息 */
-export type WorkerReport = { type: "ready"; host: HostStatus } | { type: "fatal"; message: string };
+export type WorkerReport =
+  | { type: "ready"; host: HostStatus }
+  | { type: "fatal"; message: string }
+  /** 哪些文件是工程，用什么打开：主进程只听它的，不听界面的 */
+  | { type: "projectFiles"; kinds: ProjectFileKind[] };
 
 /** 一个模型能告诉界面的事实；不知道的字段不带 */
 export interface ModelInfo {
@@ -144,31 +148,11 @@ export type ClientMessage =
   | { type: "turn/start"; turnId: string; input: string }
   | { type: "turn/cancel"; turnId: string }
   | { type: "decision/answer"; id: string; approved: boolean }
-  /** 重新检查嘉立创专业版（装好或升级之后） */
-  | { type: "eda/recheck" }
   /** 授权一个插件的工具：宿主把它读到的工具描述给人看，人同意才放行（决策卡） */
   | { type: "plugin/authorize"; pluginId: string }
   /** 打开插件带的一个页面 */
   | { type: "page/open"; uri: string }
   | ({ type: "page/call" } & PageCall);
-
-/** 嘉立创专业版在界面上的状态 */
-export type EdaStatus =
-  /** 还没检查：没有宿主连接 */
-  | { state: "idle" }
-  | { state: "checking" }
-  /** 装了，版本是已验证过的（`warning` 为真表示比验证过的基线新，接口比对通过但有变化） */
-  | { state: "ready"; build: string; warning: boolean }
-  | { state: "not_installed" }
-  /** 装了但版本不认识：太旧、大版本变了或接口变了。`message` 是插件的原话 */
-  | { state: "unsupported"; build?: string; message: string }
-  /** 插件的工具还没经人授权，探测不了 */
-  | { state: "needs_authorization" }
-  /** 授权卡已经发到对话里，等人回答 */
-  | { state: "authorizing" }
-  /** 这份安装里没有嘉立创插件 */
-  | { state: "plugin_missing" }
-  | { state: "failed"; message: string };
 
 /** 一张并排对照的渲染图。`data` 是 base64，界面自己拼 `data:` 地址，只认下面两种格式 */
 export interface DiffImage {
@@ -343,6 +327,12 @@ export interface BoardRequirement {
   disputed?: boolean;
 }
 
+/** 插件清单里写的一种工程文件，双击它会由 `openWith` 打开 */
+export interface ProjectFileKind {
+  extension: string;
+  openWith: string;
+}
+
 export interface BoardPlugin {
   id: string;
   name: string;
@@ -352,6 +342,8 @@ export interface BoardPlugin {
   vouched: string;
   /** 插件的工具是否已经经人授权（知识包没有工具，不带这一项）；没授权助手用不了它的工具 */
   authorized?: boolean;
+  /** 它认得的工程文件 */
+  projectFiles?: ProjectFileKind[];
   /** 它带的页面 */
   pages?: { uri: string; title: string }[];
 }
@@ -446,8 +438,6 @@ export type ServerMessage =
   | { type: "board"; snapshot: BoardSnapshot | null; error?: string }
   /** 助手最近一次读到的器件表；`edited`：之后工程又改过 */
   | { type: "parts"; parts: Record<string, PartFact>; edited?: true }
-  /** 嘉立创专业版的检查结果；有变化就发 */
-  | { type: "eda"; status: EdaStatus }
   /** 授权插件没有成功（用户拒绝不算） */
   | { type: "plugin/authorize-failed"; message: string }
   | ({ type: "models" } & ModelsReport)

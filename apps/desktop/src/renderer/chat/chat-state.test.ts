@@ -187,13 +187,6 @@ describe("chatReducer", () => {
     expect(late.items[1]).toMatchObject({ status: "failed", parts: [] });
   });
 
-  it("嘉立创检查结果随消息更新；换 Worker 时清掉，不拿旧结果当真", () => {
-    const s = run([{ type: "server", messages: [{ type: "eda", status: { state: "not_installed" } }] }]);
-    expect(s.eda).toEqual({ state: "not_installed" });
-    expect(run([{ type: "worker", state: { phase: "starting" } }], s).eda).toBeNull();
-    expect(run([{ type: "worker", state: { phase: "crashed", reason: "x" } }], s).eda).toBeNull();
-  });
-
   it("导出交付包的进度随消息更新，换 Worker 后仍留着最近一次结果", () => {
     const running = { type: "export" as const, status: { state: "running" as const, path: "D:/p.zip" } };
     const done = {

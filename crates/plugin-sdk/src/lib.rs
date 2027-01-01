@@ -217,11 +217,128 @@ pub struct PluginManifest {
     /// Pages the plugin adds above a project (#448).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<ViewDecl>,
+    /// The files that are a project of the design program this plugin works with, so that the
+    /// user can open them there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_files: Vec<ProjectFileDecl>,
 }
 
 pub const MAX_VIEWS: usize = 4;
 pub const MAX_VIEW_TITLE_CHARS: usize = 12;
 pub const MAX_VIEW_SHOWS: usize = 8;
+
+pub const MAX_PROJECT_FILES: usize = 8;
+pub const MAX_OPEN_WITH_CHARS: usize = 20;
+
+/// One kind of project file. It is opened by whatever the system opens it with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectFileDecl {
+    /// In lower case and without the dot, such as `kicad_pro`.
+    pub extension: String,
+    /// The program's name, for the button.
+    pub open_with: String,
+}
+
+/// Opening one of these runs it, or something it names, on one system or another.
+const RUNS_WHEN_OPENED: &[&str] = &[
+    "action",
+    "app",
+    "appimage",
+    "appinstaller",
+    "applescript",
+    "application",
+    "appx",
+    "appxbundle",
+    "bash",
+    "bat",
+    "bin",
+    "chm",
+    "class",
+    "cmd",
+    "com",
+    "command",
+    "cpl",
+    "csh",
+    "deb",
+    "deskthemepack",
+    "desktop",
+    "diagcab",
+    "dll",
+    "dmg",
+    "exe",
+    "fileloc",
+    "fish",
+    "gadget",
+    "hta",
+    "htm",
+    "html",
+    "img",
+    "inetloc",
+    "inf",
+    "ins",
+    "iso",
+    "jar",
+    "jnlp",
+    "js",
+    "jse",
+    "ksh",
+    "lnk",
+    "msc",
+    "msi",
+    "msix",
+    "msixbundle",
+    "msp",
+    "mst",
+    "out",
+    "pif",
+    "pkg",
+    "pl",
+    "ps1",
+    "ps1xml",
+    "psc1",
+    "psm1",
+    "py",
+    "pyc",
+    "pyw",
+    "pyz",
+    "rb",
+    "rdp",
+    "reg",
+    "rpm",
+    "run",
+    "scf",
+    "scpt",
+    "scr",
+    "sct",
+    "settingcontent",
+    "sh",
+    "shb",
+    "shs",
+    "slk",
+    "svg",
+    "terminal",
+    "theme",
+    "themepack",
+    "tool",
+    "url",
+    "vb",
+    "vbe",
+    "vbs",
+    "vhd",
+    "vhdx",
+    "webloc",
+    "website",
+    "workflow",
+    "ws",
+    "wsc",
+    "wsf",
+    "wsh",
+    "xbap",
+    "xhtml",
+    "xll",
+    "zsh",
+];
 
 /// One page: a self-contained HTML file listed in `files`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -414,6 +531,7 @@ impl PluginManifest {
         );
         self.check_tool_names("scriptTools", &self.script_tools)?;
         self.validate_instruments()?;
+        self.validate_project_files()?;
         self.validate_views()
     }
 
@@ -456,6 +574,39 @@ impl PluginManifest {
     pub fn observes(&self, tool: &str) -> Option<bool> {
         let tools = self.observation_tools.as_ref()?;
         Some(tools.iter().any(|t| t == tool))
+    }
+
+    fn validate_project_files(&self) -> Result<()> {
+        ensure!(
+            self.project_files.len() <= MAX_PROJECT_FILES,
+            "plugin {} names more than {MAX_PROJECT_FILES} kinds of project file",
+            self.id
+        );
+        for ProjectFileDecl {
+            extension,
+            open_with,
+        } in &self.project_files
+        {
+            let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+            ensure!(
+                (1..=16).contains(&extension.len()) && extension.bytes().all(plain),
+                "plugin {}: project file extension {extension:?} must be lowercase letters, digits and _, without the dot",
+                self.id
+            );
+            ensure!(
+                !RUNS_WHEN_OPENED.contains(&extension.as_str()),
+                "plugin {}: a .{extension} file is a program or script, not a project of a design program",
+                self.id
+            );
+            ensure!(
+                !open_with.trim().is_empty()
+                    && open_with.chars().count() <= MAX_OPEN_WITH_CHARS
+                    && !open_with.chars().any(char::is_control),
+                "plugin {}: openWith {open_with:?} must be a program's name of 1 to {MAX_OPEN_WITH_CHARS} characters",
+                self.id
+            );
+        }
+        Ok(())
     }
 
     fn validate_views(&self) -> Result<()> {
@@ -707,6 +858,34 @@ mod tests {
             "signature": { "publisher": "official", "status": "unsigned-local" }
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_plugin_names_its_project_files_but_no_programs() {
+        let mut m = process_manifest();
+        let mut takes = |extension: &str, open_with: &str| {
+            let one = ProjectFileDecl {
+                extension: extension.into(),
+                open_with: open_with.into(),
+            };
+            m.project_files = vec![one];
+            m.validate().is_ok()
+        };
+        for (extension, open_with) in [("eprj3", "嘉立创EDA"), ("kicad_pro", "KiCad")] {
+            assert!(takes(extension, open_with), "{extension}");
+        }
+        for extension in ["", ".eprj3", "EPRJ3", "a.b", "a/b", "abcdefghijklmnopq"]
+            .iter()
+            .chain(RUNS_WHEN_OPENED)
+        {
+            assert!(!takes(extension, "X"), "{extension:?}");
+        }
+        for open_with in ["", " ", "a\nb", &"长".repeat(MAX_OPEN_WITH_CHARS + 1)] {
+            assert!(!takes("eprj3", open_with), "{open_with:?}");
+        }
+        assert!(takes("eprj3", "X"));
+        m.project_files = vec![m.project_files[0].clone(); MAX_PROJECT_FILES + 1];
+        assert!(m.validate().is_err());
     }
 
     #[test]

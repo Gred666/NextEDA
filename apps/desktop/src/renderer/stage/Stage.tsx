@@ -6,7 +6,7 @@ import type { PageLink } from "../chat/useAgentChat";
 import { Mark } from "../Mark";
 import { PageFrame } from "../page/PageFrame";
 import { clock } from "../project/ProjectMenu";
-import type { ProjectActions } from "../project/useProjectActions";
+import { openLabel, type ProjectActions } from "../project/useProjectActions";
 import { useSheetFocus } from "../sheet/focus";
 import { caveatOf } from "../sheet/pointing";
 import { SheetCanvas } from "../sheet/SheetCanvas";
@@ -55,6 +55,7 @@ export function Stage({
   wanted: { uri: string } | null;
   onAuthorize: (pluginId: string) => void;
 }) {
+  const open = openLabel(board?.snapshot?.plugins);
   const pages = (board?.snapshot?.plugins ?? []).flatMap((p) =>
     (p.pages ?? []).map((page) => ({ ...page, uri: page.uri as `ui://${string}`, by: p.name, plugin: p })),
   );
@@ -147,9 +148,11 @@ export function Stage({
         </div>
         {hasProject && (
           <div className={styles.tools}>
-            <button type="button" className={styles.quiet} onClick={() => actions.setOpenInEda(true)}>
-              在嘉立创打开
-            </button>
+            {open && (
+              <button type="button" className={styles.quiet} onClick={() => actions.setPicking(true)}>
+                {open}
+              </button>
+            )}
             <button
               type="button"
               className={styles.quiet}

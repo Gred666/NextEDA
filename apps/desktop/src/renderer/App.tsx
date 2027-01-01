@@ -8,7 +8,7 @@ import { ChatPane } from "./chat/ChatPane";
 import { useAgentChat } from "./chat/useAgentChat";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Guide } from "./guide/Guide";
-import { EDA_DOWNLOAD_URL, type GuideActionId, guideSteps } from "./guide/steps";
+import { type GuideActionId, guideSteps } from "./guide/steps";
 import { Recent } from "./home/Recent";
 import { chatStatus } from "./home/recent-text";
 import { useRecentProjects } from "./home/useRecentProjects";
@@ -16,7 +16,7 @@ import { settings as settingsGlyph } from "./icon/glyphs";
 import { Icon } from "./icon/Icon";
 import { Mark } from "./Mark";
 import { ProjectDialogs, ProjectNotices } from "./project/ProjectDialogs";
-import { ProjectButton, ProjectMenu } from "./project/ProjectMenu";
+import { ProjectButton, ProjectMenu, showPlugins } from "./project/ProjectMenu";
 import { useProject } from "./project/useProject";
 import { useProjectActions } from "./project/useProjectActions";
 import { SettingsDialog } from "./settings/SettingsDialog";
@@ -34,7 +34,9 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [wantedPage, setWantedPage] = useState<{ uri: string } | null>(null);
   const [settingsView, setSettingsView] = useState<SettingsView | null>(null);
-  const [edaDismissed, setEdaDismissed] = useState(() => localStorage.getItem(EDA_DISMISSED_KEY) === "1");
+  const [pluginsDismissed, setPluginsDismissed] = useState(
+    () => localStorage.getItem(PLUGINS_DISMISSED_KEY) === "1",
+  );
   const loadSettings = useCallback(() => {
     window.nexteda.settings.get().then(setSettingsView, () => setSettingsView(null));
   }, []);
@@ -70,19 +72,16 @@ export function App() {
   const steps = guideSteps({
     settings: settingsView,
     project: projectState.project,
-    host,
-    eda: chat.state.eda,
-    edaDismissed,
+    plugins: chat.state.board?.snapshot?.plugins ?? null,
+    pluginsDismissed,
   });
   const onGuideAction = (id: GuideActionId) => {
     if (id === "open-settings") setSettingsOpen(true);
     else if (id === "open-project") void openProject();
-    else if (id === "authorize") chat.authorizePlugin("nexteda.eda-jlceda");
-    else if (id === "recheck") chat.recheckEda();
-    else if (id === "download") void window.nexteda.openExternal(EDA_DOWNLOAD_URL);
-    else if (id === "dismiss-eda") {
-      localStorage.setItem(EDA_DISMISSED_KEY, "1");
-      setEdaDismissed(true);
+    else if (id === "show-plugins") showPlugins();
+    else {
+      localStorage.setItem(PLUGINS_DISMISSED_KEY, "1");
+      setPluginsDismissed(true);
     }
   };
   // 有图、有检查结论或开着插件的页面才分出右边；都没有时只有居中的对话
@@ -238,4 +237,4 @@ function HostStatus({ host, hasProject }: { host: HostView; hasProject: boolean 
   );
 }
 
-const EDA_DISMISSED_KEY = "nexteda.guide.eda-dismissed"; // 用户说「我不用嘉立创」，不再提示这一步
+const PLUGINS_DISMISSED_KEY = "nexteda.guide.plugins-dismissed"; // 用户说「先不管」，不再提示授权插件

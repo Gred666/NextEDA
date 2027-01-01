@@ -61,7 +61,6 @@ export function parseClientMessage(value: unknown): ClientMessage | RejectedTurn
     const approved = (value as { approved?: unknown }).approved;
     return p && validTurnId(p.id) && typeof approved === "boolean" ? { type, id: p.id, approved } : undefined;
   }
-  if (type === "eda/recheck") return { type };
   if (type === "plugin/authorize") {
     const p = fields(value, ["pluginId"]);
     return p && PLUGIN_ID.test(p.pluginId) ? { type, pluginId: p.pluginId } : undefined;

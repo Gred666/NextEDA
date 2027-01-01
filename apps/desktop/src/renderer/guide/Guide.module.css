@@ -68,30 +68,16 @@
   margin-inline-start: auto;
 }
 
-.solid,
-.outlined {
+.solid {
   height: var(--control-height);
   padding: 0 12px;
   border-radius: var(--radius-sm);
   font: inherit;
   font-size: var(--text-sm);
   cursor: pointer;
-}
-
-.solid {
   border: 0;
   background: var(--color-primary);
   color: var(--color-on-primary);
-}
-
-.outlined {
-  border: 1px solid var(--color-outline);
-  background: none;
-  color: var(--color-on-surface);
-}
-
-.outlined:hover {
-  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
 }
 
 .link {

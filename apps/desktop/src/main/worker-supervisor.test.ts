@@ -62,6 +62,18 @@ describe("WorkerSupervisor", () => {
     expect(states.at(-1)).toEqual({ phase: "ready", host: { state: "connected", tools: 17 } });
   });
 
+  it("工程文件类型听在跑的 Worker 的；换了 Worker 就不算了，旧进程迟到的也不听", () => {
+    const { supervisor, procs } = setup();
+    const kinds = [{ extension: "eprj3", openWith: "甲" }];
+    supervisor.start();
+    expect(supervisor.projectFileKinds()).toEqual([]);
+    procs[0]?.emit("message", { type: "projectFiles", kinds });
+    expect(supervisor.projectFileKinds()).toEqual(kinds);
+    supervisor.restart();
+    procs[0]?.emit("message", { type: "projectFiles", kinds });
+    expect(supervisor.projectFileKinds()).toEqual([]);
+  });
+
   it("已就绪后才连上的窗口立刻拿到端口", () => {
     const { supervisor, procs, ports, client } = setup();
     supervisor.start();

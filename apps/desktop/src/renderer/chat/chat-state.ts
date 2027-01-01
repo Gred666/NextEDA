@@ -3,7 +3,6 @@ import type {
   ChatBoard,
   DecisionRequest,
   DiffImage,
-  EdaStatus,
   ExportStatus,
   PageResult,
   PartFact,
@@ -97,8 +96,6 @@ export interface ChatState {
   shown: { pages: Record<string, PageResult>; latest: string | null };
   /** 授权插件没成功的原因；再点一次授权就清掉 */
   authorizeError: string | null;
-  /** 嘉立创专业版的检查结果（宿主连上才有）；同样在 Worker 不在时清掉 */
-  eda: EdaStatus | null;
   /** 导出交付包的进度和结果（最近一次） */
   exportStatus: ExportStatus | null;
 }
@@ -132,7 +129,6 @@ export const initialChatState: ChatState = {
   parts: null,
   shown: NOTHING_SHOWN,
   authorizeError: null,
-  eda: null,
   exportStatus: null,
 };
 
@@ -213,7 +209,6 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
       board: keep ? state.board : null,
       parts: keep ? state.parts : null,
       shown: keep ? state.shown : NOTHING_SHOWN,
-      eda: null,
       figure: keep ? state.figure : null,
       authorizeError: null,
       exportStatus: exportLost(state.exportStatus),
@@ -246,7 +241,6 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
     board: worker.phase === "crashed" && state.board ? { ...state.board, stale: true } : null,
     parts: worker.phase === "crashed" && state.parts ? { ...state.parts, stale: true } : null,
     shown: worker.phase === "crashed" ? state.shown : NOTHING_SHOWN,
-    eda: null,
     authorizeError: null,
     // 进程崩了：右边的图留着，标明可能不是最新。别的换进程可能换了项目：旧图不能留着当这个项目的
     figure: worker.phase === "crashed" && state.figure ? interrupted(state.figure) : null,
@@ -272,7 +266,6 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
       shown: { pages: { ...state.shown.pages, [message.uri]: message.result }, latest: message.uri },
     };
   if (message.type === "plugin/authorize-failed") return { ...state, authorizeError: message.message };
-  if (message.type === "eda") return { ...state, eda: message.status };
   if (message.type === "export") return { ...state, exportStatus: message.status };
   if (message.type === "decision/request") return onDecisionRequest(state, message);
   if (message.type === "decision/closed")

@@ -618,6 +618,7 @@ impl HostMcpServer {
                             "files": p.manifest.files,
                             "contentSha256": p.manifest.content_sha256,
                             "permissions": p.manifest.permissions,
+                            "projectFiles": p.manifest.project_files,
                             "views": view_list(p),
                             "process": self.processes.status(&p.manifest.id),
                         })

@@ -438,7 +438,7 @@ import {
 
 const server = new Server(
   { name: "subscribing-host", version: "0.1.0" },
-  { capabilities: { tools: {}, resources: { subscribe: true } } },
+  { capabilities: { tools: { listChanged: true }, resources: { subscribe: true } } },
 );
 const subscribed = new Set();
 
@@ -460,6 +460,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
 server.setRequestHandler(CallToolRequestSchema, async (req) => {
   if (req.params.name === "subscribed") return { content: [{ type: "text", text: String(subscribed.size) }] };
   const uri = req.params.arguments.uri;
+  if (uri === "tools") await server.sendToolListChanged();
   if (subscribed.has(uri)) await server.sendResourceUpdated({ uri });
   return { content: [{ type: "text", text: "touched" }] };
 });
@@ -499,6 +500,27 @@ describe("StdioMcpClient resource subscriptions", { timeout: 30_000 }, () => {
       await client.callTool("touch", { uri: URI });
       await new Promise((r) => setTimeout(r, 100));
       expect(updates).toEqual([URI, URI]);
+    } finally {
+      await client.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("says when the host's tools changed", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-mcp-sub-"));
+    let changed = 0;
+    const client = await StdioMcpClient.connect(
+      { command: process.execPath, args: [writeSubscribingServer(dir)] },
+      undefined,
+      {
+        onToolsChanged: () => {
+          changed += 1;
+        },
+      },
+    );
+    try {
+      await client.callTool("touch", { uri: "tools" });
+      await vi.waitFor(() => expect(changed).toBe(1));
     } finally {
       await client.close();
       rmSync(dir, { recursive: true, force: true });
