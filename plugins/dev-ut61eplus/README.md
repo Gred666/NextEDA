@@ -1,6 +1,6 @@
 # UNI-T UT61E+ 万用表（`nexteda.dev-ut61eplus`）
 
-通过随表的 USB 线（CP2110，`10c4:ea80`，系统自带 HID 驱动）读表头上的数字。**真机未验证**。
+通过随表的 USB 线（CP2110，`10c4:ea80`，系统自带 HID 驱动）读表头上的数字。USB 由 NextEDA 代开，插件只碰得到这根线。**真机未验证**。
 
 在工程根目录 `workbench.json` 里写：
 

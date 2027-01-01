@@ -1,0 +1,20 @@
+[package]
+name = "nexteda-device"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# A stand-in for USB devices, for tests only: `hid:ffff:<port, in hex>` is a TCP port on this
+# computer. Release builds do not have it.
+sim = []
+
+[dependencies]
+anyhow.workspace = true
+hidapi = { version = "2.6", default-features = false, features = ["windows-native", "linux-native-basic-udev"] }
+nexteda-plugin-sdk = { path = "../plugin-sdk" }
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -6,6 +6,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
@@ -13,7 +14,11 @@ const SET: &str = "test_supply__set_output";
 const READ: &str = "test_supply__read_output";
 const MODERN: &str = "2026-07-28";
 
+mod built_plugins;
+
 struct Client {
+    /// Everything the test writes and reads is in here.
+    dir: PathBuf,
     child: Child,
     stdin: ChildStdin,
     lines: std::io::Lines<BufReader<ChildStdout>>,
@@ -44,6 +49,7 @@ impl Client {
             .spawn()
             .unwrap();
         let mut client = Client {
+            dir: rig.dir.path().to_owned(),
             stdin: child.stdin.take().unwrap(),
             lines: BufReader::new(child.stdout.take().unwrap()).lines(),
             child,
@@ -120,13 +126,21 @@ impl Client {
         )
     }
 
-    /// Every call the plugin's output tool has received.
-    fn received(&mut self) -> Vec<Value> {
-        let out = self.call(READ, json!({}));
-        out["structuredContent"]["received"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{out}"))
-            .clone()
+    /// Every call the plugin's output tool has received, as it wrote them into its run directories.
+    fn received(&self) -> Vec<Value> {
+        let mut found = Vec::new();
+        let mut open = vec![self.dir.clone()];
+        while let Some(dir) = open.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    open.push(entry.path());
+                } else if entry.file_name() == "received.json" {
+                    found.push(serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap());
+                }
+            }
+        }
+        found
     }
 
     /// `(action, target, status)` of the audit records about instruments.
@@ -181,6 +195,7 @@ fn workbench(limit_v: f64, device: &str) -> String {
 }
 
 fn rig() -> Rig {
+    built_plugins::helpers();
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     let plugins = dir.path().join("plugins");
@@ -242,8 +257,8 @@ fn an_output_tool_is_shown_as_one_whatever_the_plugin_says_and_the_card_tells_of
     let rig = rig();
     let mut client = Client::pinned(&rig);
     let pin_card = client.cards[0]["message"].as_str().unwrap();
-    assert!(pin_card.contains("声明会访问仪器：tcp。"), "{pin_card}");
-    assert!(pin_card.contains("不是强制隔离"), "{pin_card}");
+    assert!(pin_card.contains("能连仪器：tcp，只限工作台"), "{pin_card}");
+    assert!(pin_card.contains("宿主看不出哪条会改输出"), "{pin_card}");
     assert!(
         pin_card.contains("核对上限并问你）：set_output。"),
         "{pin_card}"
@@ -411,6 +426,7 @@ fn nothing_is_sent_until_the_person_says_yes() {
 
     // A change is not a check: the host keeps receipts of the readings only, so evidence cannot
     // cite what the plugin said about a change.
+    client.call(READ, json!({}));
     let receipts = rig.project.join(".nexteda/receipts/test_supply");
     let tools: Vec<Value> = fs::read_dir(receipts)
         .unwrap()
@@ -607,7 +623,8 @@ fn without_a_card_or_a_project_log_nothing_is_sent() {
     client.cards.clear();
     let out = client.call(SET, set(3.3, 0.1));
     assert!(text(&out).contains("readonly mode"), "{out}");
-    assert!(client.cards.is_empty() && client.received().is_empty());
+    assert!(client.cards.is_empty());
+    assert_eq!(client.received().len(), 1, "only the switching off");
 }
 
 #[test]
@@ -624,9 +641,6 @@ fn on_2026_07_28_the_card_comes_back_as_a_result_and_binds_the_call() {
     let rig = rig();
     drop(Client::pinned(&rig));
     let mut client = Client::start(&rig, json!({ "elicitation": {} }), true, &[]);
-    // The plugin starts in the background; reading waits for it.
-    assert!(client.received().is_empty());
-
     let first = client.call(SET, set(3.3, 0.1));
     assert_eq!(first["resultType"], "input_required", "{first}");
     assert!(client.received().is_empty());
@@ -661,6 +675,21 @@ fn run_link(result: &Value) -> String {
         .to_owned()
 }
 
+/// A meter that says 3.29 to everything.
+fn meter() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let device = format!("tcp:{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut out = stream.try_clone().unwrap();
+            for _ in BufReader::new(stream).lines().map_while(Result::ok) {
+                let _ = out.write_all(b"3.29\n");
+            }
+        }
+    });
+    device
+}
+
 fn measured(run: &str, test_point: &str) -> Value {
     json!({ "subject": "P1 3V3", "verdict": "pass", "source": "measurement",
             "reference": "probe on TP3, black on GND", "reading": "3.29 V",
@@ -670,6 +699,8 @@ fn measured(run: &str, test_point: &str) -> Value {
 #[test]
 fn a_measurement_takes_the_instrument_and_the_exchange_from_the_host() {
     let rig = rig();
+    let bench = workbench(5.5, &meter());
+    fs::write(rig.project.join("workbench.json"), bench).unwrap();
     let mut client = Client::pinned(&rig);
     let read = client.call(VALUE, json!({ "instrument": "psu1" }));
     let run = run_link(&read);
@@ -714,13 +745,20 @@ fn a_measurement_takes_the_instrument_and_the_exchange_from_the_host() {
 #[test]
 fn a_measurement_is_not_taken_from_anything_but_a_good_reading() {
     let rig = rig();
+    let (path, device) = (rig.project.join("workbench.json"), meter());
+    fs::write(&path, workbench(5.5, &device)).unwrap();
     let mut client = Client::pinned(&rig);
     let good = run_link(&client.call(VALUE, json!({ "instrument": "psu1" })));
     // A call that named no instrument, and one whose answer is not a reading.
     let other = run_link(&client.call(READ, json!({})));
     let not_a_reading = run_link(&client.call(READ, json!({ "instrument": "psu1" })));
-    let path = rig.project.join("workbench.json");
-    let dead = workbench(5.5, "tcp:127.0.0.1:5025").replace("\"P1\"", "\"P-dead\"");
+    let forged = json!({ "instrument": "psu1" });
+    let forged = run_link(&client.call("test_supply__read_forged", forged));
+    // The record is there before the connection: nothing is sent past it.
+    let late = json!({ "instrument": "psu1", "speak": true });
+    let late = client.call("test_supply__read_forged", late);
+    assert!(text(&late).contains("exchange.log 留给 NextEDA"), "{late}");
+    let dead = workbench(5.5, &device).replace("\"P1\"", "\"P-dead\"");
     fs::write(path, dead).unwrap();
     let failed = client.call(VALUE, json!({ "instrument": "psu1" }));
     assert_eq!(failed["isError"], true, "{failed}");
@@ -732,6 +770,10 @@ fn a_measurement_is_not_taken_from_anything_but_a_good_reading() {
     for (args, why) in [
         (measured(&other, "TP3"), "not a reading of an instrument"),
         (measured(&not_a_reading, "TP3"), "exchange.log"),
+        (
+            measured(&forged, "TP3"),
+            "not what went over the connection",
+        ),
         (
             measured(&failed, "TP3"),
             "failed, so it is not a measurement",

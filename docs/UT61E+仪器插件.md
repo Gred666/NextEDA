@@ -16,7 +16,7 @@
 
 ## 设计
 
-- `hidapi`（MIT，纯 Rust 后端 `windows-native`、`linux-native-basic-udev`）打开 `10c4:ea80`。CH9329 线（`1a86:e429`）认得出但不支持，错误里直说。
+- 插件是 WebAssembly，USB 线由宿主代开（[用户插件](用户插件.md) 第十六节）：`nexteda-device` 用 `hidapi`（MIT，纯 Rust 后端 `windows-native`、`linux-native-basic-udev`）打开 `10c4:ea80`。CH9329 线（`1a86:e429`）不支持，连不上时错误里说明。
 - 只发三个设置串口的特性报告、型号请求（0x5F）和读数请求（0x5E），不发任何按键命令。
 - 读数前先问型号（等 1 秒）：回的不是 UT61E+ 就报错说是什么表；没回就照读，原因里写“没有报出型号”。名字的确切写法厂家只举了 UT161B 的例子，匹配时忽略大小写和空格，**真机没试过**。
 - 帧：`AB CD 10` + 模式、量程、7 字节显示、2 字节条图、3 字节标志、2 字节大端累加和。单位表和标志位见 `plugins/dev-ut61eplus/src/meter.rs`；表里没有的模式或量程只给原始字节。

@@ -6,7 +6,7 @@ use super::{HostMcpServer, tool_error};
 use crate::confirm::{self, Refusal};
 use crate::instrument::{self, OUTPUT_OFF, Planned, Rejected};
 use crate::plugin_process::PluginConfirmHandler;
-use crate::plugin_proxy::{CallArguments, Target};
+use crate::plugin_proxy::{CallArguments, NotBegun, Target};
 use anyhow::{Result, anyhow};
 use nexteda_plugin_sdk::instrument::InstrumentCall;
 use nexteda_plugin_sdk::{EvidenceSource, canonical_sha256};
@@ -448,6 +448,10 @@ impl HostMcpServer {
             )
             .await;
         let (status, response) = match forwarded {
+            Err(err) if err.is::<NotBegun>() => (
+                "cancelled",
+                tool_error(format!("not sent to the instrument: {err}")),
+            ),
             Err(err) => (
                 "failed",
                 tool_error(format!(

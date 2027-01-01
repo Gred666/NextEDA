@@ -37,9 +37,9 @@
 - 改输出的顺序：保护值（OVP、OCP）及其开关 → `:APPLy` → 读回设定值 → `:OUTPut` → 读回开关状态 → 查保护是否已跳。每条写命令后查错误队列。
 - **连上仪器只读，不发任何会改输出的命令**：用户可能正拿它给板子供电。`device_identify` 报电源各通道现在开没开、设定值多少，或报示波器各通道的显示/档位/耦合/探头比。
 - `output_off` 不弹卡（宿主决定）。驱动照常先读身份和开关状态再发 OFF；仪器答得不对（超时、坏帧）时仍把 OFF 发出去，身份对不上则什么都不发，让人去仪器上看。
-- 任何一步不对时分两种：**本次会话由我们打开的通道**（我们发 ON 之前它是关的），重新建连接发 `:OUTPut <通道>,OFF` 并读回，确认不了就写明“现在去看电源”；**不是我们开的通道**，不发任何改输出的命令，只重连读出现在的状态和设定值报告给用户，关不关由用户决定。插件进程重启后记录清空，按“不是我们开的”处理。
+- 任何一步不对时分两种：**本次会话由我们打开的通道**（我们发 ON 之前它是关的），重新建连接发 `:OUTPut <通道>,OFF` 并读回，确认不了就写明“现在去看电源”；**不是我们开的通道**，不发任何改输出的命令，只重连读出现在的状态和设定值报告给用户，关不关由用户决定。插件重启后记录清空，按“不是我们开的”处理。
 - 错误分开报：`bad_request`、`disconnected`、`timeout`（3 秒或触发超时）、`bad_reply`、`identity_mismatch`、`rejected_by_instrument`、`readback_mismatch`、`overload`、`truncated_waveform`、`missing_scaling`。
-- 原始收发写进运行目录的 `exchange.log`，回答里带它的 SHA-256（二进制波形块在 `exchange.log` 中记块头、字节数与载荷 SHA-256，不把原始二进制灌进文本日志）。
+- 插件是 WebAssembly，连接由宿主代开（[用户插件](用户插件.md) 第十六节），一次调用一条。原始收发由 `nexteda-device` 写进运行目录的 `exchange.log`，哈希在收据里；二进制波形块只记字节数与 SHA-256。
 
 ### 示波器采集设计（`device_capture`，#516）
 
@@ -51,7 +51,9 @@
 - **两份示波器档案**：
   - `plugins/pack-scpi-instruments/profiles/rigol-ds1000z.json`：DS1054Z / DS1074Z(-S) / DS1104Z(-S) / MSO1074Z(-S) / MSO1104Z(-S)（4 通道，8-bit 默认 `BYTE`，1X 垂直 1 mV–10 V/div，时基 5 ns–50 s/div，触发电平 `±5*Vscale - Offset`，`NORMal` 1,200 点，`RAW` 分批 250k `BYTE` / 125k `WORD`）。手册：`DS1000Z_ProgrammingGuide_EN.pdf`（Dec. 2015，`5,036,656` B，SHA-256 `c83f9970ef087738d07471192616b5ca5bdbd04093c36a98cc4842029dec4e95`），所有命令页码记在 `source.pages`。
   - `plugins/pack-scpi-instruments/profiles/rigol-dho800.json`：DHO802 / DHO804 / DHO812 / DHO814 / DHO914(S) / DHO924(S)（按型号区分 2/4 通道、1X 垂直下限 500 µV vs 200 µV、存储深度上限 25M vs 50M；12-bit 默认 `WORD` 小端，触发电平 `±4.5*Vscale - Offset`，`NORMal` 1,000 点）。手册：`DHO800900_ProgrammingGuide_EN.pdf`（© 2024，`5,893,026` B，SHA-256 `bfd8a9cc7c1498b534688a0927fbc55d2ca535883895d6e5228a8335b99d7d7d`），所有命令章节页码记在 `source.pages`。
-- **降采样与原始文件**：全分辨率电压与时间戳写入运行目录 `waveform.csv`（含前导头元数据注释及原始 ADC 码，附精确 SHA-256）；返回给模型的降采样轨迹采用保峰 min/max 包络算法（默认 ≤ 200 点，范围 16–400），保证窄毛刺与过冲峰谷按时间序原样保留，同时顶层 `mean`/`min`/`max`/`stddev` 由全量采样点计算。
+- **降采样与原始文件**：全分辨率电压与时间戳写入运行目录 `waveform.csv`（含前导头元数据注释及原始 ADC 码；SHA-256 由宿主算，在文件链接和收据里）；返回给模型的降采样轨迹采用保峰 min/max 包络算法（默认 ≤ 200 点，范围 16–400），保证窄毛刺与过冲峰谷按时间序原样保留，同时顶层 `mean`/`min`/`max`/`stddev` 由全量采样点计算。
+
+- **耗时**：插件是 WebAssembly，算得比本机程序慢。经真宿主对着模拟端采一次：1.2 万点 2 秒，13 万点 6 秒，100 万点约 25 秒（2026-12-30，Linux，解释器开优化的开发版，只跑一次）。`memory_depth` 不写就用示波器当前的，助手应当按需要的点数写。
 
 ## 依据与假设
 
@@ -73,7 +75,7 @@
 | 编号 | 注入变异 | 捕获测试 | 结果 |
 |---|---|---|---|
 | M1 | `scope.rs` 把 Rigol 缩放公式改为 Keysight 公式（`+ yorigin`） | `scope::tests::rigol_scaling_subtracts_both_yorigin_and_yreference_in_counts` | 失败（exit 101） |
-| M2 | `link.rs` 把二进制块中途 EOF 误判为 `Kind::Timeout` | `link::tests::query_block_distinguishes_truncated_block_and_bad_header` | 失败（exit 101） |
+| M2 | `link.rs` 把二进制块中途 EOF 误判为 `Kind::Timeout` | `a_block_that_is_cut_off_and_one_that_is_none_are_told_apart`（现在的名字） | 失败（exit 101） |
 | M3 | `scope.rs` 放过 `yincrement == 0` 前导头校验 | `four_error_modes_return_distinct_structured_errors` | 失败（exit 101） |
 | M4 | `scope.rs` 把 min/max 保峰降采样退化为每桶首点抽样 | `scope::tests::downsample_envelope_preserves_narrow_spikes_and_time_order` | 失败（exit 101） |
 | M5 | `scope.rs` 分块读波循环读完第一批即 `break` | `captures_130k_word_points_in_multiple_batches_without_trailing_newline` | 失败（exit 101） |

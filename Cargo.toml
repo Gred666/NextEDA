@@ -2,6 +2,7 @@
 members = [
     "crates/crypto-ed25519",
     "crates/cred",
+    "crates/device",
     "crates/evidence",
     "crates/plugin-sdk",
     "crates/sandbox",

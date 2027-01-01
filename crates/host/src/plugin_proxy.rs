@@ -8,6 +8,7 @@
 //! with the host once, to learn them.
 
 use crate::credentials::site_login;
+use crate::instrument::OUTPUT_OFF;
 use crate::kept_runs::KeptRuns;
 use crate::plugin_asks::{AskCall, PluginAsks};
 use crate::plugin_launch::{
@@ -258,16 +259,86 @@ enum State {
 struct Hosted {
     plugin: LoadedPlugin,
     slug: String,
-    state: State,
-    restarts: u32,
     /// What this build answered to `tools/list`: now, or when it last ran here.
     tools: Option<Arc<Vec<McpToolDescriptor>>>,
-    /// Held while a process of this plugin is starting or being stopped for idleness, so that two
-    /// never overlap: the old one may still hold an instrument's port.
+    /// By the address of the instrument it works with: most plugins do one thing at a time, and a
+    /// bench needs an oscilloscope to wait for its trigger while the supply is switched on. Calls
+    /// that name no instrument all go to [`NO_DEVICE`], which is always there.
+    processes: BTreeMap<String, Process>,
+}
+
+const NO_DEVICE: &str = "";
+
+struct Process {
+    state: State,
+    restarts: u32,
+    /// Held while it is starting or being stopped for idleness, so that two never overlap.
     turn: Arc<tokio::sync::Mutex<()>>,
 }
 
+impl Process {
+    fn new(state: State) -> Self {
+        Self {
+            state,
+            restarts: 0,
+            turn: Arc::default(),
+        }
+    }
+}
+
 impl Hosted {
+    fn running(&self) -> impl Iterator<Item = &Arc<Running>> {
+        self.processes.values().filter_map(|p| match &p.state {
+            State::Running(running) => Some(running),
+            _ => None,
+        })
+    }
+
+    /// The process `running` is, unless another has taken its place.
+    fn process_of(&mut self, running: &Arc<Running>) -> Option<(&String, &mut Process)> {
+        (self.processes.iter_mut())
+            .find(|(_, p)| matches!(&p.state, State::Running(r) if Arc::ptr_eq(r, running)))
+    }
+}
+
+/// One instrument has one call at a time, whichever plugin makes it: many accept one connection,
+/// and refuse the next one until the first is closed.
+#[derive(Default)]
+struct Bench {
+    free: tokio::sync::Mutex<()>,
+    /// Its output is to be switched off: readings end, and what was not begun yet does not begin.
+    make_way: Notify,
+}
+
+impl Bench {
+    /// For switching off, which waits for nothing but a change that is under way.
+    async fn clear(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        let mut free = std::pin::pin!(self.free.lock());
+        loop {
+            self.make_way.notify_waiters();
+            // Again for whoever came in between.
+            if let Ok(free) = tokio::time::timeout(Duration::from_millis(50), &mut free).await {
+                return free;
+            }
+        }
+    }
+}
+
+/// Nothing was sent to the instrument.
+#[derive(Debug)]
+pub(crate) struct NotBegun;
+
+impl std::fmt::Display for NotBegun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the call was cancelled while it waited for another one on the same instrument, before anything was sent",
+        )
+    }
+}
+
+impl std::error::Error for NotBegun {}
+
+impl Process {
     /// Takes the process out if nobody else is using it and it keeps nothing between calls. The
     /// turn that comes with it holds off the next one.
     fn take_unused(&mut self, own_calls: usize) -> Option<(Arc<Running>, OwnedMutexGuard<()>)> {
@@ -304,6 +375,8 @@ pub(crate) const PLUGIN_POLL: Duration = Duration::from_millis(500);
 #[derive(Clone, Default)]
 pub(crate) struct ProcessPlugins {
     hosted: Arc<Mutex<BTreeMap<String, Hosted>>>,
+    /// By address.
+    benches: Arc<Mutex<BTreeMap<String, Arc<Bench>>>>,
     pack_mounts: Arc<Mutex<BTreeMap<String, PackMount>>>,
     launch: Option<Arc<LaunchContext>>,
     receipts: Option<Arc<ReceiptBook>>,
@@ -352,16 +425,12 @@ impl ProcessPlugins {
                 if p.dir != hosted.plugin.dir {
                     return false;
                 }
-                if let State::Running(running) = &hosted.state
-                    && !p.manifest.permissions.packs.is_empty()
-                {
-                    let expected = declared_pack_subset(&p.manifest.permissions.packs, &next_packs);
-                    return running.mounted_packs == expected;
-                }
-                true
+                let packs = &p.manifest.permissions.packs;
+                let expected = declared_pack_subset(packs, &next_packs);
+                packs.is_empty() || hosted.running().all(|r| r.mounted_packs == expected)
             });
-            if !keep && let State::Running(running) = &hosted.state {
-                stopped.push(running.clone());
+            if !keep {
+                stopped.extend(hosted.running().cloned());
             }
             keep
         });
@@ -396,10 +465,8 @@ impl ProcessPlugins {
         let hosted = Hosted {
             plugin: plugin.clone(),
             slug: plugin_tool_slug(&id)?,
-            state,
-            restarts: 0,
             tools: tools.map(Arc::new),
-            turn: Arc::default(),
+            processes: BTreeMap::from([(NO_DEVICE.to_owned(), Process::new(state))]),
         };
         match self.lock().entry(id.clone()) {
             Entry::Occupied(_) => return Ok(()),
@@ -407,7 +474,7 @@ impl ProcessPlugins {
         };
         if let Some(notify) = notify {
             let this = self.clone();
-            tokio::spawn(async move { this.boot(&id, notify).await });
+            tokio::spawn(async move { this.boot(&id, NO_DEVICE, notify).await });
         }
         Ok(())
     }
@@ -474,11 +541,14 @@ impl ProcessPlugins {
 
     /// Start (or restart) one plugin and record the outcome; the caller has set `Starting(notify)`.
     /// Always wakes `notify` on exit.
-    async fn boot(&self, id: &str, notify: Arc<Notify>) {
+    async fn boot(&self, id: &str, device: &str, notify: Arc<Notify>) {
         let _wake = NotifyGuard(notify.clone());
-        let (plugin, turn) = match self.lock().get(id) {
-            Some(hosted) => (hosted.plugin.clone(), hosted.turn.clone()),
-            None => return,
+        let found = self.lock().get(id).and_then(|h| {
+            let turn = h.processes.get(device)?.turn.clone();
+            Some((h.plugin.clone(), turn))
+        });
+        let Some((plugin, turn)) = found else {
+            return;
         };
         let _turn = turn.lock().await;
         let state = match self.start_one(&plugin).await {
@@ -488,16 +558,20 @@ impl ProcessPlugins {
         // Replaced, removed, or superseded while starting: drop the orphaned process cleanly.
         let orphan = {
             let mut hosted = self.lock();
-            match hosted.get_mut(id) {
-                Some(h)
-                    if h.plugin.dir == plugin.dir
-                        && matches!(&h.state, State::Starting(n) if Arc::ptr_eq(n, &notify)) =>
-                {
+            let waiting = |p: &&mut Process| matches!(&p.state, State::Starting(n) if Arc::ptr_eq(n, &notify));
+            let place = (hosted.get_mut(id))
+                .filter(|h| h.plugin.dir == plugin.dir)
+                .and_then(|h| {
+                    let process = h.processes.get_mut(device).filter(waiting)?;
+                    Some((process, &mut h.tools))
+                });
+            match place {
+                Some((process, tools)) => {
                     if let State::Running(running) = &state {
-                        h.tools = Some(running.tools.clone());
-                        h.restarts = 0;
+                        *tools = Some(running.tools.clone());
+                        process.restarts = 0;
                     }
-                    h.state = state;
+                    process.state = state;
                     None
                 }
                 _ => match state {
@@ -568,6 +642,10 @@ impl ProcessPlugins {
                 move || programs::scope(&manifest, &launch),
             )));
         }
+        if !plugin.manifest.permissions.devices.is_empty() {
+            let program = helper_program("nexteda-device", &launch)?;
+            asks.push(Arc::new(PluginAsks::devices(program)));
+        }
         let process = PluginProcess::start_asking(
             id,
             &spec.program,
@@ -619,7 +697,8 @@ impl ProcessPlugins {
             let pending: Vec<Arc<Notify>> = self
                 .lock()
                 .values()
-                .filter_map(|h| match &h.state {
+                .flat_map(|h| h.processes.values())
+                .filter_map(|p| match &p.state {
                     State::Starting(n) => Some(n.clone()),
                     _ => None,
                 })
@@ -639,7 +718,8 @@ impl ProcessPlugins {
             let still_starting = self
                 .lock()
                 .values()
-                .any(|h| matches!(&h.state, State::Starting(n) if Arc::ptr_eq(n, &notify)));
+                .flat_map(|h| h.processes.values())
+                .any(|p| matches!(&p.state, State::Starting(n) if Arc::ptr_eq(n, &notify)));
             if still_starting {
                 let _ = tokio::time::timeout(remaining, fut).await;
             }
@@ -657,11 +737,15 @@ impl ProcessPlugins {
         {
             let mut hosted = self.lock();
             for h in hosted.values_mut() {
-                if matches!(&h.state, State::Running(r) if r.idle_elapsed() >= timeout)
-                    && let Some(stopping) = h.take_unused(0)
-                {
-                    stale.push(stopping);
-                }
+                h.processes.retain(|device, p| {
+                    if matches!(&p.state, State::Running(r) if r.idle_elapsed() >= timeout)
+                        && let Some(stopping) = p.take_unused(0)
+                    {
+                        stale.push(stopping);
+                        return device == NO_DEVICE;
+                    }
+                    true
+                });
             }
         }
         let count = stale.len();
@@ -690,7 +774,10 @@ impl ProcessPlugins {
     /// `{"state": "idle" | "starting" | "running" | "exited" | "failed", ...}` for `plugins_list`.
     pub(crate) fn status(&self, id: &str) -> Option<Value> {
         let hosted = self.lock();
-        Some(match &hosted.get(id)?.state {
+        let processes = &hosted.get(id)?.processes;
+        let live = |p: &&Process| matches!(&p.state, State::Running(r) if r.process.exit_status().is_none());
+        let shown = (processes.values().find(live)).or_else(|| processes.get(NO_DEVICE))?;
+        Some(match &shown.state {
             State::Idle => json!({ "state": "idle" }),
             State::Starting(_) => json!({ "state": "starting" }),
             State::Running(r) => match r.process.exit_status() {
@@ -709,12 +796,14 @@ impl ProcessPlugins {
     /// The tool metadata the host itself read from a running plugin: what a pin is made from.
     /// Starts an `idle` plugin on demand.
     pub(crate) async fn observed_tools(&self, id: &str) -> Result<Vec<McpToolDescriptor>> {
-        let running = self.ensure_running(id).await?;
+        let running = self.ensure_running(id, NO_DEVICE).await?;
         Ok(running.tools.to_vec())
     }
 
-    fn acquire_running(&self, id: &str) -> Result<ActiveCall> {
-        match &self.lock().get(id).context("unknown plugin")?.state {
+    fn acquire_running(&self, id: &str, device: &str) -> Result<ActiveCall> {
+        let hosted = self.lock();
+        let process = (hosted.get(id)).and_then(|h| h.processes.get(device));
+        match &process.context("unknown plugin")?.state {
             State::Running(r) if r.process.exit_status().is_none() => {
                 Ok(ActiveCall::acquire(r.clone()))
             }
@@ -751,7 +840,7 @@ impl ProcessPlugins {
         let known: Vec<_> = self
             .lock()
             .iter()
-            .filter(|(_, h)| !matches!(h.state, State::Failed(_)))
+            .filter(|(_, h)| !matches!(h.processes[NO_DEVICE].state, State::Failed(_)))
             .filter_map(|(id, h)| {
                 let manifest = &h.plugin.manifest;
                 let outputs = manifest.output_tools.clone();
@@ -810,7 +899,14 @@ impl ProcessPlugins {
 
     /// The digest of the plugin's pinned tools, when they are still what was approved and hold `tool`.
     pub(crate) async fn pinned(&self, id: &str, tool: &str, pin_path: &Path) -> Result<String> {
-        let running = self.ensure_running(id).await?;
+        let live = (self.lock().get(id)).and_then(|h| {
+            let live = h.running().find(|r| r.process.exit_status().is_none())?;
+            Some(ActiveCall::acquire(live.clone()))
+        });
+        let running = match live {
+            Some(live) => live,
+            None => self.ensure_running(id, NO_DEVICE).await?,
+        };
         check_pin(id, tool, &running, pin_path)
     }
 
@@ -893,13 +989,43 @@ impl ProcessPlugins {
         witness: Option<Witness>,
         cancelled: impl Future<Output = ()>,
     ) -> Result<CallToolResult> {
-        let running = self.ensure_running(id).await?;
         // What the plugin is told about the instrument also goes into the receipt.
         let seen = instrument.clone();
+        let action = instrument.as_ref().and_then(|i| i.action.as_deref());
+        // A change that has begun runs to its end: broken off halfway, the plugin could not switch
+        // off again what it had just switched on.
+        let changes = action.is_some();
+        let bench = instrument.as_ref().map(|i| self.bench(&i.device));
+        let make_way = bench.as_ref().map(|bench| bench.make_way.notified());
+        let mut called_off = Box::pin(async move {
+            match make_way {
+                Some(make_way) => tokio::select! {
+                    () = cancelled => {}
+                    () = make_way => {}
+                },
+                None => cancelled.await,
+            }
+        });
+        let on_bench = match &bench {
+            None => None,
+            Some(bench) if action == Some(OUTPUT_OFF) => Some(bench.clear().await),
+            Some(bench) => tokio::select! {
+                biased;
+                () = &mut called_off => bail!(NotBegun),
+                free = bench.free.lock() => Some(free),
+            },
+        };
+        let mut cancelled = std::pin::pin!(async move {
+            match changes {
+                true => std::future::pending().await,
+                false => called_off.await,
+            }
+        });
+        let device = instrument.as_ref().map_or(NO_DEVICE, |i| i.device.as_str());
+        let running = self.ensure_running(id, device).await?;
         check_pin(id, tool, &running, pin_path)?;
         let read_only = running.is_read_only(tool);
         // One call that may ask at a time, so that a question belongs to the call it is shown for.
-        let mut cancelled = std::pin::pin!(cancelled);
         let may_ask = plugin.manifest.permissions.confirm && !read_only;
         let _confirm_gate = if may_ask {
             tokio::select! {
@@ -969,7 +1095,7 @@ impl ProcessPlugins {
         }
         let run_dir = run.as_ref().map(|run| run.path.as_path());
         let asking = (running.asks.iter())
-            .map(|asks| asks.open(run_dir))
+            .filter_map(|asks| asks.open(run_dir, instrument.as_ref()).transpose())
             .collect::<Result<Vec<AskCall>>>()?;
         for (key, value) in asking.iter().map(AskCall::meta) {
             meta.0.insert(key.to_owned(), value);
@@ -1049,6 +1175,8 @@ impl ProcessPlugins {
         for asking in asking {
             done.push(asking.finish().await);
         }
+        // Not before the connection is closed.
+        drop(on_bench);
         let workspace = self.workspace.clone();
         let by = namespace_plugin_tool(id, tool)?;
         let name = plugin.manifest.name.clone();
@@ -1212,14 +1340,12 @@ impl ProcessPlugins {
     fn replace_if_deaf(&self, id: &str, running: &Arc<Running>) {
         let notify = Arc::new(Notify::new());
         let taken = self.lock().get_mut(id).and_then(|h| {
-            if !matches!(&h.state, State::Running(r) if Arc::ptr_eq(r, running)) {
-                return None;
-            }
-            let taken = h.take_unused(1)?;
-            h.state = State::Starting(notify.clone());
-            Some(taken)
+            let (device, process) = h.process_of(running)?;
+            let (running, turn) = process.take_unused(1)?;
+            process.state = State::Starting(notify.clone());
+            Some((device.clone(), running, turn))
         });
-        let Some((running, turn)) = taken else {
+        let Some((device, running, turn)) = taken else {
             return;
         };
         let (this, id) = (self.clone(), id.to_owned());
@@ -1227,35 +1353,38 @@ impl ProcessPlugins {
             let ping = ClientRequest::PingRequest(PingRequest::default());
             let answer = running.process.peer().send_request(ping);
             if tokio::time::timeout(PING_WAIT, answer).await.is_ok() {
-                let waiting =
-                    |h: &Hosted| matches!(&h.state, State::Starting(n) if Arc::ptr_eq(n, &notify));
-                if let Some(h) = this.lock().get_mut(&id).filter(|h| waiting(h)) {
-                    h.state = State::Running(running);
+                let waiting = |p: &&mut Process| matches!(&p.state, State::Starting(n) if Arc::ptr_eq(n, &notify));
+                if let Some(process) = (this.lock().get_mut(&id))
+                    .and_then(|h| h.processes.get_mut(&device).filter(waiting))
+                {
+                    process.state = State::Running(running);
                     notify.notify_waiters();
                     return;
                 }
             }
             running.process.shutdown().await;
             drop(turn);
-            this.boot(&id, notify).await;
+            this.boot(&id, &device, notify).await;
         });
     }
 
     fn mark_failed(&self, id: &str, running: &Arc<Running>, reason: String) {
         if let Some(hosted) = self.lock().get_mut(id)
-            && matches!(&hosted.state, State::Running(r) if Arc::ptr_eq(r, running))
+            && let Some((_, process)) = hosted.process_of(running)
         {
-            hosted.state = State::Failed(reason);
+            process.state = State::Failed(reason);
         }
     }
 
     /// Acquire a live lease on plugin `id`, booting it lazily on first use (or restarting it if
     /// it crashed or was stopped after a timeout). Concurrent callers share a single startup; the
     /// boot runs on a detached task so cancelling one caller never strands the plugin in `Starting`.
-    async fn ensure_running(&self, id: &str) -> Result<ActiveCall> {
+    async fn ensure_running(&self, id: &str, device: &str) -> Result<ActiveCall> {
         let notify = {
             let mut hosted = self.lock();
-            let h = hosted.get_mut(id).context("unknown plugin")?;
+            let processes = &mut hosted.get_mut(id).context("unknown plugin")?.processes;
+            let h =
+                (processes.entry(device.to_owned())).or_insert_with(|| Process::new(State::Idle));
             match &h.state {
                 State::Running(r) if r.process.exit_status().is_none() => {
                     return Ok(ActiveCall::acquire(r.clone()));
@@ -1264,9 +1393,9 @@ impl ProcessPlugins {
                     let notify = Arc::new(Notify::new());
                     h.state = State::Starting(notify.clone());
                     let this = self.clone();
-                    let owned_id = id.to_owned();
+                    let (id, device) = (id.to_owned(), device.to_owned());
                     let boot_notify = notify.clone();
-                    tokio::spawn(async move { this.boot(&owned_id, boot_notify).await });
+                    tokio::spawn(async move { this.boot(&id, &device, boot_notify).await });
                     notify
                 }
                 State::Starting(notify) => notify.clone(),
@@ -1275,9 +1404,9 @@ impl ProcessPlugins {
                     let notify = Arc::new(Notify::new());
                     h.state = State::Starting(notify.clone());
                     let this = self.clone();
-                    let owned_id = id.to_owned();
+                    let (id, device) = (id.to_owned(), device.to_owned());
                     let boot_notify = notify.clone();
-                    tokio::spawn(async move { this.boot(&owned_id, boot_notify).await });
+                    tokio::spawn(async move { this.boot(&id, &device, boot_notify).await });
                     notify
                 }
                 State::Running(r) => {
@@ -1296,21 +1425,24 @@ impl ProcessPlugins {
         let still_starting = self
             .lock()
             .get(id)
-            .is_some_and(|h| matches!(&h.state, State::Starting(n) if Arc::ptr_eq(n, &notify)));
+            .and_then(|h| h.processes.get(device))
+            .is_some_and(|p| matches!(&p.state, State::Starting(n) if Arc::ptr_eq(n, &notify)));
         if still_starting {
             let _ = tokio::time::timeout(STARTUP_WAIT, fut).await;
         }
-        self.acquire_running(id)
+        self.acquire_running(id, device)
+    }
+
+    fn bench(&self, device: &str) -> Arc<Bench> {
+        let mut benches = self.benches.lock().unwrap_or_else(|p| p.into_inner());
+        benches.entry(device.to_owned()).or_default().clone()
     }
 
     pub(crate) async fn shutdown_all(&self) {
         let running: Vec<Arc<Running>> = self
             .lock()
             .values()
-            .filter_map(|h| match &h.state {
-                State::Running(r) => Some(r.clone()),
-                _ => None,
-            })
+            .flat_map(|h| h.running().cloned())
             .collect();
         let mut tasks = tokio::task::JoinSet::new();
         for r in running {
@@ -1751,10 +1883,11 @@ mod tests {
     async fn a_cancelled_call_does_not_keep_the_next_one_waiting() {
         let rig = probe().await;
         let pins = rig.dir.path().join("project/mcp-pins.json");
-        let running = |plugins: &ProcessPlugins| match &plugins.lock()[ID].state {
-            State::Running(running) => running.clone(),
-            _ => panic!("not running"),
-        };
+        let running =
+            |plugins: &ProcessPlugins| match &plugins.lock()[ID].processes[NO_DEVICE].state {
+                State::Running(running) => running.clone(),
+                _ => panic!("not running"),
+            };
         let plugins = reopened(&rig, "data", &pins);
         ask(&plugins, &rig, &pins, "plain").await.unwrap();
         let first = running(&plugins);
@@ -1857,7 +1990,7 @@ mod tests {
         let rig = probe().await;
         let pins = rig.dir.path().join("project/mcp-pins.json");
         let plugins = reopened(&rig, "data", &pins);
-        let running = || match &plugins.lock()[ID].state {
+        let running = || match &plugins.lock()[ID].processes[NO_DEVICE].state {
             State::Running(running) => Some(running.clone()),
             _ => None,
         };
@@ -1870,7 +2003,7 @@ mod tests {
         let old = running().expect("running");
 
         // Not during a call.
-        let held = plugins.acquire_running(ID).unwrap();
+        let held = plugins.acquire_running(ID, NO_DEVICE).unwrap();
         tokio::time::sleep(IDLE * 2).await;
         assert_eq!(plugins.reap_idle().await, 0);
         assert!(old.process.exit_status().is_none());

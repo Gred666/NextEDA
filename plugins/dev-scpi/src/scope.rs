@@ -6,7 +6,6 @@
 use crate::link::Link;
 use crate::profile::{ScopeCommands, ScopeMeasurement, ScopeModel, WaveformSpec};
 use crate::{Fault, Kind, OVERLOAD};
-use nexteda_plugin_sdk::hex_sha256;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -618,7 +617,7 @@ fn fmt_scpi_f64(value: f64) -> String {
 }
 
 /// Configure passive high-Z acquisition, arm `:SINGle`, wait for `STOP`, read waveform in batches,
-/// query auto-measurements, persist raw CSV with SHA-256, and return summary + downsampled trace.
+/// query auto-measurements, persist raw CSV, and return summary + downsampled trace.
 #[allow(clippy::too_many_arguments)]
 pub fn capture(
     link: &mut Link,
@@ -845,7 +844,7 @@ pub fn capture(
         .collect();
     let stable = clipped == 0 && max - min <= stable_within;
 
-    // Persist full raw waveform CSV in run_dir and compute SHA-256.
+    // The whole waveform; the host hashes what is in the run directory.
     let mut csv = String::with_capacity(volts.len() * 34 + 256);
     let _ = writeln!(
         csv,
@@ -873,7 +872,6 @@ pub fn capture(
             times[i], volts[i], raw_codes[i]
         );
     }
-    let raw_sha256 = hex_sha256(csv.as_bytes());
     std::fs::write(run_dir.join(WAVEFORM_FILE), &csv).map_err(|e| {
         Fault::new(
             Kind::BadReply,
@@ -931,7 +929,6 @@ pub fn capture(
             },
             "downsampled": ds_points,
             "rawFile": WAVEFORM_FILE,
-            "rawSha256": raw_sha256,
         },
         "measurements": meas_out,
     }))

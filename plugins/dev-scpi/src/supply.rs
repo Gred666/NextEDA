@@ -215,9 +215,9 @@ fn change(
 
 /// Send the off on a new connection and ask whether it took.
 pub fn switch_off(link: &mut Link, channel: &str) -> String {
+    link.reconnect();
     let off = link
-        .reconnect()
-        .and_then(|()| link.send(&format!(":OUTPut {channel},OFF")))
+        .send(&format!(":OUTPut {channel},OFF"))
         .and_then(|()| output_is_on(link, channel));
     match off {
         Ok(false) => format!("{channel} was switched off"),
@@ -227,7 +227,8 @@ pub fn switch_off(link: &mut Link, channel: &str) -> String {
 
 /// For a channel that was not switched on here: say how it is and leave it.
 fn leave(link: &mut Link, channel: &str) -> String {
-    let now = link.reconnect().and_then(|()| status(link, channel));
+    link.reconnect();
+    let now = status(link, channel);
     let now = match now {
         Ok(s) => format!(
             "it reads output {}, set to {} V and {} A",

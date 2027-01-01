@@ -386,6 +386,25 @@ fn what_a_user_plugin_may_not_be() {
     for network in ["allowlist:*", "allowlist:127.0.0.1", "all"] {
         refused(&online(network, "none"), "网站写得不对");
     }
+    // Neither may a site drive the user's circuit, nor the project leave by the network socket.
+    let bench = |devices: &'static str, network: &'static str, filesystem: &'static str| {
+        move |m: &mut Value| {
+            online(network, filesystem)(m);
+            m["permissions"]["output"] = json!("run-dir");
+            m["permissions"]["devices"] = json!([devices]);
+            m["outputTools"] = json!(["set_output"]);
+        }
+    };
+    let site = "allowlist:example.com";
+    for (devices, filesystem) in [("tcp", "none"), ("hid:10c4:ea80", "project-readonly")] {
+        assert_eq!(check(&bench(devices, "none", filesystem)), Ok(()));
+        refused(&bench(devices, site, "none"), "不能同时连仪器");
+    }
+    for devices in ["tcp", "tcp:10.0.0.9:5025"] {
+        for filesystem in ["project-readonly", "workcopy-only"] {
+            refused(&bench(devices, "none", filesystem), "不能同时读项目");
+        }
+    }
     // What a login opens at one site must not be sent on to a second one.
     let keyed = |network: &'static str, auth: Value| {
         move |m: &mut Value| {

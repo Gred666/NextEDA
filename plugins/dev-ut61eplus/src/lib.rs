@@ -1,5 +1,5 @@
-//! Layer 2 MCP server for `nexteda.dev-ut61eplus`: read a UNI-T UT61E+ over its CP2110 USB cable
-//! (#298): the display, its unit and the HOLD, REL, MIN/MAX and battery flags, by a table that
+//! `nexteda.dev-ut61eplus`: read a UNI-T UT61E+ over its CP2110 USB cable (#298). The plugin is
+//! WebAssembly; the host speaks with the cable for it. It gives the display, its unit and the HOLD, REL, MIN/MAX and battery flags, by a table that
 //! matches the vendor's document and that no meter has confirmed. So every reading is `unverified`, and it carries
 //! no top-level `quantity`, which keeps the host from turning it into a `measurement`. It sends no
 //! key presses.
@@ -8,26 +8,15 @@ pub mod frame;
 pub mod link;
 pub mod meter;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use frame::{Frame, MODEL_REQUEST, REQUEST, Scan};
-use link::{Hid, Serial};
+use link::Serial;
 use meter::Flags;
-use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
-use nexteda_plugin_sdk::{RUN_DIR_META_KEY, hex_sha256};
-use rmcp::handler::server::ServerHandler;
-use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
-    ToolAnnotations,
-};
-use rmcp::service::{RequestContext, RoleServer, ServiceExt};
-use rmcp::{ErrorData as McpError, object};
+use nexteda_plugin_sdk::server::{Call, serve};
 use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const PROFILE: &str = "ut61eplus";
-const EXCHANGE_FILE: &str = "exchange.log";
 const MAX_SAMPLES: u64 = 20;
 /// How long one reading may take; the meter answers a few times a second.
 const REPLY_WAIT: Duration = Duration::from_secs(2);
@@ -42,19 +31,6 @@ const MODEL_WAIT: Duration = Duration::from_secs(1);
 const SETTLE: Duration = Duration::from_secs(3);
 const SETTLE_LIMIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(100);
-
-fn hid(call: &InstrumentCall) -> Result<Box<dyn Hid>> {
-    #[cfg(feature = "sim")]
-    if let Some(address) = call.device.strip_prefix("tcp:") {
-        return Ok(Box::new(link::sim::Stand::open(address)?));
-    }
-    ensure!(
-        call.device == format!("hid:{:04x}:{:04x}", link::VID, link::PID),
-        "this plugin reads the meter at hid:10c4:ea80, not {:?}",
-        call.device
-    );
-    Ok(Box::new(link::Cable::open()?))
-}
 
 /// The model the meter reports, or `None` if it reports none. Another model is refused. How the
 /// UT61E+ writes its name is not documented and was never seen, hence the loose match.
@@ -238,26 +214,19 @@ fn describe(frames: &[Frame]) -> Value {
     })
 }
 
-/// Read, and keep the exchange with the cable whether or not it worked.
-pub fn call_tool(
-    arguments: &Map<String, Value>,
-    meta: Option<&Value>,
-    run_dir: Option<&Path>,
-) -> Result<CallToolResult> {
-    let call: InstrumentCall = meta
-        .cloned()
-        .and_then(|v| serde_json::from_value(v).ok())
+fn read(arguments: &Map<String, Value>, call: &mut Call) -> Result<Value> {
+    let named = call
+        .instrument()
         .context("the host did not say which instrument this is for; name one from workbench.json in `instrument`")?;
     ensure!(
-        call.action.is_none(),
+        named.action.is_none(),
         "this plugin changes nothing on the meter"
     );
     ensure!(
-        call.profile == PROFILE,
+        named.profile == PROFILE,
         "this plugin has the profile {PROFILE:?}, not {:?}",
-        call.profile
+        named.profile
     );
-    let run_dir = run_dir.context("the host allocated no run directory")?;
     let samples = match arguments.get("samples") {
         None => 3,
         Some(v) => v
@@ -265,108 +234,51 @@ pub fn call_tool(
             .filter(|n| (1..=MAX_SAMPLES).contains(n))
             .with_context(|| format!("samples is 1 to {MAX_SAMPLES}"))?,
     };
-    let mut serial = Serial::open(hid(&call)?)?;
-    let [manufacturer, product, serial_number] = serial.names();
-    let outcome = model(&mut serial).and_then(|model| {
-        let mut value = describe(&settled(&mut serial, samples as usize)?);
-        if model.is_none()
-            && let Some(reasons) = value["reasons"].as_array_mut()
-        {
-            reasons.push(json!("the meter did not report its model"));
-        }
-        value["model"] = json!(model);
-        Ok(value)
-    });
-    std::fs::write(run_dir.join(EXCHANGE_FILE), &serial.log).context("write the exchange log")?;
-    let mut value = outcome?;
-    value["instrument"] = json!(call.id);
-    value["prototype"] = json!(call.prototype);
+    let mut serial = Serial::open(call)?;
+    let model = model(&mut serial)?;
+    let mut value = describe(&settled(&mut serial, samples as usize)?);
+    if model.is_none()
+        && let Some(reasons) = value["reasons"].as_array_mut()
+    {
+        reasons.push(json!("the meter did not report its model"));
+    }
+    value["model"] = json!(model);
+    value["instrument"] = json!(named.id);
+    value["prototype"] = json!(named.prototype);
     // The cable's names; the meter's own model is `model`.
-    value["cable"] =
-        json!({ "manufacturer": manufacturer, "product": product, "serial": serial_number });
+    value["cable"] = json!(serial.names);
     value["profile"] = json!({ "id": PROFILE, "verificationStatus": "simulated" });
-    value["exchange"] =
-        json!({ "file": EXCHANGE_FILE, "sha256": hex_sha256(serial.log.as_bytes()) });
-    Ok(CallToolResult::structured(value))
+    Ok(value)
 }
 
-fn tools() -> Vec<Tool> {
-    let mut tool = Tool::new(
-        "meter_read",
-        "Read a UNI-T UT61E+ multimeter listed in workbench.json through its USB cable (10c4:ea80): the display, several times over, with its unit and the HOLD/REL/MIN/MAX/battery flags, after the range has held still for 3 s. It first asks the meter for its model and refuses another one. The protocol table matches the vendor's document but was never tried on a meter, so every result is verdict \"unverified\": ask the person what the meter shows, unit included, before recording anything. It sends no key presses.",
-        object!({ "type": "object", "additionalProperties": false, "required": ["instrument"],
+fn tools() -> Value {
+    json!([{
+        "name": "meter_read",
+        "description": "Read a UNI-T UT61E+ multimeter listed in workbench.json through its USB cable (10c4:ea80): the display, several times over, with its unit and the HOLD/REL/MIN/MAX/battery flags, after the range has held still for 3 s. It first asks the meter for its model and refuses another one. The protocol table matches the vendor's document but was never tried on a meter, so every result is verdict \"unverified\": ask the person what the meter shows, unit included, before recording anything. It sends no key presses.",
+        "inputSchema": { "type": "object", "additionalProperties": false, "required": ["instrument"],
                   "properties": {
                       "instrument": { "type": "string", "description": "Name in workbench.json" },
                       "samples": { "type": "integer", "minimum": 1, "maximum": MAX_SAMPLES }
-                  } }),
-    );
-    tool.annotations = Some(
-        ToolAnnotations::with_title("读万用表的数")
-            .read_only(true)
-            .open_world(false),
-    );
-    vec![tool]
-}
-
-#[derive(Clone)]
-struct Server;
-
-impl ServerHandler for Server {
-    fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
-            Implementation::new("nexteda-dev-ut61eplus", env!("CARGO_PKG_VERSION")),
-        )
-    }
-
-    async fn list_tools(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(tools()))
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, McpError> {
-        if request.name != "meter_read" {
-            return Err(McpError::invalid_params(
-                format!("unknown tool {:?}", request.name),
-                None,
-            ));
-        }
-        let arguments = request.arguments.unwrap_or_default();
-        let instrument = context.meta.0.get(INSTRUMENT_META_KEY).cloned();
-        let run_dir = context
-            .meta
-            .0
-            .get(RUN_DIR_META_KEY)
-            .and_then(Value::as_str)
-            .map(PathBuf::from);
-        let outcome = tokio::task::spawn_blocking(move || {
-            crate::call_tool(&arguments, instrument.as_ref(), run_dir.as_deref())
-        })
-        .await
-        .map_err(|e| McpError::internal_error(format!("worker panicked: {e}"), None))?;
-        Ok(match outcome {
-            Ok(result) => result,
-            Err(err) => CallToolResult::error(vec![ContentBlock::text(format!("{err:#}"))]),
-        }
-        .into())
-    }
+                  } },
+        "annotations": { "title": "读万用表的数", "readOnlyHint": true, "openWorldHint": false }
+    }])
 }
 
 pub fn serve_stdio() -> Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    runtime.block_on(async {
-        let service = Server.serve(rmcp::transport::stdio()).await?;
-        service.waiting().await?;
-        Ok(())
-    })
+    serve(
+        ("nexteda-dev-ut61eplus", env!("CARGO_PKG_VERSION")),
+        &tools(),
+        |tool, arguments, call| {
+            let arguments = arguments.as_object().cloned().unwrap_or_default();
+            match tool {
+                "meter_read" => read(&arguments, call),
+                _ => Err(anyhow!("unknown tool {tool:?}")),
+            }
+            .map_err(|err| json!({ "error": format!("{err:#}") }))
+        },
+        std::io::stdin().lock(),
+        std::io::stdout().lock(),
+    )
 }
 
 #[cfg(test)]

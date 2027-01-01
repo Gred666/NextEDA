@@ -99,6 +99,17 @@ fn programs(m: &PluginManifest) -> Vec<String> {
     m.permissions.programs.iter().map(entry).collect()
 }
 
+/// The instruments it may speak with, by how they are connected.
+fn devices(m: &PluginManifest) -> Vec<String> {
+    let named = |device: &String| match device.split_once(':') {
+        Some(("hid", ids)) => format!("USB 的 {ids}"),
+        Some((_, address)) => address.to_owned(),
+        None if device == "hid" => "USB 的".to_owned(),
+        None => "网口的".to_owned(),
+    };
+    m.permissions.devices.iter().map(named).collect()
+}
+
 /// What the plugin can read, and what it cannot do, in the words of the card. The rules for user
 /// plugins (no network of their own, no credentials, no write access) are what make these true.
 fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
@@ -168,6 +179,12 @@ fn also(m: &PluginManifest) -> Vec<String> {
             programs(m).join("、")
         ));
     }
+    if !m.permissions.devices.is_empty() {
+        more.push(format!(
+            "连你列在 workbench.json 里的仪器（{}）：它能给仪器发任何命令，收发的都有记录；它标明会改输出的，每次先问你（关输出不问）",
+            devices(m).join("、")
+        ));
+    }
     if m.permissions.data == DataScope::PluginData {
         more.push("在你电脑上它自己的文件夹里存东西，别的项目里也能用".to_owned());
     }
@@ -194,6 +211,8 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<String> {
     let code = |m: &PluginManifest| m.kind.runs();
     let ran = programs(old);
     let more_programs = programs(new).into_iter().filter(|p| !ran.contains(p));
+    let reached = devices(old);
+    let more_devices = devices(new).into_iter().filter(|d| !reached.contains(d));
     let submits = |m: &PluginManifest| m.permissions.submit.clone();
     let more_submits = submits(new)
         .into_iter()
@@ -231,6 +250,7 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<String> {
     .map(|(_, words)| words.to_owned())
     .chain(more_sites.map(|site| format!("联网查 {site}")))
     .chain(more_programs.map(|p| format!("运行你电脑上的 {p}")))
+    .chain(more_devices.map(|d| format!("连你的仪器（{d}）")))
     .chain(more_submits.map(|to| format!("提交内容：{to}")))
     .collect()
 }
@@ -1097,6 +1117,25 @@ mod tests {
             also(&one)
         );
         assert_eq!(reads_and_wont(&one).1, ["运行没写明的程序"]);
+        let bench = |devices: Value| {
+            manifest(
+                json!({ "filesystem": "none", "network": "none", "output": "run-dir",
+                "devices": devices }),
+            )
+        };
+        let (usb, both) = (
+            bench(json!(["hid:10c4:ea80"])),
+            bench(json!(["hid", "tcp"])),
+        );
+        let said = also(&usb).concat();
+        assert!(
+            said.contains("仪器（USB 的 10c4:ea80）：它能给仪器发任何命令"),
+            "{said}"
+        );
+        assert_eq!(
+            added(&usb, &both),
+            ["连你的仪器（USB 的）", "连你的仪器（网口的）"]
+        );
         // One that changes a work copy says so, and that the project stays the user's.
         let edits = manifest(json!({ "filesystem": "workcopy-only", "network": "none" }));
         assert!(also(&edits)[0].contains("改工程的工作副本"));

@@ -8,10 +8,8 @@ use crate::runs::parse_run_uri;
 use crate::workspace::EvidenceInput;
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::EvidenceSource;
+use nexteda_plugin_sdk::instrument::{DeviceUse, EXCHANGE_FILE};
 use serde::{Deserialize, Serialize};
-
-/// The file a driver leaves the raw exchange in.
-const EXCHANGE_FILE: &str = "exchange.log";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -42,7 +40,7 @@ pub struct Measurement {
     pub stddev: f64,
     /// Whether the samples agreed, by the driver's tolerance.
     pub stable: bool,
-    /// The host's hash of the raw exchange in the run directory.
+    /// Of the raw exchange in the run directory, as `nexteda-device` wrote it.
     pub exchange_sha256: String,
 }
 
@@ -134,6 +132,15 @@ fn from_run(receipts: &Receipts, named: &MeasurementInput) -> Result<Measurement
         .iter()
         .find(|o| o.path == EXCHANGE_FILE)
         .with_context(|| format!("{uri} kept no {EXCHANGE_FILE} of the raw exchange"))?;
+    // Written next to the plugin's own files: only what went over the connection counts.
+    let spoken = |used: &DeviceUse| {
+        used.device == call.device && used.exchange_sha256.as_ref() == Some(&exchange.sha256)
+    };
+    ensure!(
+        receipt.devices.iter().any(spoken),
+        "{EXCHANGE_FILE} of {uri} is not what went over the connection to {}",
+        call.device
+    );
     let result = load_result(runs_root, &run, &receipt)?
         .with_context(|| format!("the answer of {uri} is no longer kept; read again"))?;
     let data = &result["structuredContent"];

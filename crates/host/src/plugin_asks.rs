@@ -1,12 +1,13 @@
 //! What a plugin asks the host to do for it during a tool call: get something from the web
-//! (`nexteda_plugin_sdk::web`) or run a program (`nexteda_plugin_sdk::programs`). The host does
-//! neither itself (#595): per tool call it starts one program next to it, passes the plugin's
+//! (`nexteda_plugin_sdk::web`), run a program (`nexteda_plugin_sdk::programs`) or speak with a bench
+//! instrument (`nexteda_plugin_sdk::instrument`). The host does none of it itself (#595): per tool call it starts one program next to it, passes the plugin's
 //! requests on to that, and keeps what it reports for the call's receipt.
 
 use crate::pkg_helper::pkg_exe;
 use crate::plugin_process::plugin_env;
 use anyhow::{Context, Result};
 use nexteda_plugin_sdk::ask::{Ask, AskLine};
+use nexteda_plugin_sdk::instrument::{DEVICE_META_KEY, DEVICE_METHOD, InstrumentCall};
 use nexteda_plugin_sdk::programs::{PROGRAMS_META_KEY, ProgramScope, RUN_METHOD};
 use nexteda_plugin_sdk::web::{HTTP_METHOD, NETWORK_META_KEY, WebScope};
 use serde_json::{Value, json};
@@ -26,8 +27,9 @@ use tokio::task::JoinHandle;
 const LAST_LINES: Duration = Duration::from_secs(2);
 
 type Answer = Result<Value, String>;
-/// Asked for at every call, for what the user set may have changed.
-type Args = Box<dyn Fn() -> Result<Vec<OsString>> + Send + Sync>;
+/// For one call, with the instrument it names; `None` when it has nothing to ask for. Worked out at
+/// every call, for what the user set may have changed.
+type Args = Box<dyn Fn(Option<&InstrumentCall>) -> Result<Option<Vec<OsString>>> + Send + Sync>;
 
 /// One thing a running plugin may ask for.
 pub(crate) struct PluginAsks {
@@ -38,8 +40,9 @@ pub(crate) struct PluginAsks {
     /// What does it.
     program: PathBuf,
     args: Args,
-    /// The program is what a plugin asks for, or starts that: it gets as little of the host's
-    /// environment as a plugin does.
+    /// It works in the call's run directory, with as little of the host's environment as a plugin
+    /// gets. What reaches the web, with the user's keys, stays out of a folder that the plugin
+    /// fills, and needs the proxy that is set.
     bare: bool,
     /// The tool calls under way, by the token each was given.
     calls: Mutex<HashMap<String, Arc<Traffic>>>,
@@ -76,7 +79,7 @@ impl PluginAsks {
             method: HTTP_METHOD,
             meta_key: NETWORK_META_KEY,
             program: pkg_exe()?,
-            args: Box::new(move || Ok(args.clone())),
+            args: Box::new(move |_| Ok(Some(args.clone()))),
             bare: false,
             calls: Mutex::default(),
         })
@@ -91,15 +94,34 @@ impl PluginAsks {
             method: RUN_METHOD,
             meta_key: PROGRAMS_META_KEY,
             program: runner,
-            args: Box::new(move || Ok(vec![serde_json::to_string(&scope()?)?.into()])),
+            args: Box::new(move |_| Ok(Some(vec![serde_json::to_string(&scope()?)?.into()]))),
             bare: true,
             calls: Mutex::default(),
         }
     }
 
-    /// Let the plugin ask until the returned call is finished or dropped. Programs run in `dir`;
-    /// what reaches the web, with the user's keys, stays out of a folder that the plugin fills.
-    pub(crate) fn open(self: &Arc<Self>, dir: Option<&Path>) -> Result<AskCall> {
+    /// The instrument a call names and no other.
+    pub(crate) fn devices(program: PathBuf) -> Self {
+        let args = |named: Option<&InstrumentCall>| named.map(|i| vec![i.device.clone().into()]);
+        Self {
+            method: DEVICE_METHOD,
+            meta_key: DEVICE_META_KEY,
+            program,
+            args: Box::new(move |named| Ok(args(named))),
+            bare: true,
+            calls: Mutex::default(),
+        }
+    }
+
+    /// Let the plugin ask until the returned call is finished or dropped, if this call may.
+    pub(crate) fn open(
+        self: &Arc<Self>,
+        dir: Option<&Path>,
+        instrument: Option<&InstrumentCall>,
+    ) -> Result<Option<AskCall>> {
+        let Some(args) = (self.args)(instrument)? else {
+            return Ok(None);
+        };
         let mut token = [0u8; 16];
         getrandom::fill(&mut token).map_err(|e| anyhow::anyhow!("draw a call token: {e}"))?;
         let token = format!("{:032x}", u128::from_be_bytes(token));
@@ -108,18 +130,15 @@ impl PluginAsks {
             waiting: Mutex::new(Some(HashMap::new())),
             asked: AtomicU64::new(0),
             done: Mutex::default(),
-            starts: (
-                (self.args)()?,
-                dir.filter(|_| self.bare).map(Path::to_path_buf),
-            ),
+            starts: (args, dir.filter(|_| self.bare).map(Path::to_path_buf)),
             ended: watch::Sender::new(false),
         });
         lock(&self.calls).insert(token.clone(), traffic.clone());
-        Ok(AskCall {
+        Ok(Some(AskCall {
             asks: self.clone(),
             token,
             traffic,
-        })
+        }))
     }
 
     /// Answer one request. The error is for the plugin's author and the model.
@@ -128,7 +147,7 @@ impl PluginAsks {
         let call = want.as_object_mut().and_then(|p| p.remove("call"));
         let traffic = (call.as_ref().and_then(Value::as_str))
             .and_then(|call| lock(&self.calls).get(call).cloned())
-            .ok_or("只有工具被调用的时候能请宿主做这个，call 填这次调用 _meta 里给的")?;
+            .ok_or("只有工具被调用的时候能请宿主做这个，call 填这次调用 _meta 里给的；连仪器还要参数 instrument 点名 workbench.json 里的一台")?;
         let mut ended = traffic.ended.subscribe();
         tokio::select! {
             answer = self.pass_on(&traffic, want) => answer,
@@ -240,7 +259,8 @@ impl AskCall {
             drop(stdin);
             // What it reported before it ended still counts.
             let _ = tokio::time::timeout(LAST_LINES, reader).await;
-            let _ = child.start_kill();
+            // Gone when this returns, so that whatever it was connected to is free again.
+            let _ = tokio::time::timeout(LAST_LINES, child.kill()).await;
         }
         let done = lock(&self.traffic.done).values().cloned().collect();
         (self.asks.method, done)
