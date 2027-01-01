@@ -58,15 +58,27 @@ export interface StepState {
   result?: StepResult;
   /** With `not_passed`, `untaken` and `failed`: why, for the person. */
   why?: string;
+  /**
+   * With `failed`: an error ended it, a model provider's as a rule, and `why` is that error's own words.
+   * `status`: the HTTP status, when there was an answer with one.
+   */
+  error?: { status?: number };
+  /** When `result` or `why` is too long to hand on and says how a model reads it: how it begins, for the person. */
+  excerpt?: string;
   /** What the step has to put right this time. */
   feedback?: string;
+  /** The same as the person reads it; empty when they sent it back without a word. Older records have none. */
+  told?: string;
   /** Its last run was cut off, and nobody knows how far it got. */
   interrupted?: boolean;
 }
 
 export type RunLimits = Required<Omit<WorkflowLimits, "cost">> & Pick<WorkflowLimits, "cost">;
 
-/** Why a run stands still: `confirm` a step asks the person, `person` they stopped it, `closed` the application was. */
+/**
+ * Why a run stands still: `confirm` a step asks the person, `person` they stopped it, `closed` it was cut off:
+ * the application was closed, or the records could not be written.
+ */
 export type PauseReason = "confirm" | "person" | "closed" | "budget" | "failed" | "not_passed" | "host";
 
 export type ConfirmChoice = "approve" | "redo" | "cancel";
@@ -94,10 +106,29 @@ type Entry =
   | { kind: "request"; step: string }
   | { kind: "usage"; step: string; provider: string; model: string; usage: TokenUsage; cost?: number }
   /** `files`: the project after a step that may change it. What such a step left is not the person's doing. */
-  | { kind: "step_completed"; step: string; result: StepResult; files?: Record<string, string> }
-  | { kind: "step_not_passed"; step: string; why: string; findings: string; files?: Record<string, string> }
+  | {
+      kind: "step_completed";
+      step: string;
+      result: StepResult;
+      excerpt?: string;
+      files?: Record<string, string>;
+    }
+  | {
+      kind: "step_not_passed";
+      step: string;
+      why: string;
+      findings: string;
+      excerpt?: string;
+      files?: Record<string, string>;
+    }
   | { kind: "step_untaken"; step: string; why: string; files?: Record<string, string> }
-  | { kind: "step_failed"; step: string; why: string; files?: Record<string, string> }
+  | {
+      kind: "step_failed";
+      step: string;
+      why: string;
+      error?: StepState["error"];
+      files?: Record<string, string>;
+    }
   | { kind: "step_interrupted"; step: string; files?: Record<string, string> }
   /** The host still holds what the step found, so it was not done again. */
   | { kind: "step_kept"; step: string }
@@ -109,6 +140,7 @@ type Entry =
       /** Of `by`, for this step: 1 for the first. */
       round: number;
       feedback: string;
+      told?: string;
       /** `to` and every step after it. */
       steps: string[];
     }
@@ -132,6 +164,8 @@ export interface WorkflowRunState {
   steps: ReadonlyMap<string, StepState>;
   limits: RunLimits;
   spent: { requests: number; usage: TokenUsage; cost: number };
+  /** The part of `spent` that is a step's, over all its runs; `tokens` counts input and output. */
+  spentBy: ReadonlyMap<string, { requests: number; tokens: number }>;
   /** How often the run went back to a step, by whose word. */
   rounds: { checks: ReadonlyMap<string, number>; person: ReadonlyMap<string, number> };
   /** The project files as the run last knew them; absent while the host gave none. */
@@ -139,8 +173,9 @@ export interface WorkflowRunState {
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
-interface Building extends Mutable<Omit<WorkflowRunState, "steps" | "rounds">> {
+interface Building extends Mutable<Omit<WorkflowRunState, "steps" | "rounds" | "spentBy">> {
   steps: Map<string, StepState>;
+  spentBy: Map<string, { requests: number; tokens: number }>;
   rounds: { checks: Map<string, number>; person: Map<string, number> };
 }
 
@@ -151,10 +186,13 @@ export function startedState(first: Extract<WorkflowEntry, { kind: "run_started"
     steps: new Map(first.steps.map((id) => [id, { status: "waiting", runs: 0 }])),
     limits: first.limits,
     spent: { requests: 0, usage: { inputTokens: 0, outputTokens: 0 }, cost: 0 },
+    spentBy: new Map(),
     rounds: { checks: new Map(), person: new Map() },
     ...(first.files ? { files: first.files } : {}),
   };
 }
+
+const begins = ({ excerpt }: { excerpt?: string }) => (excerpt ? { excerpt } : {});
 
 /** Put one record on top of `state`, in place. */
 export function applyRecord(state: WorkflowRunState, record: WorkflowEntry): void {
@@ -163,10 +201,15 @@ export function applyRecord(state: WorkflowRunState, record: WorkflowEntry): voi
     const was = run.steps.get(id);
     if (was) run.steps.set(id, change(was));
   };
-  const reset = ({ runs, feedback }: StepState): StepState => ({
+  const spend = (id: string, requests: number, tokens: number): void => {
+    const was = run.spentBy.get(id) ?? { requests: 0, tokens: 0 };
+    run.spentBy.set(id, { requests: was.requests + requests, tokens: was.tokens + tokens });
+  };
+  const reset = ({ runs, feedback, told }: StepState): StepState => ({
     status: "waiting",
     runs,
     ...(feedback === undefined ? {} : { feedback }),
+    ...(told === undefined ? {} : { told }),
   });
   if ("files" in record && record.files) run.files = record.files;
   switch (record.kind) {
@@ -185,22 +228,33 @@ export function applyRecord(state: WorkflowRunState, record: WorkflowEntry): voi
       break;
     case "request":
       run.spent.requests++;
+      spend(record.step, 1, 0);
       break;
     case "usage":
       run.spent.usage = addTokenUsage(run.spent.usage, record.usage);
       run.spent.cost += record.cost ?? 0;
+      spend(record.step, 0, record.usage.inputTokens + record.usage.outputTokens);
       break;
     case "step_completed":
-      update(record.step, ({ runs }) => ({ status: "done", runs, result: record.result }));
+      update(record.step, ({ runs }) => ({ status: "done", runs, result: record.result, ...begins(record) }));
       break;
     case "step_kept":
       update(record.step, (was) => ({ ...was, status: "done" }));
       break;
-    case "step_not_passed":
+    case "step_not_passed": {
+      const why = record.why + (record.findings ? `\n${record.findings}` : "");
+      const excerpt = record.excerpt && `${record.why}\n${record.excerpt}`;
+      update(record.step, (was) => ({
+        ...reset(was),
+        status: "not_passed",
+        why,
+        ...begins(excerpt ? { excerpt } : {}),
+      }));
+      break;
+    }
     case "step_failed": {
-      const status = record.kind === "step_failed" ? "failed" : "not_passed";
-      const found = record.kind === "step_not_passed" && record.findings ? `\n${record.findings}` : "";
-      update(record.step, (was) => ({ ...reset(was), status, why: record.why + found }));
+      const { why, error } = record;
+      update(record.step, (was) => ({ ...reset(was), status: "failed", why, ...(error ? { error } : {}) }));
       break;
     }
     case "step_untaken":
@@ -211,16 +265,17 @@ export function applyRecord(state: WorkflowRunState, record: WorkflowEntry): voi
       break;
     case "step_retried":
       update(record.step, (was) => {
-        // That the host took no record is nothing the step could put right.
-        const wrong = was.status === "untaken" ? undefined : was.why;
-        const feedback = [was.feedback, wrong].filter(Boolean).join("\n");
-        return { ...reset(was), ...(feedback ? { feedback } : {}) };
+        // That the host took no record, or the model's provider no request, is nothing the step could put right.
+        if (was.status === "untaken" || was.error) return reset(was);
+        const { feedback, why, told = feedback, excerpt = why } = was;
+        const both = (...parts: (string | undefined)[]) => parts.filter(Boolean).join("\n");
+        return reset({ ...was, feedback: both(feedback, why), told: both(told, excerpt) });
       });
       break;
     case "redo":
       run.rounds[record.by].set(record.to, record.round);
       for (const id of record.steps) update(id, ({ runs }) => ({ status: "waiting", runs }));
-      update(record.to, (was) => ({ ...was, feedback: record.feedback }));
+      update(record.to, (was) => reset({ ...was, feedback: record.feedback, told: record.told }));
       break;
     case "asked":
       update(record.step, ({ runs }) => ({ status: "asking", runs: runs + 1 }));
