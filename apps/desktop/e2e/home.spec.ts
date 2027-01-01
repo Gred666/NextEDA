@@ -221,6 +221,7 @@ test("我的板子：画过的按同一比例摆，点 NextEDA 随时能来，�
   await page.getByRole("button", { name: "回到对话" }).click();
   await expect(boards(page)).toHaveCount(0);
   expect(Math.abs((await scrolled()) - before)).toBeLessThan(2);
+  await expect(field).toBeFocused();
 
   // 再去首页：图一上来就在，不先空一下再排开。点下去就查
   const atOnce = await logo(page).evaluate(async (button) => {

@@ -42,11 +42,7 @@ export function Boards({
           return (
             <li key={project.dir} className={styles.item} aria-current={open || undefined}>
               <Tile go={project.missing ? undefined : go} title={project.dir}>
-                <Thing
-                  look={look}
-                  at={look ? (drawnAt(look.size, shared) ?? ROOM) : BLANK}
-                  gone={project.missing}
-                />
+                {/* 先念名字；样式把图排到最上面 */}
                 <span className={styles.name}>{baseName(project.dir)}</span>
                 {!project.missing && (
                   <span className={styles.said}>
@@ -60,6 +56,11 @@ export function Boards({
                       .join(" · ")}
                   </span>
                 )}
+                <Thing
+                  look={look}
+                  at={look ? (drawnAt(look.size, shared) ?? ROOM) : BLANK}
+                  gone={project.missing}
+                />
               </Tile>
               {project.missing && (
                 <span className={styles.missing}>
@@ -81,7 +82,7 @@ export function Boards({
         })}
       </ul>
       {shared !== null && (
-        <p className={styles.ruler}>
+        <p className={styles.ruler} role="img" aria-label={`比例尺：${rulerOf(shared)} mm`}>
           <i style={{ width: rulerOf(shared) * shared }} />
           {rulerOf(shared)} mm
         </p>

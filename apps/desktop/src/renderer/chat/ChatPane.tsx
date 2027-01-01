@@ -145,7 +145,8 @@ export function ChatPane({
   );
 }
 
-/** 首页和对话之间，输入框从原来的地方滑到新地方（样稿 331-layout），不是跳过去。减少动态效果时不动 */
+/** 首页和对话之间，输入框从原来的地方滑到新地方（样稿 331-layout），不是跳过去。减少动态效果时不动。
+ * 点的那块板子、那个按钮跟着首页消失了，焦点回到输入框，不掉到页面开头 */
 function useComposerMove(dock: RefObject<HTMLDivElement | null>, home: boolean) {
   const last = useRef<{ home: boolean; box: DOMRect } | null>(null);
   useLayoutEffect(() => {
@@ -154,7 +155,9 @@ function useComposerMove(dock: RefObject<HTMLDivElement | null>, home: boolean) 
     const box = form.getBoundingClientRect();
     const was = last.current;
     last.current = { home, box };
-    if (!was || was.home === home || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!was || was.home === home) return;
+    if (document.activeElement === document.body) form.querySelector("textarea")?.focus();
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const style = getComputedStyle(form);
     const x = was.box.left + was.box.width / 2 - box.left - box.width / 2;
     form.animate(
