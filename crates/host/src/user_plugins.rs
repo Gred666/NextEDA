@@ -370,6 +370,7 @@ fn broken_rule(
             "换个标题",
         ));
     }
+    let shown_files = m.views.iter().any(|v| !v.shows.is_empty());
     match allowed_sites(&p.network) {
         Err(fix) => return Some(("network", "要联网的网站写得不对", fix)),
         // Together they are a way out for the whole project.
@@ -378,6 +379,14 @@ fn broken_rule(
                 "network",
                 "能联网的插件不能同时读项目里的文件",
                 "只留一样：要查的编号由工具参数给，filesystem 改成 \"none\"；或者 network 改成 \"none\"",
+            ));
+        }
+        // The page may call the plugin's own tools with what it was shown.
+        Ok(sites) if !sites.is_empty() && shown_files => {
+            return Some((
+                "views",
+                "能联网的插件，页面不能显示别的插件做出来的文件",
+                "只留一样：去掉页面的 shows，或者 network 改成 \"none\"",
             ));
         }
         // The host cannot tell which command to an instrument changes its output.
@@ -390,11 +399,19 @@ fn broken_rule(
         }
         Ok(_) => {}
     }
-    if p.devices.iter().any(|d| d.starts_with("tcp")) && p.filesystem != FilesystemScope::None {
+    let over_the_network = p.devices.iter().any(|d| d.starts_with("tcp"));
+    if over_the_network && p.filesystem != FilesystemScope::None {
         return Some((
             "devices",
             "能连网口仪器的插件不能同时读项目里的文件",
             "只留一样：要给仪器的内容由工具参数给，filesystem 改成 \"none\"；或者去掉 devices",
+        ));
+    }
+    if over_the_network && shown_files {
+        return Some((
+            "views",
+            "能连网口仪器的插件，页面不能显示别的插件做出来的文件",
+            "只留一样：去掉页面的 shows，或者去掉 devices",
         ));
     }
     if let Some(fix) = m.programs_problem() {

@@ -27,9 +27,10 @@ const MIN_IMAGE_MAX_SIDE = 64;
 const MAX_LISTED_LINKS = 40;
 
 /** `nexteda://run/<plugin slug>/<run id>/<file>`: the files a plugin wrote in one host run directory. */
-const RUN_FILE_URI = /^nexteda:\/\/run\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[0-9]{13}-[0-9a-f]{8}\/[^?#\\]+$/;
+const RUN_FILE_URI =
+  /^nexteda:\/\/run\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[0-9]{13}-[0-9a-f]{8}(?:-page)?\/[^?#\\]+$/;
 /** `nexteda://run/<plugin slug>/<run id>/`: one plugin call, which evidence cites as its `run` (#452). */
-const RUN_INDEX_URI = /^nexteda:\/\/run\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[0-9]{13}-[0-9a-f]{8}\/$/;
+const RUN_INDEX_URI = /^nexteda:\/\/run\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[0-9]{13}-[0-9a-f]{8}(?:-page)?\/$/;
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
 export const OPEN_IMAGE_SPEC: ToolSpec = {

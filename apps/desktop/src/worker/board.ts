@@ -170,13 +170,15 @@ const parsePlugins = (
   records(raw.plugins).map((p) => {
     const id = str(p.id);
     const kind = str(p.kind);
-    const base = {
+    const base: BoardPlugin = {
       id,
       name: str(p.name),
       version: str(p.version),
       kind,
       vouched: str((p.endorsement as { badge?: unknown } | null | undefined)?.badge, "随应用安装"),
     };
+    const pages = records(p.views).map((v) => ({ uri: str(v.uri), title: str(v.title) }));
+    if (pages.length > 0) base.pages = pages;
     // 能跑的插件，工具要先经人授权才会出现在宿主的工具列表里；列表取不到时不下结论
     return kind !== "pack" && toolNames
       ? { ...base, authorized: toolNames.some((n) => n.startsWith(toolPrefix(id))) }

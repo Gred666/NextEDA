@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { BoardSnapshot, ChatBoard } from "../../shared/agent-protocol";
 import type { HostView } from "../board/labels";
+import { PageDesk } from "../page/page-bridge";
 import { ProjectMenu } from "../project/ProjectMenu";
 import type { ProjectActions } from "../project/useProjectActions";
 import { Stage } from "./Stage";
@@ -45,6 +46,7 @@ const menu = (board: ChatBoard | null, host: HostView = { state: "connected", to
       host,
       board,
       onAuthorize: () => {},
+      onOpenPage: () => {},
     }),
   );
 const stage = (board: ChatBoard | null) =>
@@ -58,6 +60,9 @@ const stage = (board: ChatBoard | null) =>
       onAuthorize: () => {},
       offline: false,
       hasProject: true,
+      shown: { pages: {}, latest: null },
+      pageLink: { desk: new PageDesk(), open: () => {}, call: () => {} },
+      wanted: null,
       actions,
     }),
   );

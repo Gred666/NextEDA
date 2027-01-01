@@ -8,6 +8,7 @@ import {
   EXPERIENCE_PLUGIN_ID,
   type ExperienceAnswer,
   type ExportStatus,
+  type PageResult,
   type PartFact,
   type RunningTurn,
   type SelectionFact,
@@ -101,6 +102,8 @@ export interface ChatState {
     selections: Record<string, SelectionFact>;
     stale?: true;
   } | null;
+  /** 助手做出来的、插件页面画得了的结果，按页面；`latest` 是最近一个 */
+  shown: { pages: Record<string, PageResult>; latest: string | null };
   /** 物料页查过的经验库记录，按料号或型号 */
   experience: Record<string, ExperienceAnswer>;
   /** 授权插件没成功的原因；再点一次授权就清掉 */
@@ -125,6 +128,8 @@ export type ChatAction =
   | { type: "forget-project"; chat: boolean }
   | { type: "decide"; id: string; approved: boolean };
 
+const NOTHING_SHOWN: ChatState["shown"] = { pages: {}, latest: null };
+
 export const initialChatState: ChatState = {
   items: [],
   figure: null,
@@ -136,6 +141,7 @@ export const initialChatState: ChatState = {
   noteSeq: 0,
   board: null,
   facts: null,
+  shown: NOTHING_SHOWN,
   experience: {},
   authorizeError: null,
   eda: null,
@@ -162,7 +168,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "authorize":
       return { ...state, authorizeError: null };
     case "forget-project": {
-      if (!action.chat) return { ...state, board: null, facts: null, experience: {}, figure: null };
+      if (!action.chat)
+        return { ...state, board: null, facts: null, shown: NOTHING_SHOWN, experience: {}, figure: null };
       return {
         ...state,
         items: [],
@@ -170,6 +177,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         cancelling: false,
         board: null,
         facts: null,
+        shown: NOTHING_SHOWN,
         experience: {},
         figure: null,
       };
@@ -218,6 +226,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
       synced: false,
       board: keep ? state.board : null,
       facts: keep ? state.facts : null,
+      shown: keep ? state.shown : NOTHING_SHOWN,
       eda: null,
       figure: keep ? state.figure : null,
       authorizeError: null,
@@ -250,6 +259,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
     restarted: worker.phase === "crashed" ? true : state.restarted,
     board: worker.phase === "crashed" && state.board ? { ...state.board, stale: true } : null,
     facts: worker.phase === "crashed" && state.facts ? { ...state.facts, stale: true } : null,
+    shown: worker.phase === "crashed" ? state.shown : NOTHING_SHOWN,
     eda: null,
     authorizeError: null,
     // 进程崩了：右边的图留着，标明可能不是最新。别的换进程可能换了项目：旧图不能留着当这个项目的
@@ -277,6 +287,11 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
     const { checks, parts, selections } = message;
     return { ...state, facts: { checks, parts, selections } };
   }
+  if (message.type === "page/show")
+    return {
+      ...state,
+      shown: { pages: { ...state.shown.pages, [message.uri]: message.result }, latest: message.uri },
+    };
   if (message.type === "experience")
     return { ...state, experience: { ...state.experience, [message.key]: message.answer } };
   if (message.type === "plugin/authorize-failed") return { ...state, authorizeError: message.message };

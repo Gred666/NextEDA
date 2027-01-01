@@ -11,8 +11,8 @@
 use crate::conclusions::Conclusions;
 use crate::receipts::{HashCache, ReadReceipt, Receipt, Receipts, receipts_root};
 use crate::runs::{
-    MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RunUri, file_of_run, is_valid_run_id, locate,
-    parse_run_uri,
+    MAX_RUNS_KEPT_PER_PLUGIN, PAGE_RUN, RUN_URI_PREFIX, RunUri, file_of_run, is_valid_run_id,
+    locate, parse_run_uri,
 };
 use crate::workspace::{EvidenceRecord, EvidenceView, HeldLock, is_link_or_reparse};
 use anyhow::{Result, ensure};
@@ -562,12 +562,11 @@ fn past_the_newest(dir: &Path, suffix: &str, kept: usize) -> Vec<(String, PathBu
             is_valid_run_id(id).then(|| id.to_owned())
         })
         .collect();
-    if ids.len() <= kept {
-        return Vec::new();
-    }
     ids.sort_unstable_by(|a, b| b.cmp(a));
-    ids.split_off(kept)
-        .into_iter()
+    let (of_pages, others): (Vec<_>, Vec<_>) =
+        (ids.into_iter()).partition(|id| id.ends_with(PAGE_RUN));
+    (of_pages.into_iter().skip(kept))
+        .chain(others.into_iter().skip(kept))
         .map(|id| (id.clone(), dir.join(format!("{id}{suffix}"))))
         .collect()
 }

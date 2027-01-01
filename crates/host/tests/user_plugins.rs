@@ -322,6 +322,27 @@ fn what_a_user_plugin_may_not_be() {
             "页面标题",
         );
     }
+    fs::write(dir.join("v.html"), "<title>3D</title>").unwrap();
+    // Its page would be given the project's files, and may call the plugin's own tools.
+    let shown = |m: &mut Value| {
+        m["views"] =
+            json!([{ "id": "v", "title": "3D", "file": "v.html", "shows": ["model/obj"] }]);
+        m["files"].as_array_mut().unwrap().push(json!("v.html"));
+    };
+    assert_eq!(check(&shown), Ok(()));
+    for (key, value) in [
+        ("network", json!("allowlist:a.example.com")),
+        ("devices", json!(["tcp"])),
+    ] {
+        refused(
+            &|m| {
+                shown(m);
+                m["permissions"][key] = value.clone();
+                m["permissions"]["output"] = json!("run-dir");
+            },
+            "页面不能显示",
+        );
+    }
     for name in ["NextEDA 电源", "官 方插件", "0fficial"] {
         refused(&|m| m["name"] = json!(name), "不能自称");
     }

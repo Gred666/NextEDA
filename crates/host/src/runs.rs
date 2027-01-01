@@ -29,10 +29,13 @@ pub const RUN_URI_TEMPLATE: &str = "nexteda://run/{pluginSlug}/{runId}/{+path}";
 /// Newest runs kept per plugin; links to older ones expire, unless evidence cites them
 /// ([`crate::kept_runs`]).
 pub const MAX_RUNS_KEPT_PER_PLUGIN: usize = 20;
+/// Ends the id of a run that a plugin's page asked for. A page may call its tools as often as a
+/// person moves the mouse; those runs are counted apart, and never push out the assistant's.
+pub(crate) const PAGE_RUN: &str = "-page";
 /// Files linked one by one in a tool result. The run index (always linked first) lists them all.
 pub const MAX_RUN_LINKS: usize = 64;
 /// Largest run file `resources/read` returns.
-pub const MAX_RUN_RESOURCE_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_RUN_RESOURCE_BYTES: u64 = 64 * 1024 * 1024;
 const SHA256_META_KEY: &str = "io.nexteda/sha256";
 
 /// The directory allocated for one plugin call.
@@ -104,6 +107,14 @@ impl RunIndex {
 
 /// Create an empty run directory for one call of `manifest`'s plugin.
 pub fn allocate_run_dir(runs_root: &Path, manifest: &PluginManifest) -> Result<RunDir> {
+    allocate_run_dir_as(runs_root, manifest, new_run_id()?)
+}
+
+pub(crate) fn allocate_run_dir_as(
+    runs_root: &Path,
+    manifest: &PluginManifest,
+    run_id: String,
+) -> Result<RunDir> {
     ensure!(
         manifest.permissions.output == OutputScope::RunDir,
         "plugin {} does not declare permissions.output = \"run-dir\"",
@@ -111,7 +122,6 @@ pub fn allocate_run_dir(runs_root: &Path, manifest: &PluginManifest) -> Result<R
     );
     let slug = plugin_tool_slug(&manifest.id)?;
     let plugin_runs = plugin_runs_dir(runs_root, &slug)?;
-    let run_id = new_run_id()?;
     let path = plugin_runs.join(&run_id);
     fs::create_dir(&path).with_context(|| format!("create run directory {}", path.display()))?;
     Ok(RunDir {
@@ -488,7 +498,7 @@ pub(crate) fn run_index_uri(slug: &str, run_id: &str) -> String {
 }
 
 pub(crate) fn is_valid_run_id(run_id: &str) -> bool {
-    let bytes = run_id.as_bytes();
+    let bytes = run_id.strip_suffix(PAGE_RUN).unwrap_or(run_id).as_bytes();
     bytes.len() == 22
         && bytes[13] == b'-'
         && bytes[..13].iter().all(u8::is_ascii_digit)
@@ -524,6 +534,12 @@ fn run_mime(name: &str) -> (&'static str, bool) {
         "csv" => ("text/csv", true),
         "svg" => ("image/svg+xml", true),
         "txt" | "log" | "enet" | "asc" => ("text/plain", true),
+        "obj" => ("model/obj", true),
+        "mtl" => ("model/mtl", true),
+        "step" | "stp" => ("model/step", true),
+        "stl" => ("model/stl", false),
+        "gltf" => ("model/gltf+json", true),
+        "glb" => ("model/gltf-binary", false),
         "png" => ("image/png", false),
         "jpg" | "jpeg" => ("image/jpeg", false),
         "pdf" => ("application/pdf", false),

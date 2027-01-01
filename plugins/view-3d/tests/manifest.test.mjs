@@ -19,7 +19,7 @@ test("manifest conforms to Layer 1 pack + views spec, offline CSP rules, and exa
   assert.equal(m.kind, "pack");
   assert.equal(m.entry, undefined);
   assert.deepEqual(m.files, ["NOTICE", "board.html"]);
-  assert.deepEqual(m.views, [{ id: "board3d", title: "3D", file: "board.html" }]);
+  assert.deepEqual(m.views, [{ id: "board3d", title: "3D", file: "board.html", shows: ["model/obj"] }]);
   assert.deepEqual(m.permissions, { filesystem: "none", output: "none", network: "none", externalBinary: [] });
   assert.equal(computeContentSha256(DIR, m.files), m.contentSha256);
 
@@ -58,24 +58,21 @@ test("sanitizeMtl strips external texture URLs and validateObj rejects corrupt i
   assert.throws(() => validateObj("v 0 0 0\0\nf 1 2 3"), /非法二进制/);
 });
 
-test("a failed export says why, and is not taken for one that never ran", () => {
-  assert.deepEqual(readScene({ status: "error", errorMessage: "编辑器没开" }), { kind: "error", text: "编辑器没开" });
-  assert.equal(readScene({ status: "error" }).kind, "error");
+test("a failed export says why", () => {
   const failed = { isError: true, content: [{ type: "text", text: "BETA API missing" }, { type: "image" }] };
   assert.deepEqual(readScene(failed), { kind: "error", text: "BETA API missing" });
   assert.equal(readScene({ isError: true }).kind, "error");
-  assert.equal(readScene({ status: "empty" }).kind, "empty");
 });
 
-test("a result that carries no model leaves the page alone; a model is read bare or as structuredContent", () => {
-  // As `jlceda_export_3d` answers: names of files.
-  const exported = { structuredContent: { format: "obj", objFile: "board.obj", mtlFile: "board.mtl", faceCount: 12 } };
-  for (const other of [exported, {}, null, undefined, "x", { structuredContent: null }]) assert.equal(readScene(other), null);
-  const scene = { objText: "v 0 0 0", mtlText: "newmtl a" };
-  assert.deepEqual(readScene(scene), { kind: "model", ...scene });
-  assert.deepEqual(readScene({ structuredContent: scene }), { kind: "model", ...scene });
-  // Empty text is a broken file, which the loader reports, not a missing one.
-  assert.equal(readScene({ objText: "" }).kind, "model");
+test("the page takes the model a result links to, with its own materials, and leaves other results alone", () => {
+  const link = (name, mimeType) => ({ type: "resource_link", uri: `nexteda://run/any_plugin/1/${name}`, name, mimeType });
+  const index = link("run-index.json", "application/json");
+  for (const other of [{}, null, undefined, "x", { content: [index] }, { content: [link("a.mtl", "model/mtl")] }]) assert.equal(readScene(other), null);
+  const [obj, mtl, spare] = [link("out/Board.obj", "model/obj"), link("out/board.mtl", "model/mtl"), link("out/other.mtl", "model/mtl")];
+  assert.deepEqual(readScene({ content: [index, spare, mtl, obj] }), { kind: "model", obj: obj.uri, mtl: mtl.uri });
+  // The only materials there are belong to it, whatever they are called; of several, none is a guess.
+  assert.equal(readScene({ content: [obj, spare] }).mtl, spare.uri);
+  assert.equal(readScene({ content: [obj, spare, link("x.mtl", "model/mtl")] }).mtl, undefined);
 });
 
 test("a narrow pane stands further back, so that the sides of the board stay in view", () => {

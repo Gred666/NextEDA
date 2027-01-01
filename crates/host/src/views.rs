@@ -28,7 +28,9 @@ pub fn view_list(plugin: &LoadedPlugin) -> Vec<Value> {
         .manifest
         .views
         .iter()
-        .map(|v| json!({ "id": v.id, "title": v.title, "uri": uri(plugin, &v.id) }))
+        .map(|v| {
+            json!({ "id": v.id, "title": v.title, "uri": uri(plugin, &v.id), "shows": v.shows })
+        })
         .collect()
 }
 

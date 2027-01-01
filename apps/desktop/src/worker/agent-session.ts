@@ -12,6 +12,7 @@ import { parseClientMessage } from "../main/guard";
 import type {
   ContextUsage,
   DecisionRequest,
+  PageCall,
   PartQuery,
   ServerMessage,
   SessionUsage,
@@ -50,6 +51,8 @@ export interface SessionActions {
   recheckEda?(): void;
   authorizePlugin?(pluginId: string): void;
   lookupExperience?(query: PartQuery): void;
+  openPage?(uri: string): void;
+  callFromPage?(call: PageCall): void;
 }
 
 export class AgentSession {
@@ -213,6 +216,10 @@ export class AgentSession {
       this.actions.lookupExperience?.(query);
     } else if (message.type === "plugin/authorize") {
       this.actions.authorizePlugin?.(message.pluginId);
+    } else if (message.type === "page/open") {
+      this.actions.openPage?.(message.uri);
+    } else if (message.type === "page/call") {
+      this.actions.callFromPage?.(message);
     } else if (message.type === "decision/answer") {
       const pending = this.decisions.get(message.id);
       if (!pending) return;
