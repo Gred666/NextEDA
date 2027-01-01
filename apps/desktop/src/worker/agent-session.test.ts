@@ -757,7 +757,7 @@ describe("用量和运行时信号（#238）", () => {
     ]);
   });
 
-  it("整理、下调上限、换模型、图片没发出去、去掉参数、子助手起止各发一条只有数据的信号", () => {
+  it("整理、下调上限、图片没发出去、去掉参数、提醒各发一条只有数据的信号；界面用不上的不发", () => {
     const { session, sent, emit } = setup();
     session.handle(start("t1"));
     const ref = { provider: "qwen", model: "qwen4-max" };
@@ -776,11 +776,8 @@ describe("用量和运行时信号（#238）", () => {
     expect(sent.map((m) => (m.type === "turn/signal" ? m.signal : m))).toStrictEqual([
       { kind: "context_compacted", role: "lead", beforeTokens: 9, afterTokens: 3 },
       { kind: "context_window_lowered", role: "lead", ...ref, windowTokens: 1000 },
-      { kind: "model_switched", role: "lead", from: ref, to: { provider: "deepseek", model: "d" } },
       { kind: "images_withheld", role: "lead", ...ref, count: 2 },
       { kind: "optional_fields_dropped", role: "lead", ...ref, fields: ["store"] },
-      { kind: "subagent_started", name: "reviewer", depth: 1 },
-      { kind: "subagent_finished", name: "reviewer", depth: 1 },
       { kind: "unfinished_nudge", role: "lead" },
     ]);
     expect(sent.every((m) => m.type === "turn/signal" && m.turnId === "t1")).toBe(true);
