@@ -63,7 +63,14 @@ import {
   withUsableScript,
 } from "./own-tools.js";
 import { pasteBlocks } from "./paste.js";
-import { loadPinnedContract, type PinnedContractOptions } from "./pinned-contract.js";
+import {
+  contractUpdate,
+  lastContractUpdate,
+  loadPinnedContract,
+  type PinnedContract,
+  type PinnedContractOptions,
+  withoutContractUpdates,
+} from "./pinned-contract.js";
 import type { PolicyEngine } from "./policy.js";
 import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } from "./profiles.js";
 import { createRedactor, hiddenValueRefusal, type Redactor, secretValues } from "./redact.js";
@@ -227,8 +234,10 @@ export class LeadEngineerAgent {
   private readonly linkedFiles = new LinkedRunFiles();
   private readonly sessionId: string;
   private readonly pinnedOptions?: PinnedContractOptions;
-  private pinnedText = "";
-  private pinnedFingerprint = "";
+  /** What the system prompt says of the project's documents. It stays until a fold, and with it the cache. */
+  private pinned?: PinnedContract;
+  /** Every state of the documents this agent has told the model of, by its id. */
+  private readonly contracts = new Map<string, PinnedContract>();
   private readonly compaction?: CompactionOptions;
   private readonly progressiveTools?: ProgressiveToolsOptions | false;
   private readonly disclosure = new ToolDisclosureSession();
@@ -325,13 +334,24 @@ export class LeadEngineerAgent {
     return originalsKeeper(this.toolOutput, tools, () => this.redactor());
   }
 
-  /** Once per user turn, so the system prompt stays byte-identical across the steps of a turn. */
-  private refreshPinnedContract(): void {
-    if (!this.pinnedOptions) return;
-    const contract = loadPinnedContract(this.projectRoot, this.pinnedOptions);
-    if (contract.fingerprint === this.pinnedFingerprint) return;
-    this.pinnedText = this.redactor().text(contract.text);
-    this.pinnedFingerprint = contract.fingerprint;
+  private readContract(): PinnedContract | undefined {
+    if (!this.pinnedOptions) return undefined;
+    const read = loadPinnedContract(this.projectRoot, this.pinnedOptions);
+    const contract = { ...read, text: this.redactor().text(read.text) };
+    this.contracts.set(contract.id, contract);
+    return contract;
+  }
+
+  /**
+   * What a user message has to tell the model about documents that changed. What it knows is read from the
+   * history, so a message that was taken back, or folded away, has told it nothing.
+   */
+  private contractNews(): string[] {
+    const now = this.readContract();
+    if (!now) return [];
+    this.pinned ??= now;
+    const known = lastContractUpdate(this.history) ?? this.pinned.id;
+    return known === now.id ? [] : [contractUpdate(this.contracts.get(known), now)];
   }
 
   /** Stable per project, session and role, so a session's requests land on the same OpenAI cache. */
@@ -486,15 +506,17 @@ export class LeadEngineerAgent {
         tool,
       ]),
     );
-    this.refreshPinnedContract();
-    const system = buildSystemPrompt(
-      this.profile,
-      this.skillsMarkdown,
-      this.profiles,
-      this.pinnedText,
-      this.modelFamiliesNote(),
-      disclosure.directoryPrompt,
-    );
+    const news = this.contractNews();
+    const buildSystem = () =>
+      buildSystemPrompt(
+        this.profile,
+        this.skillsMarkdown,
+        this.profiles,
+        this.pinned?.text,
+        this.modelFamiliesNote(),
+        disclosure.directoryPrompt,
+      );
+    let system = buildSystem();
     this.fixed = { system, tools: disclosure.activeTools() };
 
     const rollbackLen = this.history.length;
@@ -507,6 +529,7 @@ export class LeadEngineerAgent {
         ? [{ type: "text" as const, text: this.redactor().text(userText) }]
         : []),
       ...pasteBlocks(pastes, gate && ((text) => gate.save("paste", text))),
+      ...news.map((text) => ({ type: "text" as const, text: this.redactor().text(text) })),
     ];
     // If a prior turn aborted after pushing tool_result blocks, attach new user input to that trailing
     // user turn so providers requiring strict user/assistant alternation (e.g. Anthropic) stay valid.
@@ -565,7 +588,14 @@ export class LeadEngineerAgent {
             this.keepOriginals(tools),
           )
         : null;
-      const requestHistory = pendingCompaction?.compacted ? pendingCompaction.history : history;
+      let requestHistory = history;
+      if (pendingCompaction?.compacted) {
+        // The cache starts over here anyway: the system prompt takes in what the updates said, and they go.
+        requestHistory = withoutContractUpdates(pendingCompaction.history);
+        this.pinned = this.readContract();
+        system = buildSystem();
+        this.fixed = { system, tools };
+      }
 
       const estimatedChars = estimateHistoryChars(system, requestHistory);
       const plannedTarget = this.router
@@ -712,7 +742,7 @@ export class LeadEngineerAgent {
       }
       if (pendingCompaction?.compacted) {
         this.history.length = 0;
-        this.history.push(...pendingCompaction.history);
+        this.history.push(...requestHistory);
         this.transcript.push({ role: "fold" });
         this.onEvent?.({
           type: "context_compacted",

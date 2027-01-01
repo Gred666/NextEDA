@@ -21,6 +21,7 @@ import type {
   ToolResultBlock,
 } from "./models/types.js";
 import { type Paste, pasteIn } from "./paste.js";
+import { isContractUpdate } from "./pinned-contract.js";
 import { NOT_STARTED } from "./tool-script.js";
 import { isNudge } from "./unfinished-nudge.js";
 
@@ -111,10 +112,11 @@ export function addToTranscript(transcript: TranscriptEntry[], { role, blocks }:
     if (text === NOT_STARTED) continue;
     transcript[at] = { ...step, result: { isError: block.is_error === true, text: cut(text) } };
   }
-  const nudges = (b: { type: string; text?: string }) => role === "user" && isNudge(b);
-  if (blocks.some(nudges)) transcript.push({ role: "nudge" });
-  const pastes = role === "user" ? blocks.flatMap((b) => pasteIn(b) ?? []) : [];
-  const text = wordsOf(blocks.filter((b) => !nudges(b) && !(role === "user" && pasteIn(b)))).trim();
+  const user = role === "user";
+  if (user && blocks.some(isNudge)) transcript.push({ role: "nudge" });
+  const pastes = user ? blocks.flatMap((b) => pasteIn(b) ?? []) : [];
+  const typed = (b: { type: string; text?: string }) => !isNudge(b) && !pasteIn(b) && !isContractUpdate(b);
+  const text = wordsOf(user ? blocks.filter(typed) : blocks).trim();
   if (pastes.length > 0) {
     transcript.push({ role, text, pastes: pastes.map(({ id: _, ...paste }) => paste) });
   } else if (text) transcript.push({ role, text });
