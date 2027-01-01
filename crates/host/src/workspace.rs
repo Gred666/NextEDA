@@ -33,6 +33,7 @@ pub(crate) mod edit;
 mod judge;
 mod logs;
 
+pub use edit::ToldChange;
 pub use judge::{RecheckItem, RecheckPlan, RecheckStep, Requirement, RequirementState};
 use logs::Logs;
 pub use logs::{AuditLog, EvidenceList};
@@ -191,6 +192,12 @@ struct WorkcopyMeta {
     /// Evidence ids from here on were recorded while this copy existed.
     #[serde(default)]
     first_evidence_id: u64,
+    /// What plugins said about the changes they made to it, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    told: Vec<ToldChange>,
+    /// The files of those changes, as they left them; `None` is removed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    told_files: BTreeMap<String, Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +254,10 @@ pub struct PromotePlan {
     pub approval_epoch: u64,
     pub changes: Vec<PlannedChange>,
     pub digest: String,
+    /// What plugins said they changed. Their word: `changes` is what is approved.
+    pub told: Vec<ToldChange>,
+    /// The files among `changes` that are not as any of that left them.
+    pub untold: Vec<String>,
 }
 
 /// What `reclaim_from_user` would take as the new baseline, for the human to approve.
@@ -1147,6 +1158,8 @@ impl ManagedWorkspace {
                 workcopy_digest: digest.clone(),
                 promote_unknown_outcome: false,
                 first_evidence_id: self.logs.next_evidence_id(),
+                told: Vec::new(),
+                told_files: BTreeMap::new(),
             };
             write_json_atomic(&meta_path, &meta)?;
             Ok(WorkcopyInfo {
@@ -1266,7 +1279,14 @@ impl ManagedWorkspace {
             "approvalEpoch": expected_epoch,
             "changes": changes,
         }))?;
+        let untold = changes
+            .iter()
+            .filter(|change| meta.told_files.get(&change.path) != Some(&change.sha256))
+            .map(|change| change.path.clone())
+            .collect();
         let plan = PromotePlan {
+            told: meta.told.clone(),
+            untold,
             run_id: run_id.to_owned(),
             scope: meta.scope.clone(),
             approval_epoch: expected_epoch,

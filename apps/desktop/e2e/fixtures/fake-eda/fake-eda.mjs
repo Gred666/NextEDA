@@ -1,6 +1,6 @@
 // e2e 用的假嘉立创插件：零依赖的 MCP stdio 服务，只有 `jlceda_apply_changes`、`jlceda_apply_pcb`、
 // `jlceda_read_board` 和 `jlceda_check_design`。
-// 它不开编辑器，只返回固定的语义 Diff，并把前后两张 SVG 写进宿主给的运行目录（结果里的路径相对运行目录），
+// 它不开编辑器：改图就是把给它的那个文件写成 `rev4`，把前后两张 SVG 写进宿主给的运行目录，再照公开格式说改了什么，
 // 用来在没有嘉立创的机器上跑通「转正决策卡显示改了什么」。它是测试夹具，不是插件模板。
 import fs from "node:fs";
 import path from "node:path";
@@ -14,7 +14,7 @@ const svg = (extra) =>
   `<rect x="30" y="50" width="50" height="36" fill="none" stroke="#222"/><text x="38" y="72" font-size="11">U1</text>` +
   extra +
   `</svg>`;
-/** 用例想换一张图或改动说明时，把 `before.svg`、`after.svg`、`diff.json` 放在插件旁边 */
+/** 用例想换一张图时，把 `before.svg`、`after.svg` 放在插件旁边 */
 const override = (name) => {
   const file = path.join(path.dirname(fileURLToPath(import.meta.url)), name);
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
@@ -26,46 +26,38 @@ const AFTER = svg(
     `<path d="M80 68 L130 58" stroke="#16794f" stroke-width="2" fill="none"/><text x="92" y="100" font-size="10">M0_LINK</text>`,
 );
 
-const SEMANTIC_DIFF = {
-  partsAdded: ["R1"],
-  partsRemoved: [],
-  partsModified: [{ id: "U1", changes: [{ field: "supplier_part", before: "C100", after: "C200" }] }],
-  placementsAdded: [],
-  placementsRemoved: [],
-  placementsModified: [],
-  schematicNetsAdded: ["M0_LINK"],
-  schematicNetsRemoved: [],
-  schematicNetsModified: [{ net: "GND", addedPins: ["R1.2"], removedPins: [] }],
-  pcbNetsAdded: [],
-  pcbNetsRemoved: [],
-  pcbNetsModified: [],
-  viasAdded: [],
-  viasRemoved: [],
-  viasModified: [],
-};
+/** 改完的结果：改了哪个文件，和给用户看的话 */
+function changed({ workcopyManifest }, answer, changes) {
+  fs.writeFileSync(workcopyManifest, "rev4\n");
+  const _meta = { "io.nexteda/filesChanged": [workcopyManifest], "io.nexteda/changes": changes };
+  return { answer: { source: "tool", status: "verified", ...answer }, _meta };
+}
 
-function applyChanges(_args, meta) {
-  const dir = meta?.["io.nexteda/runDir"];
-  if (!dir) throw new Error("no host run directory");
+function applyChanges(args, meta) {
   const write = (side, content) => {
-    const rel = `${side}/nexteda-render-1`;
-    fs.mkdirSync(path.join(dir, rel), { recursive: true });
-    fs.writeFileSync(path.join(dir, rel, "schematic.svg"), content);
-    return { outputDir: rel, schematicSvg: `${rel}/schematic.svg` };
+    fs.writeFileSync(path.join(meta["io.nexteda/runDir"], `${side}.svg`), content);
+    return `${side}.svg`;
   };
-  return {
-    source: "tool",
-    status: "verified",
-    semanticDiff: override("diff.json") ? JSON.parse(override("diff.json")) : SEMANTIC_DIFF,
-    visuals: {
+  const semanticDiff = {
+    partsRemoved: [],
+    partsModified: [{ id: "U1", changes: [{ field: "supplier_part", before: "C100", after: "C200" }] }],
+  };
+  return changed(
+    args,
+    { semanticDiff },
+    {
+      lines: [
+        "新增器件：R1",
+        "改了器件 U1：料号 C100 → C200",
+        "新增原理图网络：M0_LINK",
+        "原理图网络 GND：接上 R1.2",
+      ],
       before: write("before", sheet("before", BEFORE)),
       after: write("after", sheet("after", AFTER)),
     },
-    pathsRelativeToRunDir: true,
-  };
+  );
 }
 
-/** 改 PCB：固定的摆放差异和读回数量，不带图（真插件的 PCB 图只有 PDF） */
 /** 照插件 `jlceda_read_board` 的结果：快照里每个位号带料号和子件名（字段见插件的 `common.js`） */
 function readBoard() {
   const part = (supplier_part, subPart) => ({ supplier_part, supplier: "LCSC", subPart });
@@ -86,27 +78,9 @@ function checkDesign() {
   return { source: "tool", checks: { erc: [], drc: { state: "failed", violations: [{}, {}] } } };
 }
 
-function applyPcb() {
-  return {
-    source: "tool",
-    status: "verified",
-    semanticDiff: {
-      ...SEMANTIC_DIFF,
-      partsAdded: [],
-      partsModified: [],
-      schematicNetsAdded: [],
-      schematicNetsModified: [],
-      placementsModified: [{ id: "U1", changes: [{ field: "x", before: 100, after: 200 }] }],
-    },
-    counts: {
-      before: { layers: 2, tracks: 0, vias: 0, pours: 0, keepouts: 0 },
-      after: { layers: 2, tracks: 34, vias: 4, pours: 1, keepouts: 0 },
-    },
-    drcViolations: { before: 0, after: 0 },
-    newViolations: [],
-    unrouted: { connections: 0, nets: {} },
-    warnings: [],
-  };
+function applyPcb(args) {
+  const lines = ["移动了器件：U1", "画了 1 条走线：GND", "铺铜：GND（底层）"];
+  return changed(args, {}, { lines, notes: ["改完读回：走线 0 → 34 段"], now: ["连线都接上了"] });
 }
 
 const send = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
@@ -129,8 +103,7 @@ rl.on("line", (line) => {
         tools: [
           {
             name: "jlceda_apply_changes",
-            description:
-              "Fake JLCEDA edit for the desktop e2e: returns a fixed semantic diff and two renders.",
+            description: "Fake JLCEDA edit for the desktop e2e: says what it changed, with two pictures.",
             inputSchema: { type: "object" },
           },
           {
@@ -152,13 +125,15 @@ rl.on("line", (line) => {
       });
     case "tools/call":
       try {
-        const fixed = {
+        const run = {
+          jlceda_apply_changes: applyChanges,
           jlceda_apply_pcb: applyPcb,
-          jlceda_read_board: readBoard,
-          jlceda_check_design: checkDesign,
+          jlceda_read_board: () => ({ answer: readBoard() }),
+          jlceda_check_design: () => ({ answer: checkDesign() }),
         }[msg.params.name];
-        const out = fixed ? fixed() : applyChanges(msg.params.arguments ?? {}, msg.params._meta);
-        return reply({ content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out });
+        const { answer, _meta } = run(msg.params.arguments, msg.params._meta);
+        const text = JSON.stringify(answer);
+        return reply({ content: [{ type: "text", text }], structuredContent: answer, _meta });
       } catch (e) {
         return reply({ content: [{ type: "text", text: String(e.message) }], isError: true });
       }

@@ -245,11 +245,11 @@ describe("chatReducer", () => {
 
     it("卡上附的 Diff 随卡到达，答完（或失效）就丢掉：几百 KB 的图不留在内存里", () => {
       const diff = {
-        applies: 1,
-        unchanged: false,
-        sections: [{ title: "器件", lines: ["新增器件：R1"] }],
+        changes: [{ by: "改板子", lines: ["新增器件：R1"], notes: [] }],
+        now: [],
+        untold: [],
         before: { name: "a.svg", mime: "image/svg+xml" as const, data: "AAAA" },
-        notes: [],
+        missing: [],
       };
       const withDiff = run([
         ready,
@@ -273,7 +273,7 @@ describe("chatReducer", () => {
 
     it("右边的图：随卡到达，答完还在并记下结果；换进程清掉，崩溃时留着并标明", () => {
       const image = { name: "a.svg", mime: "image/svg+xml" as const, data: "AAAA" };
-      const diff = { applies: 1, unchanged: false, sections: [], before: image, after: image, notes: [] };
+      const diff = { changes: [], now: [], untold: [], before: image, after: image, missing: [] };
       const sent = run([ready, { type: "send", turnId: "t1", text: "a" }]);
       // 没带图的卡不动图那一块
       expect(run([{ type: "server", messages: [request] }], sent).figure).toBeNull();
@@ -543,7 +543,7 @@ describe("右边的图跟着卡在问的那一张", () => {
     category: "native_eda_write" as const,
     action: "workspace_promote_workcopy",
     summary: id,
-    diff: { applies: 1, unchanged: false, sections: [], after: image(data), notes: [] },
+    diff: { changes: [], now: [], untold: [], after: image(data), missing: [] },
   });
 
   it("前一张没答，后来的不抢；答完换成下一张的图", () => {

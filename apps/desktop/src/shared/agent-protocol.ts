@@ -169,35 +169,26 @@ export type EdaStatus =
   | { state: "plugin_missing" }
   | { state: "failed"; message: string };
 
-/** 决策卡里的一块改动说明：标题加几行普通话 */
-export interface DiffSection {
-  title: string;
-  lines: string[];
-  /** 一行是一类改动的汇总（改 PCB），不是一处：卡上不按行数报「这 N 处」 */
-  lumped?: boolean;
-}
-
 /** 一张并排对照的渲染图。`data` 是 base64，界面自己拼 `data:` 地址，只认下面两种格式 */
 export interface DiffImage {
-  /** 文件在运行目录里的相对路径，只用来给人看 */
+  /** 图在宿主那里的地址，只用来区分 */
   name: string;
   mime: "image/svg+xml" | "image/png";
   data: string;
 }
 
-/**
- * 转正决策卡上的「改了什么」：来自改图工具的语义 Diff 和改前改后的渲染图。
- * 没有的部分不留空，`notes` 里照实说为什么没有。
- */
+/** 转正决策卡上的「改了什么」：每一次由做它的插件自己说，宿主没有核对；要写哪些文件看确认的原文 */
 export interface DecisionDiff {
-  /** 这个工作副本经过几次改图（有记录的） */
-  applies: number;
-  /** 改图没有造成器件、网络、过孔上的变化 */
-  unchanged: boolean;
-  sections: DiffSection[];
+  /** 从早到晚，`by` 是插件的名字 */
+  changes: { by: string; lines: string[]; notes: string[] }[];
+  /** 最后一次改完时的状态，比如还有几处没接 */
+  now: string[];
+  /** 改了、但没有哪个插件说过的文件 */
+  untold: string[];
   before?: DiffImage;
   after?: DiffImage;
-  notes: string[];
+  /** 有图却没拿到时，写明是哪张、为什么 */
+  missing: string[];
 }
 
 /** 要用户拿主意的事（决策卡）：运行时的副作用审批，或宿主经 MCP elicitation 发来的确认 */

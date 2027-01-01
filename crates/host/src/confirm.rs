@@ -15,7 +15,7 @@
 //! a cancelled request, or a forged/expired `requestState` never reaches the write.
 
 use crate::plugins::{McpToolDescriptor, ToolPinPlan};
-use crate::workspace::{ChangeKind, PlannedChange, short_digest};
+use crate::workspace::{ChangeKind, PlannedChange, ToldChange, short_digest};
 use anyhow::{Context, Result};
 use nexteda_plugin_sdk::PluginManifest;
 use rmcp::model::RequestStateCodec;
@@ -25,7 +25,7 @@ use rmcp::model::{
     JsonObject, MetaObject, ProtocolVersion, RequestMetaObject, SealOptions, ServerRequest,
 };
 use rmcp::service::{PeerRequestOptions, RequestContext, RoleServer};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -303,6 +303,66 @@ pub fn render_prompt(
     }
 }
 
+/// Many edits of one work copy would push the rest of the message out of sight.
+const MAX_TOLD_IN_MESSAGE: usize = 200;
+
+/// Adds what plugins said they changed, as theirs: quoted line by line behind `| `.
+pub fn with_told(
+    mut prompt: ConfirmationPrompt,
+    told: &[ToldChange],
+    untold: &[String],
+) -> ConfirmationPrompt {
+    prompt.card = Some(json!({ "told": told, "untold": untold }));
+    if told.is_empty() {
+        return prompt;
+    }
+    let message = &mut prompt.message;
+    message.push_str("\n改了什么，插件自己是这样说的，宿主没有核对，以上面的清单为准：");
+    let mut quoted = 0;
+    for (n, one) in (1..).zip(told) {
+        let by = escape_for_prompt(&one.by);
+        if one.changes.lines.is_empty() {
+            // The host's words, so not quoted. They take a row as well.
+            quoted += 1;
+            if quoted <= MAX_TOLD_IN_MESSAGE {
+                let _ = write!(message, "\n插件「{by}」没有说改了什么");
+            }
+        } else if quoted < MAX_TOLD_IN_MESSAGE {
+            let _ = write!(message, "\n插件「{by}」说：");
+        }
+        // A later change made what an earlier one said of it out of date.
+        let now = if n == told.len() {
+            &one.changes.now[..]
+        } else {
+            &[]
+        };
+        for line in one
+            .changes
+            .lines
+            .iter()
+            .chain(&one.changes.notes)
+            .chain(now)
+        {
+            quoted += 1;
+            if quoted <= MAX_TOLD_IN_MESSAGE {
+                let _ = write!(message, "\n| {}", escape_for_prompt(line));
+            }
+        }
+    }
+    if quoted > MAX_TOLD_IN_MESSAGE {
+        let left = quoted - MAX_TOLD_IN_MESSAGE;
+        let _ = write!(message, "\n另外还有 {left} 行，这里没有列出。");
+    }
+    if !untold.is_empty() {
+        let _ = write!(
+            message,
+            "\n有 {} 个文件的改动不在上面这些话里。",
+            untold.len()
+        );
+    }
+    prompt
+}
+
 /// Render a (re)pin request: every added or changed tool with its full description, input schema
 /// and annotations, old next to new. Plugin-supplied text is quoted line by line behind `| `, so
 /// it cannot pose as host text.
@@ -549,6 +609,44 @@ mod tests {
         );
         assert!(!prompt.message.contains('\u{202E}'));
         assert_eq!(prompt.message.lines().count(), 4);
+    }
+
+    #[test]
+    fn how_things_stand_is_what_the_last_change_left() {
+        let told = |line: &str, now: &str| {
+            let (lines, now) = (vec![line.to_owned()], vec![now.to_owned()]);
+            let changes = nexteda_plugin_sdk::changes::Changes {
+                lines,
+                now,
+                ..Default::default()
+            };
+            ToldChange::new("t", changes)
+        };
+        let all = [told("一", "还差 2 处"), told("二", "都接上了")];
+        let prompt = with_told(render_prompt("确认", &[], &"cd".repeat(32)), &all, &[]);
+        let quoted = prompt.message.lines().filter(|l| l.starts_with("| "));
+        assert_eq!(quoted.collect::<Vec<_>>(), ["| 一", "| 二", "| 都接上了"]);
+        // Of very many edits the first are quoted, and the rest are counted.
+        let many = vec![told("一", "还差 2 处"); MAX_TOLD_IN_MESSAGE + 5];
+        let prompt = with_told(render_prompt("确认", &[], &"cd".repeat(32)), &many, &[]);
+        let quoted = prompt.message.lines().filter(|l| l.starts_with("| "));
+        assert_eq!(quoted.count(), MAX_TOLD_IN_MESSAGE);
+        assert!(
+            prompt.message.contains("另外还有 6 行"),
+            "{}",
+            prompt.message
+        );
+        // What the host says is not quoted as the plugin's.
+        let silent = ToldChange::new("t", Default::default());
+        let all = [silent.clone(), told("一", "")];
+        let prompt = with_told(render_prompt("确认", &[], &"cd".repeat(32)), &all, &[]);
+        let end = "\n插件「t」没有说改了什么\n插件「t」说：\n| 一";
+        assert!(prompt.message.ends_with(end), "{}", prompt.message);
+        let many = vec![silent; MAX_TOLD_IN_MESSAGE + 5];
+        let prompt = with_told(render_prompt("确认", &[], &"cd".repeat(32)), &many, &[]);
+        let said = prompt.message.matches("没有说改了什么");
+        assert_eq!(said.count(), MAX_TOLD_IN_MESSAGE);
+        assert!(prompt.message.contains("另外还有 5 行"));
     }
 
     #[test]

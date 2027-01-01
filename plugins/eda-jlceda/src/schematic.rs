@@ -286,11 +286,19 @@ impl Segment {
     }
 }
 
+/// Something that looks wrong on the page though it connects right.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Warning {
+    pub(crate) text: String,
+    /// The same in the words of the user's confirmation.
+    pub(crate) for_user: String,
+}
+
 /// What `draw.js` runs, and what the saved page must then read back as.
 #[derive(Debug, Default)]
 pub(crate) struct Plan {
     problems: Vec<String>,
-    warnings: Vec<String>,
+    warnings: Vec<Warning>,
     layout: BTreeMap<String, Value>,
     script: Value,
     operations: usize,
@@ -298,6 +306,27 @@ pub(crate) struct Plan {
     nets: BTreeMap<String, BTreeSet<String>>,
     no_connect: BTreeSet<(String, String)>,
     properties: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// What an edit did to a page that a comparison of its parts and nets does not show.
+#[derive(Debug, Default)]
+pub(crate) struct BesideNets {
+    pub properties: Vec<PropertyDelta>,
+    /// Pins marked no-connect that were not before.
+    pub no_connect: Vec<String>,
+    pub wires: usize,
+    /// Power and ground symbols.
+    pub symbols: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct PropertyDelta {
+    pub part: String,
+    pub key: String,
+    /// `None` for a part that this edit placed.
+    pub before: Option<Value>,
+    pub after: String,
+    pub supplier_part: Value,
 }
 
 impl SchematicEdit {
@@ -361,8 +390,12 @@ impl Plan {
         &self.script
     }
 
-    pub(crate) fn warnings(&self) -> &[String] {
+    pub(crate) fn warnings(&self) -> &[Warning] {
         &self.warnings
+    }
+
+    pub(crate) fn warning_texts(&self) -> Vec<&str> {
+        self.warnings.iter().map(|w| w.text.as_str()).collect()
     }
 
     /// Refuse a drawing with problems, naming all of them.
@@ -381,7 +414,7 @@ impl Plan {
         json!({
             "drawable": self.problems.is_empty(),
             "problems": self.problems,
-            "warnings": self.warnings,
+            "warnings": self.warning_texts(),
             "parts": self.layout,
         })
     }
@@ -477,11 +510,7 @@ impl Plan {
             }
         }
         for (name, wanted) in &self.properties {
-            let detail = &after["details"][name];
-            let units = match detail["unitProperties"].as_array() {
-                Some(units) => units.iter().collect(),
-                None => vec![&detail["properties"]],
-            };
+            let units = unit_properties(&after["details"][name]);
             for (key, value) in wanted {
                 if let Some(unit) = units.iter().find(|unit| unit[key] != *value) {
                     found.push(format!("{name} property {key:?}: saved {}", unit[key]));
@@ -494,6 +523,47 @@ impl Plan {
             }
         }
         Ok(found)
+    }
+}
+
+impl Plan {
+    /// `before` and `after` are as for [`Plan::differences`], which found none.
+    pub(crate) fn beside_nets(&self, before: &Value, after: &Value) -> BesideNets {
+        let drawn = |what: &str| self.script[what].as_array().map_or(0, Vec::len);
+        let mut done = BesideNets {
+            wires: drawn("wires"),
+            symbols: drawn("symbols"),
+            ..BesideNets::default()
+        };
+        for (part, wanted) in &self.properties {
+            let old = &before["details"][part];
+            for (key, value) in wanted {
+                let units = unit_properties(old);
+                let changed = units.iter().find(|unit| unit[key] != *value);
+                done.properties.extend(changed.map(|unit| PropertyDelta {
+                    part: part.clone(),
+                    key: key.clone(),
+                    before: old.is_object().then(|| unit[key].clone()),
+                    after: value.clone(),
+                    supplier_part: after["snapshot"]["parts"][part]["supplier_part"].clone(),
+                }));
+            }
+        }
+        for (part, pin) in &self.no_connect {
+            let marked = before["details"][part]["noConnect"].as_array();
+            if !marked.is_some_and(|pins| pins.iter().any(|p| p == pin)) {
+                done.no_connect.push(format!("{part}.{pin}"));
+            }
+        }
+        done
+    }
+}
+
+/// The properties of each unit of a part, from its `details`.
+fn unit_properties(detail: &Value) -> Vec<&Value> {
+    match detail["unitProperties"].as_array() {
+        Some(units) => units.iter().collect(),
+        None => vec![&detail["properties"]],
     }
 }
 
@@ -640,7 +710,7 @@ fn valid_net(name: &str) -> bool {
 #[derive(Default)]
 struct Planner {
     problems: Vec<String>,
-    warnings: Vec<String>,
+    warnings: Vec<Warning>,
     parts: BTreeMap<String, Part>,
     nets: BTreeMap<String, BTreeSet<String>>,
     /// The `existing` wires already on the page first, then the planned ones.
@@ -880,19 +950,24 @@ impl Planner {
                 .parts
                 .iter()
                 .filter(|(_, part)| part.covers(*area))
-                .map(|(name, _)| name.clone());
+                .map(|(name, _)| (name.clone(), format!("器件 {name}")));
             let symbols = boxes[..i]
                 .iter()
                 .filter(|(_, other)| other.overlaps(*area))
                 .map(|(other, _)| {
-                    format!("that of {other}; join such pins with a wire and give one the symbol")
+                    (
+                        format!(
+                            "that of {other}; join such pins with a wire and give one the symbol"
+                        ),
+                        format!("{other} 的符号"),
+                    )
                 });
-            let covered: Vec<String> = parts.chain(symbols).collect();
-            self.warnings.extend(
-                covered
-                    .into_iter()
-                    .map(|what| format!("the symbol at {pin} covers {what}")),
-            );
+            let covered = parts.chain(symbols).map(|(what, for_user)| Warning {
+                text: format!("the symbol at {pin} covers {what}"),
+                for_user: format!("{pin} 的符号压住了{for_user}"),
+            });
+            let covered: Vec<_> = covered.collect();
+            self.warnings.extend(covered);
         }
     }
 
@@ -1103,8 +1178,10 @@ impl Planner {
                         || b.max_x > sheet.max_x
                         || b.max_y > sheet.max_y
                 }) {
-                    self.warnings
-                        .push(format!("{name} is outside the page frame {}", sheet.json()));
+                    self.warnings.push(Warning {
+                        text: format!("{name} is outside the page frame {}", sheet.json()),
+                        for_user: format!("{name} 超出了图框"),
+                    });
                 }
             }
         }

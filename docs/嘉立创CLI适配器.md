@@ -414,7 +414,7 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 
 - **两个工具**，参数相同（改图的多 `render`）：
   - `jlceda_plan_schematic` 只读：返回能不能画、全部问题、每个新器件的外框和各引脚坐标。Agent 靠它知道符号多大、引脚在哪，反复调版面不用用户逐次批准。
-  - `jlceda_apply_schematic` 写入：标 `destructiveHint`，桌面端按这个标注弹「删除或覆盖文件」的决策卡（`packages/agent-runtime/src/policy.ts`）；转正卡也把它的语义 Diff 和渲染图带上（`apps/desktop/src/worker/diff-card.ts`）。
+  - `jlceda_apply_schematic` 写入：标 `destructiveHint`，桌面端按这个标注弹「删除或覆盖文件」的决策卡（`packages/agent-runtime/src/policy.ts`）；改了什么由插件用中文说（`src/words.rs`），连同前后渲染图在转正时上决定卡。属性、不接标记和连线不在器件和网络的对比里，另外说；改的是「值」时写明料号没换，因为买哪颗只看料号。
 - **参数**：`parts`（位号、立创料号、坐标、旋转、镜像）、`nets`（网络名加引脚列表，画成网络标签或电源/地/模拟地/保护地符号）、`wires`（经过引脚或坐标点的线，不在一条线上时自动加拐角）、`noConnect`、`properties`，以及 `board`、`page`。引脚写 `U1.3` 或 `U1.VDD`：先按编号找，找不到再按名称，同名引脚全部连上。
 - **写之前全部算完**（`src/schematic.rs`）。`resolve.js` 查器件和符号几何，规划器算出每个引脚的位置和每段线，一次列全所有问题。有问题就返回 `failed`，工程没有动过：
   - 位号重复（含别的图页和 PCB 上已有的）、料号查不到或对应多个器件、坐标不在 5 的格点上；

@@ -386,8 +386,15 @@ impl Board {
             "keepouts": self.shapes.regions.len()})
     }
 
-    /// A pour can come out empty, for example when nothing of its net lies inside it.
     pub(crate) fn warnings(&self) -> Result<Vec<String>> {
+        let empty = self.empty_pours()?.into_iter();
+        let warn = |(net, on)| format!("the {net} pour on {on} has no copper");
+        Ok(empty.map(warn).collect())
+    }
+
+    /// Net and layer of each pour that came out empty, for example because nothing of its net lies
+    /// inside it.
+    pub(crate) fn empty_pours(&self) -> Result<Vec<(String, String)>> {
         let layers = Layers::new(&self.shapes.copper)?;
         let copper = |id: &str| {
             let mut poured = self.shapes.poured.iter();
@@ -398,11 +405,8 @@ impl Board {
             .iter()
             .filter(|p| !copper(&p.id))
             .map(|p| {
-                Ok(format!(
-                    "the {} pour on {} has no copper",
-                    p.net.as_deref().unwrap_or("netless"),
-                    layers.name(p.layer)?
-                ))
+                let net = p.net.as_deref().unwrap_or("netless");
+                Ok((net.to_owned(), layers.name(p.layer)?.to_string()))
             })
             .collect()
     }
@@ -1493,6 +1497,72 @@ mod tests {
         layout["spacingRules"]["PWR"] =
             json!({"tables":{"1":{"content":[[0.2032], [0.2032, 0.3]]}}});
         (request, after)
+    }
+
+    /// What the user reads of an edit, all of it.
+    fn told(
+        request: Value,
+        after: &Value,
+        new_violations: usize,
+    ) -> nexteda_plugin_sdk::changes::Changes {
+        let edit = serde_json::from_value(request).unwrap();
+        let (before, after) = (board(&state()), board(after));
+        let diff = crate::compute_semantic_diff(before.design(), after.design());
+        crate::words::of_layout(&edit, &diff, &before, &after, new_violations).unwrap()
+    }
+
+    #[test]
+    fn the_user_is_told_of_everything_a_layout_did() {
+        let (mut request, mut after) = full_edit();
+        request["updateFromSchematic"] = json!(true);
+        request["tracks"] = json!(vec![request["tracks"][0].clone(); 2]);
+        after["design"]["pcbNets"]["NEW"] = json!(["C1.1"]);
+        let all = told(request, &after, 2);
+        assert_eq!(
+            all.lines,
+            [
+                "把原理图里的新器件和网络更新到 PCB",
+                "铜层改为 4 层",
+                "板框改为 30.5 × 15.2 mm",
+                "移动了器件：C1",
+                "删掉这些网络的走线和过孔：SIG",
+                "删掉 1 处走线、过孔、铺铜或禁布区",
+                "网络 GND 的规则：线宽 20 mil，最细 10 mil，间距 8 mil",
+                "画了 2 条走线：SIG",
+                "打了 1 个过孔：SIG",
+                "铺铜：GND（内层 1）",
+                "加了 1 个禁布区",
+                "新增 PCB 网络：NEW",
+            ]
+        );
+        assert_eq!(
+            all.notes,
+            [
+                "改完读回：铜层 2 → 4 层，走线 1 → 3 段，过孔 1 → 2 个，铺铜 1 → 2 块",
+                "规则检查新出现 2 处问题"
+            ]
+        );
+        assert_eq!(
+            all.now,
+            [
+                "规则检查的问题：0 处",
+                "还有 1 处连线没接上",
+                "铺铜是空的：GND（内层 1）"
+            ]
+        );
+
+        let class = |i| json!({ "name": format!("N{i}"), "nets": ["GND"] });
+        let classes: Vec<_> = (0..13).map(class).collect();
+        let mut done = state();
+        done["layout"]["ratlines"] = json!([]);
+        let all = told(json!({ "netClasses": classes }), &done, 0);
+        assert_eq!(all.lines.len(), 13);
+        assert_eq!(all.lines[0], "网络 GND 的规则：归为一类");
+        let same = told(json!({}), &state(), 0);
+        assert_eq!(same.lines, ["图上没有变化：要改的原来就是这样"]);
+        assert_eq!(all.lines[12], "另外还设了 1 类网络规则：N12");
+        assert!(all.notes.is_empty());
+        assert_eq!(all.now, ["规则检查的问题：0 处", "连线都接上了"]);
     }
 
     #[test]

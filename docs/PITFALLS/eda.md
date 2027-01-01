@@ -424,3 +424,13 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 - **规则里 `continue` 掉一层，要同时记进 `skippedChecks`**。否则这条规则显示查过了，那一层其实没看。
 
   守它的测试：`plugins/mfg-check/tests/dfm.test.mjs` 的 `a layer a rule cannot read is listed as not checked by that rule`
+
+## 只改属性时，改前改后的对比是空的（2027-01-01）
+
+**现象**：在真嘉立创上把 R3 的值改成 47kΩ，工具报 `verified`，写进工程的卡上「改了什么」下面却一行字都没有。
+
+**原因**：卡上的话只从器件、网络、过孔的对比里来。属性、不接标记、只画线都不在这份对比里。
+
+**做法**：这几样由 `Plan::beside_nets` 另外列出来。宿主对「报了改动却没说改了什么」的插件也照实写一句，不留空白。工具多了一种能改的东西，就要问一遍：卡上说得出来吗。
+
+守它的测试：`plugins/eda-jlceda/src/schematic/tests.rs` 的 `an_edit_says_what_parts_and_nets_do_not_show`、`plugins/eda-jlceda/src/words.rs` 的 `what_parts_and_nets_do_not_show_is_told_too`、`crates/host/src/workspace/edit.rs` 的 `what_a_plugin_says_is_cut_to_a_card_and_says_so`

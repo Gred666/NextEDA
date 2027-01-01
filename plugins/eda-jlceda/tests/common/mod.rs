@@ -6,6 +6,7 @@ mod mock;
 pub use mock::*;
 
 use anyhow::{Context, Result, ensure};
+use nexteda_plugin_sdk::changes::CHANGES_META_KEY;
 use nexteda_plugin_sdk::programs::{PROGRAMS_META_KEY, RUN_METHOD};
 use nexteda_plugin_sdk::{
     DATA_DIR_META_KEY, FILES_CHANGED_META_KEY, FILES_READ_META_KEY, RUN_DIR_META_KEY,
@@ -40,6 +41,8 @@ pub struct Answer {
     pub run_dir: PathBuf,
     pub files_read: Vec<String>,
     pub changed: bool,
+    /// What it says of its change, for the user.
+    pub told: Value,
 }
 
 impl Answer {
@@ -130,6 +133,7 @@ impl Host {
             run_dir,
             files_read: list(&answer, FILES_READ_META_KEY)?,
             changed: !changed.is_empty(),
+            told: answer["_meta"][CHANGES_META_KEY].clone(),
         })
     }
 

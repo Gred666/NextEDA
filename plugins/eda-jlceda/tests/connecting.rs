@@ -448,6 +448,9 @@ fn the_self_test_uses_the_tools_and_leaves_the_project_as_it_was() -> Result<()>
     mock.answers("read-after", &placed)?;
     let tried = host.ok("jlceda_self_test", &mock.on_project(json!({})))?;
     assert_eq!(states(&tried.said)[5], "edit works", "{tried:?}");
-    assert!(!tried.changed, "what it tried is not kept");
+    assert!(
+        !tried.changed && tried.told.is_null(),
+        "what it tried is not kept"
+    );
     Ok(())
 }

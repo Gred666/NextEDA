@@ -15,6 +15,8 @@ pub struct Client {
     id: u32,
     /// What the person was asked.
     pub asked: Vec<String>,
+    /// The fields of the same confirmations.
+    pub cards: Vec<Value>,
     /// What they answer; at first yes to everything.
     pub says_yes: bool,
 }
@@ -42,6 +44,7 @@ impl Client {
             child,
             id: 0,
             asked: Vec::new(),
+            cards: Vec::new(),
             says_yes: true,
         };
         client.request(
@@ -74,6 +77,8 @@ impl Client {
             if message["method"] == "elicitation/create" {
                 self.asked
                     .push(message["params"]["message"].as_str().unwrap().to_owned());
+                self.cards
+                    .push(message["params"]["_meta"]["io.nexteda/card"].clone());
                 let answer = match self.says_yes {
                     true => json!({ "action": "accept", "content": { "approve": true } }),
                     false => json!({ "action": "decline" }),

@@ -37,25 +37,10 @@ describe("决定卡问的那一句", () => {
     action: "workspace_promote_workcopy",
     summary: "",
   };
-  const diff = (lines: string[]) => ({
-    applies: 1,
-    unchanged: false,
-    sections: [{ title: "器件", lines }],
-    notes: [],
-  });
 
-  it("列得全时说几处；没有清单或列不全时不报数", () => {
-    expect(question({ ...promote, diff: diff(["新增器件：R1", "删除器件：C2"]) })).toBe(
-      "把这 2 处改动写进你的工程？",
-    );
+  it("写进工程写成一句问话，别的就是标题", () => {
     expect(question(promote)).toBe("把改动写进你的工程？");
-    const cut = diff(["改了器件 U1：x 1 → 2", "另有 3 个器件有改动，未逐个列出"]);
-    expect(question({ ...promote, diff: cut })).toBe("把改动写进你的工程？");
-    const lumped = {
-      ...diff([]),
-      sections: [{ title: "PCB", lines: ["画了 34 条走线：GND"], lumped: true }],
-    };
-    expect(question({ ...promote, diff: lumped })).toBe("把改动写进你的工程？");
+    expect(question({ ...promote, action: "plugins_verify_tool_pins" })).toBe("授权插件的工具");
   });
 });
 

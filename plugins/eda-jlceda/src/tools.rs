@@ -14,6 +14,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::EvidenceSource;
+use nexteda_plugin_sdk::changes::Changes;
 use nexteda_plugin_sdk::programs::ProgramWant;
 use nexteda_plugin_sdk::server::{Call, serve};
 use serde_json::{Value, json};
@@ -477,12 +478,14 @@ impl<'c, 'a> Host<'c, 'a> {
         cli.finish(result)
     }
 
-    /// The same for an edit, which gives what it did and the folder to keep.
+    /// The same for an edit, which gives what it did, for the model and for the user, and the
+    /// folder to keep.
     fn edit(
         &mut self,
-        work: impl FnOnce(&mut Adapter<'_>) -> Result<(Value, String)>,
+        work: impl FnOnce(&mut Adapter<'_>) -> Result<(Value, Changes, String)>,
     ) -> Result<Value> {
-        let (answer, changed) = self.with(work)?;
+        let (answer, told, changed) = self.with(work)?;
+        self.call.changes = Some(told);
         self.call.files_changed = vec![changed];
         Ok(answer)
     }
@@ -644,16 +647,24 @@ impl Visuals {
     }
 
     /// The edit is verified by now, so pictures that fail are a warning and do not undo it.
-    fn render_after(self, cli: &mut Adapter<'_>, project: &Project, answer: &mut Value) {
+    fn render_after(
+        self,
+        cli: &mut Adapter<'_>,
+        project: &Project,
+        answer: &mut Value,
+        told: &mut Changes,
+    ) {
         let after = match self.wanted.then(|| cli.render_visuals(project, "after")) {
             Some(Err(error)) => {
                 answer["visualsWarning"] = json!(format!(
                     "the edit is verified, but its picture could not be made: {error:#}"
                 ));
+                told.notes.push(format!("没有改后的图：{error:#}"));
                 None
             }
             after => after.and_then(Result::ok),
         };
+        crate::words::pictures(told, self.before.as_ref(), after.as_ref());
         answer["visuals"] = json!({ "before": self.before, "after": after });
         if self.wanted {
             answer["pathsRelativeToRunDir"] = json!(true);
@@ -674,9 +685,11 @@ fn apply_changes(args: &Value, host: &mut Host<'_, '_>) -> Result<Value> {
         let after = cli.apply(&mut project, &changes)?;
         let mut answer = about_board(cli, &project);
         answer["status"] = json!("verified");
-        answer["semanticDiff"] = json!(compute_semantic_diff(&before, &after));
-        visuals.render_after(cli, &project, &mut answer);
-        Ok((answer, project.changed()?))
+        let diff = compute_semantic_diff(&before, &after);
+        let mut told = crate::words::of_drawing(&diff, &Default::default(), Vec::new(), None);
+        answer["semanticDiff"] = json!(diff);
+        visuals.render_after(cli, &project, &mut answer, &mut told);
+        Ok((answer, told, project.changed()?))
     })
 }
 
@@ -715,16 +728,18 @@ fn apply_schematic(args: &Value, host: &mut Host<'_, '_>) -> Result<Value> {
         let mut answer = about_board(cli, &project);
         answer["status"] = json!("verified");
         answer["page"] = json!(project.page());
-        answer["semanticDiff"] = json!(compute_semantic_diff(
-            &before["snapshot"],
-            &after["snapshot"]
-        ));
-        answer["warnings"] = json!(plan.warnings());
+        let diff = compute_semantic_diff(&before["snapshot"], &after["snapshot"]);
         // The edit is verified: failing to list what is still open must not undo it.
-        answer["openEnds"] = crate::schematic::open_ends(&after)
+        let open = crate::schematic::open_ends(&after)
             .unwrap_or_else(|e| json!({ "error": format!("{e:#}") }));
-        visuals.render_after(cli, &project, &mut answer);
-        Ok((answer, project.changed()?))
+        let warned = plan.warnings().iter().map(|w| w.for_user.clone()).collect();
+        let beside = plan.beside_nets(&before, &after);
+        let mut told = crate::words::of_drawing(&diff, &beside, warned, Some(&open));
+        answer["semanticDiff"] = json!(diff);
+        answer["warnings"] = json!(plan.warning_texts());
+        answer["openEnds"] = open;
+        visuals.render_after(cli, &project, &mut answer, &mut told);
+        Ok((answer, told, project.changed()?))
     })
 }
 
@@ -753,7 +768,10 @@ fn apply_pcb(args: &Value, host: &mut Host<'_, '_>) -> Result<Value> {
         }
         answer["status"] = json!("verified");
         answer["newViolations"] = json!(new_violations);
-        answer["semanticDiff"] = json!(compute_semantic_diff(before.design(), after.design()));
+        let diff = compute_semantic_diff(before.design(), after.design());
+        let mut told =
+            crate::words::of_layout(&edit, &diff, &before, &after, new_violations.len())?;
+        answer["semanticDiff"] = json!(diff);
         answer["counts"] = json!({ "before": before.counts(), "after": after.counts() });
         answer["drcViolations"] =
             json!({ "before": before.violations(), "after": after.violations() });
@@ -761,8 +779,8 @@ fn apply_pcb(args: &Value, host: &mut Host<'_, '_>) -> Result<Value> {
         answer["evidence"] = json!(evidence::of_layout(after.violations(), &unrouted));
         answer["unrouted"] = unrouted;
         answer["warnings"] = json!(after.warnings()?);
-        visuals.render_after(cli, &project, &mut answer);
-        Ok((answer, project.changed()?))
+        visuals.render_after(cli, &project, &mut answer, &mut told);
+        Ok((answer, told, project.changed()?))
     })
 }
 

@@ -820,10 +820,10 @@ describe("窗口重载时一轮还在跑", () => {
     const w = world();
     w.send();
     const diff = {
-      applies: 1,
-      unchanged: false,
-      sections: [],
-      notes: [],
+      changes: [],
+      now: [],
+      untold: [],
+      missing: [],
       before: { name: "a.svg", mime: "image/svg+xml" as const, data: "QQ==" },
     };
     const card = { category: "native_eda_write" as const, action: "promote", summary: "写回" };
