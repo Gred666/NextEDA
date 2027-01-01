@@ -86,7 +86,8 @@ export function ChatPane({
             <DecisionCard
               key={asking.id}
               decision={asking}
-              shownBeside={state.figure?.id === asking.id}
+              // 首页上右边的图藏起来了，卡里要自己带着
+              shownBeside={!home && state.figure?.id === asking.id}
               notBefore={answered.current + 600}
               onDecide={(approved) => answer(asking.id, approved)}
             />

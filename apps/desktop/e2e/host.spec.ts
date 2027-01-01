@@ -1461,6 +1461,18 @@ test("图纸画布：大图分段准备，期间写「正在准备图纸」，�
   await app.close();
 });
 
+test("等你决定时去了首页：卡上自己带着改前改后的图", async () => {
+  const after = realSheet();
+  const { app, page } = await figurePending({ before: withoutParts(after, ["R7"]), after });
+  const card = pane(page).getByRole("region", { name: /写进你的工程/ });
+  await expect(card.locator("img")).toHaveCount(0);
+  // 右边的图藏起来了，不能让人看不到图就点同意
+  await page.getByRole("button", { name: "NextEDA 首页" }).click();
+  await expect(card.getByRole("img", { name: "改后的原理图渲染图" })).toBeVisible();
+  await shot(page, "decision-on-home");
+  await app.close();
+});
+
 test("决定卡：没有图的改动只写话，改完以后的状态单独一句", async () => {
   const { pluginsDir, hostBin } = fakeEda(userData);
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
