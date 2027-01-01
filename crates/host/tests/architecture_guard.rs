@@ -72,8 +72,13 @@ const FORBIDDEN_TRANSITIVE_NORMAL_DEPS: &[&str] = &[
     "h2",
     // The delivery ZIP is packed by `nexteda-pkg pack-zip`; tests may still unpack one.
     "zip",
+    "flate2",
+    "miniz_oxide",
+    "zopfli",
+    "crc32fast",
     "wasmi",
     "wasmtime",
+    "rusqlite",
     "libsqlite3-sys",
     "rten",
     "ort",
@@ -105,6 +110,8 @@ const FORBIDDEN_USE_PREFIXES: &[&str] = &[
     "keyring_core",
     "rpassword",
     "wasmi",
+    "rusqlite",
+    "zip",
     "rten",
 ];
 
