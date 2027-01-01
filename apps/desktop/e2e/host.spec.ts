@@ -1612,6 +1612,11 @@ test("第一次打开：没填密钥、没开项目，各有一句话和能点�
 test("插件都没授权：指引带到项目菜单里的「授权」，授权一个就不再提；嘉立创插件自己的页面说没装和怎么办", async () => {
   const pluginsDir = join(userData, "plugins");
   cpSync(join(PLUGINS, "eda-jlceda"), join(pluginsDir, "eda-jlceda"), { recursive: true });
+  // 跑测试的电脑上可能真装着嘉立创：让它找一个谁都没有的程序
+  const manifest = join(pluginsDir, "eda-jlceda", "nexteda-plugin.json");
+  const said = JSON.parse(readFileSync(manifest, "utf8"));
+  said.permissions.programs["lceda-pro"] = ["nexteda-e2e-not-installed"];
+  writeFileSync(manifest, JSON.stringify(said, null, 2));
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
   await expect(guide(page)).toContainText("有 1 个插件还没经你授权");
@@ -1632,7 +1637,7 @@ test("插件都没授权：指引带到项目菜单里的「授权」，授权�
   await openProjectMenu(page);
   await plugins(page).getByRole("button", { name: "打开「嘉立创EDA」" }).click();
   const status = inside(page, "嘉立创EDA");
-  // 跑测试的机器上没有嘉立创：真插件、真宿主去找，页面把原因说成人话
+  // 真插件、真宿主去找，找不到，页面把原因说成人话
   await expect(status.getByRole("heading", { name: "现在用不了" })).toBeVisible({ timeout: 60_000 });
   await expect(status.getByRole("status")).toContainText("没找到嘉立创EDA 专业版");
   await expect(status.locator("pre")).toBeHidden();
