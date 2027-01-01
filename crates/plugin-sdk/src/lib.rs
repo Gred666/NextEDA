@@ -234,6 +234,12 @@ pub fn app_version(text: &str) -> Option<[u32; 3]> {
     numbers.try_into().ok()
 }
 
+/// Whether version `a` of a plugin came before `b`. Authors may number as they like: two that are
+/// not numbers, or that only differ after the `-`, are not said to be in any order.
+pub fn came_before(a: &str, b: &str) -> bool {
+    matches!((app_version(a), app_version(b)), (Some(a), Some(b)) if a < b)
+}
+
 /// The version `value`, a plugin's manifest or its entry in a market, asks for (`minAppVersion`)
 /// when that is newer than this NextEDA. Looked at before the rest, which this one may not know.
 pub fn needs_newer_app(value: &serde_json::Value) -> Option<&str> {
@@ -936,6 +942,14 @@ mod tests {
         }
         assert!(app_version("0.10.0") > app_version("0.9.9"));
         assert_eq!(app_version("1.2.3-beta.1"), Some([1, 2, 3]));
+        assert!(came_before("0.9.9", "0.10.0") && !came_before("0.10.0", "0.9.9"));
+        for (a, b) in [
+            ("1.0.0", "1.0.0"),
+            ("1.0.0-beta", "1.0.0"),
+            ("spring", "2.0.0"),
+        ] {
+            assert!(!came_before(a, b) && !came_before(b, a), "{a} {b}");
+        }
     }
 
     #[test]

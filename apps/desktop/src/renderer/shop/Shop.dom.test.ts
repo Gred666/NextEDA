@@ -12,6 +12,7 @@ const entry = {
   description: "",
   badge: "没有人审过",
   update: false,
+  older: false,
   justReleased: false,
 };
 const state = (over: Partial<ShopState>): ShopState => ({
@@ -51,6 +52,18 @@ it("市场页：撤下的、要更新 NextEDA 的没有安装按钮，都说原�
   );
   expect(old).toContain("这是上次读到的，现在读不到：断网");
   expect(old).toContain("现在不从这个市场安装：签名过期");
+});
+
+it("维护者退回去的，按钮写「退回」，不说成更新", () => {
+  const mine = { id: "a.b", name: "甲", version: "1.1", description: "", badge: "" };
+  const plugins = [{ ...mine, unpacked: false, seeded: false, enabled: true, market: AT }];
+  const listed = { ...entry, id: "a.b", name: "甲", version: "1.0", update: true };
+  const shown = (over: object) =>
+    html(state({ plugins, markets: [{ location: AT, official: false, entries: [{ ...listed, ...over }] }] }));
+  expect(shown({ older: true })).toContain(">退回到 1.0<");
+  expect(shown({ older: true })).not.toContain("更新到");
+  expect(shown({ older: true, justReleased: true })).toContain("建议明天再退回");
+  expect(shown({})).toContain(">更新到 1.0<");
 });
 
 it("忙着时按钮都是灰的；助手没在运行时说清楚", () => {

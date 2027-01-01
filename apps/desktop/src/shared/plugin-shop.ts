@@ -58,6 +58,8 @@ export interface ShopEntry {
   badge: string;
   /** 装着的不是这一版 */
   update: boolean;
+  /** 比装着的旧：维护者退回去了 */
+  older: boolean;
   justReleased: boolean;
   /** 这个 NextEDA 太旧，要更新到这一版才能装 */
   needsApp?: string;
