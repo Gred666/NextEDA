@@ -55,6 +55,19 @@ export interface WorkerConfig {
   };
 }
 
+/** 插件画的板子（docs/插件规范.md「板子的图」），都是 SVG 原文，不可信，净化过才能放进页面 */
+export interface BoardDrawing {
+  /** 布好线的板子，一层一组 */
+  pcb?: string;
+  /** 成品板子的正面和反面 */
+  top?: string;
+  bottom?: string;
+  /** 阻焊颜色是不是用户选的 */
+  maskColorChosen: boolean;
+  /** 画的时候用的工程文件，和现在工程里的不一样了 */
+  edited?: true;
+}
+
 /** Worker 通过 `process.parentPort` 发给主进程的消息 */
 export type WorkerReport =
   | { type: "ready"; host: HostStatus }
@@ -455,6 +468,7 @@ export type ServerMessage =
   | ({ type: "models" } & ModelsReport)
   /** 能派哪些角色、哪些角色文件有问题；窗口接上时发，改了文件要重新打开项目才变 */
   | ({ type: "roles" } & RolesReport)
+  | { type: "drawing"; drawing: BoardDrawing }
   /** 助手做出了这个页面画得了的文件 */
   | { type: "page/show"; uri: string; result: PageResult }
   | { type: "page/opened"; uri: string; html?: string; error?: string }

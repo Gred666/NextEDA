@@ -27,6 +27,7 @@ import { AgentSession, secretRedactor, sessionUsage } from "./agent-session";
 import { authorizePlugin } from "./authorize";
 import { BoardFeed, type BoardMessage, boardOptions } from "./board";
 import { askedBy, type CardParts, diffOf } from "./diff-card";
+import { DrawingFeed } from "./drawing";
 import { exportBundle } from "./export-bundle";
 import { explainModelError } from "./model-errors";
 import { reportModels } from "./model-list";
@@ -107,6 +108,7 @@ async function createSession(
   hostStatus: HostStatus;
   board: BoardFeed | undefined;
   parts: PartsFeed;
+  drawing: DrawingFeed | undefined;
   pages: PluginPages | undefined;
   shop: PluginShop | undefined;
   roles: ServerMessage;
@@ -163,8 +165,10 @@ async function createSession(
   );
   // 插件的页面：助手做出来的文件，哪个页面画得了就交给它
   pages = rawHost ? new PluginPages(rawHost, send) : undefined;
-  // 助手的调用经过这两层；看板等别的用途仍用原来的连接
-  const host = rawHost && pages ? parts.wrap(pages.wrap(rawHost)) : undefined;
+  // PCB 页和外观页的图
+  const drawing = rawHost ? new DrawingFeed(rawHost, send) : undefined;
+  // 助手的调用经过这几层；看板等别的用途仍用原来的连接
+  const host = rawHost && pages && drawing ? parts.wrap(drawing.wrap(pages.wrap(rawHost))) : undefined;
   // 插件页：另起一个管理服务，助手碰不到它。没有项目也能用
   const manager = config.host;
   const shop =
@@ -270,6 +274,7 @@ async function createSession(
     const show = (message: BoardMessage) => {
       send({ type: "board", ...message });
       void parts.recheck();
+      void drawing?.recheck();
       const plugins = message.snapshot?.plugins;
       if (plugins) report({ type: "projectFiles", kinds: plugins.flatMap((p) => p.projectFiles ?? []) });
     };
@@ -296,6 +301,7 @@ async function createSession(
     hostStatus,
     board,
     parts,
+    drawing,
     pages,
     shop,
     roles: { type: "roles", ...roles.report },
@@ -311,7 +317,7 @@ async function main(): Promise<void> {
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const { session, hostStatus, board, parts, pages, shop, roles, exportTo, latestModels } =
+  const { session, hostStatus, board, parts, drawing, pages, shop, roles, exportTo, latestModels } =
     await createSession(config, send);
 
   parentPort.on("message", (event) => {
@@ -338,6 +344,8 @@ async function main(): Promise<void> {
     if (latest) port.postMessage({ type: "board", ...latest });
     const known = parts.latest();
     if (known) port.postMessage(known);
+    const drawn = drawing?.latest();
+    if (drawn) port.postMessage(drawn);
     void pages?.latest().then((shown) => {
       for (const message of shown) port.postMessage(message);
     });
