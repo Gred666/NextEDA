@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Post-install smoke verification gate for packaged NextEDA Windows builds.
 // Spawns `<installDir>/resources/nexteda-host.exe mcp` on a clean temporary project,
-// calls `plugins_list` until startup settles, and asserts every built-in `process` plugin
-// reaches `running` with zero warnings (confirming Node 26 --permission network denial).
+// calls `plugins_list` until startup settles, and asserts that every plugin the installer brings (`seed-cache/`)
+// is there and every one that runs reaches `running` with zero warnings (confirming Node 26 --permission network
+// denial). An installer staged without plugins is tried with those in `--plugins <dir>`.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOST_PROGRAMS } from "./stage-resources.mjs";
 
-const KNOWN_FLAGS = new Set(["--install-dir", "--timeout-ms", "--expect-ngspice"]);
+const KNOWN_FLAGS = new Set(["--install-dir", "--plugins", "--timeout-ms", "--expect-ngspice"]);
 
 function requireArgValue(argv, index, flag) {
   const val = argv[index + 1];
@@ -26,6 +27,9 @@ export function parseArgs(argv) {
     const a = argv[i];
     if (a === "--install-dir") {
       opts.installDir = requireArgValue(argv, i, a);
+      i++;
+    } else if (a === "--plugins") {
+      opts.pluginsDir = requireArgValue(argv, i, a);
       i++;
     } else if (a === "--timeout-ms") {
       opts.timeoutMs = Number(requireArgValue(argv, i, a));
@@ -55,33 +59,12 @@ function assertFileAsset(targetPath, label) {
   }
 }
 
-function assertDirAsset(targetPath, label) {
-  let st;
-  try {
-    st = fs.statSync(targetPath);
-  } catch (err) {
-    if (err && err.code === "ENOENT") {
-      throw new Error(`missing required installed asset (${label}): ${targetPath}`);
-    }
-    throw err;
-  }
-  if (!st.isDirectory()) {
-    throw new Error(`invalid installed asset (${label}, expected directory): ${targetPath}`);
-  }
-}
-
-function readExpectedInstalledPlugins(pluginsDir) {
-  const expected = [];
-  for (const entry of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
-    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
-    const manifestPath = path.join(pluginsDir, entry.name, "nexteda-plugin.json");
-    if (!fs.existsSync(manifestPath)) continue;
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    if (manifest.id) {
-      expected.push({ id: manifest.id, kind: String(manifest.kind ?? "").toLowerCase() });
-    }
-  }
-  return expected;
+function idsInFolder(pluginsDir) {
+  return fs
+    .readdirSync(pluginsDir)
+    .map((name) => path.join(pluginsDir, name, "nexteda-plugin.json"))
+    .filter((manifest) => fs.existsSync(manifest))
+    .map((manifest) => JSON.parse(fs.readFileSync(manifest, "utf8")).id);
 }
 
 /** Ids the installer brings in `seed-cache/`: the host installs them after it has started. */
@@ -97,7 +80,11 @@ function readSeededIds(resourcesDir) {
 function startHostMcp(command, argsPrefix, projectDir, pluginsDir, dataDir) {
   const child = spawn(
     command,
-    [...argsPrefix, "mcp", "--project", projectDir, "--plugins", pluginsDir, "--eager-plugins"],
+    [
+      ...argsPrefix,
+      ...["mcp", "--project", projectDir, "--eager-plugins"],
+      ...(pluginsDir ? ["--plugins", pluginsDir] : []),
+    ],
     {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
@@ -213,6 +200,9 @@ function startHostMcp(command, argsPrefix, projectDir, pluginsDir, dataDir) {
   return { request, notify, close, getStderr: () => stderrLog };
 }
 
+/** A pack is only files; anything else is started. */
+const runs = (p) => String(p.kind).toLowerCase() !== "pack";
+
 function extractPluginsList(callResp) {
   if (callResp.error) {
     throw new Error(`plugins_list JSON-RPC error: ${JSON.stringify(callResp.error)}`);
@@ -243,12 +233,11 @@ export async function verifyInstalled(opts) {
   const program = (name) => path.join(resourcesDir, process.platform === "win32" ? `${name}.exe` : name);
   const hostExe = program("nexteda-host");
   const nodeExe = path.join(resourcesDir, process.platform === "win32" ? "node.exe" : "node");
-  const pluginsDir = path.join(resourcesDir, "plugins");
+  const pluginsDir = opts.pluginsDir && path.resolve(opts.pluginsDir);
   const noticesFile = path.join(resourcesDir, "THIRD-PARTY-NOTICES.txt");
 
   for (const name of HOST_PROGRAMS) assertFileAsset(program(name), name);
   assertFileAsset(nodeExe, "bundled Node 26 runtime");
-  assertDirAsset(pluginsDir, "staged plugins directory");
   assertFileAsset(noticesFile, "THIRD-PARTY-NOTICES.txt");
 
   if (opts.expectNgspice) {
@@ -259,8 +248,10 @@ export async function verifyInstalled(opts) {
     assertFileAsset(path.join(resourcesDir, "programs", "ngspice", "docs", "COPYING"), "ngspice COPYING");
   }
 
-  const expectedInstalled = readExpectedInstalledPlugins(pluginsDir);
-  const seededIds = readSeededIds(resourcesDir);
+  const expectedIds = [...readSeededIds(resourcesDir), ...(pluginsDir ? idsInFolder(pluginsDir) : [])];
+  if (expectedIds.length === 0) {
+    throw new Error("this installer brings no plugins; try it with some: --plugins <dir>");
+  }
   const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "nexteda-install-smoke-")));
   const tmpProject = path.join(tmp, "project");
   fs.mkdirSync(tmpProject);
@@ -292,14 +283,14 @@ export async function verifyInstalled(opts) {
     while (true) {
       const resp = await client.request("tools/call", { name: "plugins_list", arguments: {} }, remainingMs());
       plugins = extractPluginsList(resp);
-      const processPlugins = plugins.filter((p) => String(p.kind).toLowerCase() === "process");
+      const processPlugins = plugins.filter(runs);
       const anyStarting = processPlugins.some((p) => !p.process || p.process.state === "starting");
-      const missing = seededIds.filter((id) => !plugins.some((p) => p.id === id));
+      const missing = expectedIds.filter((id) => !plugins.some((p) => p.id === id));
       if (!anyStarting && missing.length === 0) break;
       // Time for one more look has to be left, or a late answer would hide what is missing.
       if (deadline - Date.now() < 2 * POLL_MS) {
         if (missing.length > 0) {
-          throw new Error(`the host did not install from seed-cache: ${missing.join(", ")}`);
+          throw new Error(`these plugins did not appear: ${missing.join(", ")}`);
         }
         throw new Error(
           `timed out waiting for process plugins to finish starting: ${JSON.stringify(processPlugins)}`,
@@ -309,18 +300,7 @@ export async function verifyInstalled(opts) {
     }
     const pluginsStartedMs = sinceSpawn();
 
-    const reportedById = new Map(plugins.map((p) => [p.id, p]));
-    for (const exp of expectedInstalled) {
-      if (!reportedById.has(exp.id)) {
-        throw new Error(`missing expected installed plugin in plugins_list: ${exp.id}`);
-      }
-    }
-
-    const processPlugins = plugins.filter((p) => String(p.kind).toLowerCase() === "process");
-    if (processPlugins.length === 0) {
-      throw new Error("expected at least one built-in process plugin in installed resources/plugins");
-    }
-
+    const processPlugins = plugins.filter(runs);
     const failures = [];
     for (const p of processPlugins) {
       const st = p.process;

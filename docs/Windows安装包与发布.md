@@ -9,7 +9,7 @@
 ### 1.1 目标
 
 让普通 Windows 11 x64 用户无需安装 Rust、Node.js 或手动配置环境变量，下载并运行单个 NSIS 安装包即可开箱使用完整 NextEDA v2：
-1. 安装包完整内置：`nexteda-host.exe`、它用来存取服务密钥的 `nexteda-cred.exe` 和安装插件的 `nexteda-pkg.exe`（#595）、全部宿主同目录原生插件可执行文件（当前 `nexteda-eda-jlceda.exe`，自动兼容后续新增的原生插件 `.exe`）、官方未修改的 **Node 26 LTS** `node.exe`（保留 OpenJS Foundation Authenticode 签名）、精简暂存且通过 `nexteda-host.exe plugins` 校验的全部内置插件目录 `resources/plugins/`、汇总第三方许可证声明 `THIRD-PARTY-NOTICES.txt`；
+1. 安装包完整内置：`nexteda-host.exe` 和它启动的几个程序（见 3.1）、官方未修改的 **Node 26 LTS** `node.exe`（保留 OpenJS Foundation Authenticode 签名）、签了名的插件 `resources/seed-cache/`（3.5 节）、汇总第三方许可证声明 `THIRD-PARTY-NOTICES.txt`；
 2. 建立可重复、可审计的 GitHub Actions 发布流水线（`.github/workflows/release.yml`），支持 tag `v*` 自动发布与 `workflow_dispatch` 预演，产出 NSIS 安装包、`SHA256SUMS.txt` 与变更说明，并在干净 Windows Runner 上自动跑安装后烟雾校验。
 
 ### 1.2 对照 `origin/main`（`27a4f44`）的事实核实
@@ -58,9 +58,9 @@
 |---|---|---|---|
 | Electron 45.6.1 运行时 + `app.asar`（含 4.6 MB `agent-worker.js`） | ~280–310 MB（估算，本机未装 Electron dist） | ~95–110 MB | `docs/桌面端.md` 实测 `agent-worker.js` 4.6 MB；Electron 45 x64 典型体量（**实测待 CI 出包**） |
 | 官方 Node 26.15.1 `node.exe` | **95.87 MiB（实测 HTTP HEAD）** | ~25 MB（`docs/原理图审查规则包.md` §2.4 LZMA 估算） | `nodejs.org/dist/v26.15.1/win-x64/node.exe` |
-| Rust Release 二进制（`nexteda-host.exe` 等） | 约 15–22 MB（待 release 编译实测；建议 Cargo release 开 `strip = "symbols"` 减重）。手册、仿真、嘉立创插件编成 WASM（8.1 MB、0.6 MB、2.6 MB），在 `resources/plugins/` 里 | ~5–8 MB | 待 CI release 编译实测 |
+| Rust Release 二进制（`nexteda-host.exe` 等） | 约 15–22 MB（待 release 编译实测；建议 Cargo release 开 `strip = "symbols"` 减重）。手册、仿真、嘉立创插件编成 WASM（8.1 MB、0.6 MB、2.6 MB），在 `resources/seed-cache/` 里 | ~5–8 MB | 待 CI release 编译实测 |
 | 伴随原生运行库（与最终架构对齐）：**零 `pdfium.dll`**（#252 已改为纯 Rust PDF 解析，免 C++ DLL）；#256 随包精简 `ngspice-47` 批处理运行库（仅保留 `bin/ngspice_con.exe` + 3 个运行 DLL + `lib/ngspice/*.cm` + `share/ngspice/scripts/` + `docs/COPYING`，显式排除 CC-BY-SA 手册 PDF 与 `examples/`） | `pdfium.dll` **0 B（已取消）**；`ngspice-47_64.7z` 官方压缩包实测 **13,814,879 B**，精简展开约 19.23 MB；对应源码 `ngspice-47.tar.gz` 实测 **13,105,136 B**（随同 Release 单独上传，不进安装包） | `ngspice-47` ~6 MB | 2026-12-20 SourceForge 实测 SHA-256 锁定 |
-| 精简暂存的 `resources/plugins/`（含 #254/#253/#257 纯包与零依赖 Node `.mjs` 插件） | **0.53 MB**（当前 3 插件实测；含 #254/#253/#257 预计 < 1.5 MB） | < 0.4 MB | 2.2 节实测 |
+| `resources/seed-cache/` 里不是 WASM 的插件（规则包、Node `.mjs`） | **0.53 MB**（当时 3 个插件实测；全部预计 < 1.5 MB） | < 0.4 MB | 2.2 节实测 |
 | **预期 NSIS 单文件安装包总计** | ~395–450 MB 安装后占用（零 `pdfium.dll`，含精简 `ngspice-47`） | **约 125–150 MB（估算，未验证）** | 实测精确体积将在首次 CI `release.yml` 预演后回填 `docs/验收表.md` |
 
 关于安装器技术选型：仓库 `apps/desktop/electron-builder.yml` 与 `package.json` 已选定 `electron-builder` 26.18.0 + NSIS（`perMachine: false`，用户级静默/向导安装，见决策 D25/D26），成熟度高且无需引入 WiX/MSI 工具链，**沿用现有 NSIS 方案**，仅补齐 `extraResources`、压缩级别（`compression: maximum`）与自定义卸载/安装体验选项。
@@ -81,14 +81,11 @@
 │   ├── nexteda-run.exe                # 代插件起电脑上的程序（#579），由同目录的宿主启动
 │   ├── nexteda-device.exe             # 代插件连仪器（#579），由同目录的宿主启动
 │   ├── node.exe                       # 官方 Node 26 LTS（保留 OpenJS 签名，SHA-256 钉死）
-│   ├── nexteda-eda-jlceda.exe         # 嘉立创 CLI 适配器（自动按 manifest bare entry 收集）
 │   ├── programs/ngspice/              # 插件要用时由宿主代起的程序：精简 ngspice-47 批处理运行库（含 docs/COPYING，无手册 PDF 与 examples）
-│   ├── THIRD-PARTY-NOTICES.txt        # 汇总 NextEDA / Node / Electron / ngspice-47（含对应源码包指引）/ 全部暂存插件声明 / 打进应用的 npm 包与编进可执行文件的 Rust crate
-│   └── plugins/
-│       ├── eda-jlceda/                # 仅 nexteda-plugin.json + templates/v1/* (68.7 KB)
-│       ├── pack-jlceda-basics/        # 仅 nexteda-plugin.json + files (2.4 KB)
-│       ├── review-schematic/          # nexteda-plugin.json + 全部 38 项 files (460.3 KB)
-│       └── <mfg-check / impedance-check / ...>/
+│   ├── THIRD-PARTY-NOTICES.txt        # 汇总 NextEDA / Node / Electron / ngspice-47（含对应源码包指引）/ 带来的插件声明 / 打进应用的 npm 包与编进可执行文件的 Rust crate
+│   └── seed-cache/                    # 签了名的插件，第一次打开工程时装进用户目录（3.5 节）；没有别的插件目录
+│       ├── trust-roots.json
+│       └── packages/<id>/、<id>.endorsement.json
 └── Uninstall NextEDA.exe
 ```
 
@@ -97,9 +94,9 @@
 单一可测试 Node 脚本，输入 `--target-dir <cargo-release-dir> --out <apps/desktop/.stage/resources> [--node-cache <dir>]`：
 1. **锁定 Node 26 LTS**：读取 `apps/desktop/scripts/node-runtime.json`（固定 `{ version: "v26.15.1", url, sha256, minMajor: 26 }`），下载/命中缓存后强制核对 SHA-256、Windows `Get-AuthenticodeSignature`（OpenJS Foundation）以及 `node.exe --permission -e "require('net').connect(9,'127.0.0.1')"` 必报 `ERR_ACCESS_DENIED`；
 2. **复制宿主二进制**：复制 `nexteda-host.exe`、`nexteda-cred.exe`、`nexteda-pkg.exe`、`nexteda-wasm.exe`、`nexteda-run.exe` 和 `nexteda-device.exe`，并校验非空且 `--version` 退出码为 0；
-3. **白名单暂存插件 + 自动发现原生插件 `.exe`**：遍历仓库根 `plugins/*`，只复制 `nexteda-plugin.json` 与 `manifest.files` 声明的普通文件（拒绝符号链接与 `..`），自动识别全部裸名 `entry` 并从 `target/release/<entry>.exe` 复制到暂存根与 `nexteda-host.exe` 同目录；
-4. **宿主权威验签**：直接执行 `<staged>/nexteda-host.exe plugins <staged>/plugins`，断言退出码为 0 且输出包含所有预期插件 ID；
-5. **生成 `THIRD-PARTY-NOTICES.txt`**：汇总各插件的 `LICENSE`、`NOTICE`、Node.js MIT 许可与 Electron/Chromium 声明入口（满足 `docs/原理图审查规则包.md` §3.6 要求）。另由 `scripts/third-party.mjs` 列出打进 `app.asar` 的 npm 包（`apps/desktop/src` 运行时导入的包、它导入的工作区包的依赖，以及这些包的依赖，按 pnpm 实际装的版本）和编进 `nexteda-host`、`nexteda-cred`、`nexteda-pkg` 与各裸名插件可执行文件的 Rust crate（`cargo metadata --filter-platform x86_64-pc-windows-msvc`，只算普通依赖；过程宏 crate 是普通依赖，生成的代码编进了程序，连同它的依赖一起列），每个包一行（名称、版本、许可），相同的许可原文只印一次。任何一个包既没写许可、也没带许可文件，暂存直接失败；`--skip-third-party` 只给开发时用，生成的声明会写明「NOT LISTED，不能发布」。
+3. **带上签了名的插件**：`--seed-cache <文件夹>` 整个抄进 `seed-cache/`，里面缺了签名、多了东西、有链接都不收；`--same-as target/plugins` 要求仓库里的插件一个不少、版本一样。`--without-plugins` 一个都不带，只用来试安装包；两个都不写就报错，不会悄悄做出一个没有插件的；
+4. **真装一遍**：用暂存好的 `nexteda-pkg.exe` 在空的数据目录里把它们装上，少装一个就失败；
+5. **生成 `THIRD-PARTY-NOTICES.txt`**：汇总各插件的 `LICENSE`、`NOTICE`、Node.js MIT 许可与 Electron/Chromium 声明入口（满足 `docs/原理图审查规则包.md` §3.6 要求）。另由 `scripts/third-party.mjs` 列出打进 `app.asar` 的 npm 包（`apps/desktop/src` 运行时导入的包、它导入的工作区包的依赖，以及这些包的依赖，按 pnpm 实际装的版本）和编进 `nexteda-host` 等几个程序的 Rust crate（`cargo metadata --filter-platform x86_64-pc-windows-msvc`，只算普通依赖；过程宏 crate 是普通依赖，生成的代码编进了程序，连同它的依赖一起列），每个包一行（名称、版本、许可），相同的许可原文只印一次。任何一个包既没写许可、也没带许可文件，暂存直接失败；`--skip-third-party` 只给开发时用，生成的声明会写明「NOT LISTED，不能发布」。
 
 ### 3.3 `apps/desktop/electron-builder.yml` 与 `package.json` 改动范围
 
@@ -113,7 +110,7 @@
   ```
 - `apps/desktop/package.json` 新增脚本：
   - `"stage:win"`: `"node scripts/stage-resources.mjs --target-dir ../../target/release --out .stage/resources"`
-  - `"dist:win"`: `"pnpm run stage:win && electron-vite build && electron-builder --win nsis --x64 --publish never"`
+  - `"dist:win"`: `"pnpm run stage:win --without-plugins && electron-vite build && electron-builder --win nsis --x64 --publish never"`
   - `"verify:stage"`: `"node --test scripts/stage-resources.test.mjs"`
 - 补充 `.gitignore` 忽略 `apps/desktop/.stage/`（遵循 `.gitignore` 只增不删规则）。
 
@@ -123,27 +120,27 @@
 
 | 阶段 | 执行动作（`runs-on: windows-latest`） | 门禁 / 产物 |
 |---|---|---|
-| 1. 工具链与全量编译 | `cargo build --release --locked --workspace`（编译 `nexteda-host`、`nexteda-eda-jlceda` 及工作区所有新增 Rust 插件） | 编译成功 |
-| 2. 暂存与供应链核验 | `pnpm -C apps/desktop run stage:win`（含 Node 26 SHA-256 + OpenJS 签名 + `--permission` 断网实测 + `nexteda-host.exe plugins` 全量校验） | 任一校验失败直接中断发布 |
+| 1. 工具链与全量编译 | `cargo build --release --locked --workspace`，再用 `scripts/build-plugins.mjs` 拼出仓库里的插件 | 编译成功 |
+| 2. 暂存与供应链核验 | `pnpm -C apps/desktop run stage:win`（Node 26 SHA-256 + OpenJS 签名 + `--permission` 断网实测）。正式发布先从官方市场取签了名的插件；预演不带插件 | 任一校验失败直接中断发布 |
 | 3. 桌面构建与打 NSIS 包 | `pnpm -C apps/desktop build` → `electron-builder --win nsis --x64 --publish never` | `NextEDA Setup <ver>.exe` |
-| 4. 干净环境安装后烟雾校验 | 在同一干净 Windows Runner 上静默安装（`/S`）到临时目录 → 检查 `resources/` 全部文件存在 → 用安装目录内的 `nexteda-host.exe mcp --project <tmp> --plugins <inst>/resources/plugins` 发起真实 stdio MCP `initialize` + `plugins_list`，断言所有 Node 插件（`review-schematic` 等）的 `process.state == "running"` 且无 `warning`、`eda-jlceda` 的 `process.state == "running"` → 卸载并确认清理干净 | **硬门禁**：任一内置插件非 `running` 则阻断发布 |
+| 4. 干净环境安装后烟雾校验 | 在同一干净 Windows Runner 上静默安装（`/S`）到临时目录 → 检查 `resources/` 全部文件存在 → 用安装目录内的 `nexteda-host.exe mcp` 发起真实 stdio MCP `initialize` + `plugins_list`，断言带来的插件一个不少、能运行的都是 `running` 且无 `warning`（预演用 `--plugins target/plugins` 拿刚编的来试） → 卸载并确认清理干净 | **硬门禁**：任一插件不在或没跑起来就不发布 |
 | 5. 校验和与 GitHub Release | 生成 `SHA256SUMS.txt`；仅在 `refs/tags/v*` 时通过 `softprops/action-gh-release`（或 `gh release create`）自动发布 Release（附安装包、`SHA256SUMS.txt`、自动生成的变更说明与未签名 SmartScreen 提示） | Release 资产上传；`workflow_dispatch` 仅上传 Actions Artifact |
 
-### 3.5 带签名插件的安装包（#586）
+### 3.5 安装包里的插件（#586、#615）
 
-默认的安装包把自带插件放在 `resources/plugins/`，跟着应用走，不能单独更新、卸载。`--seed-cache` 换一种放法：能移植的插件签了名放在 `resources/seed-cache/`，第一次打开工程时装上，之后和市场装的一样。
+安装包只带签了名的插件，放在 `resources/seed-cache/`，第一次打开工程时装进用户目录，之后和从市场装的一样：能停、能卸、能更新，每个工程第一次用要授权。它们来自官方市场，不从源码直接放进去：
 
 ```powershell
 cargo build --release --locked --workspace
-node scripts/package-official-plugins.mjs --out dist/official --sign-bin target/release/nexteda-pkg.exe --official-key <官方密钥文件> --trust-roots <trust-roots.json>
-pnpm -C apps/desktop run stage:win --seed-cache ../../dist/official/seed-cache
+target/release/nexteda-pkg.exe plugin collect dist/seed-cache     # 从官方市场取；--market <仓库的本地副本> 可以换地方
+pnpm -C apps/desktop run stage:win --seed-cache ../../dist/seed-cache
 ```
 
-- 放进 `seed-cache/` 的插件不再放进 `plugins/`，两处不会各有一份。版本和源码不一样、源码里没有、要用宿主旁边程序的，暂存直接失败。
-- 暂存的最后一步用暂存好的 `nexteda-pkg.exe` 在空的数据目录里真装一遍，少装一个就失败。只认程序里钉的根公钥签的，别的密钥签的过不了，不会发出去一个装不上插件的。
-- `verify-installed.mjs` 等 `seed-cache/` 里的插件都出现、都能启动才算过。
-- 装上的插件和市场装的一样，每个工程第一次用要授权；放在 `plugins/` 里的不用。
-- 6 个原生插件仍然自带，等 #615。所以没有「不带任何插件」的安装包。
+- `plugin collect` 只收 NextEDA 自己签的，每一个都按安装的规矩核对，有一个取不到就整个失败。厂商和社区的留在市场里，用户自己点。
+- 所以发新版的顺序是：先给插件签名、发布到官方市场（[插件市场](插件市场.md)），再打标签。签名要用私钥，只有用户能做。
+- 只认程序里钉的根公钥，别的密钥签的过不了，不会发出去一个装不上插件的。
+- `verify-installed.mjs` 等它们都出现、都能启动才算过。
+- 没有签名也能试安装包：`stage:win --without-plugins`，装好后用 `verify-installed.mjs --plugins target/plugins` 拿刚编的插件试。`release.yml` 的预演就是这样。
 
 ### 3.6 与 Claude Code（`apps/desktop/src`）的协同需求
 
@@ -179,6 +176,8 @@ pnpm -C apps/desktop run stage:win --seed-cache ../../dist/official/seed-cache
 | 4 | 「首次启动探测嘉立创专业版并给出指引」归属 | **采用：由 Claude Code 在 `apps/desktop/src` 侧补齐 UI**；#293 严格不修改 `apps/desktop/src/`，聚焦打包、暂存、合规、发布流水线与安装后 `plugins_list` 验收 | 越界修改 `apps/desktop/src` | 严格遵守分工边界，避免与 Claude Code 的桌面端分支冲突 |
 
 ## 6. 实现记录
+
+下面是 2026-12-20 的记录，插件的部分已经改了（2026-12-31，#615）：不再有 `resources/plugins/` 和插件自己的 `.exe`，现在的做法看 3.2 和 3.5。
 
 - **锁定运行时元数据（2026-12-20 实查实算）**：
   - `apps/desktop/scripts/node-runtime.json`：锁定官方 Node `v26.15.1`（`https://nodejs.org/dist/v26.15.1/win-x64/node.exe`，`100,523,336 B`，SHA-256 `b1ace379282a421fdd144e7b4b6870bec23daba268f8919e3405b307d7c5500e`，`minMajor: 26`）。
@@ -249,7 +248,7 @@ pnpm -C apps/desktop run stage:win --seed-cache ../../dist/official/seed-cache
 3. 启动 NextEDA。预期出现首页和「开始之前」指引。
 4. 右上角齿轮「模型与密钥」里填自己的 API 密钥（不要截到密钥）。
 5. 打开一个新建的空文件夹。预期默认只读。
-6. 在项目菜单里看插件状态。预期内置插件都在，进程插件都是运行中。
+6. 在项目菜单里看插件状态。正式的安装包：带来的插件都在，没有一个报错（用到才启动，所以多数是没在运行）；预演的没有插件，先在「插件」页里装。
 7. 装了嘉立创专业版的话，看指引有没有认出它和版本。
 8. 发一句“列出可用的插件”。预期有回答；这是第一次用真实模型，回答不对也照实记下。
 9. 在“应用和功能”里卸载。预期安装目录里不再有 `NextEDA.exe`。

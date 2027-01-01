@@ -87,6 +87,6 @@ it("我的：安装包带来的和自己装的一样能停、能卸；没有装�
   };
   expect(shown(mine({ from: "D:/a" }))).toEqual(["自己加的", "重新取一次", "卸载", "使用「甲」"]);
   expect(shown(mine({ market: AT }))).toEqual(["市场装的", "卸载", "使用「甲」"]);
-  expect(shown(mine({ seeded: true }))).toEqual(["安装包带来的", "卸载", "使用「甲」"]);
+  expect(shown(mine({ seeded: true, market: AT }))).toEqual(["安装包带来的", "卸载", "使用「甲」"]);
   expect(shown(mine({ unpacked: true }))).toEqual(["没有装，直接从文件夹运行"]);
 });

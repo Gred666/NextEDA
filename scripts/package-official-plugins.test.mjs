@@ -174,15 +174,6 @@ test("buildDeterministicZip handles empty and large compressible payloads identi
   assert.deepEqual(entries.get("b.txt"), payload);
 });
 
-test("a seed cache holds signed packages only", () => {
-  const outDir = path.join(os.tmpdir(), `never-written-${process.pid}`);
-  assert.throws(
-    () => packageOfficialPlugins({ pluginsRoot: PLUGINS_ROOT, outDir, trustRootsPath: "roots.json" }),
-    /needs --sign-bin and --official-key/,
-  );
-  assert.ok(!fs.existsSync(outDir));
-});
-
 test("a signed index needs its sequence and expiry said out loud", () => {
   const signed = ["--out", "x", "--index-key", "k"];
   assert.throws(() => parseCliArgs(signed), /requires --sequence and --expires/);

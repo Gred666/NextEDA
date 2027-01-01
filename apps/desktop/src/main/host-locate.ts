@@ -1,4 +1,5 @@
-// 找工程宿主程序和插件目录。开发时在仓库的 target/debug 和 target/plugins 下（后者由 scripts/build-plugins.mjs 拼出来）；安装包把它们放进 resources。
+// 找工程宿主程序。安装包把它放进 resources；开发时在仓库的 target/debug 下，另外直接运行 target/plugins 里的插件（scripts/build-plugins.mjs 拼出来的），
+// 安装包里的插件都是装上的，没有这样的文件夹。
 // NEXTEDA_HOST_BIN / NEXTEDA_PLUGINS_DIR / NEXTEDA_DATA_DIR 能覆盖，给测试用。
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -30,9 +31,9 @@ export function locateHost(options: {
     : [join(repo, "target", "debug", exe), join(repo, "target", "release", exe)];
   const bin = options.env.NEXTEDA_HOST_BIN?.trim() || candidates.find(exists);
   if (!bin || !exists(bin)) return undefined;
+  const built = join(repo, "target", "plugins");
   const pluginsDir =
-    options.env.NEXTEDA_PLUGINS_DIR?.trim() ||
-    [join(options.resourcesPath, "plugins"), join(repo, "target", "plugins")].find(exists);
+    options.env.NEXTEDA_PLUGINS_DIR?.trim() || (!options.packaged && exists(built) ? built : undefined);
   const dataDir = options.env.NEXTEDA_DATA_DIR?.trim();
   return { bin, ...(pluginsDir ? { pluginsDir } : {}), ...(dataDir ? { dataDir } : {}) };
 }

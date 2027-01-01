@@ -230,8 +230,8 @@ pnpm -C apps/desktop exec playwright test
 - 图纸画布的帧时间只在设了 `NEXTEDA_PERF=1` 时量（单独跑）：`NEXTEDA_PERF=1 pnpm -C apps/desktop exec playwright test e2e/host.spec.ts -g 帧时间`。
 - `e2e/agent-worker.spec.ts` 起一个本机假的 Anthropic 网关（`e2e/gateway.ts`，真 SSE），用环境变量把 Worker 指过去；用例直接经预加载桥和 MessagePort 驱动 Worker。杀 Worker 用 `process.kill`。
 - 关了 fuses（`runAsNode` 等，同 `electron-builder.yml`）的 Electron 上，Playwright 的 `electron.launch` 起不来（它靠 `--inspect`），要用 `--remote-debugging-port` 加 `connectOverCDP` 手动验，做法见 [docs/桌面端.md](桌面端.md)「验证」。
-- Windows 资源暂存与合规单测（#259，已接入 `ci-desktop`）：`pnpm -C apps/desktop run verify:stage`（验证 Node 26 LTS / `ngspice-47` 锁定 SHA-256、插件清单白名单暂存与 1 字节篡改拦截、裸名 `.exe` 自动发现与缺件拒绝、路径穿越拒绝、精简 `ngspice-47` 排除 CC-BY-SA 手册并保留 `COPYING` 及 `THIRD-PARTY-NOTICES.txt` 生成）。
-- Windows NSIS 发布与干净安装烟雾流水线（`.github/workflows/release.yml`）：支持 `workflow_dispatch`（`dry_run: true`）预演与 `v*` 标签正式发布，在 `windows-latest` 上自动执行静默安装 `/S` → `node apps/desktop/scripts/verify-installed.mjs --install-dir <inst> --expect-ngspice`（核验所有内置 `process` 插件 `running` 且零告警）→ 静默卸载 → 输出 `SHA256SUMS.txt` 并同 Release 上传 `ngspice-47.tar.gz` 对应源码包。
+- Windows 资源暂存与合规单测（#259，已接入 `ci-desktop`）：`pnpm -C apps/desktop run verify:stage`（验证 Node 26 LTS / `ngspice-47` 锁定 SHA-256、只带签了名的插件、缺签名或多东西就拒绝、仓库里的插件一个不能少、精简 `ngspice-47` 排除 CC-BY-SA 手册并保留 `COPYING` 及 `THIRD-PARTY-NOTICES.txt` 生成）。
+- Windows NSIS 发布与干净安装烟雾流水线（`.github/workflows/release.yml`）：支持 `workflow_dispatch`（`dry_run: true`）预演与 `v*` 标签正式发布，在 `windows-latest` 上自动执行静默安装 `/S` → `node apps/desktop/scripts/verify-installed.mjs --install-dir <inst> --expect-ngspice`（带来的插件一个不少、都 `running` 且零告警；预演不带插件，加 `--plugins target/plugins`）→ 静默卸载 → 输出 `SHA256SUMS.txt` 并同 Release 上传 `ngspice-47.tar.gz` 对应源码包。
 
 ## 四、TS/Node Agent 运行时（`ci-agent`）
 

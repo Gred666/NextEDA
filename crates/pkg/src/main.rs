@@ -58,6 +58,10 @@ fn main() -> Result<()> {
         ["plugin", "seed", dir, "--plugins", folder] => {
             seed_plugins(&PathBuf::from(dir), Some(PathBuf::from(folder)))
         }
+        ["plugin", "collect", out] => collect_plugins(None, &PathBuf::from(out)),
+        ["plugin", "collect", out, "--market", from] => {
+            collect_plugins(Some(from), &PathBuf::from(out))
+        }
         ["plugin", "test", dir] => test_plugin(&PathBuf::from(dir), 60),
         ["plugin", "test", dir, "--timeout-secs", secs] => {
             let secs = secs.parse().ok().filter(|s| *s > 0);
@@ -66,7 +70,7 @@ fn main() -> Result<()> {
         }
         ["plugin", rest @ ..] if let Some(done) = nexteda_pkg::endorsement::cli::run(rest) => done,
         _ => bail!(
-            "usage: nexteda-pkg --version | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> [--root-pubkey <hex>] | market-refresh | plugin seed <seed-cache-dir> [--plugins <dir>] | fetch-check <url> | fetch-https --url <url> --max-bytes <n> --timeout-secs <n> | web-call <scope> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | {}",
+            "usage: nexteda-pkg --version | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> [--root-pubkey <hex>] | market-refresh | plugin seed <seed-cache-dir> [--plugins <dir>] | plugin collect <new-seed-cache-dir> [--market <folder|file|https url>] | fetch-check <url> | fetch-https --url <url> --max-bytes <n> --timeout-secs <n> | web-call <scope> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | {}",
             nexteda_pkg::endorsement::cli::USAGE
         ),
     }
@@ -107,6 +111,27 @@ fn seed_plugins(seed_dir: &std::path::Path, folder: Option<PathBuf>) -> Result<(
     if !report.failed.is_empty() {
         bail!("{} package(s) were not installed", report.failed.len());
     }
+    Ok(())
+}
+
+/// For whoever builds an installer: what it brings along, out of NextEDA's own market or a copy of
+/// it, and print what that is.
+fn collect_plugins(market: Option<&str>, out: &std::path::Path) -> Result<()> {
+    let data_dir = tempfile::tempdir()?;
+    let official = nexteda_pkg::market::official();
+    let installer = nexteda_pkg::plugin_install::Installer {
+        data_dir: data_dir.path(),
+        beside: &[],
+        cancelled: &|| false,
+        allow_this_computer: false,
+        pinned_roots: PINNED_ROOTS,
+        official: &official,
+    };
+    let from = market.or(official.first().map(String::as_str));
+    let from =
+        from.ok_or_else(|| anyhow::anyhow!("--market is needed: there is no official one"))?;
+    let collected = nexteda_pkg::seed_cache::collect(&installer, from, out)?;
+    println!("{}", serde_json::to_string_pretty(&collected)?);
     Ok(())
 }
 

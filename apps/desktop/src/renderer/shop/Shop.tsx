@@ -273,7 +273,7 @@ export function Mine({ state, busy, act, wanted }: Tab) {
                       <h3>{p.name}</h3>
                       <p className={styles.quiet}>{p.description}</p>
                       <p className={styles.quiet}>
-                        {[p.version, p.badge, !p.market && !p.seeded && p.from && `来自 ${p.from}`]
+                        {[p.version, p.badge, !p.market && p.from && `来自 ${p.from}`]
                           .filter(Boolean)
                           .join(" · ")}
                       </p>
@@ -285,7 +285,7 @@ export function Mine({ state, busy, act, wanted }: Tab) {
                     {!p.unpacked && (
                       <span className={styles.actions}>
                         {newer && <Update entry={newer} busy={busy} act={act} />}
-                        {!p.market && !p.seeded && (
+                        {!p.market && (
                           <button
                             type="button"
                             className={styles.link}

@@ -31,7 +31,7 @@ describe("locateHost", () => {
 
   it("安装包只认 resources 里的，不去找仓库路径", () => {
     const bin = join("C:", "app", "resources", "nexteda-host.exe");
-    expect(locateHost({ ...base, packaged: true, exists: has(bin, debugBin) })).toEqual({ bin });
+    expect(locateHost({ ...base, packaged: true, exists: has(bin, debugBin, plugins) })).toEqual({ bin });
     expect(locateHost({ ...base, packaged: true, exists: has(debugBin) })).toBeUndefined();
   });
 

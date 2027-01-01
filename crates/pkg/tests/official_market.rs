@@ -7,8 +7,10 @@ use anyhow::{Result, anyhow};
 use common::web::Website;
 use common::{Keepers, zipped};
 use nexteda_host::trust::{PINNED_ROOTS, Roots};
+use nexteda_host::user_plugins::read_state;
 use nexteda_pkg::market::{self, Market, sign_index};
 use nexteda_pkg::plugin_install::Installer;
+use nexteda_pkg::seed_cache::{collect, seed};
 use nexteda_plugin_sdk::endorsement::EndorsementTier;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -238,5 +240,83 @@ fn it_can_be_removed_and_taken_back() -> Result<()> {
         by_hand.to_string(),
     )?;
     assert_eq!(added(&installer), official);
+    Ok(())
+}
+
+#[test]
+fn what_an_installer_brings_is_what_we_signed_and_follows_our_market() -> Result<()> {
+    let (site, keepers, work) = (Website::open(), Keepers::new(), tempdir()?);
+    let (official, pinned) = ([site.address()], [keepers.root.pubkey_hex()]);
+    let list = |sequence: u64, version: &str| {
+        let mut entries = Vec::new();
+        for (id, role, key) in [
+            ("nexteda.basics", "nexteda-official", &keepers.ours),
+            ("jlceda.rules", "jlceda-official", &keepers.vendor),
+        ] {
+            let (zip, mut entry) = zipped(id, id, version, "# x\n");
+            entry["source"] = json!(format!("{id}-{version}.zip"));
+            site.put(&format!("/{id}-{version}.zip"), zip);
+            keepers.endorse(role, key, &mut entry);
+            entries.push(entry);
+        }
+        publish(&site, &keepers, sequence, &entries, json!([]));
+    };
+    let builds = |name: &str| {
+        let data = tempdir()?;
+        let out = work.path().join(name);
+        let done = collect(
+            &installer(data.path(), &pinned, &official),
+            &official[0],
+            &out,
+        )?;
+        anyhow::Ok((out, done))
+    };
+    list(1, "1.0.0");
+    let (first, done) = builds("first")?;
+    let ids: Vec<_> = done.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["nexteda.basics"],
+        "others are one click away in the market"
+    );
+    assert!(first.join("packages/nexteda.basics/guide.md").is_file());
+    assert!(
+        builds("first").is_err(),
+        "never into a folder that is there"
+    );
+
+    // On somebody's computer: it follows the market, and is still what the installer brought.
+    let data = tempdir()?;
+    let computer = installer(data.path(), &pinned, &official);
+    let record =
+        || read_state(&data.path().join("plugins")).unwrap().plugins["nexteda.basics"].clone();
+    assert_eq!(seed(&computer, &first)?.installed.len(), 1);
+    assert_eq!(record().market.as_ref(), Some(&official[0]));
+    list(2, "2.0.0");
+    let staged = load(&computer)?
+        .stage(&computer, "nexteda.basics")
+        .map_err(|p| anyhow!("{p}"))?;
+    let digest = staged.inspected.digest.clone();
+    computer
+        .commit(staged, &digest)
+        .map_err(|p| anyhow!("{p}"))?;
+    assert!(record().seeded);
+    // So a newer installer goes on updating it.
+    list(3, "3.0.0");
+    assert_eq!(
+        seed(&computer, &builds("third")?.0)?.installed[0].version,
+        "3.0.0"
+    );
+
+    // One package that cannot be had, or a list nobody signed: no installer.
+    list(4, "4.0.0");
+    site.files
+        .lock()
+        .unwrap()
+        .remove("/nexteda.basics-4.0.0.zip");
+    assert!(builds("fourth").is_err());
+    let unsigned = json!({ "schemaVersion": 3, "sequence": 5, "plugins": [], "withdrawn": [] });
+    site.put("/marketplace.json", unsigned.to_string());
+    assert!(builds("fifth").is_err());
     Ok(())
 }
