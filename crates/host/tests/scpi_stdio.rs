@@ -225,6 +225,19 @@ impl Client {
         }
     }
 
+    /// The card a call sent before this asks with. The host may say first that its tools changed:
+    /// it looks for that while it runs.
+    fn next_card(&mut self) -> Value {
+        loop {
+            let message: Value =
+                serde_json::from_str(&self.lines.next().unwrap().unwrap()).unwrap();
+            if message["method"] == "elicitation/create" {
+                return message;
+            }
+            assert!(message.get("id").is_none(), "{message}");
+        }
+    }
+
     fn call(&mut self, name: &str, arguments: Value) -> Value {
         self.request(
             "tools/call",
@@ -677,8 +690,7 @@ fn a_change_that_was_approved_runs_to_its_end_when_the_call_is_cancelled() {
         json!({ "jsonrpc": "2.0", "id": "change", "method": "tools/call",
         "params": { "name": APPLY, "arguments": set("output_on", 3.3, 0.5) } }),
     );
-    let card: Value = serde_json::from_str(&client.lines.next().unwrap().unwrap()).unwrap();
-    assert_eq!(card["method"], "elicitation/create");
+    let card = client.next_card();
     client.send(json!({ "jsonrpc": "2.0", "id": card["id"], "result": yes() }));
     let wait_for = |what: &str| {
         let started = Instant::now();
@@ -916,8 +928,7 @@ fn a_change_called_off_before_its_turn_is_not_made() {
     client.send(call_line("reading", READ, read));
     wait_for(&psu, ":MEASure");
     client.send(call_line("change", APPLY, set("output_on", 3.3, 0.5)));
-    let card: Value = serde_json::from_str(&client.lines.next().unwrap().unwrap()).unwrap();
-    assert_eq!(card["method"], "elicitation/create", "{card}");
+    let card = client.next_card();
     client.send(json!({ "jsonrpc": "2.0", "id": card["id"], "result": yes() }));
     let logged = |client: &mut Client, what: &str| {
         let started = Instant::now();
