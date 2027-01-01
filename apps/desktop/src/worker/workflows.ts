@@ -5,6 +5,7 @@ import {
   findWorkflows,
   type OpenedWorkflow,
   placeholders,
+  previewWorkflow,
   WORKFLOW_DEFAULT_LIMITS,
   type WorkflowEvent,
   type WorkflowFile,
@@ -16,14 +17,15 @@ import {
   workflowNamed,
 } from "@nexteda/agent-runtime";
 import type { Problem } from "../shared/problem";
-import type {
-  WorkflowAction,
-  WorkflowCall,
-  WorkflowListed,
-  WorkflowProblemView,
-  WorkflowRunNow,
-  WorkflowStepPlan,
-  WorkflowsState,
+import {
+  dropped,
+  type WorkflowAction,
+  type WorkflowCall,
+  type WorkflowListed,
+  type WorkflowProblemView,
+  type WorkflowRunNow,
+  type WorkflowStepPlan,
+  type WorkflowsState,
 } from "../shared/workflows";
 
 /** 一步里留多少次工具调用 */
@@ -75,7 +77,8 @@ export class Workflows {
 
   async act(action: WorkflowAction): Promise<void> {
     this.state ??= { listed: [], skipped: [], projectOff: false, unfinished: [] };
-    delete this.state.failed;
+    // 窗口回到前面就会重读一次：用户要看的那句还没看完，别跟着没了
+    if (action.do !== "load") delete this.state.failed;
     try {
       const refused = await this.do(action);
       if (refused) this.state.failed = { text: refused };
@@ -87,11 +90,14 @@ export class Workflows {
 
   /** 做一件事；做不了就说为什么 */
   private async do(action: WorkflowAction): Promise<string | undefined> {
-    const { runner } = this;
+    const { runner, wanted } = this;
     switch (action.do) {
       case "load":
         this.look();
-        return undefined;
+        if (!wanted || !("id" in wanted) || !this.find(wanted.id)) return undefined;
+        // 文件、角色、标价都可能变了：最近核对的那一份跟着重新核对，不然改好了也还说跑不了。取标价要等，清单先发
+        this.show();
+        return this.check(wanted);
       case "pause":
       case "cancel":
         // 还在核对，没有东西可停：记下来，核对完就不跑
@@ -103,17 +109,22 @@ export class Workflows {
         return undefined;
       case "check":
         return this.check(action);
+      case "forget": {
+        const { userDataDir } = this.options.run;
+        if (runner?.state.runId === action.runId) runner.cancel();
+        else if (userDataDir) WorkflowRunner.forget(userDataDir, action.runId);
+        this.look();
+        return undefined;
+      }
     }
     if (this.running) return "流程正在跑，等它停下再说。";
-    if (action.do === "forget") {
-      const { userDataDir } = this.options.run;
-      if (runner?.state.runId === action.runId) runner.cancel();
-      else if (userDataDir) WorkflowRunner.forget(userDataDir, action.runId);
-      this.look();
-      return undefined;
-    }
     if (this.options.chatting()) return "助手正在做事。等它停下，再跑流程。";
-    if (action.do === "start" || action.do === "resume") return this.open(action);
+    if (action.do === "start" || action.do === "resume") {
+      const refused = await this.open(action);
+      // 没开起来也重新列一遍：多半是文件刚变了，要看的是现在这一份
+      this.look();
+      return refused;
+    }
     if (!runner) return "没有打开的流程。";
     const refused =
       action.do === "answer"
@@ -146,7 +157,9 @@ export class Workflows {
     };
   }
 
-  private async check(action: Extract<WorkflowAction, { do: "check" }>): Promise<string | undefined> {
+  private async check(
+    action: Extract<WorkflowAction, { do: "check" | "start" }>,
+  ): Promise<string | undefined> {
     const file = this.find(action.id);
     if (!file) return GONE;
     this.wanted = action;
@@ -193,13 +206,11 @@ export class Workflows {
       if (this.called === "cancel") this.runner.cancel();
       if (!this.called) void this.go(this.runner);
     }
-    this.look();
     return undefined;
   }
 
   /** 跑到做完、要问人或停下 */
   private async go(runner: WorkflowRunner): Promise<void> {
-    if (runner.state.status === "cancelled") return this.look();
     this.running = "going";
     try {
       await runner.run();
@@ -257,7 +268,7 @@ export class Workflows {
 
   private now({ name, plan, state }: WorkflowRunner): WorkflowRunNow {
     const { runId, status, paused, limits, spent, rounds } = state;
-    return {
+    const now: WorkflowRunNow = {
       runId,
       name,
       status,
@@ -311,6 +322,7 @@ export class Workflows {
         };
       }),
     };
+    return status === "cancelled" ? dropped(now) : now;
   }
 
   /** 每次都重新读文件：列出来以后可能又改过 */
@@ -357,6 +369,7 @@ export class Workflows {
     const models = (workflow?.steps ?? []).flatMap((step) =>
       step.kind === "role" ? placeholders(step.model ?? "") : [],
     );
+    const plan = workflow && previewWorkflow(workflow, this.options.run);
     return {
       id,
       source,
@@ -368,8 +381,8 @@ export class Workflows {
         required: required ?? input.default === undefined,
         ...(models.includes(input.name) ? { model: true as const } : {}),
       })),
-      limits: { ...WORKFLOW_DEFAULT_LIMITS, ...workflow?.limits },
-      steps: (workflow?.steps ?? []).map((step) => this.stepPlan(step)),
+      limits: plan?.limits ?? WORKFLOW_DEFAULT_LIMITS,
+      steps: plan ? this.planned(plan) : [],
       problems: problems.map(problem),
       ...(approval ? { approval } : {}),
     };

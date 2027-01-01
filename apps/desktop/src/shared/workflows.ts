@@ -2,6 +2,9 @@
 // （docs/编排流程.md）。
 import type { Problem } from "./problem";
 
+/** 一次流程最多请求模型这么多次：运行时定的，界面拿它当格子的上限 */
+export const MAX_REQUESTS = 500;
+
 export interface WorkflowLimitsView {
   /** 模型请求次数 */
   steps: number;
@@ -32,7 +35,7 @@ export type WorkflowAction =
   | { do: "pause" }
   | { do: "cancel" }
   /** `asked` 是看到问题时那一步的 `runs`：问过以后上游重做了，旧回答不算数 */
-  | { do: "answer"; step: string; asked: number; choice: "approve" | "redo" | "cancel"; note: string }
+  | { do: "answer"; step: string; asked: number; choice: "approve" | "redo"; note: string }
   | { do: "retry"; step: string }
   | { do: "raise"; limits: Partial<WorkflowLimitsView> };
 
@@ -89,7 +92,17 @@ export interface WorkflowCall {
 }
 
 export interface WorkflowStepNow extends WorkflowStepPlan {
-  status: "waiting" | "running" | "asking" | "done" | "not_passed" | "untaken" | "failed" | "outdated";
+  /** `dropped`：整个流程不跑了，这一步没做，或者做到一半 */
+  status:
+    | "waiting"
+    | "running"
+    | "asking"
+    | "done"
+    | "not_passed"
+    | "untaken"
+    | "failed"
+    | "outdated"
+    | "dropped";
   /** 第几次做；要确认的一步是第几次问 */
   runs: number;
   /** 在跑的这一次从什么时候起（毫秒时间戳） */
@@ -151,6 +164,17 @@ export interface WorkflowsState {
   failed?: Problem;
 }
 
+/** 不跑了以后的样子：还没做完的那几步不再等，也不再问 */
+export const dropped = (run: WorkflowRunNow): WorkflowRunNow => ({
+  ...run,
+  status: "cancelled",
+  steps: run.steps.map((step) =>
+    ["waiting", "running", "asking", "outdated"].includes(step.status)
+      ? { ...step, status: "dropped" }
+      : step,
+  ),
+});
+
 /** 流程的编号就是文件名，中文也行；只用来和列出来的比，不拼路径 */
 const WORKFLOW_ID = /^[^/\\\p{Cc}]{1,64}$/u;
 const STEP_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -201,7 +225,7 @@ export function parseWorkflowAction(value: unknown): WorkflowAction | undefined 
       return is(v.step, STEP_ID) ? { do: v.do, step: v.step } : undefined;
     case "answer": {
       const { step, asked, choice, note } = v;
-      const known = choice === "approve" || choice === "redo" || choice === "cancel";
+      const known = choice === "approve" || choice === "redo";
       return is(step, STEP_ID) && Number.isInteger(asked) && known && short(note)
         ? { do: v.do, step, asked: asked as number, choice, note }
         : undefined;
