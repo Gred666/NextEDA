@@ -8,7 +8,7 @@ export const READ_TOOL_OUTPUT_TOOL_NAME = "read_tool_output";
 /** Large enough for a normal query result to stay inline, small enough to keep ~3K tokens out of every later turn. */
 export const DEFAULT_TOOL_OUTPUT_THRESHOLD_BYTES = 8 * 1024;
 const DEFAULT_READ_LIMIT_CHARS = 8_000;
-const MAX_READ_LIMIT_CHARS = 32_000;
+export const MAX_READ_LIMIT_CHARS = 32_000;
 const SUMMARY_MAX_CHARS = 1_800;
 const SUMMARY_MAX_KEYS = 24;
 const SUMMARY_MAX_DEPTH = 3;
@@ -28,7 +28,7 @@ const OUTPUT_ID_RE = /^([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})\/([a-zA-Z0-9_-]{1,100}\.
 export const READ_TOOL_OUTPUT_SPEC: ToolSpec = {
   name: READ_TOOL_OUTPUT_TOOL_NAME,
   description:
-    "Read back part of a tool result that was too large for the conversation, or of messages folded out of it (the id is in the [tool_output_spilled] notice or the handoff note). Search with `query` (plain words, any case, all in one passage; returns offsets), or select a JSON subtree with `pointer` (RFC 6901, e.g. /components/0) and/or a character range with `offset` and `limit`.",
+    "Read back part of a tool result or a pasted text that was too large for the conversation, or of messages folded out of it (the id is in the [tool_output_spilled] or [pasted_text] notice, or the handoff note). Search with `query` (plain words, any case, all in one passage; returns offsets), or select a JSON subtree with `pointer` (RFC 6901, e.g. /components/0) and/or a character range with `offset` and `limit`.",
   input_schema: {
     type: "object",
     required: ["id"],
@@ -148,7 +148,7 @@ export class ToolOutputGate {
     };
   }
 
-  /** Stores a text the caller will name by id (a fold's original messages). Throws when it cannot. */
+  /** Stores a text the caller will name by id (a fold's original messages, a long paste). Throws when it cannot. */
   save(name: string, text: string): string {
     if (this.outputsRoot === null) throw new Error("this session may not write files");
     return this.write(name, text, false);
@@ -161,7 +161,7 @@ export class ToolOutputGate {
     const match = OUTPUT_ID_RE.exec(id);
     if (!match || match[1] !== this.sessionId) {
       return fail(
-        `Unknown tool output id "${id}". Use the id from a [tool_output_spilled] notice or a handoff note of this session.`,
+        `Unknown tool output id "${id}". Use the id from a [tool_output_spilled] or [pasted_text] notice or a handoff note of this session.`,
       );
     }
     if (this.outputsRoot === null) {
@@ -410,6 +410,13 @@ function textStructure(text: string): string {
   let lines = 1;
   for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) lines++;
   return `plain text, ${text.length} chars, ${lines} lines`;
+}
+
+/** What a stored text looks like: the shape of JSON, then how it begins and ends. */
+export function outlineOf(text: string): string {
+  const value = tryParseJson(text);
+  const shape = value === undefined ? textStructure(text) : describeValue(value, 0);
+  return `Structure: ${truncate(shape, SUMMARY_MAX_CHARS)}\n${previewOf(text)}`;
 }
 
 function previewOf(text: string): string {

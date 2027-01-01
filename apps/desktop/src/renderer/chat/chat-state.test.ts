@@ -56,6 +56,23 @@ describe("chatReducer", () => {
     expect(canSend(s)).toBe(true);
   });
 
+  it("粘贴的内容跟着那句话：发出去、窗口重载、重开项目，摆出来一样", () => {
+    const pastes = [{ chars: 534_112, lines: 12_000, start: "R1.1 -> N$1" }];
+    const mine = (s: ChatState) => s.items.filter((i) => i.kind === "user").map(({ id: _, ...i }) => i);
+    const shown = [{ kind: "user", text: "看看", pastes }];
+    expect(mine(run([ready, greeting, { type: "send", turnId: "t1", text: "看看", pastes }]))).toEqual(shown);
+    const hello = (more: Partial<Extract<ServerMessage, { type: "hello" }>>): ChatAction => ({
+      type: "server",
+      at: 0,
+      messages: [{ type: "hello", transcript: [], ...more }],
+    });
+    const running = { turnId: "t1", input: "看看", pastes, stopping: false, replay: [] };
+    expect(mine(run([ready, hello({ running })]))).toEqual(shown);
+    expect(mine(run([ready, hello({ transcript: [{ role: "user", text: "看看", pastes }] })]))).toEqual(
+      shown,
+    );
+  });
+
   it("工具结果按 callId 回到对应的那次调用；已有结果的不被覆盖；对不上的丢掉", () => {
     const tool = (callId: number) => event("t1", { kind: "tool", callId, name: "n", input: "{}" });
     const result = (callId: number, text: string, isError = false) =>

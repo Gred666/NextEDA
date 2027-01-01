@@ -49,6 +49,10 @@ const ACTIONS: Record<string, (a: Args) => string> = {
   datasheet_import: () => "收进一份手册",
   delegate_subagent: () => "请一位子助手帮忙",
   search_tools: (a) => `找要用的工具${text(a.query) ? `：${shorten(text(a.query) as string)}` : ""}`,
+  read_tool_output: (a) => (text(a.query) ? `在存下的长内容里找${quoted(a.query)}` : "翻看存下的长内容"),
+  read_run_file: () => "翻看一份运行记录",
+  open_image: () => "打开一张图看",
+  submit_review: () => "交出复核结论",
   run_tool_script: (a) => `跑一段脚本${text(a.purpose) ? `：${shorten(text(a.purpose) as string)}` : ""}`,
 };
 

@@ -26,6 +26,7 @@ import {
   type TurnSignal,
   type UnfinishedTurn,
 } from "../shared/agent-protocol";
+import { type Paste, pasteOf } from "../shared/paste";
 import type { ShopAction } from "../shared/plugin-shop";
 import { effortNotice } from "./effort-text";
 
@@ -33,7 +34,11 @@ import { effortNotice } from "./effort-text";
 const LEAD_ROLE = "lead";
 
 export interface SessionAgent {
-  runTurn(text: string, images: [], options: { signal: AbortSignal }): Promise<unknown>;
+  runTurn(
+    text: string,
+    images: [],
+    options: { signal: AbortSignal; pastes: readonly string[] },
+  ): Promise<unknown>;
   transcript(): readonly KeptEntry[];
   /** 会话开始时就有的插件工具给自己起的名字；没起的没有 */
   titleOf?(tool: string): string | undefined;
@@ -66,6 +71,7 @@ export class AgentSession {
   private turn: {
     id: string;
     input: string;
+    pastes: Paste[];
     abort: AbortController;
     /** 开跑前对话记录有几条：之后记下的属于这一轮 */
     said: number;
@@ -119,6 +125,7 @@ export class AgentSession {
             running: {
               turnId: turn.id,
               input: this.redact(turn.input),
+              ...(turn.pastes.length > 0 ? { pastes: turn.pastes } : {}),
               stopping: turn.abort.signal.aborted,
               replay: [...turn.replay],
             },
@@ -169,6 +176,9 @@ export class AgentSession {
       text += this.reason(last);
     }
     // 一步模型回复都没有的话，这句话没存进对话
+    if (!last.answered && last.pastedChars) {
+      text += `\n你当时粘贴的 ${last.pastedChars.toLocaleString("zh-CN")} 字没有进对话，要用到就再粘贴一次。`;
+    }
     if (!last.answered && last.said) {
       const said = this.redact(last.said);
       // 一次最多能发一百万字，不能整段铺在界面上
@@ -260,22 +270,23 @@ export class AgentSession {
       if (this.turn) record(this.turn.replay, { ...message, type: "decision/answered" });
       pending.resolve(message.approved ? { approved: true } : { approved: false, reason: DECLINED });
     } else {
-      void this.runTurn(message.turnId, message.input);
+      void this.runTurn(message.turnId, message.input, message.pastes ?? []);
     }
   }
 
-  private async runTurn(turnId: string, input: string): Promise<void> {
+  private async runTurn(turnId: string, input: string, pasted: readonly string[]): Promise<void> {
     if (this.turn) {
       this.send({ type: "turn/end", turnId, outcome: "failed", message: "上一轮还没结束" });
       return;
     }
     const abort = new AbortController();
     const said = this.agent.transcript().length;
-    this.turn = { id: turnId, input, abort, said, unfinished: this.unfinished(), replay: [] };
+    const pastes = pasted.map((text) => pasteOf(this.redact(text)));
+    this.turn = { id: turnId, input, pastes, abort, said, unfinished: this.unfinished(), replay: [] };
     this.calls.clear();
     this.helpers.clear();
     try {
-      await this.agent.runTurn(input, [], { signal: abort.signal });
+      await this.agent.runTurn(input, [], { signal: abort.signal, pastes: pasted });
       this.send({ type: "turn/end", turnId, outcome: "done" });
     } catch (err) {
       if (abort.signal.aborted) {

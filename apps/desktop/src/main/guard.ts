@@ -18,7 +18,7 @@ export function ownPage(pagePath: string, devUrl: string | undefined): (url: str
   };
 }
 
-// 一轮输入的上限。JSON 转义最坏 6 字节一个字（控制字符写成 \u00XX），100 万字转义后约 6 MB，
+// 一轮输入的上限，连粘贴的一起算。JSON 转义最坏 6 字节一个字（控制字符写成 \u00XX），100 万字转义后约 6 MB，
 // 仍在会话单行上限 16 MiB（session.ts 的 MAX_LINE_BYTES）之内；正常对话远小于此
 export const MAX_INPUT_CHARS = 1_000_000;
 export const MAX_TURN_ID_CHARS = 64;
@@ -81,11 +81,15 @@ export function parseClientMessage(value: unknown): ClientMessage | RejectedTurn
   if (type === "turn/start") {
     const p = fields(value, ["turnId", "input"]);
     if (!p || !validTurnId(p.turnId)) return undefined;
-    if (p.input.length > MAX_INPUT_CHARS) {
+    const { pastes = [] } = value as { pastes?: unknown };
+    if (!Array.isArray(pastes) || !pastes.every(isText)) return undefined;
+    if (pastes.reduce((sum, text) => sum + text.length, p.input.length) > MAX_INPUT_CHARS) {
       return { type: "turn/rejected", turnId: p.turnId, reason: `输入太长：超过 ${MAX_INPUT_CHARS} 个字` };
     }
-    if (p.input.trim() === "") return { type: "turn/rejected", turnId: p.turnId, reason: "输入是空的" };
-    return { type, turnId: p.turnId, input: p.input };
+    if ([p.input, ...pastes].every((text) => text.trim() === "")) {
+      return { type: "turn/rejected", turnId: p.turnId, reason: "输入是空的" };
+    }
+    return { type, turnId: p.turnId, input: p.input, ...(pastes.length > 0 ? { pastes } : {}) };
   }
   return undefined;
 }

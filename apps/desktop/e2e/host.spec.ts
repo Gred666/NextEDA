@@ -2237,6 +2237,84 @@ test("重开应用：过去几轮做过的步骤还在，点开看得到参数�
   await app.close();
 });
 
+test("粘贴 534 KB 网表：输入框上收成一行、能去掉；发出去只带开头和编号，助手查得到中间的网络；重开还在", async () => {
+  const netlist = Array.from({ length: 13_500 }, (_, i) =>
+    i === 7_000 ? "U7.14 -> VDD_IO_SENSE" : `R${i}.1 -> N$${i} ; 0402 100nF 16V X7R`,
+  ).join("\r\n");
+  await gateway.close();
+  gateway = await startGateway((said, done) => {
+    const id = /saved as (\S+)\. /.exec(said)?.[1];
+    if (!said.includes("VDD_IO_SENSE 接在哪")) return { say: "好。" };
+    if (id && done === 0) return { tool: "read_tool_output", input: { id, query: "VDD_IO_SENSE" } };
+    const results = JSON.stringify(gateway.requests.at(-1)?.body.messages.at(-1));
+    return { say: results.includes("U7.14 -> VDD_IO_SENSE") ? "接在 U7 的 14 脚。" : "没查到。" };
+  });
+  let { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  const field = page.getByRole("textbox", { name: "给 NextEDA 的话" });
+  // 不碰这台电脑的剪贴板：把粘贴事件直接发给输入框。回的是「有没有被收成一行」
+  const paste = (text: string) =>
+    field.evaluate((el, pasted) => {
+      const { DataTransfer, ClipboardEvent } = globalThis as unknown as {
+        DataTransfer: new () => { setData(type: string, text: string): void };
+        ClipboardEvent: new (type: string, init: object) => object;
+      };
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", pasted);
+      const event = new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true });
+      return !(el as unknown as { dispatchEvent(event: object): boolean }).dispatchEvent(event);
+    }, text);
+  const chips = pane(page).getByRole("button", { name: "去掉粘贴的内容" });
+  expect(await paste("R1.1 -> GND")).toBe(false);
+  await expect(chips).toHaveCount(0);
+
+  await field.fill("VDD_IO_SENSE 接在哪");
+  expect(await paste("短一点的\n".repeat(600))).toBe(true);
+  expect(await paste(netlist)).toBe(true);
+  await expect(chips).toHaveCount(2);
+  await expect(field).toHaveValue("VDD_IO_SENSE 接在哪");
+  const size = `粘贴的内容（${(netlist.length - 13_499).toLocaleString("zh-CN")} 字、13,500 行）`;
+  await expect(pane(page).getByRole("status", { name: "带上的粘贴内容" })).toContainText(size);
+  await shot(page, "paste");
+  await chips.first().click();
+  await expect(chips).toHaveCount(1);
+  await expect(field).toBeFocused();
+  await field.press("Enter");
+  await expect(log(page)).toContainText("接在 U7 的 14 脚。");
+  await expect(chips).toHaveCount(0);
+  await expect(stopButton(page)).toHaveCount(0);
+
+  const messages = () => JSON.stringify(gateway.requests.at(-1)?.body.messages);
+  expect(messages().length).toBeLessThan(6_000);
+  await say(page, "再说一句");
+  await expect(log(page)).toContainText("好。");
+  await expect(stopButton(page)).toHaveCount(0);
+  expect(messages()).toContain("再说一句");
+  expect(messages().length).toBeLessThan(6_000);
+
+  const pasted = stepLine(page, size);
+  const bubble = log(page)
+    .locator("div")
+    .filter({ hasText: /^VDD_IO_SENSE 接在哪粘贴的内容/ })
+    .last();
+  expect((await bubble.boundingBox())?.height).toBeLessThan(120);
+  await pasted.click();
+  await expect(bubble.locator("pre")).toContainText("R0.1 -> N$0 ;");
+  await expect(bubble).toContainText("只显示开头 32,000 字。");
+  await shot(page, "paste-sent");
+
+  await app.close();
+  ({ app, page } = await launch());
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+  await expect(stepLine(page, size)).toBeVisible();
+  await expect(log(page)).not.toContainText("pasted_text");
+  await stepLine(page, size).click();
+  await expect(log(page).locator("pre")).toContainText("R0.1 -> N$0 ;");
+  await expect(log(page)).toContainText("只显示开头 1,200 字。");
+  await app.close();
+});
+
 test("整理过历史的对话：刷新窗口和重开应用看到的和进行中一样，交接单不出现", async () => {
   // 上下文上限填得很小（4096 token），一句长话就整理一次
   writeFileSync(

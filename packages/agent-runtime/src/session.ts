@@ -20,6 +20,7 @@ import type {
   ToolCallBlock,
   ToolResultBlock,
 } from "./models/types.js";
+import { type Paste, pasteIn } from "./paste.js";
 import { NOT_STARTED } from "./tool-script.js";
 import { isNudge } from "./unfinished-nudge.js";
 
@@ -70,10 +71,11 @@ export interface UsageAttribution {
 /**
  * One thing said or done in a conversation, or the place where its earlier part was folded away from the model.
  * The history is what the model gets; this is what people saw, so a fold takes nothing out of it.
- * `nudge` is where the runtime asked the lead to do what its last reply had only announced.
+ * `nudge` is where the runtime asked the lead to do what its last reply had only announced, and `pastes` what
+ * the user pasted into a message instead of typing it.
  */
 export type TranscriptEntry =
-  | { role: "user" | "assistant"; text: string }
+  | { role: "user" | "assistant"; text: string; pastes?: Paste[] }
   | { role: "fold" }
   | { role: "nudge" }
   | TranscriptStep;
@@ -111,8 +113,11 @@ export function addToTranscript(transcript: TranscriptEntry[], { role, blocks }:
   }
   const nudges = (b: { type: string; text?: string }) => role === "user" && isNudge(b);
   if (blocks.some(nudges)) transcript.push({ role: "nudge" });
-  const text = wordsOf(blocks.filter((b) => !nudges(b))).trim();
-  if (text) transcript.push({ role, text });
+  const pastes = role === "user" ? blocks.flatMap((b) => pasteIn(b) ?? []) : [];
+  const text = wordsOf(blocks.filter((b) => !nudges(b) && !(role === "user" && pasteIn(b)))).trim();
+  if (pastes.length > 0) {
+    transcript.push({ role, text, pastes: pastes.map(({ id: _, ...paste }) => paste) });
+  } else if (text) transcript.push({ role, text });
   for (const block of blocks) {
     if (block.type !== "tool_call") continue;
     const args = JSON.stringify(block.arguments, null, 2);

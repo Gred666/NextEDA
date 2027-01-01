@@ -202,6 +202,16 @@ describe("工具清单里的每个工具都有一句普通话", () => {
     );
   });
 
+  it("运行时自己的工具也写在这里", () => {
+    const src = join(__dirname, "../../../../../packages/agent-runtime/src");
+    const own = readdirSync(src)
+      .filter((f) => f.endsWith(".ts"))
+      .flatMap((f) => [...readFileSync(join(src, f), "utf8").matchAll(/_TOOL_NAME = "(\w+)"/g)])
+      .map(([, name = ""]) => name);
+    expect(own.length).toBeGreaterThan(5);
+    expect(own.filter((name) => summarizeCall(tool(name)).startsWith("调用 "))).toEqual([]);
+  });
+
   it("插件的工具自己起中文名字", () => {
     // plugin-manager.json 是应用自己调的插件管理服务，不接给模型，对话里不会出现
     const files = readdirSync(dir).filter((f) => f !== "plugin-manager.json" && f !== "host.json");

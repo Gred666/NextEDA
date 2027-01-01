@@ -1,5 +1,6 @@
 // 渲染进程、主进程、Agent Worker 三方约定。Agent 跑在 utilityProcess 里（docs/桌面端.md）：
 // 对话数据走 MessagePort，渲染进程直连 Worker，不经主进程；Worker 的状态走 IPC，因为 Worker 死了端口也跟着死。
+import type { Paste } from "./paste";
 import type { ShopAction, ShopState } from "./plugin-shop";
 
 /** 渲染进程 → 主进程（send）：我准备好收端口了 */
@@ -132,7 +133,7 @@ export interface RolesReport {
  * 运行时提醒过它的地方
  */
 export type TranscriptEntry =
-  | { role: "user" | "assistant"; text: string }
+  | { role: "user" | "assistant"; text: string; pastes?: Paste[] }
   | { role: "fold" }
   | { role: "nudge" }
   /** 主程的一次工具调用，字段和进行中收到的一样；没有 `result` 的是停下时还没有结果 */
@@ -153,6 +154,7 @@ export interface RunningTurn {
   turnId: string;
   /** 用户这一轮说的话 */
   input: string;
+  pastes?: Paste[];
   /** 点过停止，还没停下来 */
   stopping: boolean;
   replay: TurnReplay[];
@@ -160,7 +162,8 @@ export interface RunningTurn {
 
 /** 渲染进程 → Worker。渲染进程不可信，Worker 逐项核对（main/guard.ts 的 parseClientMessage） */
 export type ClientMessage =
-  | { type: "turn/start"; turnId: string; input: string }
+  /** `pastes`：粘贴进来的长内容，和打的字分开。太长的由运行时存进项目，对话里只留开头和编号 */
+  | { type: "turn/start"; turnId: string; input: string; pastes?: string[] }
   | { type: "turn/cancel"; turnId: string }
   | { type: "decision/answer"; id: string; approved: boolean }
   /** 授权一个插件的工具：宿主把它读到的工具描述给人看，人同意才放行（决策卡） */

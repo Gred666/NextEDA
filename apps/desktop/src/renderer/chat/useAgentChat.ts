@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import type { PageCall } from "../../shared/agent-protocol";
+import { pasteOf } from "../../shared/paste";
 import type { ShopAction } from "../../shared/plugin-shop";
 import { PageDesk } from "../page/page-bridge";
 import { type AgentConnection, connectAgent } from "./agent-connection";
@@ -43,10 +44,15 @@ export function useAgentChat() {
     };
   }, [pageLink]);
 
-  const send = useCallback((text: string) => {
+  const send = useCallback((text: string, pastes: string[] = []) => {
     const turnId = crypto.randomUUID();
-    dispatch({ type: "send", turnId, text });
-    connection.current?.send({ type: "turn/start", turnId, input: text });
+    dispatch({ type: "send", turnId, text, pastes: pastes.map(pasteOf) });
+    connection.current?.send({
+      type: "turn/start",
+      turnId,
+      input: text,
+      ...(pastes.length > 0 ? { pastes } : {}),
+    });
   }, []);
 
   const cancel = useCallback(() => {

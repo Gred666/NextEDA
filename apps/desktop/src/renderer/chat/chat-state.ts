@@ -16,6 +16,7 @@ import type {
   UnfinishedTurn,
   WorkerState,
 } from "../../shared/agent-protocol";
+import type { Paste } from "../../shared/paste";
 import type { ShopState } from "../../shared/plugin-shop";
 
 export type AgentPart =
@@ -46,7 +47,7 @@ export type DecisionState = "pending" | "approved" | "declined" | "expired";
 export type TurnStatus = "streaming" | TurnOutcome;
 
 export type ChatItem =
-  | { kind: "user"; id: string; text: string }
+  | { kind: "user"; id: string; text: string; pastes?: Paste[] }
   | {
       kind: "agent";
       id: string;
@@ -114,7 +115,7 @@ export type ChatAction =
   | { type: "worker"; state: WorkerState }
   /** `at`：这批消息到的时间，用来算每一步花了多久 */
   | { type: "server"; messages: ServerMessage[]; at?: number }
-  | { type: "send"; turnId: string; text: string }
+  | { type: "send"; turnId: string; text: string; pastes?: Paste[] }
   | { type: "cancel" }
   | { type: "authorize" }
   /** 打开的项目换了：上一个项目的图、结论和对话不能留着。`chat` 为假时对话留下：原来没打开项目 */
@@ -151,7 +152,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...state,
         items: [
           ...state.items,
-          { kind: "user", id: `u-${action.turnId}`, text: action.text },
+          said(`u-${action.turnId}`, action.text, action.pastes),
           { kind: "agent", id: action.turnId, parts: [], status: "streaming", thinking: false },
         ],
         activeTurnId: action.turnId,
@@ -347,12 +348,19 @@ function addFoldLine(item: Extract<ChatItem, { kind: "agent" }>): ChatItem {
   return { ...item, parts: [...item.parts.slice(0, end), FOLD_LINE, ...item.parts.slice(end)] };
 }
 
+const said = (id: string, text: string, pastes: Paste[] = []): ChatItem => ({
+  kind: "user",
+  id,
+  text,
+  ...(pastes.length > 0 ? { pastes } : {}),
+});
+
 /** 保存的对话摆回原样：两句用户话之间的回复和步骤算一轮，和进行中看到的一样 */
 function restored(transcript: readonly TranscriptEntry[]): ChatItem[] {
   const items: ChatItem[] = [];
   for (const [n, entry] of transcript.entries()) {
     if (entry.role === "user") {
-      items.push({ kind: "user", id: `h-u${n}`, text: entry.text });
+      items.push(said(`h-u${n}`, entry.text, entry.pastes));
       continue;
     }
     const part = restoredPart(entry, n);
@@ -459,8 +467,8 @@ function setDecision(items: ChatItem[], id: string, next: DecisionState, force: 
 const FORGOTTEN = "助手重新启动了。上面的对话没有保存，它已经不记得，要用到的请再说一遍。";
 
 /** 在跑的一轮照原样走一遍：先是发出那句话，再把这一轮的消息按顺序过一遍 */
-function replayed(state: ChatState, { turnId, input, stopping, replay }: RunningTurn): ChatState {
-  const sent = chatReducer(state, { type: "send", turnId, text: input });
+function replayed(state: ChatState, { turnId, input, pastes, stopping, replay }: RunningTurn): ChatState {
+  const sent = chatReducer(state, { type: "send", turnId, text: input, pastes });
   return replay.reduce(
     (s, m) =>
       m.type === "decision/answered"

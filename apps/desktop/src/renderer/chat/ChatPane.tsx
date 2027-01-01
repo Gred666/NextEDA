@@ -1,4 +1,5 @@
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type Paste, pasteOf, pasteSize } from "../../shared/paste";
 import { explainProblem } from "../../shared/problem";
 import { modelLabel } from "../../shared/settings";
 import { ErrorBoundary } from "../ErrorBoundary";
@@ -13,6 +14,7 @@ import { Explained, Technical } from "../Technical";
 import styles from "./Chat.module.css";
 import { type AgentPart, type ChatItem, type ChatState, canSend, shownPhase } from "./chat-state";
 import { cardText, DecisionCard } from "./DecisionCard";
+import { Fold } from "./Fold";
 import { Markdown } from "./Markdown";
 import { Signal } from "./Signal";
 import { Steps } from "./Steps";
@@ -224,7 +226,16 @@ function Transcript({
 }
 
 function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () => void }) {
-  if (item.kind === "user") return <p className={styles.user}>{item.text}</p>;
+  if (item.kind === "user")
+    return (
+      <div className={styles.user}>
+        {item.text}
+        {item.pastes?.map((paste, n) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: 发出去就不变了，顺序就是身份
+          <Pasted key={n} paste={paste} />
+        ))}
+      </div>
+    );
   if (item.kind === "note") {
     if (!item.mark) return <p className={styles.note}>{item.text}</p>;
     return (
@@ -298,6 +309,22 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
   );
 }
 
+/** 粘贴的长内容收成一行：全画出来，一段八万字的网表有五万像素高 */
+function Pasted({ paste }: { paste: Paste }) {
+  return (
+    <Fold line={`粘贴的内容（${pasteSize(paste)}）`}>
+      {() => (
+        <>
+          {paste.start.length < paste.chars && (
+            <p className={styles.line}>只显示开头 {paste.start.length.toLocaleString("zh-CN")} 字。</p>
+          )}
+          <pre className={styles.detailBody}>{paste.start}</pre>
+        </>
+      )}
+    </Fold>
+  );
+}
+
 /** 挨着的工具调用归成一组，别的片段各自一组。问过你的那一步从组里拿出来，和问它的决定并在一起 */
 export function grouped(parts: AgentPart[]): AgentPart[][] {
   const groups: AgentPart[][] = [];
@@ -355,6 +382,32 @@ function Waiting({ thinking }: { thinking: boolean }) {
 const HOME_PLACEHOLDER =
   "说说用途、要用的器件、不能改的东西。比如：用 ESP32-C3 和 SHT40 做一块 USB-C 供电的温湿度小板，双层，在嘉立创贴片";
 
+/** 粘贴超过这么多字，不放进输入框：那里最多露出六行，看不全也改不动 */
+const LONG_PASTE_CHARS = 2000;
+
+/** 输入框里文字上方的一枚小片：这句话要带上的一样东西，能叉掉（M3 的 input chip） */
+function Chip({
+  name,
+  title,
+  remove,
+  onRemove,
+}: {
+  name: string;
+  title: string;
+  /** 叉的名字 */
+  remove: string;
+  onRemove: () => void;
+}) {
+  return (
+    <div className={styles.chip}>
+      <span title={title}>{name}</span>
+      <button type="button" aria-label={remove} title={remove} onClick={onRemove}>
+        <Icon glyph={close} size={16} decorative />
+      </button>
+    </div>
+  );
+}
+
 function Composer({
   state,
   onSend,
@@ -363,7 +416,7 @@ function Composer({
   children,
 }: {
   state: ChatState;
-  onSend: (text: string) => void;
+  onSend: (text: string, pastes: string[]) => void;
   onCancel: () => void;
   /** 首页的大输入框 */
   large: boolean;
@@ -371,9 +424,10 @@ function Composer({
   children: ReactNode;
 }) {
   const [text, setText] = useState("");
+  const [pastes, setPastes] = useState<{ id: string; text: string; size: Paste }[]>([]);
   const field = useRef<HTMLTextAreaElement>(null);
   const running = state.activeTurnId !== null;
-  const sendable = canSend(state) && text.trim() !== "";
+  const sendable = canSend(state) && (text.trim() !== "" || pastes.length > 0);
   // 图上指着的器件附在每句话后面：哪句没有，就是那时没选。去掉只管到下一次点选，图上的亮不动
   const picked = useSheetFocus((s) => s.pointing);
   const asked = useSheetFocus((s) => s.asked);
@@ -393,8 +447,12 @@ function Composer({
 
   const submit = () => {
     if (!sendable) return;
-    onSend(line ? `${text.trim()}\n${line}` : text.trim());
+    onSend(
+      [text.trim(), line].filter(Boolean).join("\n"),
+      pastes.map((p) => p.text),
+    );
     setText("");
+    setPastes([]);
   };
 
   return (
@@ -405,25 +463,39 @@ function Composer({
         submit();
       }}
     >
-      {pointing && line && name && (
-        <div className={styles.pointing}>
-          <span title={line}>{name}</span>
-          <button
-            type="button"
-            aria-label="这次不带上选中的器件"
-            title="这次不带上选中的器件"
-            onClick={() => {
-              setDropped(asked);
-              field.current?.focus();
-            }}
-          >
-            <Icon glyph={close} size={16} decorative />
-          </button>
+      {((line && name) || pastes.length > 0) && (
+        <div className={styles.chips}>
+          {line && name && (
+            <Chip
+              name={name}
+              title={line}
+              remove="这次不带上选中的器件"
+              onRemove={() => {
+                setDropped(asked);
+                field.current?.focus();
+              }}
+            />
+          )}
+          {pastes.map(({ id, size }) => (
+            <Chip
+              key={id}
+              name={`粘贴的内容（${pasteSize(size)}）`}
+              title={size.start.slice(0, 300)}
+              remove="去掉粘贴的内容"
+              onRemove={() => {
+                setPastes((all) => all.filter((p) => p.id !== id));
+                field.current?.focus();
+              }}
+            />
+          ))}
         </div>
       )}
-      {/* 一直在页面里、只有选中的东西变了才换字：读屏念一次，打字时不重念 */}
+      {/* 一直在页面里、只有带上的东西变了才换字：读屏念一次，打字时不重念 */}
       <span role="status" aria-label="图上选中" className={styles.srOnly}>
         {name}
+      </span>
+      <span role="status" aria-label="带上的粘贴内容" className={styles.srOnly}>
+        {pastes.map(({ size }) => `粘贴的内容（${pasteSize(size)}）`).join("；")}
       </span>
       <textarea
         ref={field}
@@ -433,6 +505,12 @@ function Composer({
         rows={1}
         value={text}
         onChange={(e) => setText(e.target.value)}
+        onPaste={(e) => {
+          const pasted = e.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n");
+          if (pasted.length <= LONG_PASTE_CHARS) return;
+          e.preventDefault();
+          setPastes((all) => [...all, { id: crypto.randomUUID(), text: pasted, size: pasteOf(pasted) }]);
+        }}
         onKeyDown={(e) => {
           // 输入法选字时的回车是确认候选词，不是发送
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
