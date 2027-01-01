@@ -25,15 +25,13 @@ describe("Declarative Markdown AgentProfileRegistry (project > user > pack > bui
   }, () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "nexteda-profiles-"));
     try {
-      const packDir = path.join(root, "pack-agents");
       const userDir = path.join(root, "user-agents");
       const projectDir = path.join(root, "project-agents");
-      mkdirSync(path.join(packDir, "hardware"), { recursive: true });
-      mkdirSync(userDir, { recursive: true });
+      mkdirSync(path.join(userDir, "hardware"), { recursive: true });
       mkdirSync(projectDir, { recursive: true });
 
       writeFileSync(
-        path.join(packDir, "hardware", "emc-checker.md"),
+        path.join(userDir, "hardware", "emc-checker.md"),
         [
           "---",
           "description: Check return paths and antenna keepout zones.",
@@ -81,14 +79,13 @@ describe("Declarative Markdown AgentProfileRegistry (project > user > pack > bui
       );
 
       const registry = AgentProfileRegistry.discover({
-        packDirs: [packDir],
         userDir,
         projectDir,
       });
 
       const emc = registry.get("hardware/emc-checker");
       expect(emc).toBeDefined();
-      expect(emc?.source).toBe("pack");
+      expect(emc?.source).toBe("user");
       expect(emc?.model).toBe("deepseek/deepseek-reasoner#high");
       expect(emc?.tools).toEqual(["workspace_status", "pack_read"]);
       expect(emc?.maxTurns).toBe(4);
@@ -102,15 +99,12 @@ describe("Declarative Markdown AgentProfileRegistry (project > user > pack > bui
 
       // Closing `---` at EOF without trailing newline must still parse frontmatter cleanly.
       const eofProfile = parseAgentProfileMarkdown(
-        ["---", "name: eof-agent", "model: deepseek/deepseek-chat", "skills: [hw-checklist]", "---"].join(
-          "\n",
-        ),
+        ["---", "name: eof-agent", "model: deepseek/deepseek-chat", "---"].join("\n"),
         "fallback",
         "project",
       );
       expect(eofProfile.name).toBe("eof-agent");
       expect(eofProfile.model).toBe("deepseek/deepseek-chat");
-      expect(eofProfile.skills).toEqual(["hw-checklist"]);
       expect(eofProfile.systemPrompt).toBe("");
 
       // Symlinked / junctioned profile roots or subdirectories must both be skipped.
@@ -322,7 +316,7 @@ describe("Dynamic subagent delegation, clean context, read-only isolation, and m
     ).rejects.toThrow(/exceeds maxDepth/);
   });
 
-  it("isolates credentials across delegated providers, routes Lead via ModelRouter, enforces Lead disallowedTools, and loads profile skills", async () => {
+  it("isolates credentials across delegated providers, routes Lead via ModelRouter, enforces Lead disallowedTools", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-sec-delegate-"));
     try {
       const profiles = new AgentProfileRegistry();
@@ -335,7 +329,6 @@ describe("Dynamic subagent delegation, clean context, read-only isolation, and m
             "mode: subagent",
             "model: gemini/gemini-2.5-pro#high",
             "readOnly: true",
-            "skills: [sht40-limits]",
             "---",
             "Audit ratings.",
           ].join("\n"),
@@ -350,7 +343,6 @@ describe("Dynamic subagent delegation, clean context, read-only isolation, and m
           "mode: primary",
           "readOnly: false",
           "disallowedTools: [workspace_create_workcopy]",
-          "skills: [lead-discipline]",
           "---",
           "Lead hardware engineer.",
         ].join("\n"),
@@ -474,7 +466,6 @@ describe("Dynamic subagent delegation, clean context, read-only isolation, and m
         profiles,
         host: mockHost,
         policy: new PolicyEngine(),
-        resolveSkill: async (ref) => `## Loaded Skill: ${ref}`,
         onEvent: (e) => events.push(e),
       });
 
@@ -486,15 +477,13 @@ describe("Dynamic subagent delegation, clean context, read-only isolation, and m
       expect(routeEvents.some((e) => e.type === "route_fallback" && e.toProvider === "qwen")).toBe(true);
       const qwenTurn = seen.find((t) => t.target.provider === "qwen");
       expect(qwenTurn?.target.apiKey).toBe("QWEN_OWN_KEY");
-      expect(qwenTurn?.system).toContain("## Loaded Skill: lead-discipline");
 
-      // 2. Delegated Gemini subagent NEVER received Anthropic's apiKey/baseUrl/headers, got its own role name & skill!
+      // 2. Delegated Gemini subagent NEVER received Anthropic's apiKey/baseUrl/headers, got its own role name!
       const geminiTurn = seen.find((t) => t.target.provider === "gemini");
       expect(geminiTurn).toBeDefined();
       expect(geminiTurn?.target.apiKey).toBe("GEMINI_OWN_KEY");
       expect(geminiTurn?.target.baseUrl).toBeUndefined();
       expect(geminiTurn?.target.headers?.["X-Ant-Secret"]).toBeUndefined();
-      expect(geminiTurn?.system).toContain("## Loaded Skill: sht40-limits");
       expect(routeEvents.some((e) => e.type === "route_attempt" && e.role === "datasheet-auditor")).toBe(
         true,
       );

@@ -23,9 +23,9 @@ export interface RoutingConfig {
   overrides?: Record<string, RouteTarget>;
   /**
    * Optional long-context override applied to primary turns when input exceeds thresholdChars. Once a
-   * primary turn has gone to it, later primary turns stay on it (`sticky`, default true) until
-   * `resetLongContextRoute()`, so folding the history back under the threshold does not switch models
-   * and lose both prompt caches. `sticky: false` decides every turn afresh, as before.
+   * primary turn has gone to it, later primary turns stay on it (`sticky`, default true), so folding the
+   * history back under the threshold does not switch models and lose both prompt caches. `sticky: false`
+   * decides every turn afresh.
    */
   longContext?: RouteTarget & { thresholdChars?: number; sticky?: boolean };
   /** Ordered failover targets tried only on retryable errors (429, 5xx, 408, network/timeout). */
@@ -282,14 +282,6 @@ export class ModelRouter implements ModelTransport {
       .map((t) => this.registry.contextLimit(t.provider, t.model))
       .filter((n): n is number => n !== undefined);
     return limits.length > 0 ? Math.min(...limits) : undefined;
-  }
-
-  /**
-   * Send primary turns by size again: call at a phase handoff or when a new conversation starts on this
-   * router, after which the long-context model is used only once the history is over the threshold.
-   */
-  resetLongContextRoute(): void {
-    this.longContextLatched = false;
   }
 
   /** Whether primary turns are held on the long-context model (see `longContext.sticky`). */

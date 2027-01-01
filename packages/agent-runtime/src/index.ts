@@ -24,11 +24,7 @@ export {
   DEFAULT_LOW_WATER_TOKENS,
   estimateContextTokens,
   HANDOFF_MARKER,
-  isPhaseHandoffOnly,
   measureContextTokens,
-  PHASE_HANDOFF_MARKER,
-  type PhaseHandoffResult,
-  phaseHandoff,
   resolveWaterMarks,
 } from "./compaction.js";
 export {

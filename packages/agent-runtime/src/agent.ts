@@ -6,10 +6,8 @@ import {
   compactHistory,
   estimateContextTokens,
   foldTranscript,
-  isPhaseHandoffOnly,
   type KeepOriginals,
   measureContextTokens,
-  phaseHandoff,
   resolveWaterMarks,
 } from "./compaction.js";
 import { continueCutReply } from "./continue-reply.js";
@@ -148,7 +146,6 @@ export type AgentEvent =
   | { type: "optional_fields_dropped"; role: string; provider: string; model: string; fields: string[] }
   /** The thinking effort sent is not the one asked for (no `sent`: none at all, the model's default). */
   | ({ type: "effort_adjusted"; role: string } & EffortAdjusted)
-  | { type: "pinned_contract_updated"; role: string; fingerprint: string; files: string[] }
   | { type: "doom_loop_tripped"; role: string; toolName: string; repeats: number; reason: string }
   /** The turn stopped at its step limit with an answer, not an error; the conversation can go on from there. */
   | { type: "step_limit_reached"; role: string; steps: number }
@@ -160,14 +157,6 @@ export type AgentEvent =
    * switch starts the prompt cache over. Said once per agent (#238).
    */
   | { type: "route_warning"; role: string; provider: string; model: string; reason: string }
-  | {
-      type: "phase_handoff";
-      role: string;
-      phase: string;
-      foldedMessages: number;
-      beforeTokens: number;
-      afterTokens: number;
-    }
   | {
       type: "context_compacted";
       role: string;
@@ -184,25 +173,6 @@ export type AgentEvent =
       windowTokens: number;
     }
   | { type: "subagent_started"; name: string; depth: number }
-  /**
-   * The lead is about to run an irreversible step (`wantsReviewFirst`) and no read-only subagent has
-   * reviewed the current project files in this session (`no_review`), the files changed since
-   * (`changed_since_review`, with the paths), or the host couldn't list them (`fingerprints_unavailable`).
-   */
-  | {
-      type: "review_recommended";
-      role: string;
-      tool: string;
-      reason:
-        | "no_review"
-        | "changed_since_review"
-        | "fingerprints_unavailable"
-        | "review_found_issues"
-        | "not_covered";
-      changedFiles: string[];
-      /** The recorded reviews the reason is about, by subject. */
-      records?: string[];
-    }
   /**
    * `delegate_subagent` asked for another vendor (`cross_vendor`) or a two-family panel, and the configured
    * models don't have enough families: the review ran on what there is (#238).
@@ -307,8 +277,6 @@ export interface LeadAgentOptions {
   profile?: AgentProfile;
   profiles?: AgentProfileRegistry;
   skillsMarkdown?: string;
-  /** Optional resolver invoked for `profile.skills` entries (e.g. loading from Layer 1 packs). */
-  resolveSkill?: (skillRef: string) => Promise<string | undefined>;
   maxStepsPerTurn?: number;
   /** Maximum subagent nesting depth (default 1: primary can spawn subagents, subagents cannot recurse). */
   maxSubagentDepth?: number;
@@ -372,7 +340,6 @@ export class LeadEngineerAgent {
   private readonly profile: AgentProfile;
   private readonly profiles?: AgentProfileRegistry;
   private readonly skillsMarkdown: string;
-  private readonly resolveSkill?: (skillRef: string) => Promise<string | undefined>;
   private readonly maxStepsPerTurn: number;
   private readonly maxSubagentDepth: number;
   private readonly maxConcurrentSubagents: number;
@@ -401,7 +368,6 @@ export class LeadEngineerAgent {
   private fixed: { system: string; tools: ToolSpec[] } = { system: "", tools: [] };
   /** The model that answered the lead's last step. */
   private answeredBy: { provider: string; model: string } | undefined;
-  private turnRunning = false;
   /** Results `loadSession` made up for calls the app closed on, until they are written to the session. */
   private unsavedRepair: ToolResultBlock[] = [];
   private readonly ledger?: TurnLedger;
@@ -422,7 +388,6 @@ export class LeadEngineerAgent {
     this.profile = options.profile ?? (BUILTIN_AGENT_PROFILES[0] as AgentProfile);
     this.profiles = options.profiles;
     this.skillsMarkdown = options.skillsMarkdown ?? "";
-    this.resolveSkill = options.resolveSkill;
     this.maxStepsPerTurn = options.maxStepsPerTurn ?? this.profile.maxTurns;
     this.maxSubagentDepth = options.maxSubagentDepth ?? 1;
     const concurrent = options.maxConcurrentSubagents ?? 4;
@@ -494,12 +459,6 @@ export class LeadEngineerAgent {
     if (contract.fingerprint === this.pinnedFingerprint) return;
     this.pinnedText = this.redactor().text(contract.text);
     this.pinnedFingerprint = contract.fingerprint;
-    this.onEvent?.({
-      type: "pinned_contract_updated",
-      role: this.profile.name,
-      fingerprint: contract.fingerprint,
-      files: contract.files,
-    });
   }
 
   /** Stable per project, session and role, so a session's requests land on the same OpenAI cache. */
@@ -556,52 +515,11 @@ export class LeadEngineerAgent {
     return this.transcript;
   }
 
-  /**
-   * Close a hardware phase at a milestone (requirements frozen, schematic, layout, routing and DRC,
-   * release review): the history so far becomes one handoff note with the phase's name and `summary`,
-   * and the next turn starts from that note alone. The pinned design contract stays in the system prompt.
-   * The note is saved to the session like a fold, and a long-context route the router holds is released.
-   * Not allowed while a turn is running.
-   */
-  handoffPhase(
-    phase: string,
-    summary: string,
-  ): { foldedMessages: number; beforeTokens: number; afterTokens: number } {
-    if (this.turnRunning) throw new Error("handoffPhase cannot run while a turn is running");
-    if (phase.trim().length === 0) throw new Error("handoffPhase needs a phase name");
-    const beforeTokens = estimateContextTokens("", [], this.history);
-    const handoff = phaseHandoff(
-      this.history,
-      phase,
-      this.redactor().text(summary),
-      withContextWindow(this.compaction ?? {}, this.router, this.profile.name, this.profile.model),
-      this.keepOriginals(filterToolsForProfile([READ_TOOL_OUTPUT_SPEC], this.profile)),
-    );
-    this.history.length = 0;
-    this.history.push(...handoff.history);
-    this.transcript.push({ role: "fold" });
-    const afterTokens = estimateContextTokens("", [], this.history);
-    this.persistCompaction(beforeTokens, afterTokens);
-    this.unsavedRepair = [];
-    // A new phase starts small: send its turns by size again rather than holding the long-context model (#312).
-    this.router?.resetLongContextRoute();
-    this.onEvent?.({
-      type: "phase_handoff",
-      role: this.profile.name,
-      phase,
-      foldedMessages: handoff.foldedMessages,
-      beforeTokens,
-      afterTokens,
-    });
-    return { foldedMessages: handoff.foldedMessages, beforeTokens, afterTokens };
-  }
-
   async runTurn(
     userText: string,
     images: ImageBlock[] = [],
     options: RunTurnOptions = {},
   ): Promise<AssistantMessage> {
-    this.turnRunning = true;
     this.turn = { id: randomUUID() };
     this.retries = { ...this.retries, used: 0 };
     try {
@@ -617,7 +535,6 @@ export class LeadEngineerAgent {
       throw err;
     } finally {
       this.turn = undefined;
-      this.turnRunning = false;
     }
   }
 
@@ -689,11 +606,10 @@ export class LeadEngineerAgent {
         tool,
       ]),
     );
-    const loadedSkills = await loadProfileSkills(this.profile, this.skillsMarkdown, this.resolveSkill);
     this.refreshPinnedContract();
     const system = buildSystemPrompt(
       this.profile,
-      loadedSkills,
+      this.skillsMarkdown,
       this.profiles,
       this.pinnedText,
       this.modelFamiliesNote(),
@@ -704,13 +620,11 @@ export class LeadEngineerAgent {
     const rollbackLen = this.history.length;
     const rollbackSaid = this.transcript.length;
     const userBlocks: UserBlock[] = [...images, { type: "text", text: this.redactor().text(userText) }];
-    // If a prior turn aborted after pushing tool_result blocks, or a phase handoff left only its note,
-    // attach new user input to that trailing user turn so providers requiring strict user/assistant
-    // alternation (e.g. Anthropic) stay valid.
+    // If a prior turn aborted after pushing tool_result blocks, attach new user input to that trailing
+    // user turn so providers requiring strict user/assistant alternation (e.g. Anthropic) stay valid.
     const trailing = this.history[this.history.length - 1];
     const appendedToTrailingToolResult =
-      (trailing?.role === "user" && trailing.blocks.every((b) => b.type === "tool_result")) ||
-      isPhaseHandoffOnly(trailing);
+      trailing?.role === "user" && trailing.blocks.every((b) => b.type === "tool_result");
     const trailingPrevLen = trailing?.blocks.length ?? 0;
     if (appendedToTrailingToolResult && trailing) {
       trailing.blocks.push(...userBlocks);
@@ -1680,49 +1594,25 @@ export class LeadEngineerAgent {
           : gap.reason === "review_found_issues"
             ? `an independent review found issues that no later review cleared: ${records?.join("; ")}`
             : `these recorded reviews are out of date: ${records?.join("; ")}`;
-    return this.remind(tool, gap.reason, why, gap.reason === "not_covered" ? gap.files : [], records);
+    return reviewReminder(tool, why);
   }
 
   /** The same from what this session saw, for a host that cannot list evidence. */
   private async sessionReviewReminder(tool: string): Promise<string | undefined> {
     const now = await this.projectFingerprints();
-    let reason: "no_review" | "changed_since_review" | "fingerprints_unavailable";
-    let changedFiles: string[] = [];
-    if (!this.lastReview) reason = "no_review";
-    else if (!now) reason = "fingerprints_unavailable";
+    let why: string;
+    if (!this.lastReview) why = "no read-only subagent has reviewed the project in this session";
+    else if (!now) why = "the host could not list the project files to compare with the last review";
     else {
       const before = this.lastReview.files;
-      changedFiles = [...new Set([...Object.keys(before), ...Object.keys(now)])]
+      const changed = [...new Set([...Object.keys(before), ...Object.keys(now)])]
         .filter((f) => before[f] !== now[f])
         .sort();
-      if (changedFiles.length === 0) return undefined;
-      reason = "changed_since_review";
+      if (changed.length === 0) return undefined;
+      const more = changed.length > 10 ? ` and ${changed.length - 10} more` : "";
+      why = `these files changed since the last review: ${changed.slice(0, 10).join(", ")}${more}`;
     }
-    const why =
-      reason === "no_review"
-        ? "no read-only subagent has reviewed the project in this session"
-        : reason === "fingerprints_unavailable"
-          ? "the host could not list the project files to compare with the last review"
-          : `these files changed since the last review: ${changedFiles.slice(0, 10).join(", ")}${changedFiles.length > 10 ? ` and ${changedFiles.length - 10} more` : ""}`;
-    return this.remind(tool, reason, why, changedFiles);
-  }
-
-  private remind(
-    tool: string,
-    reason: Extract<AgentEvent, { type: "review_recommended" }>["reason"],
-    why: string,
-    changedFiles: string[],
-    records?: string[],
-  ): string {
-    this.onEvent?.({
-      type: "review_recommended",
-      role: this.profile.name,
-      tool,
-      reason,
-      changedFiles,
-      ...(records ? { records } : {}),
-    });
-    return `[review_recommended] ${tool} is hard to undo and ${why}. Consider delegating an independent review (delegate_subagent, a read-only reviewer, diversity cross_vendor) of the current files and telling the user what it found. This is a reminder, not a block.`;
+    return reviewReminder(tool, why);
   }
 
   /**
@@ -1859,7 +1749,6 @@ export class LeadEngineerAgent {
       redactor: this.redactor(),
       transport: this.transport,
       router: this.router,
-      resolveSkill: this.resolveSkill,
       projectRoot: this.projectRoot,
       commandGuard: this.commandGuard,
       policy: this.policy,
@@ -1950,7 +1839,6 @@ export interface SubAgentRunOptions {
   target: TurnTarget;
   transport: ModelTransport;
   router?: ModelRouter;
-  resolveSkill?: (skillRef: string) => Promise<string | undefined>;
   projectRoot?: string;
   policy?: PolicyEngine;
   host?: HostMcpGateway;
@@ -2064,10 +1952,9 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
     (subDisclosure.active ? [...offeredAll, SEARCH_TOOLS_SPEC] : offeredAll).map((t) => [t.name, t]),
   );
 
-  const loadedSkills = await loadProfileSkills(options.profile, "", options.resolveSkill);
   const systemPrompt = buildSystemPrompt(
     options.profile,
-    loadedSkills,
+    "",
     undefined,
     "",
     "",
@@ -2857,26 +2744,6 @@ function makeAbortError(reason?: unknown): Error {
   return err;
 }
 
-async function loadProfileSkills(
-  profile: AgentProfile,
-  extraSkillsMarkdown: string,
-  resolveSkill?: (skillRef: string) => Promise<string | undefined>,
-): Promise<string> {
-  const sections: string[] = [];
-  if (extraSkillsMarkdown.trim().length > 0) {
-    sections.push(extraSkillsMarkdown.trim());
-  }
-  if (resolveSkill && profile.skills && profile.skills.length > 0) {
-    for (const ref of profile.skills) {
-      const content = await resolveSkill(ref);
-      if (content && content.trim().length > 0) {
-        sections.push(content.trim());
-      }
-    }
-  }
-  return sections.join("\n\n");
-}
-
 function knownToolNames(hostTools: readonly ToolSpec[]): Set<string> {
   return new Set([
     ...hostTools.map((tool) => tool.name),
@@ -3047,11 +2914,6 @@ function withContextWindow(
   };
 }
 
-/** A virtual router that picks an upstream provider per request (OrcaRouter's `orcarouter/auto`). */
-export function switchesProviderPerRequest(model: string): boolean {
-  return model === "orcarouter/auto";
-}
-
 /**
  * Run one step's tool calls in their order, except that consecutive calls `parallel` accepts run together,
  * at most `limit` at a time (#238). Results keep the calls' order. `run` must not throw.
@@ -3085,4 +2947,14 @@ export async function runToolStep(
     }
   }
   return results;
+}
+
+/** Said in front of the result of a step that is hard to undo. */
+function reviewReminder(tool: string, why: string): string {
+  return `[review_recommended] ${tool} is hard to undo and ${why}. Consider delegating an independent review (delegate_subagent, a read-only reviewer, diversity cross_vendor) of the current files and telling the user what it found. This is a reminder, not a block.`;
+}
+
+/** A virtual router that picks an upstream provider per request (OrcaRouter's `orcarouter/auto`). */
+export function switchesProviderPerRequest(model: string): boolean {
+  return model === "orcarouter/auto";
 }

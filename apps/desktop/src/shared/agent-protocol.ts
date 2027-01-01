@@ -100,8 +100,8 @@ export interface RoleInfo {
   name: string;
   /** 什么时候用它，一行 */
   description: string;
-  /** 自带、技能包带的、用户自己的、项目带的 */
-  source: "builtin" | "pack" | "user" | "project";
+  /** 自带、用户自己的、项目带的 */
+  source: "builtin" | "user" | "project";
   readOnly: boolean;
   /** 实际用的模型，`provider/model` */
   runsOn: string;
@@ -260,7 +260,6 @@ export interface ContextUsage {
 /** 运行时做了什么，只传数据，界面决定怎么说。`role` 是发生在谁身上（`lead` 或子助手名） */
 export type TurnSignal =
   | { kind: "context_compacted"; role: string; beforeTokens: number; afterTokens: number }
-  | { kind: "phase_handoff"; role: string; phase: string; beforeTokens: number; afterTokens: number }
   | ({ kind: "context_window_lowered"; role: string; windowTokens: number } & ModelRef)
   | { kind: "model_switched"; role: string; from: ModelRef; to: ModelRef }
   | ({ kind: "images_withheld"; role: string; count: number } & ModelRef)

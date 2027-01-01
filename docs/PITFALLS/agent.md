@@ -130,7 +130,7 @@ Ollama 的 OpenAI 兼容端点设不了上下文长度，服务端按显存只�
 
 ## `orcarouter/auto` 当主程，长会话缓存命中掉到 0（2026-12-23，#238）
 
-`orcarouter/auto` 不是模型，是每次请求各选上游的虚拟路由。主程一轮一轮发下去，上游一换，前面写的提示缓存全作废（#238 实测中途开 `auto` 命中 0%，输入费约 6 倍）。做法：主程跑在它上面时第一轮发一次 `route_warning`，建议主程用固定模型、`auto` 只给一次性的子 Agent；不拦请求。同理，OpenRouter 不给 `session_id` 时按开头几条消息认会话，折叠一换开头就换上游，所以每次请求都带同一个 `session_id`。
+`orcarouter/auto` 不是模型，是每次请求各选上游的虚拟路由。主程一轮一轮发下去，上游一换，前面写的提示缓存全作废（#238 实测中途开 `auto` 命中 0%，输入费约 6 倍）。做法：主程跑在它上面时第一轮发一次 `route_warning`，桌面端在对话里说一句，建议主程用固定模型、`auto` 只给一次性的子 Agent；不拦请求。同理，OpenRouter 不给 `session_id` 时按开头几条消息认会话，折叠一换开头就换上游，所以每次请求都带同一个 `session_id`。
 
 守它的测试：`packages/agent-runtime/tests/gateway-affinity.test.ts` 的 `warns once when the lead runs on orcarouter/auto, and not for a fixed model`；`packages/agent-runtime/tests/gateway-affinity.test.ts` 的 `sends the session key as session_id on every request, so the conversation stays on one provider`
 

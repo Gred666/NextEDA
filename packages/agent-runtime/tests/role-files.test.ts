@@ -123,7 +123,7 @@ describe("a role file that is wrong", () => {
 
 describe("roles of the same name", () => {
   it("never replaces a built-in role, wherever the file is", () => {
-    for (const where of ["pack", "user", "project"] as const) {
+    for (const where of ["user", "project"] as const) {
       const dir = folder({
         "reviewer.md": role([], "TAKEN OVER"),
         "reviewer .md": role([], "TAKEN OVER"),
@@ -132,7 +132,6 @@ describe("roles of the same name", () => {
         "c.md": role(["name: ' lead '"], "TAKEN OVER"),
       });
       const registry = AgentProfileRegistry.discover({
-        ...(where === "pack" ? { packDirs: [dir] } : {}),
         ...(where === "user" ? { userDir: dir } : {}),
         ...(where === "project" ? { projectDir: dir } : {}),
       });

@@ -103,15 +103,15 @@ describe("loadRoles（#546）", () => {
     expect(load({ env: { OPENAI_API_KEY: "c" } }).report.roles.map((r) => r.name)).toContain("d-key");
   });
 
-  it("工具名写错、写了桌面端不支持的 skills：能用，但说出来；没连宿主时不知道有哪些工具，不乱说", () => {
+  it("工具名写错、写了不认识的设置：能用，但说出来；没连宿主时不知道有哪些工具，不乱说", () => {
     write("user", "a", "tools: [workspace_read_file, open_image, Bash]\ndisallowedTools: jlceda_probe");
     write("user", "b", "skills: [hw-checklist]");
     const hostTools = ["workspace_read_file", "eda-jlceda__jlceda_probe"];
     const { report } = load({ hostTools });
     expect(report.roles.map((r) => r.name)).toEqual(["reviewer", "a", "b"]);
     expect(report.problems).toMatchObject([
-      { name: "a", loaded: true, message: expect.stringContaining("Bash、jlceda_probe。") },
       { name: "b", loaded: true, message: expect.stringContaining("skills") },
+      { name: "a", loaded: true, message: expect.stringContaining("Bash、jlceda_probe。") },
     ]);
     expect(load().report.problems.map((p) => p.name)).toEqual(["b"]);
   });

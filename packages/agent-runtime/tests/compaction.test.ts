@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -424,21 +424,6 @@ describe("folding inside the agents", () => {
     expect(textOf(reloaded[0])).toContain(HANDOFF_MARKER);
     for (const c of CONSTRAINTS) expect(textOf(reloaded[0])).toContain(c);
     assertWellFormed(reloaded);
-  });
-
-  it("still loads session files written before folds were measured in tokens", () => {
-    const dir = makeTempDir();
-    mkdirSync(path.join(dir, ".nexteda", "sessions"), { recursive: true });
-    const rec = {
-      seq: 1,
-      ts: "2026-12-01T00:00:00.000Z",
-      kind: "compaction",
-      beforeChars: 1000,
-      afterChars: 500,
-      history: [user("old")],
-    };
-    appendFileSync(path.join(dir, ".nexteda", "sessions", "old.jsonl"), `${JSON.stringify(rec)}\n`);
-    expect(new JsonlSessionStore(dir, "old").load().history).toEqual([user("old")]);
   });
 
   it("folds a long subagent run too", async () => {

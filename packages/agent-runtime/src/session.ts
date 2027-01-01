@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { foldNumber, isHandoffNote, isPhaseHandoffOnly } from "./compaction.js";
+import { foldNumber, isHandoffNote } from "./compaction.js";
 import { imageRelativePath, imageSha256, mapImages } from "./images.js";
 import type {
   ImageBlock,
@@ -41,11 +41,9 @@ export type SessionRecord =
       seq: number;
       ts: string;
       kind: "compaction";
-      /** Token counts; sessions written before the move from characters to tokens carry `beforeChars` / `afterChars`. */
+      /** Token counts. */
       beforeTokens?: number;
       afterTokens?: number;
-      beforeChars?: number;
-      afterChars?: number;
       history: NeutralMessage[];
     }
   | {
@@ -227,11 +225,7 @@ export class JsonlSessionStore {
           early = [];
         }
         const prev = history[history.length - 1];
-        if (
-          message.role === "user" &&
-          !hasToolResult(message) &&
-          (isToolResultOnlyUser(prev) || isPhaseHandoffOnly(prev))
-        ) {
+        if (message.role === "user" && !hasToolResult(message) && isToolResultOnlyUser(prev)) {
           // Re-attach continuation user blocks persisted after a mid-tool abort onto the trailing tool_result turn.
           history[history.length - 1] = {
             role: "user",
@@ -243,11 +237,10 @@ export class JsonlSessionStore {
       } else if (rec.kind === "compaction") {
         early = [];
         // A fold that a new message sets off writes that message here and nowhere else, after the results
-        // of a stopped turn if there are any. Other snapshots (a fold between steps, a phase handoff, a
-        // repair on load) end with no text of the user's. Folds older than the handoff note only have
-        // `beforeChars`.
+        // of a stopped turn if there are any. Other snapshots (a fold between steps, a repair on load) end
+        // with no text of the user's.
         const fold = foldNumber(rec.history);
-        if (fold > folds || rec.beforeChars !== undefined) {
+        if (fold > folds) {
           const last = rec.history.at(-1);
           if (last?.role === "user") {
             addSaid(

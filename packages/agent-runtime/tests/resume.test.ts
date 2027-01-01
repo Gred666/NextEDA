@@ -410,24 +410,6 @@ describe("a conversation whose process was killed during a tool call", () => {
     expect(sessionText(root)).not.toContain("MY_SUPER_S");
     expect(text).toContain("[hidden-se");
   });
-
-  it("does not query the host log or rewrite a repair after handoffPhase replaces history", async () => {
-    const root = project();
-    const store = new JsonlSessionStore(root, "desktop");
-    store.appendMessage(user("run it"));
-    store.appendMessage(call("c1", "workspace_read_file"));
-    const model = await strictModel("chat");
-    const { host, asked } = loggingHost([
-      { actor: "host", action: "create_workcopy", target: "rev1", status: "done" },
-    ]);
-
-    const agent = reopen(root, model.url, "chat", host);
-    agent.handoffPhase("schematic", "ready for layout");
-    await agent.runTurn("start layout");
-
-    expect(asked).toEqual([]);
-    expect(kinds(root).filter((k) => k === "compaction")).toHaveLength(1);
-  });
 });
 
 describe("results saved early in the session file", () => {

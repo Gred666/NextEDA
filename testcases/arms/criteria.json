@@ -8,7 +8,7 @@
   "arms": {
     "A": "通用 Agent：同一运行时，不接宿主和插件，只有工程目录里的本地命令（exec_project_command），需要人确认的命令一律被拒",
     "B": "同 A，另把技能包目录（与 C 组同一份 buildPackCatalog 文字）放进系统提示，技能包与 docs/PITFALLS 拷进工程 references/skills/，只作为文字",
-    "C": "完整 NextEDA：真实宿主，钉住用例需要的插件，技能包目录，审查子 Agent，阶段交接"
+    "C": "完整 NextEDA：真实宿主，钉住用例需要的插件，技能包目录，审查子 Agent"
   },
   "cases": {
     "01-mcu-sht40-board": {

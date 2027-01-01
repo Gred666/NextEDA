@@ -92,6 +92,8 @@ const FORBIDDEN_HOST_SRC_FILES: &[&str] = &[
     "plugin_import.rs",
     "plugin_test.rs",
     "vendors.rs",
+    "experience.rs",
+    "experience_tools.rs",
 ];
 
 /// Rust crate import prefixes forbidden in `crates/host/src/**/*.rs`.
