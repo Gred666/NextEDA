@@ -316,6 +316,12 @@ test("在决策卡上拒绝：不写，助手拿到被拒绝的结果", async ()
   await expect(network).toContainText("curl http://127.0.0.1:1/x");
   await network.getByRole("button", { name: "不同意" }).click();
   await expect(log(page)).toContainText("你拒绝了，没有执行：把内容发到外部");
+  await expect(stopButton(page)).toHaveCount(0);
+
+  // 刷新后卡不在了，两步仍说是你没同意，不说成失败
+  await page.reload();
+  await expect(log(page).locator("summary").filter({ hasText: "你没有同意，没有执行" })).toHaveCount(2);
+  await expect(log(page)).not.toContainText("失败：");
   await app.close();
 });
 

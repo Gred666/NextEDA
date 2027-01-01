@@ -546,6 +546,22 @@ describe("AgentSession", () => {
     expect(before.map((p) => p.type === "tool" && p.stopped === true)).toEqual([false, false, false, true]);
     expect(plain(before)).toEqual(plain(stepsOnScreen(sent)));
   });
+
+  it("中途才授权的插件：刷新窗口后，做过的步骤还用它给自己起的名字", () => {
+    const step = { role: "step", id: "a", name: "parts__find", args: {} } as const;
+    let emit: (e: AgentEvent) => void = () => {};
+    const session = new AgentSession(
+      (onEvent) => {
+        emit = onEvent;
+        return { runTurn: () => new Promise(() => {}), transcript: () => [step], titleOf: () => undefined };
+      },
+      () => {},
+      (t) => t,
+    );
+    session.handle(start("t1"));
+    emit({ ...called("a", "parts__find", {}), title: "找元件" });
+    expect(session.hello()).toMatchObject({ transcript: [{ name: "parts__find", title: "找元件" }] });
+  });
 });
 
 describe("决策卡", () => {

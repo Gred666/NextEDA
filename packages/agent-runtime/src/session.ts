@@ -291,7 +291,8 @@ export class JsonlSessionStore {
         if (fold > folds) {
           const last = rec.history.at(-1);
           if (last?.role === "user") {
-            const blocks = last.blocks.filter((b) => !isHandoffNote(b));
+            // Not its tool results: what came back has its own record, and a repair's are for the model alone.
+            const blocks = last.blocks.filter((b) => b.type === "text" && !isHandoffNote(b));
             addToTranscript(transcript, hide({ role: "user", blocks }));
           }
         }

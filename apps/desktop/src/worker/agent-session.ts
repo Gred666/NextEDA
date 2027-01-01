@@ -11,19 +11,20 @@ import {
   type TurnSummary,
 } from "@nexteda/agent-runtime";
 import { parseClientMessage } from "../main/guard";
-import type {
-  ContextUsage,
-  DecisionRequest,
-  PageCall,
-  ServerMessage,
-  SessionUsage,
-  TokenCounts,
-  ToolInput,
-  TranscriptEntry,
-  TurnEvent,
-  TurnReplay,
-  TurnSignal,
-  UnfinishedTurn,
+import {
+  type ContextUsage,
+  DECLINED,
+  type DecisionRequest,
+  type PageCall,
+  type ServerMessage,
+  type SessionUsage,
+  type TokenCounts,
+  type ToolInput,
+  type TranscriptEntry,
+  type TurnEvent,
+  type TurnReplay,
+  type TurnSignal,
+  type UnfinishedTurn,
 } from "../shared/agent-protocol";
 import type { ShopAction } from "../shared/plugin-shop";
 import { effortNotice } from "./effort-text";
@@ -34,7 +35,7 @@ const LEAD_ROLE = "lead";
 export interface SessionAgent {
   runTurn(text: string, images: [], options: { signal: AbortSignal }): Promise<unknown>;
   transcript(): readonly KeptEntry[];
-  /** 插件工具给自己起的名字；没起的没有 */
+  /** 会话开始时就有的插件工具给自己起的名字；没起的没有 */
   titleOf?(tool: string): string | undefined;
   /** 会话累计用量和主程上下文：恢复的会话一接上就能画圆环。什么都没用过时没有 `usage` */
   stats?(): { usage?: SessionUsage; context?: ContextUsage };
@@ -81,6 +82,8 @@ export class AgentSession {
   private readonly calls = new Map<string, number>();
   /** 这一轮里出现过的子助手，按出现先后编号：界面靠它说清一步是谁做的 */
   private readonly helpers = new Map<string, number>();
+  /** 这个进程里用过的工具给自己起的名字：中途才授权的插件，会话开始时还不知道 */
+  private readonly titles = new Map<string, string>();
 
   /** `makeAgent` 拿到事件回调，由它交给运行时的 `onEvent` */
   constructor(
@@ -127,7 +130,7 @@ export class AgentSession {
   private shown(entry: KeptEntry): TranscriptEntry {
     if (entry.role !== "step") return entry;
     const { role, name, args, result } = entry;
-    const title = this.agent.titleOf?.(name);
+    const title = this.titles.get(name) ?? this.agent.titleOf?.(name);
     return {
       role,
       name,
@@ -255,7 +258,7 @@ export class AgentSession {
       if (!pending) return;
       this.decisions.delete(message.id);
       if (this.turn) record(this.turn.replay, { ...message, type: "decision/answered" });
-      pending.resolve(message.approved ? { approved: true } : { approved: false, reason: "用户拒绝了" });
+      pending.resolve(message.approved ? { approved: true } : { approved: false, reason: DECLINED });
     } else {
       void this.runTurn(message.turnId, message.input);
     }
@@ -300,6 +303,7 @@ export class AgentSession {
     if (event.type === "tool_called") {
       const callId = this.calls.size;
       this.calls.set(event.callId, callId);
+      if (event.title) this.titles.set(event.name, event.title);
       const run = event.subagentRunId;
       if (run && !this.helpers.has(run)) this.helpers.set(run, this.helpers.size + 1);
       this.sendInTurn({

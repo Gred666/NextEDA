@@ -1,5 +1,6 @@
 // 工具调用的一句话摘要：做了什么、对哪个文件、结果如何。宿主和运行时给的是工具名加 JSON，人读的是这里写的话。
 // 认不出的工具退回「调用 <名字>」，永远不丢信息（原文在详情里）。纯函数，好单测。
+import { DECLINED } from "../../shared/agent-protocol";
 import type { AgentPart } from "./chat-state";
 
 type Tool = Extract<AgentPart, { type: "tool" }>;
@@ -94,25 +95,34 @@ export interface ToolSummary {
 
 /** 运行时没让它执行的英文原话，带内部工具名；展开这一步仍能看到原文 */
 function notRunWhy(text: string): string | undefined {
-  if (/ is not permitted for (sub)?agent /.test(text)) return "这个工具现在不能用";
+  if (/^Tool ".*" is not permitted for (sub)?agent /.test(text)) return "这个工具现在不能用";
+  if (/^Tool ".*" is blocked in untrusted\/readonly project mode\./.test(text)) return "项目是只读的";
   if (/^Tool ".*" does not exist\./.test(text)) return "没有这个工具";
   if (text.startsWith("The call did not run: ")) return "调用内容不完整，没有执行";
   return undefined;
+}
+
+/** 没让执行的命令，结果是一整份 JSON，原因在里面 */
+function refusedCommand(text: string): string | undefined {
+  const data = parseJson(text);
+  return data?.executed === false && typeof data.blockedReason === "string" ? data.blockedReason : undefined;
 }
 
 export function summarizeTool(tool: Tool): ToolSummary {
   // 子助手的步和主程的混在一起，前面写明是谁做的
   const who = tool.helper ? `子助手${tool.helper > 1 ? ` ${tool.helper}` : ""} · ` : "";
   const action = who + summarizeCall(tool);
+  const error = tool.result?.isError ? tool.result.text : "";
   // 重开后摆回来的步骤只有结果的文字，拦下的原因就写在里面
-  const notRun = notRunWhy(tool.blocked ?? (tool.result?.isError ? tool.result.text : ""));
-  if (tool.blocked || notRun)
-    return { action, outcome: `已拦截：${notRun ?? firstLine(tool.blocked ?? "")}`, state: "blocked" };
+  const blocked = tool.blocked ?? refusedCommand(error);
+  // 用户自己在卡上点了不同意：不是出错
+  if (/the user did not approve/.test(error) || (blocked ?? error) === DECLINED)
+    return { action, outcome: "你没有同意，没有执行", state: "done" };
+  const notRun = notRunWhy(blocked ?? error);
+  if (blocked || notRun)
+    return { action, outcome: `已拦截：${notRun ?? firstLine(blocked ?? "")}`, state: "blocked" };
   if (!tool.result)
     return { action, state: "running", ...(tool.stopped ? { outcome: "停下时还没有结果" } : {}) };
-  // 用户自己在卡上点了不同意：不是出错
-  if (tool.result.isError && /the user did not approve/.test(tool.result.text))
-    return { action, outcome: "你没有同意，没有执行", state: "done" };
   if (tool.result.isError) {
     return { action, outcome: `失败：${firstLine(tool.result.text) || "没有说明"}`, state: "failed" };
   }

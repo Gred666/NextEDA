@@ -418,6 +418,22 @@ describe("the conversation the running agent keeps", () => {
     expect(agentIn(root).agent.getTranscript()).toEqual(agent.getTranscript());
   });
 
+  it("shows a call the app closed on as one without a result, also when the next message sets off a fold", async () => {
+    const store = saved(
+      message(user(`读网表 ${"要求".repeat(1500)}`)),
+      message(answer("好")),
+      message(user("读")),
+      message(calling("c1", "读一下")),
+    );
+    const root = path.resolve(store.filePath, "..", "..", "..");
+    const { agent } = agentIn(root);
+    await agent.runTurn("第二句");
+
+    expect(folds(agent)).toBe(1);
+    expect(agent.getTranscript().filter((e) => e.role === "step")).toEqual([step("c1")]);
+    expect(agentIn(root).agent.getTranscript()).toEqual(agent.getTranscript());
+  });
+
   it("records a cut-off continued reply once in the transcript and matches on reopen", async () => {
     const root = project();
     let calls = 0;

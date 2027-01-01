@@ -194,6 +194,9 @@ export interface DecisionDiff {
   missing: string[];
 }
 
+/** 用户在卡上点了不同意时，运行时写进那一步结果里的原因；界面靠它认出来不是出错 */
+export const DECLINED = "用户拒绝了";
+
 /** 要用户拿主意的事（决策卡）：运行时的副作用审批，或宿主经 MCP elicitation 发来的确认 */
 export interface DecisionRequest {
   id: string;
