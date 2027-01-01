@@ -362,8 +362,10 @@ Worker 比页面活得久。刷新后的窗口只靠 `hello.running.replay` 摆�
 - React 出错后整个界面换成「关掉 NextEDA 再打开」，进程没崩，听询问的却已经卸掉了。界面卸掉时要自己收回报告。
 - `did-start-navigation` 连被 `will-navigate` 拦下的跳转也发：页面还在，报告却作废了，下一次关就不问。
 
+报告用 `useLayoutEffect` 发。`useEffect` 要等画完才跑：卡已经看得到，主进程还不知道，这时关窗口不问就关（CI 上撞到过）。
+
 框画在窗口里，窗口最小化或被挡住时人看不到：问之前先放回来、提到前面。
 
 Playwright 的 `app.close()` 就是 `app.quit()`，也会被拦住，收尾时会一直等到超时：`e2e/launch.ts` 先撤掉窗口的 `close` 监听。别改成先 `destroy()` 窗口：应用跟着就退，Playwright 等不到那次调用的回话，偶尔一直等下去。
 
-守它的测试：`apps/desktop/e2e/host.spec.ts` 的 `有一轮在跑时关窗口、退出先问：先不关，这一轮接着跑；停下并关掉，重开看得到被你停止了；没在跑就直接关`；`apps/desktop/e2e/chat-ui.spec.ts` 的 `页面崩了、没跑完的一轮还在，窗口也关得掉` 和 `关最小化的窗口：先露出来再问，慢慢想也不会自己关；页面卡死、没人回话，几秒后照常关`；`apps/desktop/src/renderer/shell/stop-gate.dom.test.ts` 的 `整个界面出错被卸掉：没人能答了，不再拦着窗口`；`apps/desktop/e2e/host.spec.ts` 的 `授权的卡还没答、没有一轮在跑：关窗口先问，同意了就关`
+守它的测试：`apps/desktop/e2e/host.spec.ts` 的 `有一轮在跑时关窗口、退出先问：先不关，这一轮接着跑；停下并关掉，重开看得到被你停止了；没在跑就直接关`；`apps/desktop/e2e/chat-ui.spec.ts` 的 `页面崩了、没跑完的一轮还在，窗口也关得掉` 和 `关最小化的窗口：先露出来再问，慢慢想也不会自己关；页面卡死、没人回话，几秒后照常关`；`apps/desktop/src/renderer/shell/stop-gate.dom.test.ts` 的 `整个界面出错被卸掉：没人能答了，不再拦着窗口` 和 `卡一摆出来，「会丢」就已经报上去了：没有能不问就关掉的空档`；`apps/desktop/e2e/host.spec.ts` 的 `授权的卡还没答、没有一轮在跑：关窗口先问，同意了就关`

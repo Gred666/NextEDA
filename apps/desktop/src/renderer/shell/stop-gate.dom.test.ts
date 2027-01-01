@@ -254,6 +254,26 @@ describe("停下再做", () => {
     expect(g.answered).toHaveBeenCalledOnce();
     expect(g.answered).toHaveBeenCalledWith(false);
   });
+  it("卡一摆出来，「会丢」就已经报上去了：没有能不问就关掉的空档", async () => {
+    vi.useRealTimers();
+    // 不经 act：它会把画完以后才做的事也一起做完，看不出先后
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    env.IS_REACT_ACT_ENVIRONMENT = false;
+    closing.stake = false;
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      const whenSeen = new Promise<boolean | undefined>((resolve) => {
+        new MutationObserver(() => resolve(closing.stake)).observe(host, { childList: true });
+      });
+      const gateOf = createElement(Harness, { state: askingAlone, cancel: vi.fn() });
+      root.render(createElement("div", null, "一张卡", gateOf));
+      expect(await whenSeen).toBe(true);
+    } finally {
+      root.unmount();
+      env.IS_REACT_ACT_ENVIRONMENT = true;
+    }
+  });
   it("连续两次同步提交确认，只发一次停止，且停止期间按 Esc 被拦住", async () => {
     const g = mount(running);
     await g.ask();

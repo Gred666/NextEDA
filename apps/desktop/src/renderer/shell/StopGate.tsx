@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ProjectView } from "../../shared/project";
 import type { ChatState } from "../chat/chat-state";
 import { Mark } from "../Mark";
@@ -99,11 +99,11 @@ export function useStopGate(chat: { state: ChatState; cancel: () => void }, proj
     });
   };
 
-  // 关窗口：主进程只在这里报了「会丢」时才来问
+  // 关窗口：主进程只在这里报了「会丢」时才来问。画面更新的同一刻就报：等画完再报，中间关窗口会不问就关
   const latest = useRef(ask);
   latest.current = ask;
   const losing = stake !== null;
-  useEffect(() => window.nexteda.closing.setStake(losing), [losing]);
+  useLayoutEffect(() => window.nexteda.closing.setStake(losing), [losing]);
   useEffect(() => {
     const { onAsk, agree, setStake } = window.nexteda.closing;
     const off = onAsk(async () => (await latest.current("quit")) && agree());
