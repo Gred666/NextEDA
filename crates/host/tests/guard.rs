@@ -930,8 +930,8 @@ fn what_is_moved_in_gets_the_rules_too() -> Result<()> {
     let output = f.guarded("more < \"%NEXTEDA_DATA_DIR%\\moved.key\"")?;
     assert!(!text(&output).contains("v1"), "{}", text(&output));
 
-    // Role files (#546) are put there by hand and lie deeper.
-    for (roles, named) in [
+    // Role and workflow files (#546) are put there by hand and lie deeper.
+    for (own, named) in [
         (
             f.data.join("agents/power"),
             "%NEXTEDA_DATA_DIR%\\agents\\power",
@@ -940,13 +940,19 @@ fn what_is_moved_in_gets_the_rules_too() -> Result<()> {
             f.project.join(".nexteda/agents/power"),
             ".nexteda\\agents\\power",
         ),
+        (f.data.join("workflows"), "%NEXTEDA_DATA_DIR%\\workflows"),
+        (f.project.join(".nexteda/workflows"), ".nexteda\\workflows"),
     ] {
-        fs::create_dir_all(&roles)?;
+        fs::create_dir_all(&own)?;
         fs::write(&outside, "v1")?;
-        fs::rename(&outside, roles.join("moved.md"))?;
-        let output = f.guarded(&format!("echo forged>>\"{named}\\moved.md\""))?;
-        let now = fs::read_to_string(roles.join("moved.md"))?;
+        fs::rename(&outside, own.join("moved.md"))?;
+        let file = format!("\"{named}\\moved.md\"");
+        let output = f.guarded(&format!("echo forged>>{file} & more < {file}"))?;
+        let now = fs::read_to_string(own.join("moved.md"))?;
         assert_eq!(now, "v1", "{named}: {}", text(&output));
+        // The project's may be read; nothing in the data folder may.
+        let read = text(&output).contains("v1");
+        assert_eq!(read, own.starts_with(&f.project), "{named}");
     }
     Ok(())
 }
