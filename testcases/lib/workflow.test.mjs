@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { resolveHostBinary } from './host.mjs';
 import { BOARD, CHECK, openApp, RUNTIME, repoRoot, verdict } from './workflow-app.mjs';
@@ -142,14 +143,31 @@ it('counts a check on a work copy for that copy, and no longer once it is thrown
   assert.deepEqual(app.started, ['check', 'review', 'check', 'review']);
 });
 
-/** The workflow in a process of its own, killed while `step` is with its model. */
-async function killedIn(step, folder) {
+const alive = pid => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The workflow in a process of its own, killed while `step` is with its model. Its host goes with it on
+ * Windows; elsewhere that one sees its input close, ends its plugins and only then gives the project back.
+ */
+async function killedIn(step, folder, t) {
   const app = spawn(process.execPath, [fileURLToPath(new URL('./workflow-app.mjs', import.meta.url)), folder, step], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
   const gone = once(app, 'exit');
   const said = await Promise.race([once(app.stdout, 'data'), gone.then(() => assert.fail('it ended by itself'))]);
+  const { runId, host } = JSON.parse(String(said[0]));
   app.kill('SIGKILL');
   await gone;
-  return String(said[0]).trim();
+  const since = Date.now();
+  // It waits three times up to 3 s for a plugin that does not end.
+  while (alive(host) && Date.now() - since < 10_000) await sleep(10);
+  assert.equal(alive(host), false, 'the host of a killed application stays');
+  t.diagnostic(`its host was gone after ${Date.now() - since} ms`);
+  return runId;
 }
 const taken = async (app, runId) => {
   const { runner, problems } = await app.runtime.WorkflowRunner.resume(runId, app.options);
@@ -159,7 +177,7 @@ const taken = async (app, runId) => {
 
 it('is gone on with by another process after the first was killed, and by a third', async t => {
   const { folder, open } = await setup(t);
-  const runId = await killedIn('review', folder);
+  const runId = await killedIn('review', folder, t);
   const second = await open();
   const runner = await taken(second, runId);
   assert.deepEqual([runner.state.paused.reason, runner.state.steps.get('review').interrupted], ['closed', true]);
@@ -176,7 +194,7 @@ it('is gone on with by another process after the first was killed, and by a thir
 
 it('checks again what was changed after it was killed', async t => {
   const { folder, open, write } = await setup(t);
-  const runId = await killedIn('ship', folder);
+  const runId = await killedIn('ship', folder, t);
   write(BOARD, '{"width":50, "layers":4}');
   const app = await open();
   const runner = await taken(app, runId);

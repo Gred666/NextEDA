@@ -295,3 +295,11 @@ mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机�
   守它的测试：`crates/evidence/tests/store.rs` 的 `many_can_ask_for_the_key_at_once`（在 Windows 的 CI 上才抓得到）
 - **读的一方不拿锁，写的一方就要先写完再改名**。原地写时，别人可能读到半个文件，签名自然对不上，好好的结论被说成「改过」。\
   守它的测试：`crates/evidence/tests/store.rs` 的 `a_record_being_written_is_no_broken_one`
+
+## 应用被杀后，Linux 上的宿主会晚一点才放开项目（2027-01-01，#546）
+
+Windows 上 node 起的子进程跟着它一起结束，锁当场就放。Linux 上没有这一层：宿主等到标准输入断开才收尾，先关插件、再放 `.nexteda/lock`。这段时间里新起的宿主报 `another NextEDA host holds the workspace lock`，客户端只看到 `MCP error -32000: Connection closed`。CI 的 Ubuntu 上实测 4 次，都在 10 ms 左右，宿主自己退出，没有一直占着。插件不肯退时，`SHUTDOWN_GRACE` 要等几轮、每轮 3 秒，锁会多占几秒；这种情况没有实测，macOS 也没有。
+
+做法：杀掉应用再开同一个项目的测试，先等旧宿主的进程自己没了，限 10 秒，超了算失败，不要盲目重试。宿主拿锁时现在不等，撞上了重新打开项目就好。
+
+守它的测试：`testcases/lib/workflow.test.mjs` 的 `the host of a killed application stays`

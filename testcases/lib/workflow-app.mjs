@@ -1,6 +1,6 @@
 // One application on a project, for workflow.test.mjs: the built agent runtime, the real host and a scripted
 // model. Run by itself (`node workflow-app.mjs <folder> <step>`) it starts the workflow, prints the run's id
-// once `step` is with its model, and stays there until it is killed.
+// and the host's process once `step` is with its model, and stays there until it is killed.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -82,7 +82,7 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
   let runner;
   const app = await openApp(folder, async ({ step }) => {
     if (step !== until) return;
-    console.log(runner.state.runId);
+    console.log(JSON.stringify({ runId: runner.state.runId, host: app.host.transport.pid }));
     await new Promise(() => setInterval(() => {}, 1000));
   });
   runner = await app.begin();
