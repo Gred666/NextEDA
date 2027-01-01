@@ -245,6 +245,16 @@ test("我的板子：画过的按同一比例摆，点 NextEDA 随时能来，�
   await field.press("Enter");
   await expect(boards(page)).toHaveCount(0);
   await expect(log).toContainText("收到：从首页说的");
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+
+  // 在做着的时候回首页：写「正在做」，不写「上次没做完」；停下了跟着变
+  await field.fill("慢慢数");
+  await field.press("Enter");
+  await expect(log).toContainText("字字");
+  await logo(page).click();
+  await expect(tile(page, buck)).toContainText("现在打开着 · 正在做");
+  await page.getByRole("button", { name: "停止" }).click();
+  await expect(tile(page, buck)).toContainText("现在打开着 · 上次停下了");
 
   // 插件页开着也能直接去首页；点别的一块就是换过去
   await page.getByRole("banner").getByRole("button", { name: "插件" }).click();

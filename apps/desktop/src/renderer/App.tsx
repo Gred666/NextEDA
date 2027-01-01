@@ -120,7 +120,8 @@ export function App() {
   // 还没聊过、也没有图，或者自己点过去的：首页
   const empty = chat.state.items.length === 0 && !hasStage;
   const home = empty || visiting;
-  const recents = useRecentProjects(projectState.project, chatStatus(chat.state), home);
+  const status = chatStatus(chat.state);
+  const recents = useRecentProjects(projectState.project, status, home);
   const openProject = () => change("switch", () => window.nexteda.project.open());
   const openRecent = (dir: string) =>
     change("switch", async () => {
@@ -248,6 +249,7 @@ export function App() {
                     <Boards
                       projects={recents.recent}
                       current={project.dir}
+                      live={status}
                       onOpen={openRecent}
                       onBack={empty ? undefined : () => setVisiting(false)}
                       onForget={forget}

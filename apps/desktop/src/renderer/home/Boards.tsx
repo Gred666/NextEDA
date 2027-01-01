@@ -1,9 +1,9 @@
 import { type ReactNode, useEffect, useState } from "react";
-import type { RecentProject } from "../../shared/project";
+import type { RecentProject, RecentStatus } from "../../shared/project";
 import { Mark } from "../Mark";
 import { baseName } from "../project/ProjectDialogs";
 import styles from "./Home.module.css";
-import { STATUS_TEXT, whenText } from "./recent-text";
+import { statusText, whenText } from "./recent-text";
 import { drawnAt, ROOM, rulerOf, type Size, sharedScale, sizeOf } from "./scale";
 
 /** 还没读到是 undefined，没画过是 null */
@@ -16,6 +16,7 @@ const BLANK: Size = { width: 248, height: 136 };
 export function Boards({
   projects,
   current,
+  live,
   onOpen,
   onBack,
   onForget,
@@ -23,6 +24,8 @@ export function Boards({
   projects: RecentProject[];
   /** 现在打开着的那个 */
   current: string | null;
+  /** 它这会儿的状态；还没聊过是 null */
+  live: RecentStatus | null;
   onOpen: (dir: string) => void;
   /** 回到打开着的那个；它还什么都没有、没有地方可回时不给 */
   onBack: (() => void) | undefined;
@@ -48,7 +51,8 @@ export function Boards({
                   <span className={styles.said}>
                     {[
                       open && "现在打开着",
-                      project.status === "new" && open ? undefined : STATUS_TEXT[project.status],
+                      (!open || live !== null || project.status !== "new") &&
+                        statusText(project.status, open ? live : null),
                       !open && whenText(project.at, now),
                       shared === null && look?.size && millimetres(look.size),
                     ]
