@@ -2330,7 +2330,7 @@ test("粘贴 534 KB 网表：输入框上收成一行、能去掉；发出去只
 test("只读项目里的长结果：存在应用的数据目录，助手读得回来，项目里一个文件都不写", async () => {
   const notes = Array.from({ length: 2_000 }, (_, i) => (i === 900 ? "U7 的使能脚悬空" : `第 ${i} 行记录`));
   writeFileSync(join(project, "notes.md"), notes.join("\n"));
-  const before = readdirSync(project);
+  const before = readdirSync(project, { recursive: true });
   await gateway.close();
   gateway = await startGateway((said, done) => {
     if (!said.includes("U7 怎么了")) return undefined;
@@ -2345,7 +2345,7 @@ test("只读项目里的长结果：存在应用的数据目录，助手读得�
   await expect(projectButton(page)).toContainText("只读");
   await say(page, "U7 怎么了");
   await expect(log(page)).toContainText("使能脚悬空了。");
-  expect(readdirSync(project)).toEqual(before);
+  expect(readdirSync(project, { recursive: true })).toEqual(before);
   const kept = readdirSync(join(process.env.NEXTEDA_DATA_DIR as string, "cache", "tool-outputs"));
   expect(kept.length).toBeGreaterThan(0);
   await app.close();

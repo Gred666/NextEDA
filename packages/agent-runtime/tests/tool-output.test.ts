@@ -279,6 +279,66 @@ describe("ToolOutputGate", () => {
       expect(readdirSync(elsewhere)).toEqual(["mine.txt"]);
     });
 
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const age = (dir: string, days: number) => {
+      const at = new Date(Date.now() - days * DAY_MS);
+      utimesSync(dir, at, at);
+    };
+    const openReadOnly = (cache: string, sessionId = "s1") =>
+      makeGate(makeTempDir(), { readonlyCacheDir: cache, untrustedReadonly: true, sessionId });
+
+    it("removes only the files it puts there, and one folder it cannot remove does not keep the rest", () => {
+      const cache = makeTempDir();
+      const outputs = path.join(cache, "tool-outputs");
+      const elsewhere = makeTempDir();
+      writeFileSync(path.join(elsewhere, "mine.txt"), "x");
+      // Sorts first, and cannot be removed: it holds things the gate never makes.
+      const stuck = path.join(outputs, "a-stuck");
+      mkdirSync(path.join(stuck, "folder"), { recursive: true });
+      writeFileSync(path.join(stuck, "a.txt"), "x");
+      symlinkSync(elsewhere, path.join(stuck, "link"), "junction");
+      mkdirSync(path.join(outputs, "b-old"));
+      writeFileSync(path.join(outputs, "b-old", "a.txt"), "x");
+      age(stuck, 8);
+      age(path.join(outputs, "b-old"), 8);
+      openReadOnly(cache);
+      expect(readdirSync(outputs)).toEqual(["a-stuck"]);
+      expect(readdirSync(stuck).sort()).toEqual(["folder", "link"]);
+      expect(readdirSync(elsewhere)).toEqual(["mine.txt"]);
+    });
+
+    it("clears nothing through a tool-outputs folder that is a link", () => {
+      const cache = makeTempDir();
+      const elsewhere = makeTempDir();
+      const theirs = path.join(elsewhere, "Documents");
+      mkdirSync(theirs);
+      writeFileSync(path.join(theirs, "mine.txt"), "x");
+      age(theirs, 30);
+      symlinkSync(elsewhere, path.join(cache, "tool-outputs"), "junction");
+      openReadOnly(cache);
+      expect(readdirSync(theirs)).toEqual(["mine.txt"]);
+    });
+
+    it("keeps what a running session still reads back, however long ago it was written", () => {
+      const cache = makeTempDir();
+      const gate = openReadOnly(cache);
+      const out = gate.apply({ id: "c1", name: "t" }, boardJson(), true);
+      age(path.join(cache, "tool-outputs", "s1"), 8);
+      expect(gate.read({ id: out.spilled?.id }).isError).toBe(false);
+      openReadOnly(cache, "s2");
+      expect(gate.read({ id: out.spilled?.id }).isError).toBe(false);
+    });
+
+    it("says why nothing could be kept without saying where the cache is", () => {
+      const cache = makeTempDir();
+      writeFileSync(path.join(cache, "tool-outputs"), "not a folder");
+      const gate = openReadOnly(cache);
+      const out = gate.apply({ id: "c1", name: "t" }, boardJson(), true);
+      expect(out.text).toContain("cache folder cannot be written");
+      expect(out.text).not.toContain(path.basename(cache));
+      expect(() => gate.save("paste", "x")).toThrow(/^the application's cache folder cannot be written$/);
+    });
+
     it("rejects a cache directory inside the project root", () => {
       const root = makeTempDir();
       expect(() =>

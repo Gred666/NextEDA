@@ -42,9 +42,10 @@ export function userDataDir(env: Env): string | undefined {
 export function readonlyCacheDir(env: Env, projectDir: string): string | undefined {
   const dataDir = userDataDir(env);
   if (!dataDir) return undefined;
-  const rel = relative(resolve(projectDir), dataDir);
+  const cache = join(dataDir, "cache");
+  const rel = relative(resolve(projectDir), cache);
   const outside = isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`);
-  return outside ? join(dataDir, "cache") : undefined;
+  return outside ? cache : undefined;
 }
 
 /**

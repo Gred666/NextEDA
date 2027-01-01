@@ -243,3 +243,9 @@ OpenAI SDK 遇到 `[DONE]` 或连接提前断开都只是让迭代结束，分�
 先截再抹，正好截在密钥中间时，剩下的半把不再像密钥，就漏进了系统提示。先对全文抹，再截、再比较。
 
 守它的测试：`packages/agent-runtime/tests/pinned-contract.test.ts` 的 `hides a key before it cuts the text, so that no half of one is left`
+
+## Electron 里的递归删除会顺着 junction 删到别处（2027-01-01）
+
+Windows 上，Electron 45 自带的 Node（v24.23.0，`ELECTRON_RUN_AS_NODE=1` 实测）跑 `rmSync(dir, { recursive: true, force: true })`，里面有 junction 时会把它指向的文件夹里的文件一起删掉；`dir` 本身就是 junction 时也一样。开发机上的 Node 24.10.0 只删链接，所以单测看不出来。桌面端要清理目录，只删自己放的普通文件，再删空文件夹，不递归。
+
+守它的测试：`packages/agent-runtime/tests/tool-output.test.ts` 的 `removes only the files it puts there, and one folder it cannot remove does not keep the rest`
