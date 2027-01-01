@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use std::env;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -17,18 +17,22 @@ fn main() -> Result<()> {
             Ok(())
         }
         ["plugins", dir] => {
-            let loaded = nexteda_host::load_plugins(&PathBuf::from(dir))?;
+            let (loaded, problems) = nexteda_host::user_plugins::load_folder(&PathBuf::from(dir));
             for plugin in loaded {
                 println!(
                     "{}\t{:?}\t{}",
                     plugin.manifest.id, plugin.manifest.kind, plugin.manifest.version
                 );
             }
+            for problem in &problems {
+                eprintln!("{problem}");
+            }
+            ensure!(problems.is_empty(), "{} did not load", problems.len());
             Ok(())
         }
         ["mcp", rest @ ..] => run_mcp(rest),
         ["guard-exec", rest @ ..] => std::process::exit(guard_exec(rest)),
-        // Internal: how an installed plugin is started (see `sandbox`).
+        // Internal: how a plugin is started (see `sandbox`).
         #[cfg(windows)]
         ["sandbox-exec", rest @ ..] => {
             std::process::exit(nexteda_host::sandbox::exec(rest)? as i32)

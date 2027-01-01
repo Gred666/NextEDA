@@ -35,8 +35,10 @@ export interface ShopPlugin {
   name: string;
   version: string;
   description: string;
-  /** 随应用来的，这一页不管它 */
-  builtin: boolean;
+  /** 直接从文件夹运行、没有装过的（写插件时用），这一页管不了它 */
+  unpacked: boolean;
+  /** 安装包带来的；别的和自己装的一样 */
+  seeded: boolean;
   enabled: boolean;
   /** 谁给它作保 */
   badge: string;

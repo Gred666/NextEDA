@@ -63,7 +63,7 @@
     },
     {
       "name": "plugin_list",
-      "description": "List built-in and user-installed plugins, and why any did not load.",
+      "description": "List the plugins, and why any did not load.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},

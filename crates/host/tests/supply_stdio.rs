@@ -48,7 +48,7 @@ fn the_stock_plugin_asks_through_the_host_and_never_without_a_key() {
     assert_eq!(stored["error"], report["error"]);
     client.close();
 
-    // What the user is told before they enter anything, for a plugin that ships with the program.
+    // What the user is told before they enter anything.
     let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
         .args(["credentials", "set", ID, "--plugins"])
         .arg(&plugins)

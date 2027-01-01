@@ -9,10 +9,10 @@ use crate::vendors::mentioned_vendors;
 use anyhow::{Result, anyhow};
 use nexteda_host::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
 use nexteda_host::plugin_launch::{LaunchContext, python_unavailable};
-use nexteda_host::plugins::{LoadedPlugin, load_plugins};
+use nexteda_host::plugins::LoadedPlugin;
 use nexteda_host::user_plugins::{
-    Installed, MANIFEST_FILE, PluginProblem, Source, inspect_installed, load_user_plugins,
-    read_state,
+    Installed, MANIFEST_FILE, PluginProblem, Source, inspect_installed, load_folder,
+    load_installed, read_state,
 };
 use nexteda_host::workspace::display_path;
 use nexteda_plugin_sdk::endorsement::{EndorsementTier, VerifiedEndorsement};
@@ -289,7 +289,7 @@ fn shortened(location: &str) -> String {
 
 #[derive(Clone)]
 pub struct PluginManager {
-    builtin_dir: Option<PathBuf>,
+    folder: Option<PathBuf>,
     data_dir: PathBuf,
     confirmer: Arc<HumanConfirmer>,
     allow_this_computer: bool,
@@ -299,12 +299,12 @@ pub struct PluginManager {
 
 impl PluginManager {
     pub fn new(
-        builtin_dir: Option<PathBuf>,
+        folder: Option<PathBuf>,
         data_dir: PathBuf,
         review_timeout: Duration,
     ) -> Result<Self> {
         Ok(Self {
-            builtin_dir,
+            folder,
             data_dir,
             confirmer: Arc::new(HumanConfirmer::new(review_timeout)?),
             allow_this_computer: false,
@@ -323,10 +323,9 @@ impl PluginManager {
         self
     }
 
-    fn builtins(&self) -> Result<Vec<LoadedPlugin>> {
-        self.builtin_dir
-            .as_deref()
-            .map_or(Ok(Vec::new()), load_plugins)
+    /// Those that run from a folder; they are not installed and nothing here changes them.
+    fn beside(&self) -> (Vec<LoadedPlugin>, Vec<PluginProblem>) {
+        self.folder.as_deref().map(load_folder).unwrap_or_default()
     }
 
     fn installed(&self, id: &str) -> Result<Option<Installed>, Refused> {
@@ -337,23 +336,21 @@ impl PluginManager {
 
     fn row(m: &PluginManifest, origin: &str, enabled: bool, source: Option<&Source>) -> Value {
         let (reads, wont) = reads_and_wont(m);
-        let user = origin != "builtin";
         json!({
             "id": m.id, "name": m.name, "description": m.description, "version": m.version,
             "kind": m.kind, "origin": origin, "enabled": enabled, "source": source,
             "license": m.license,
-            // Built-in plugins are not held to the user rules, so these words are not about them.
-            "reads": user.then_some(reads), "wont": user.then_some(wont),
+            "reads": reads, "wont": wont,
         })
     }
 
     fn list(&self) -> Result<Value> {
-        let builtins = self.builtins()?;
-        let mut rows: Vec<Value> = builtins
+        let (beside, mut problems) = self.beside();
+        let mut rows: Vec<Value> = beside
             .iter()
-            .map(|p| Self::row(&p.manifest, "builtin", true, None))
+            .map(|p| Self::row(&p.manifest, "folder", true, None))
             .collect();
-        let (_, problems) = load_user_plugins(&self.data_dir, &builtins, self.pinned_roots);
+        problems.extend(load_installed(&self.data_dir, &beside, self.pinned_roots).1);
         let plugins_dir = self.data_dir.join("plugins");
         // Expired ones still say who vouched, and what has been revoked; unreadable ones nothing.
         let roots = trust::known(&plugins_dir, self.pinned_roots).unwrap_or_default();
@@ -367,15 +364,16 @@ impl PluginManager {
             let mut row = match found {
                 Ok(found) => Self::row(
                     &found.manifest,
-                    "user",
+                    "installed",
                     record.enabled,
                     Some(&record.source),
                 ),
                 // Still listed, so it can be updated or removed; `problems` says what is wrong.
-                Err(_) => json!({ "id": id, "name": id, "origin": "user",
+                Err(_) => json!({ "id": id, "name": id, "origin": "installed",
                     "enabled": record.enabled, "source": record.source }),
             };
             row["market"] = json!(record.market);
+            row["seeded"] = json!(record.seeded);
             row["endorsement"] = json!(endorsement);
             if let Some((market, taken)) = record.withdrawal() {
                 row["withdrawn"] = json!(taken);
@@ -388,14 +386,8 @@ impl PluginManager {
 
     /// Fetch and check what the call asks for.
     fn stage(&self, want: &Want, cancelled: &dyn Fn() -> bool) -> Result<Staged, Refused> {
-        let builtins = self.builtins().map_err(|e| {
-            Box::new(PluginProblem {
-                message: format!("自带插件读不出来：{e:#}"),
-                fix: "重新安装 NextEDA".to_owned(),
-                ..Default::default()
-            })
-        })?;
-        let installer = self.installer(&builtins, cancelled);
+        let (beside, _) = self.beside();
+        let installer = self.installer(&beside, cancelled);
         let from_market = |market: &str, id: &str, accept_new: bool| {
             if !market::added(&installer)?.iter().any(|m| m == market) {
                 return Err(not_added(market));
@@ -676,12 +668,12 @@ impl PluginManager {
 
     fn installer<'a>(
         &'a self,
-        builtins: &'a [LoadedPlugin],
+        beside: &'a [LoadedPlugin],
         cancelled: &'a dyn Fn() -> bool,
     ) -> Installer<'a> {
         Installer {
             data_dir: &self.data_dir,
-            builtins,
+            beside,
             cancelled,
             allow_this_computer: self.allow_this_computer,
             pinned_roots: self.pinned_roots,
@@ -905,9 +897,9 @@ impl PluginManager {
     ) -> Result<CallToolResponse, McpError> {
         let (this, ct) = (self.clone(), ctx.ct.clone());
         let outcome = blocking(move || {
-            let builtins = this.builtins().unwrap_or_default();
+            let (beside, _) = this.beside();
             let cancelled = || ct.is_cancelled();
-            this.installer(&builtins, &cancelled)
+            this.installer(&beside, &cancelled)
                 .commit(staged, &approved_digest)
                 .map(|_| ())
         })
@@ -926,8 +918,8 @@ impl PluginManager {
             .get("id")
             .and_then(Value::as_str)
             .ok_or_else(|| invalid("id"))?;
-        let builtins = self.builtins().unwrap_or_default();
-        let installer = self.installer(&builtins, &|| false);
+        let (beside, _) = self.beside();
+        let installer = self.installer(&beside, &|| false);
         let outcome = match tool {
             SET_ENABLED => {
                 let enabled = args.get("enabled").and_then(Value::as_bool);
@@ -959,7 +951,7 @@ impl PluginManager {
         [
             (
                 LIST,
-                "List built-in and user-installed plugins, and why any did not load.",
+                "List the plugins, and why any did not load.",
                 json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             ),
             (
@@ -1097,11 +1089,11 @@ impl ServerHandler for PluginManager {
 
 /// Serve until stdin closes.
 pub fn serve_stdio(
-    builtin_dir: Option<PathBuf>,
+    folder: Option<PathBuf>,
     data_dir: PathBuf,
     review_timeout: Duration,
 ) -> Result<()> {
-    let server = PluginManager::new(builtin_dir, data_dir, review_timeout)?;
+    let server = PluginManager::new(folder, data_dir, review_timeout)?;
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

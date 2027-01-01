@@ -215,7 +215,7 @@ fn rig() -> Rig {
     .unwrap();
     let files = vec!["driver.mjs".to_owned()];
     let manifest = json!({
-        "schemaVersion": 1, "id": "test.supply", "name": "pretend supply", "version": "0.0.0",
+        "schemaVersion": 1, "description": "测试用", "id": "test.supply", "name": "pretend supply", "version": "0.0.0",
         "kind": "process", "license": "Apache-2.0", "entry": "driver.mjs",
         "contentSha256": nexteda_host::compute_plugin_content_sha256(&plugin, &files).unwrap(),
         "files": files,

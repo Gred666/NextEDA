@@ -129,7 +129,7 @@ fn pkg_installs_from_folder_and_zip_and_host_runs_both() -> Result<()> {
         return Ok(());
     };
     let host_exe = build_host_exe();
-    let (builtins, project, scratch) = (tempdir()?, tempdir()?, tempdir()?);
+    let (beside, project, scratch) = (tempdir()?, tempdir()?, tempdir()?);
     let data = scratch.path().join("应用 数据");
     let probe = fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../host/tests/fixtures/probe-plugin/probe.mjs"),
@@ -162,7 +162,7 @@ fn pkg_installs_from_folder_and_zip_and_host_runs_both() -> Result<()> {
     zip.finish()?;
     let installer = Installer {
         data_dir: &data,
-        builtins: &[],
+        beside: &[],
         cancelled: &|| false,
         allow_this_computer: true,
         pinned_roots: &[],
@@ -190,7 +190,7 @@ fn pkg_installs_from_folder_and_zip_and_host_runs_both() -> Result<()> {
     if major < 25 {
         envs.push(("NEXTEDA_ALLOW_NODE_NETWORK", "1"));
     }
-    let mut client = Client::start(&host_exe, project.path(), builtins.path(), &envs)?;
+    let mut client = Client::start(&host_exe, project.path(), beside.path(), &envs)?;
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let list = client.call("plugins_list", json!({}))?;

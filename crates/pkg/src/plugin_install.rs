@@ -12,7 +12,7 @@ use nexteda_host::plugins::LoadedPlugin;
 use nexteda_host::user_plugins::{
     Inspected, Installed, MANIFEST_FILE, MAX_ENTRIES, MAX_FILE_BYTES, MAX_MANIFEST_BYTES,
     MAX_TOTAL_BYTES, PluginProblem, Source, StateFile, Vouch, bad_path, conflict, inspect_vouched,
-    load_user_plugins, read_state,
+    load_installed, read_state,
 };
 use nexteda_host::workspace::{
     display_path, hash_file_streaming, is_link_or_reparse, write_json_atomic,
@@ -52,7 +52,7 @@ const CANCELLED: &str = "安装取消了";
 fn not_installed(id: &str) -> Box<PluginProblem> {
     Box::new(PluginProblem {
         plugin: Some(id.escape_debug().to_string()),
-        message: "没有装过这个插件（自带插件不能停用或卸载）".to_owned(),
+        message: "没有装过这个插件（从文件夹直接跑的不用卸，从那里拿走就行）".to_owned(),
         fix: "刷新插件列表".to_owned(),
         ..Default::default()
     })
@@ -60,7 +60,8 @@ fn not_installed(id: &str) -> Box<PluginProblem> {
 
 pub struct Installer<'a> {
     pub data_dir: &'a Path,
-    pub builtins: &'a [LoadedPlugin],
+    /// Plugins that run from a folder: no other may take their id or name.
+    pub beside: &'a [LoadedPlugin],
     pub cancelled: &'a dyn Fn() -> bool,
     /// Tests only: also fetch from a plain `http://` server on this computer.
     pub allow_this_computer: bool,
@@ -231,9 +232,9 @@ impl Installer<'_> {
 
     /// Every plugin already there except the one being replaced.
     fn others(&self, new: &Inspected) -> Vec<LoadedPlugin> {
-        let (mut others, _) = load_user_plugins(self.data_dir, self.builtins, self.pinned_roots);
+        let (mut others, _) = load_installed(self.data_dir, self.beside, self.pinned_roots);
         others.retain(|p| p.manifest.id != new.manifest.id);
-        others.extend_from_slice(self.builtins);
+        others.extend_from_slice(self.beside);
         others
     }
 

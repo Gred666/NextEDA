@@ -426,7 +426,7 @@ export async function offline(ctx) {
     actual: '仅离线行为仿真',
     status: 'unverified',
     reason:
-      'TPS563201 原厂模型为加密格式（ngspice 无法执行）、原理图/PCB 落图待 #232 写入工具就绪、整机效率/温升/纹波待实板台架实测',
+      'TPS563201 原厂模型为加密格式（ngspice 无法执行）、原理图/PCB 还没用写入工具画出来（#232）、整机效率/温升/纹波待实板台架实测',
     source: `${DESIGN_SOURCE} §四`,
     evidence: [summaryEvidence],
   };

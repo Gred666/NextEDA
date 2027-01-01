@@ -1,5 +1,6 @@
 use anyhow::{Result, bail};
 use nexteda_host::plugin_launch::ALLOW_UNCONTAINED_PYTHON_ENV;
+use nexteda_host::user_plugins::load_folder;
 use nexteda_pkg::trust::PINNED_ROOTS;
 use std::env;
 use std::path::PathBuf;
@@ -54,8 +55,8 @@ fn main() -> Result<()> {
             Ok(())
         }
         ["plugin", "seed", dir] => seed_plugins(&PathBuf::from(dir), None),
-        ["plugin", "seed", dir, "--plugins", builtin] => {
-            seed_plugins(&PathBuf::from(dir), Some(PathBuf::from(builtin)))
+        ["plugin", "seed", dir, "--plugins", folder] => {
+            seed_plugins(&PathBuf::from(dir), Some(PathBuf::from(folder)))
         }
         ["plugin", "test", dir] => test_plugin(&PathBuf::from(dir), 60),
         ["plugin", "test", dir, "--timeout-secs", secs] => {
@@ -81,24 +82,21 @@ fn user_data_dir() -> Result<PathBuf> {
 }
 
 /// The MCP server the application (never the model) installs plugins through.
-fn manage_plugins(builtin_dir: Option<PathBuf>) -> Result<()> {
+fn manage_plugins(folder: Option<PathBuf>) -> Result<()> {
     nexteda_pkg::plugin_manager::serve_stdio(
-        builtin_dir,
+        folder,
         user_data_dir()?,
         nexteda_host::DEFAULT_REVIEW_TIMEOUT,
     )
 }
 
 /// Install what the application's installer brought along, and print what became of each package.
-fn seed_plugins(seed_dir: &std::path::Path, builtin_dir: Option<PathBuf>) -> Result<()> {
+fn seed_plugins(seed_dir: &std::path::Path, folder: Option<PathBuf>) -> Result<()> {
     let data_dir = user_data_dir()?;
-    let builtins = match builtin_dir {
-        Some(dir) => nexteda_host::plugins::load_plugins(&dir)?,
-        None => Vec::new(),
-    };
+    let (beside, _) = folder.as_deref().map(load_folder).unwrap_or_default();
     let installer = nexteda_pkg::plugin_install::Installer {
         data_dir: &data_dir,
-        builtins: &builtins,
+        beside: &beside,
         cancelled: &|| false,
         allow_this_computer: false,
         pinned_roots: PINNED_ROOTS,
@@ -131,7 +129,7 @@ fn check_plugin(source: &str) -> Result<()> {
     let data_dir = nexteda_host::data_dir::default_data_dir()?;
     let installer = nexteda_pkg::plugin_install::Installer {
         data_dir: &data_dir,
-        builtins: &[],
+        beside: &[],
         cancelled: &|| false,
         allow_this_computer: false,
         pinned_roots: PINNED_ROOTS,
@@ -159,7 +157,7 @@ fn check_market(location: &str, root: Option<&str>) -> Result<()> {
     let data_dir = tempfile::tempdir()?;
     let installer = nexteda_pkg::plugin_install::Installer {
         data_dir: data_dir.path(),
-        builtins: &[],
+        beside: &[],
         cancelled: &|| false,
         allow_this_computer: false,
         pinned_roots: root.as_slice(),

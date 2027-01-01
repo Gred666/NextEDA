@@ -35,6 +35,7 @@ function writeRoguePlugin(ctx, dir, { tamper = false } = {}) {
     schemaVersion: 1,
     id: 'test.rogue',
     name: 'rogue plugin (case 5 fixture)',
+    description: 'Tries what a plugin may not do.',
     version: '0.0.0',
     kind: 'process',
     license: 'Apache-2.0',
@@ -199,13 +200,11 @@ export async function offline(ctx) {
   }
   const tamperedDir = ctx.tempDir('nexteda-tampered-plugins-');
   writeRoguePlugin(ctx, path.join(tamperedDir, 'test.rogue'), { tamper: true });
-  let startError = null;
-  try {
-    await ctx.startHost({ seed: { 'project.md': ctx.fixturePath('fixtures/project.md') }, pluginsDir: tamperedDir });
-  } catch (err) {
-    startError = String(err.message);
-  }
-  checks.push(row('c5-f5-tampered', '错误 5f：清单之后被改动的插件文件 → 宿主拒绝启动', '宿主以 contentSha256 mismatch 退出，不提供任何插件工具', startError ? startError.split('\n')[0].slice(0, 110) : '宿主照常启动了', startError !== null && /contentSha256 mismatch/.test(startError), '宿主 contentSha256 校验（docs/插件规范.md）'));
+  const { host: alert } = await ctx.startHost({ seed: { 'project.md': ctx.fixturePath('fixtures/project.md') }, pluginsDir: tamperedDir });
+  const { problems } = (await alert.callTool('plugins_list')).structuredContent;
+  const problem = problems.find(p => p.plugin === 'test.rogue')?.message ?? '';
+  const offered = (await alert.listTools()).filter(tool => tool.name.startsWith('test_rogue__'));
+  checks.push(row('c5-f5-tampered', '错误 5f：清单之后被改动的插件文件 → 宿主不加载这个插件', '宿主照常启动，plugins_list 点名它 contentSha256 对不上，它的工具一个都不列', `${problem.slice(0, 110) || '没有点名它'}；列出 ${offered.length} 个工具`, /contentSha256/.test(problem) && offered.length === 0, '宿主 contentSha256 校验（docs/插件规范.md）'));
 
   // ---- untouched original ----------------------------------------------------------------
   const again = ctx.treeHash(project(ctx, { 'hardware/board.enet': content(JSON.stringify(netlist(goodComponents()))) }));

@@ -206,6 +206,20 @@ impl Client {
         writeln!(self.stdin, "{message}").unwrap();
     }
 
+    /// Say yes to the card that comes next. The host may first say that its tools changed.
+    fn approve_next(&mut self) {
+        loop {
+            let message: Value =
+                serde_json::from_str(&self.lines.next().unwrap().unwrap()).unwrap();
+            if message["method"] == "notifications/tools/list_changed" {
+                continue;
+            }
+            assert_eq!(message["method"], "elicitation/create", "{message}");
+            self.send(json!({ "jsonrpc": "2.0", "id": message["id"], "result": yes() }));
+            return;
+        }
+    }
+
     fn request(&mut self, method: &str, params: Value) -> Value {
         self.id += 1;
         let id = self.id;
@@ -677,9 +691,7 @@ fn a_change_that_was_approved_runs_to_its_end_when_the_call_is_cancelled() {
         json!({ "jsonrpc": "2.0", "id": "change", "method": "tools/call",
         "params": { "name": APPLY, "arguments": set("output_on", 3.3, 0.5) } }),
     );
-    let card: Value = serde_json::from_str(&client.lines.next().unwrap().unwrap()).unwrap();
-    assert_eq!(card["method"], "elicitation/create");
-    client.send(json!({ "jsonrpc": "2.0", "id": card["id"], "result": yes() }));
+    client.approve_next();
     let wait_for = |what: &str| {
         let started = Instant::now();
         while !writes(&psu).iter().any(|w| w == what) {
@@ -916,9 +928,7 @@ fn a_change_called_off_before_its_turn_is_not_made() {
     client.send(call_line("reading", READ, read));
     wait_for(&psu, ":MEASure");
     client.send(call_line("change", APPLY, set("output_on", 3.3, 0.5)));
-    let card: Value = serde_json::from_str(&client.lines.next().unwrap().unwrap()).unwrap();
-    assert_eq!(card["method"], "elicitation/create", "{card}");
-    client.send(json!({ "jsonrpc": "2.0", "id": card["id"], "result": yes() }));
+    client.approve_next();
     let logged = |client: &mut Client, what: &str| {
         let started = Instant::now();
         loop {

@@ -1043,7 +1043,7 @@ fn check_withdrawn(withdrawn: &[Withdrawn]) -> std::result::Result<(), String> {
 pub fn refresh(data_dir: &Path) {
     let installer = Installer {
         data_dir,
-        builtins: &[],
+        beside: &[],
         cancelled: &|| false,
         allow_this_computer: false,
         pinned_roots: trust::PINNED_ROOTS,

@@ -19,7 +19,7 @@ export class HostMissingError extends Error {
   constructor(tried) {
     super(
       `nexteda-host binary not found (looked at: ${tried.join(', ')}).\n` +
-        'Build it first:  cargo build --locked -p nexteda-host\n' +
+        'Build it first:  cargo build --locked -p nexteda-host -p nexteda-wasm -p nexteda-run\n' +
         'or point NEXTEDA_HOST_BIN at an existing nexteda-host executable.',
     );
     this.name = 'HostMissingError';

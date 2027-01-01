@@ -13,8 +13,7 @@ use crate::kept_runs::KeptRuns;
 use crate::plugin_asks::{AskCall, PluginAsks};
 use crate::plugin_folder::{Folder, FolderTurn};
 use crate::plugin_launch::{
-    LaunchContext, PackMount, build_id, collect_pack_mounts, helper_program, launch_spec,
-    plugin_data_dir,
+    LaunchContext, PackMount, collect_pack_mounts, helper_program, launch_spec, plugin_data_dir,
 };
 use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginConfirmHandler, PluginProcess, plugin_env};
 use crate::plugins::{
@@ -28,7 +27,7 @@ use crate::runs::{
     new_run_id, run_index_uri,
 };
 use crate::sandbox::{Inputs, input_dir};
-use crate::seen_tools::SeenTools;
+use crate::seen_tools::{SeenTools, build_id};
 use crate::workspace::edit::Edit;
 use crate::workspace::{FingerprintDiff, ToldChange, WorkspaceSession, display_path};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -402,6 +401,13 @@ struct Unanswered {
     error: anyhow::Error,
 }
 
+/// Whether tools that change something are marked as asking a person first; the desktop then does not
+/// ask as well. A plugin that says so and never asks can still change nothing but its own folder and
+/// a work copy, unless it may send something to a site: that one gets no mark.
+fn asks_first(manifest: &nexteda_plugin_sdk::PluginManifest) -> bool {
+    manifest.permissions.confirm && manifest.permissions.submit.is_empty()
+}
+
 impl ProcessPlugins {
     /// Stop what is no longer in `plugins` and start what is new or was replaced. A call in
     /// flight on a stopped plugin fails. Does nothing when no plugins are hosted.
@@ -484,7 +490,7 @@ impl ProcessPlugins {
 
     /// What this build of the plugin answered to `tools/list` the last time it ran here.
     fn recall(&self, plugin: &LoadedPlugin) -> Option<Vec<McpToolDescriptor>> {
-        let build = build_id(plugin, self.launch.as_ref()?).ok()?;
+        let build = build_id(&plugin.manifest);
         self.seen.as_ref()?.recall(&plugin.manifest.id, &build)
     }
 
@@ -668,8 +674,7 @@ impl ProcessPlugins {
             .with_context(|| format!("plugin {id} tools/list"))?;
         let tools: Vec<McpToolDescriptor> = tools.iter().map(descriptor).collect();
         if let Some(seen) = &self.seen
-            && let Err(err) =
-                build_id(plugin, &launch).and_then(|build| seen.remember(id, &build, &tools))
+            && let Err(err) = seen.remember(id, &build_id(&plugin.manifest), &tools)
         {
             eprintln!("nexteda-host warning: keep the tool list of plugin {id}: {err:#}");
         }
@@ -835,12 +840,6 @@ impl ProcessPlugins {
     /// the ones this build answered when it last ran here; the call that wakes it checks the live
     /// ones before anything is forwarded.
     pub(crate) fn exposed_tools(&self, pin_path: &Path) -> Vec<Tool> {
-        // The mark says the host asks a person first, and the desktop then does not. A plugin the
-        // user installed may say it asks and not do it, so it does not get the mark.
-        let ours = |plugin: &LoadedPlugin| {
-            (self.launch.as_ref())
-                .is_some_and(|launch| matches!(launch.installed(&plugin.dir), Ok(None)))
-        };
         let known: Vec<_> = self
             .lock()
             .iter()
@@ -849,7 +848,7 @@ impl ProcessPlugins {
                 let manifest = &h.plugin.manifest;
                 let outputs = manifest.output_tools.clone();
                 let review_first = manifest.review_first_tools.clone();
-                let confirm = manifest.permissions.confirm && ours(&h.plugin);
+                let confirm = asks_first(manifest);
                 let tools = h.tools.clone()?;
                 Some((id.clone(), outputs, review_first, confirm, tools))
             })
@@ -1142,7 +1141,7 @@ impl ProcessPlugins {
             .flat_map(|(_, open)| open.datasheets().map(Path::to_path_buf))
             .collect();
         let copies_for = match &self.launch {
-            Some(launch) => launch.hands_copies(plugin)?.then(|| launch.clone()),
+            Some(launch) => launch.hands_copies(plugin).then(|| launch.clone()),
             None => None,
         };
         // After the receipt has hashed the originals: a file saved in between then shows as changed
@@ -1615,8 +1614,9 @@ fn restore_paths(result: &mut CallToolResult, inputs: &Inputs) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::compute_plugin_content_sha256;
-    use crate::plugins::{commit_tool_pin, load_plugins};
+    use crate::plugin_launch::Contain;
+    use crate::plugins::commit_tool_pin;
+    use crate::user_plugins::load_folder;
     use std::fs;
     use std::path::PathBuf;
 
@@ -1662,60 +1662,75 @@ mod tests {
 
     const ID: &str = "test.probe";
 
-    /// The probe example as a plugin next to the host.
+    /// The probe (`tests/fixtures/probe.mjs`) as a plugin in a folder.
     struct Rig {
         dir: tempfile::TempDir,
         plugins: ProcessPlugins,
+    }
+
+    fn node() -> PathBuf {
+        let said = std::process::Command::new("node")
+            .args(["-p", "process.execPath"])
+            .output()
+            .expect("these tests need node on PATH");
+        String::from_utf8(said.stdout).unwrap().trim().into()
+    }
+
+    fn launch(at: &impl Fn(&str) -> PathBuf, contain: Option<Contain>) -> LaunchContext {
+        let node = node();
+        let project = at("project").canonicalize().unwrap();
+        LaunchContext {
+            host_dir: at("bin"),
+            node_major: crate::plugin_launch::node_major(&node),
+            node: Some(node),
+            python: None,
+            runs_root: project.join("runs"),
+            project_root: project,
+            data_dir: None,
+            pack_dirs: BTreeMap::new(),
+            // Not what these tests are about, and the Node they get may be an older one.
+            allow_node_network: true,
+            allow_uncontained_python: false,
+            contain,
+        }
     }
 
     async fn probe() -> Rig {
         probe_as("none").await
     }
 
-    /// The probe as an installed plugin with this `filesystem` permission.
+    /// The probe with this `filesystem` permission; one that reads files is contained, on Windows.
     async fn probe_as(filesystem: &str) -> Rig {
-        let exe = std::env::current_exe().unwrap();
-        let built = exe
-            .parent()
-            .and_then(Path::parent)
-            .unwrap()
-            .join("examples")
-            .join(format!("plugin_probe{}", std::env::consts::EXE_SUFFIX));
-        assert!(
-            built.is_file(),
-            "build it first: cargo build -p nexteda-host --examples"
-        );
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| -> PathBuf { dir.path().join(name) };
         for name in ["bin", "plugins/probe", "project", "data"] {
             fs::create_dir_all(at(name)).unwrap();
         }
-        let plugin = at("bin").join(format!("nexteda-probe{}", std::env::consts::EXE_SUFFIX));
-        // A copy is still open for writing in whatever another test starts at that moment, and
-        // Linux does not run such a file ("Text file busy").
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&built, plugin).unwrap();
-        #[cfg(windows)]
-        fs::copy(&built, plugin).unwrap();
-        fs::write(at("plugins/probe/README.md"), "probe").unwrap();
-        let files = vec!["README.md".to_owned()];
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe.mjs");
+        fs::copy(source, at("plugins/probe/probe.mjs")).unwrap();
         let manifest = json!({
             "schemaVersion": 1, "id": ID, "name": "probe", "version": "0.1.0",
-            "kind": "process", "license": "Apache-2.0", "entry": "nexteda-probe",
-            "files": files,
-            "contentSha256": compute_plugin_content_sha256(&at("plugins/probe"), &files).unwrap(),
+            "description": "test", "kind": "process", "license": "Apache-2.0",
+            "entry": "probe.mjs", "files": ["probe.mjs"],
             "permissions": {
                 "filesystem": filesystem, "output": "run-dir",
                 "network": "none",
-                "externalBinary": [],
+                "externalBinary": ["node"],
             },
-            "signature": { "publisher": "official", "status": "unsigned-local" },
+            "signature": { "publisher": "li", "status": "unsigned-local" },
         });
         fs::write(
             at("plugins/probe/nexteda-plugin.json"),
             manifest.to_string(),
         )
         .unwrap();
+        let contain = (filesystem != "none").then(|| Contain {
+            records: at("containers"),
+            host_exe: std::env::current_exe()
+                .unwrap()
+                .with_file_name("..")
+                .join(format!("nexteda-host{}", std::env::consts::EXE_SUFFIX)),
+        });
 
         // As the host names it, or the receipt takes its files for outside the project.
         let project = at("project").canonicalize().unwrap();
@@ -1729,25 +1744,8 @@ mod tests {
         };
         let plugins = seeded
             .start(
-                &load_plugins(&at("plugins")).unwrap(),
-                LaunchContext {
-                    host_dir: at("bin"),
-                    node: None,
-                    python: None,
-                    runs_root: project.join("runs"),
-                    project_root: project,
-                    data_dir: None,
-                    pack_dirs: BTreeMap::new(),
-                    node_major: None,
-                    allow_node_network: false,
-                    allow_uncontained_python: false,
-                    contain: (filesystem != "none").then(|| crate::plugin_launch::Contain {
-                        installed: at("plugins"),
-                        // Unused: the probe is a native program, and only scripts are enclosed.
-                        records: at("containers"),
-                        host_exe: at("bin/nexteda-host"),
-                    }),
-                },
+                &load_folder(&at("plugins")).0,
+                launch(&at, contain),
                 PluginRuntimeOptions {
                     call_timeout: Duration::from_secs(20),
                     ..PluginRuntimeOptions::default()
@@ -1842,30 +1840,41 @@ mod tests {
         assert!(err.to_string().contains("confirmation gate"), "{err:#}");
     }
 
+    #[test]
+    fn one_that_sends_to_a_site_is_not_taken_to_ask_first() {
+        let of = |more: Value| {
+            let mut permissions = json!({ "filesystem": "none", "network": "none" });
+            permissions
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            asks_first(
+                &serde_json::from_value(json!({
+                    "schemaVersion": 1, "id": ID, "name": "probe", "version": "0.1.0",
+                    "kind": "process", "license": "MIT", "files": [], "permissions": permissions,
+                    "signature": { "publisher": "test", "status": "unsigned" }
+                }))
+                .unwrap(),
+            )
+        };
+        assert!(of(json!({ "confirm": true })));
+        assert!(!of(json!({})));
+        let sends = json!({ "confirm": true, "network": "allowlist:a.example",
+            "submit": ["POST /v1/order"] });
+        assert!(!of(sends));
+    }
+
     /// The host opened again on the same project, with a short idle time.
     fn reopened(rig: &Rig, data: &str, pins: &Path) -> ProcessPlugins {
         let at = |name: &str| rig.dir.path().join(name);
-        let project = at("project").canonicalize().unwrap();
         ProcessPlugins {
             seen: Some(Arc::new(SeenTools::new(&at(data)))),
             pin_path: Arc::new(pins.to_path_buf()),
             ..Default::default()
         }
         .start(
-            &load_plugins(&at("plugins")).unwrap(),
-            LaunchContext {
-                host_dir: at("bin"),
-                node: None,
-                runs_root: project.join("runs"),
-                python: None,
-                allow_uncontained_python: false,
-                project_root: project,
-                data_dir: None,
-                pack_dirs: BTreeMap::new(),
-                node_major: None,
-                allow_node_network: false,
-                contain: None,
-            },
+            &load_folder(&at("plugins")).0,
+            launch(&at, None),
             PluginRuntimeOptions {
                 idle_timeout: Some(IDLE),
                 ..PluginRuntimeOptions::default()

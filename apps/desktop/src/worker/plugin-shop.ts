@@ -62,10 +62,11 @@ export function plugins(list: Json): { plugins: ShopPlugin[]; problems: ShopProb
       name: text(p.name),
       version: text(p.version),
       description: text(p.description),
-      builtin: p.origin === "builtin",
+      unpacked: p.origin === "folder",
+      seeded: p.seeded === true,
       // 被撤下的，用户说过「仍要用」才真的在用
       enabled: p.enabled === true && (!p.withdrawn || object(p.withdrawn).allowed === true),
-      badge: p.origin === "builtin" ? "随应用安装" : badge(p.endorsement),
+      badge: badge(p.endorsement),
       ...(text(p.market) ? { market: text(p.market) } : {}),
       ...(text(object(p.source).location) ? { from: text(object(p.source).location) } : {}),
       ...withdrawn(p.withdrawn),

@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow};
 use common::web::Website;
 use common::{Keepers, zipped};
 use nexteda_crypto_ed25519::Ed25519Signer;
-use nexteda_host::user_plugins::{PluginProblem, load_user_plugins, read_state};
+use nexteda_host::user_plugins::{PluginProblem, load_installed, read_state};
 use nexteda_pkg::market::{self, Market, sign_index};
 use nexteda_pkg::plugin_install::Installer;
 use nexteda_pkg::plugin_manager::PluginManager;
@@ -53,7 +53,7 @@ fn pack(site: &Website, path: &str, id: &str, name: &str, text: &str) -> Value {
 fn installer<'a>(data: &'a Path, roots: &'a [&'a str]) -> Installer<'a> {
     Installer {
         data_dir: data,
-        builtins: &[],
+        beside: &[],
         cancelled: &|| false,
         allow_this_computer: true,
         pinned_roots: roots,
@@ -122,7 +122,7 @@ fn a_signed_web_market_is_fetched_once_and_installs_from_a_mirror() -> Result<()
     let state = read_state(&data.path().join("plugins")).unwrap();
     let record = &state.plugins["jlceda.parts"];
     assert_eq!(record.endorsement.as_ref().unwrap().claim.digest, digest);
-    assert_eq!(load_user_plugins(data.path(), &[], &pinned).0.len(), 1);
+    assert_eq!(load_installed(data.path(), &[], &pinned).0.len(), 1);
 
     site.files.lock().unwrap().remove("/a/parts.zip");
     let refused = again
@@ -468,7 +468,7 @@ fn our_own_plugins_install_from_a_market_like_any_other() -> Result<()> {
     installer
         .commit(staged, &digest)
         .map_err(|p| anyhow!("{p}"))?;
-    let loaded = |roots: &[&str]| load_user_plugins(data.path(), &[], roots);
+    let loaded = |roots: &[&str]| load_installed(data.path(), &[], roots);
     let (plugins, problems) = loaded(&pinned);
     assert!(problems.is_empty(), "{problems:?}");
     let tier = plugins[0].endorsement.as_ref().unwrap().tier;

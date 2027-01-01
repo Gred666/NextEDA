@@ -144,7 +144,7 @@ impl HostMcpServer {
         let runs_root = Arc::new(workspace.runs_dir());
         let kept = workspace.kept_runs();
         let pin_path = Arc::new(workspace.pin_path()?);
-        let plugins = PluginSet::open(plugins_dir, data_dir)?;
+        let plugins = PluginSet::open(plugins_dir, data_dir);
         #[cfg(windows)]
         let held = {
             // This process holds keys; commands must not get into it (guard-exec also checks).
@@ -610,7 +610,7 @@ impl HostMcpServer {
                             "id": p.manifest.id,
                             "name": p.manifest.name,
                             "description": p.manifest.description,
-                            "source": if loaded.user_ids.contains(&p.manifest.id) { "user" } else { "builtin" },
+                            "source": if p.origin.is_some() { "installed" } else { "folder" },
                             "endorsement": p.endorsement,
                             "version": p.manifest.version,
                             "kind": p.manifest.kind,
@@ -1779,7 +1779,6 @@ pub fn serve_stdio(
     let mut launch = LaunchContext::from_host_env(&server.project_root, &server.runs_root)?;
     launch.with_data_dir(data_dir);
     launch.contain = Some(Contain {
-        installed: data_dir.join("plugins").join("store"),
         records: data_dir.join("plugins").join("containers"),
         host_exe: std::env::current_exe().context("locate the host executable")?,
     });

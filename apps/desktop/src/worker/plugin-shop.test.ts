@@ -10,7 +10,7 @@ function desk() {
   const sent: ShopState[] = [];
   const called: [string, Record<string, unknown>][] = [];
   const answers: Record<string, unknown> = {
-    plugin_list: { plugins: [{ id: "a.b", name: "甲", origin: "user", enabled: true }], problems: [] },
+    plugin_list: { plugins: [{ id: "a.b", name: "甲", origin: "installed", enabled: true }], problems: [] },
     market_list: { markets: [] },
   };
   let started = 0;
@@ -153,36 +153,37 @@ describe("管理服务给的，界面怎么说", () => {
   it("谁作保照宿主核过的说，没有就是没人审过；坏了的写明是哪个插件", () => {
     const read = plugins({
       plugins: [
-        { id: "n.x", origin: "builtin", enabled: true, endorsement: official },
+        { id: "n.x", origin: "folder", enabled: true },
         {
           id: "a.b",
-          origin: "user",
+          origin: "installed",
+          seeded: true,
           endorsement: official,
           market: AT,
           source: { location: "https://z/x.zip" },
         },
-        { id: "c.d", origin: "user", endorsement: { tier: "unverified", badge: "第三方 / 未背书" } },
+        { id: "c.d", origin: "installed", endorsement: { tier: "unverified", badge: "第三方 / 未背书" } },
         {
           id: "e.f",
-          origin: "user",
+          origin: "installed",
           enabled: true,
           withdrawn: { reason: "有洞", malicious: false, allowed: false, replacement: "a.b" },
         },
         {
           id: "g.h",
-          origin: "user",
+          origin: "installed",
           enabled: true,
           withdrawn: { reason: "有洞", malicious: false, allowed: true },
         },
       ],
       problems: [{ plugin: "a.b", message: "内容变了", file: "a.md" }],
     });
-    expect(read.plugins.map((p) => [p.builtin, p.badge])).toEqual([
-      [true, "随应用安装"],
-      [false, "[NextEDA 官方]"],
-      [false, "没有人审过"],
-      [false, "没有人审过"],
-      [false, "没有人审过"],
+    expect(read.plugins.map((p) => [p.unpacked, p.seeded, p.badge])).toEqual([
+      [true, false, "没有人审过"],
+      [false, true, "[NextEDA 官方]"],
+      [false, false, "没有人审过"],
+      [false, false, "没有人审过"],
+      [false, false, "没有人审过"],
     ]);
     expect(read.plugins[1]).toMatchObject({ market: AT, from: "https://z/x.zip" });
     // 撤下的，说过「仍要用」才算开着

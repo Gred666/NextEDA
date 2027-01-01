@@ -1,7 +1,7 @@
 //! The plugin market index (#449): what it lists is what gets installed, or nothing is.
 
 use anyhow::{Context, Result};
-use nexteda_host::user_plugins::{load_user_plugins, read_state};
+use nexteda_host::user_plugins::{load_installed, read_state};
 use nexteda_pkg::market::{self, Market};
 use nexteda_pkg::plugin_install::Installer;
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ fn pack(dir: &Path, version: &str) -> Result<()> {
 fn installer<'a>(data: &'a Path) -> Installer<'a> {
     Installer {
         data_dir: data,
-        builtins: &[],
+        beside: &[],
         cancelled: &|| false,
         allow_this_computer: true,
         pinned_roots: &[],
@@ -322,7 +322,7 @@ fn a_withdrawn_version_stops_until_the_person_says_otherwise() -> Result<()> {
         .map_err(|p| anyhow::anyhow!("{p}"))?;
     // Another copy of the same plugin id and version, from elsewhere, is not this market's.
     let loaded = || {
-        let (plugins, problems) = load_user_plugins(&data, &[], &[]);
+        let (plugins, problems) = load_installed(&data, &[], &[]);
         let why = problems.iter().map(|p| p.to_string()).collect::<String>();
         (plugins.len(), why)
     };
@@ -484,7 +484,7 @@ fn withdrawn_content_is_stopped_wherever_it_came_from() -> Result<()> {
         installer.commit(staged, &digest).map(|_| ())
     };
     commit(stage().map_err(|p| anyhow::anyhow!("{p}"))?).map_err(|p| anyhow::anyhow!("{p}"))?;
-    let loaded = || load_user_plugins(&data, &[], &[]).0.len();
+    let loaded = || load_installed(&data, &[], &[]).0.len();
     let record = || -> Result<_> {
         let state = read_state(&data.join("plugins")).map_err(|p| anyhow::anyhow!("{p}"))?;
         Ok(state.plugins["liwei.parts"].clone())
