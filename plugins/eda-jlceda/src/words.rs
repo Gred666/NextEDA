@@ -72,7 +72,11 @@ pub(crate) fn of_drawing(
     lines.extend(entities("过孔", &diff.vias_added, &diff.vias_removed));
     lines.extend(modified("过孔", &diff.vias_modified));
     if lines.is_empty() {
-        lines.push(AS_IT_WAS.to_owned());
+        lines.push(if beside.removed_wiring {
+            "删掉了多余的连线或符号".to_owned()
+        } else {
+            AS_IT_WAS.to_owned()
+        });
     }
     Changes {
         lines,
@@ -121,6 +125,11 @@ fn still_open(open: &Value) -> Vec<String> {
     let pins: Vec<_> = pins.filter_map(Value::as_str).collect();
     if !pins.is_empty() {
         lines.push(format!("没接的引脚：{}", listed(pins)));
+    }
+    let dangling = open["danglingWires"].as_array().into_iter().flatten();
+    let dangling_count = dangling.filter(|v| v.is_string()).count();
+    if dangling_count > 0 {
+        lines.push(format!("悬空的导线：{dangling_count} 处"));
     }
     if let Some(error) = open["error"].as_str() {
         lines.push(format!("没能查出哪些引脚还没接：{error}"));
@@ -439,6 +448,7 @@ mod tests {
             no_connect: vec!["U1.4".to_owned()],
             wires: 2,
             symbols: 1,
+            ..BesideNets::default()
         };
         let told = of_drawing(&none, &beside, Vec::new(), None);
         let expected = [
@@ -458,6 +468,19 @@ mod tests {
         assert_eq!(told.lines[0], "R3 的值：10kΩ → 空（料号没换，还是 C25804）");
         let told = of_drawing(&none, &BesideNets::default(), Vec::new(), None);
         assert_eq!(told.lines, [AS_IT_WAS]);
+
+        let wiring_only = BesideNets {
+            removed_wiring: true,
+            ..BesideNets::default()
+        };
+        let told = of_drawing(
+            &none,
+            &wiring_only,
+            Vec::new(),
+            Some(&json!({"danglingWires": ["w1", "w2"]})),
+        );
+        assert_eq!(told.lines, ["删掉了多余的连线或符号"]);
+        assert_eq!(told.now, ["悬空的导线：2 处"]);
 
         beside = BesideNets {
             properties: (0..14)

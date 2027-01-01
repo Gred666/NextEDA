@@ -193,7 +193,7 @@ fn testcase_1_is_drawn_and_laid_out() -> Result<()> {
     let drawn = bench.ok("jlceda_apply_schematic", request)?;
     assert_eq!(
         drawn.said["openEnds"],
-        json!({"unconnectedPins": [], "singlePinNets": {}})
+        json!({"unconnectedPins": [], "singlePinNets": {}, "danglingWires": []})
     );
     let pictures = &drawn.said["visuals"]["after"];
     keep(
@@ -399,4 +399,184 @@ fn parts_are_found_in_the_library() -> Result<()> {
         assert!(listed.any(|part| part["lcsc"] == lcsc), "{mpn}: {result}");
     }
     Ok(())
+}
+
+/// Removing parts and disconnecting pins across direct pin-to-pin wires, partial cut & redraw,
+/// T-junctions, and power symbols (#375). Netport coverage is added once `createNetPort` is
+/// verified live on 4.1.148.
+#[test]
+#[ignore = "requires the JLCEDA Pro client and NEXTEDA_EDA_SEED"]
+fn removing_and_disconnecting_work_on_all_wire_shapes() -> Result<()> {
+    let mut bench = Bench::with("NEXTEDA_EDA_SEED")?;
+    // Place 6 resistors on clear grid positions:
+    // - R1, R2, R3 share a direct 3-pin wire on BUS_A.
+    // - R4, R5, R6 meet at a T-junction on T_NET.
+    // - R1.1 and R4.1 carry +3V3 power symbols.
+    let setup = json!({
+        "parts": [
+            {"designator": "R1", "lcsc": "C25804", "x": 150, "y": 600},
+            {"designator": "R2", "lcsc": "C25804", "x": 300, "y": 600},
+            {"designator": "R3", "lcsc": "C25804", "x": 450, "y": 600},
+            {"designator": "R4", "lcsc": "C25804", "x": 150, "y": 400},
+            {"designator": "R5", "lcsc": "C25804", "x": 350, "y": 400},
+            {"designator": "R6", "lcsc": "C25804", "x": 250, "y": 300, "rotation": 90}
+        ],
+        "nets": [
+            {"net": "+3V3", "pins": ["R1.1", "R4.1"], "as": "power"},
+            {"net": "GND", "pins": ["R2.2", "R3.2", "R5.2", "R6.2"], "as": "ground"}
+        ],
+        "wires": [
+            {"net": "BUS_A", "points": ["R1.2", [225, 550], "R2.1", [375, 550], "R3.1"]},
+            {"net": "T_NET", "points": ["R4.2", [250, 400], "R5.1"]},
+            {"net": "T_NET", "points": [[250, 400], "R6.1"]}
+        ]
+    });
+    let drawn = bench.ok("jlceda_apply_schematic", setup)?.said;
+    assert_eq!(drawn["status"], "verified", "{drawn}");
+
+    // Cut R3.1 off the multi-pin wire (partial cut & redraw), R6.1 off the T-junction,
+    // R4.1 off its +3V3 power symbol, and remove R3 completely.
+    let edit = json!({
+        "remove": ["R3"],
+        "disconnect": ["R6.1", "R4.1"]
+    });
+    let plan = bench.ok("jlceda_plan_schematic", edit.clone())?.said;
+    assert_eq!(plan["drawable"], true, "{plan}");
+    assert_eq!(plan["removes"]["parts"], json!(["R3"]), "{plan}");
+    let after_edit = bench.ok("jlceda_apply_schematic", edit)?.said;
+    assert_eq!(after_edit["status"], "verified", "{after_edit}");
+
+    let board = bench.ok("jlceda_read_board", json!({}))?.said;
+    let parts = board["snapshot"]["parts"].as_object().context("parts")?;
+    assert!(!parts.contains_key("R3"), "R3 must be removed: {board}");
+    for kept in ["R1", "R2", "R4", "R5", "R6"] {
+        assert!(parts.contains_key(kept), "{kept} must stay: {board}");
+    }
+    let nets = &board["snapshot"]["nets"];
+    assert_eq!(nets["BUS_A"], json!(["R1.2", "R2.1"]), "{nets}");
+    assert_eq!(nets["T_NET"], json!(["R4.2", "R5.1"]), "{nets}");
+    assert_eq!(nets["+3V3"], json!(["R1.1"]), "{nets}");
+    bench.finish()
+}
+
+/// #375 acceptance: inject Case 5's shared CC resistor fault on Case 1, verify `review-schematic`
+/// catches R061, fix in place via disconnect + add part/nets, and verify R061/R048 clear while
+/// every other part, net, and coordinate stays identical.
+#[test]
+#[ignore = "requires the JLCEDA Pro client, NEXTEDA_EDA_SEED, and node"]
+fn testcase_5_shared_cc_resistor_is_fixed_in_place() -> Result<()> {
+    let (case, _) = case_1()?;
+    let mut bench = Bench::with("NEXTEDA_EDA_SEED")?;
+
+    // Build faulty Case 1 request: drop R2, merge CC2 pins (J1.CC2, D1.D2-) into CC1.
+    let mut faulty = case["request"].clone();
+    let r2 = faulty["parts"]
+        .as_array()
+        .context("parts")?
+        .iter()
+        .find(|p| p["designator"] == "R2")
+        .context("R2")?
+        .clone();
+    faulty["parts"]
+        .as_array_mut()
+        .context("parts")?
+        .retain(|p| p["designator"] != "R2");
+    let nets = faulty["nets"].as_array_mut().context("nets")?;
+    for entry in nets.iter_mut() {
+        if entry["net"] == "GND" {
+            entry["pins"]
+                .as_array_mut()
+                .context("GND pins")?
+                .retain(|p| p != "R2.2");
+        } else if entry["net"] == "CC1" {
+            let pins = entry["pins"].as_array_mut().context("CC1 pins")?;
+            pins.push(json!("J1.CC2"));
+            pins.push(json!("D1.D2-"));
+        }
+    }
+    nets.retain(|entry| entry["net"] != "CC2");
+
+    bench.ok("jlceda_apply_schematic", faulty)?;
+    let before_fix = bench.ok("jlceda_read_board", json!({}))?.said;
+
+    let review_rules = |bench: &mut Bench| -> Result<Vec<String>> {
+        let exported = bench.ok("jlceda_export_schematic", json!({}))?;
+        let folder = exported.file(&exported.said["outputDir"])?;
+        let out = tempfile::tempdir()?;
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .context("repo root")?;
+        let script = repo.join("plugins/review-schematic/scripts/review.mjs");
+        let end = std::process::Command::new("node")
+            .args([
+                script.to_str().context("script path")?,
+                "run",
+                "--netlist",
+                folder.join("board.enet").to_str().context("enet")?,
+                "--bom",
+                folder.join("bom.csv").to_str().context("bom")?,
+                "--drc",
+                folder.join("drc.json").to_str().context("drc")?,
+                "--mode",
+                "quick",
+                "--no-screenshots",
+                "--out",
+                out.path().to_str().context("out")?,
+            ])
+            .output()?;
+        anyhow::ensure!(
+            end.status.success(),
+            "review.mjs failed: {}",
+            String::from_utf8_lossy(&end.stderr)
+        );
+        let lint: Value = serde_json::from_slice(&fs::read(out.path().join("lint.json"))?)?;
+        let rules = lint["findings"]
+            .as_array()
+            .context("findings")?
+            .iter()
+            .filter_map(|f| f["ruleId"].as_str().map(str::to_owned))
+            .collect();
+        Ok(rules)
+    };
+
+    let before_rules = review_rules(&mut bench)?;
+    assert!(
+        before_rules.iter().any(|r| r == "R061"),
+        "expected R061 on shared CC resistor fault: {before_rules:?}"
+    );
+
+    // Fix in place: disconnect J1.CC2 and D1.D2- from CC1, place R2 back, wire CC2 & GND.
+    let fix = json!({
+        "disconnect": ["J1.CC2", "D1.D2-"],
+        "parts": [r2],
+        "nets": [
+            {"net": "CC2", "pins": ["J1.CC2", "R2.1", "D1.D2-"]},
+            {"net": "GND", "pins": ["R2.2"], "as": "ground"}
+        ]
+    });
+    let fixed = bench.ok("jlceda_apply_schematic", fix)?.said;
+    assert_eq!(fixed["status"], "verified", "{fixed}");
+
+    let after_fix = bench.ok("jlceda_read_board", json!({}))?.said;
+    assert_eq!(after_fix["snapshot"]["nets"], case["netlist"]);
+    for (name, old_part) in before_fix["snapshot"]["parts"]
+        .as_object()
+        .context("before parts")?
+    {
+        let new_part = &after_fix["snapshot"]["parts"][name];
+        assert_eq!(new_part["x"], old_part["x"], "{name} x moved");
+        assert_eq!(new_part["y"], old_part["y"], "{name} y moved");
+        assert_eq!(
+            new_part["supplier_part"], old_part["supplier_part"],
+            "{name} part changed"
+        );
+    }
+
+    let after_rules = review_rules(&mut bench)?;
+    assert!(
+        !after_rules.iter().any(|r| r == "R061" || r == "R048"),
+        "CC resistor findings must be gone after fix: {after_rules:?}"
+    );
+    bench.finish()
 }

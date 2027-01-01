@@ -458,7 +458,7 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 
 #### 没做的
 
-- 不能删除、移动、断开已有的东西；画错了要从新的工作副本重来。
+- 不能移动已有器件（删除器件与断开引脚见下文「删除器件与断开引脚」）。
 - 多部件符号（一个器件分几个单元）还不能放；图上已有的可以读、连线、标不连接、改属性，见下面「画成几个单元的器件」。
 - 有多个图页时，官方渲染导出的是 ZIP，带渲染改图未验证。
 - 文字标注、总线、网络端口没有做。
@@ -472,6 +472,38 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 - **测试**：模板测试 `a page without parts has the nets of the other pages`（`tests/single_units.cjs`）；真机测试 `live_mcp_edits_one_page_of_several`（`NEXTEDA_EDA_PROJECT` 指向多页工程，`NEXTEDA_EDA_PAGE` 指定页）。
 - **真机**（4.1.128.eafc08c8，隐藏运行，上面那份两页工程的临时副本，经 MCP 子进程）：在 `P2` 放 C99，两脚各接一个新网络，`verified`（127.7 s），语义差异只有 `partsAdded:[C99]` 和两个新网络，`openEnds` 列出这两个单脚网络；源工程逐字节不变。同一工程在 `P1` 上加电容也是 `verified`（120.6 s）。
 - **没做**：`jlceda_read_board`、`jlceda_check_design`、`jlceda_export_manufacturing`、`jlceda_render_visuals`、`jlceda_read_ratlines`、`jlceda_apply_pcb` 没有 `page` 参数，多页工程上直接拒绝（`select one schematic page: P1, P2`），不是误报，但用户带来的多页工程还读不了。
+
+### 实现记录：删除器件与断开引脚（#375，2027-01-01，WASM 版）
+
+原理图工具原来只能加。审图查出「两个 CC 脚共用一颗电阻」这类问题后，没法在原图上原地修改。本版按 #638 / #639 / #644 / #647 后的 WASM 插件架构重新实现（前序非 WASM 草稿见 PR #575）。
+
+#### 调研（`4.1.128.eafc08c8`，无头会话，临时副本，2026-12-25）
+
+| 调用 | 实测 |
+| --- | --- |
+| `SCH_SourcePrimitiveWire.removePinWires`（J1 的 CC2 脚） | 删掉引脚上的整个导线对象。对象上还接着别的引脚时会一起断开 |
+| `SCH_SourcePrimitiveComponent.update` 改 `x` | 器件移动，**连线不跟着走**，两个脚都从网络上掉下来 |
+| `SCH_SourcePrimitiveComponent.remove`（`withWires:true`） | 器件和脚上的导线对象删掉；导线另一头的电源、地符号留在原处悬空 |
+| `removeNetFlag`、`SCH_SourcePrimitiveWire.remove` | 可用；画布图元 ID 和源数据 ID 是同一个 |
+
+#### 做法
+
+- **工具输入**：`jlceda_plan_schematic` / `jlceda_apply_schematic` 新增 `remove`（要删除的器件位号列表）与 `disconnect`（要断开的引脚列表，如 `J1.B5`、`J1.CC2`）。执行顺序先删后画：在 `draw.js` 中先删 `remove.wires`、`remove.symbols`（`netflag` 走 `removeNetFlag`，其余走 `remove`）、`remove.parts` 并 `persist()`，再放新器件、画线、放符号、标不连接、改属性。
+- **逐段删线规划器**（`src/schematic/removal.rs`）：不用 `removePinWires` 和 `withWires`。从每个要删/断的引脚沿导线向外走到下一个保留引脚、接点或符号为止，只剪该支路，并移除不再连接保留引脚的悬空符号；部分裁剪的导线对象整条删除后原样重画剩余连通段；保留引脚若失去载名导线则补同名标签；保留导线若失去邻接符号带来的网络名则带原几何与网名重画。
+- **安全拒绝项**：两个引脚直接顶在一起没有导线时拒绝断开；仅靠无名导线（`$1N…`）相连的保留引脚被切开时在规划阶段直接拒绝并写明受影响的分组与处理方法；名字只写在符号上且包含小写字母（如 `Vin`，编辑器会把导线网名转大写）导致无法局部重画的网络同样在规划阶段拒绝。
+- **副作用与回读核验**：规划与执行返回的 `warnings` 列出删/断后只剩单脚的命名网络、断开后未接的保留引脚、删掉重放的器件（提示 PCB 视为新器件）与悬空导线端点；`openEnds` 新增 `danglingWires`。写后关会话重开回读（`inspect.js`），`Plan::differences` 逐项核对全部网络、已删对象确实消失、未点名器件/导线/符号与 PCB 三表均无意外变动。WASM 模式下任一写入错误或回读不符都直接返回失败，由宿主自动丢弃本次副本，原工作副本零改动。
+- **用户决定卡与工具发现**（`src/words.rs`、`src/tools.rs`）：不改动桌面端与运行时；由插件在 `Changes` 中提供中文说明（含仅删多余连线或符号的兜底文案、悬空导线计数、删掉重放器件的属性与不接标记按新器件展示而非「料号没换」），并在工具 `annotations.title` 中加入「删除器件和断开引脚」，使渐进式工具发现按「删除」「断开」「remove」「disconnect」均可直接命中。
+- **API 基线**：`templates/v1/api.json` 补入 `SCH_SourcePrimitiveComponent.remove`、`SCH_SourcePrimitiveComponent.removeNetFlag`、`SCH_SourcePrimitiveWire.remove` 三个签名，自动纳入 `Capability::SchematicDraw` 漂移检查。
+
+#### 测试与变异对照（2027-01-01，Windows）
+
+- 离线测试：`cargo test --locked -p nexteda-eda-jlceda`（库单测 110 项含 15 项删/断/替换单测、跨进程 mock 27 项、工具面快照 1 项）、`NEXTEDA_TEST_WASM` 跑真实编译的 `nexteda-eda-jlceda.wasm`（27/27）、`cargo test --locked -p nexteda-host --test jlceda_stdio`（真实宿主 + WASM 插件，且在本机 `4.1.148` 上通过 API 探测）、`node --test "plugins/eda-jlceda/tests/*.cjs"`（43/43）、`pnpm -C packages/agent-runtime exec vitest run tests/tool-disclosure.test.ts`（12/12）及真实 `tool-surface/*.json` 中英文搜索实测均通过。
+- 变异对照 8 处（无名线拆开拒检、小写符号网名拒检、T 形接点停止条件、替换器件 `beside_nets` 属性/不接标记处理、回读核对已删导线、仅删连线卡片文案、`danglingWires` 卡片计数、`draw.js` `netflag` 走 `removeNetFlag`）全部被对应测试击杀（8/8）。
+
+#### 未验证
+
+- **真机未验证**：`tests/live.rs` 已新增 `removing_and_disconnecting_work_on_all_wire_shapes` 与 `testcase_5_shared_cc_resistor_is_fixed_in_place` 两条 `#[ignore]` 真机测试，覆盖引脚直连、局部剪段重画、T 形接点、电源符号网络及用例 5 共用 CC 电阻原地修复再审图，但尚未在真机嘉立创 `4.1.148` 上运行（按约定待用户在场确认后跑）；网络端口（`netport`）的真机放置与 `SCH_SourcePrimitiveComponent.remove` 实测亦待真机核对。
+- 移动已有器件不在本次范围内。
 
 ### 实现记录：按编号读元件库 `jlceda_read_parts`（#372、#369）
 
