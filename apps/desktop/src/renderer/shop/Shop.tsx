@@ -197,21 +197,21 @@ function Update({
   busy,
   act,
 }: {
-  entry: { id: string; version: string; justReleased: boolean };
+  entry: { id: string; version: string; older: boolean; justReleased: boolean };
   busy: boolean;
   act: Do;
 }) {
-  const { id, justReleased: now } = entry;
+  const { id, older, justReleased: now } = entry;
   return (
     <span className={styles.actions}>
-      {now && <span className={styles.quiet}>上架不到一天，建议明天再更新</span>}
+      {now && <span className={styles.quiet}>上架不到一天，建议明天再{older ? "退回" : "更新"}</span>}
       <button
         type="button"
         className={styles.button}
         disabled={busy}
         onClick={() => act({ do: "update", id, now })}
       >
-        {now ? "现在就更新" : `更新到 ${entry.version}`}
+        {older ? `退回到 ${entry.version}` : now ? "现在就更新" : `更新到 ${entry.version}`}
       </button>
     </span>
   );

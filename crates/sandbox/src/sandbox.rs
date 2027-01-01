@@ -133,6 +133,11 @@ impl Inputs {
         for value in arguments.values_mut() {
             inputs.visit(value, &project, &runs, also)?;
         }
+        // The answer may name what was not handed over, such as a file missing beside one that was.
+        for (folder, original) in [("project", &project), ("runs", &runs)] {
+            let copy = display_path(&inputs.dir.join(folder));
+            inputs.renames.push((copy, display_path(original)));
+        }
         inputs
             .renames
             .sort_by_key(|(copy, _)| std::cmp::Reverse(copy.len()));
@@ -538,6 +543,23 @@ mod tests {
         let answered = json!({ "file": format!("{copy}/hw/new.txt") }).to_string();
         let said: Value = serde_json::from_str(&inputs.restore_text(&answered))?;
         assert_eq!(said["file"], json!(format!("{whole}/hw/new.txt")));
+        // Beside a file that was named: no such file was handed over, and the caller reads where.
+        let Value::Object(mut one) = json!({ "file": file, "earlier": earlier }) else {
+            unreachable!()
+        };
+        let beside = Inputs::stage(&mut one, &project, &runs, &[], &dir)?;
+        for (arg, missing, place) in [
+            ("file", "lib/parts.txt", project.join("hw")),
+            ("earlier", "gone.txt", runs.join("a").join("1")),
+        ] {
+            let handed = Path::new(one[arg].as_str().context("a path")?);
+            let sought = handed.parent().context("a folder")?.join(missing);
+            let answered = format!("ENOENT: '{}'", sought.display()).replace('/', "\\");
+            let said = beside.restore_text(&answered).replace('\\', "/");
+            let place = display_path(&place.canonicalize()?).replace('\\', "/");
+            assert_eq!(said, format!("ENOENT: '{place}/{missing}'"));
+        }
+        drop(beside);
         // Another host opening the project leaves a running call's copies alone.
         sweep_inputs(&dir)?;
         assert!(Path::new(&copy).join("hw").join("board.txt").exists());

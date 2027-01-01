@@ -463,7 +463,7 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
             "initialize",
             json!({ "protocolVersion": "2025-11-25", "capabilities": {},
                     "clientInfo": { "name": "nexteda-plugin-test", "version": crate::VERSION } }),
-            HANDSHAKE_TIMEOUT,
+            HANDSHAKE_TIMEOUT.min(limit),
         )
         .await
         .map_err(|e| anyhow!("{e:#}；插件最后的日志：{}", session.last_log()))?;

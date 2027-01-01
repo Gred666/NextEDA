@@ -263,7 +263,7 @@ fn each_fault_fails_its_own_check() {
     const ANSWER: &str = "const result = tools[params.name].run(params.arguments ?? {});";
     const SEND: &str = "const result = answer(method, params);";
     // (file, from, to, the line that must report it)
-    let faults: [(&str, &str, &str, &str); 13] = [
+    let faults: [(&str, &str, &str, &str); 14] = [
         (
             "nexteda-plugin.json",
             r#""files": ["server.mjs"]"#,
@@ -312,6 +312,13 @@ fn each_fault_fails_its_own_check() {
             SEND,
             "if (method === 'tools/call') return;\n  const result = answer(method, params);",
             "失败  超时与崩溃",
+        ),
+        // The limit asked for holds from the start.
+        (
+            "server.mjs",
+            SEND,
+            "if (method === 'initialize') return;\n  const result = answer(method, params);",
+            "initialize 超过 5 秒没有回应",
         ),
         (
             "server.mjs",

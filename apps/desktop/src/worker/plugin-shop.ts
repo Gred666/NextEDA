@@ -85,6 +85,7 @@ const entry = (p: Json): ShopEntry => ({
   description: text(p.description),
   badge: badge(p.endorsement),
   update: p.update === true,
+  older: p.older === true,
   justReleased: Boolean(p.justReleased),
   ...(text(p.needsApp) ? { needsApp: text(p.needsApp) } : {}),
   ...withdrawn(p.withdrawn),
@@ -126,6 +127,10 @@ export function ask(id: string, message: string, v: unknown): ShopAsk {
   const pages = texts(card.views).map((page) => `「${page}」`);
   const from = text(object(card.source).location);
   const facts = [
+    {
+      label: "退回旧版本",
+      lines: card.older === true ? [`现在装的是 ${text(card.previousVersion)}，比它新`] : [],
+    },
     { label: "会读", lines: [text(card.reads)] },
     {
       label: "还会",
@@ -143,14 +148,16 @@ export function ask(id: string, message: string, v: unknown): ShopAsk {
     },
   ];
   const before = text(card.previousVersion);
+  const older = card.older === true;
+  const agree = older ? "退回" : known;
   return {
     id,
-    title: `${known}「${text(card.name)}」${before ? `到 ${text(card.version)}` : text(card.version)}？`,
+    title: `${agree}「${text(card.name)}」${before ? `到 ${text(card.version)}` : text(card.version)}？`,
     description: text(card.description),
     facts: facts
       .map(({ label, lines }) => ({ label, lines: lines.filter(Boolean) }))
       .filter(({ lines }) => lines.length > 0),
-    agree: known,
+    agree,
   };
 }
 

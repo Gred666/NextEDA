@@ -250,6 +250,9 @@ describe("管理服务给的，界面怎么说", () => {
       来源: ["D:/x", "没有人审过"],
       注意: ["名字或作者里提到了嘉立创，没有核实是不是它出的", "有 2 个文件清单里没写，不会装"],
     });
+    const back = ask("2", "原文", { ...card, version: "0.9", older: true });
+    expect([back.title, back.agree]).toEqual(["退回「甲」到 0.9？", "退回"]);
+    expect(back.facts[0]).toEqual({ label: "退回旧版本", lines: ["现在装的是 1.0，比它新"] });
     const gone = ask("3", "原文", { change: "uninstall", id: "li.stock", name: "李家的库存" });
     expect(gone).toMatchObject({ title: "卸载「李家的库存」？", agree: "卸载", facts: [] });
     expect(gone.description).toContain("密钥");

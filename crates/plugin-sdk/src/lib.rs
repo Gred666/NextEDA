@@ -234,6 +234,23 @@ pub fn app_version(text: &str) -> Option<[u32; 3]> {
     numbers.try_into().ok()
 }
 
+/// Whether version `a` of a plugin came before `b`. Authors may number as they like, with any
+/// count of dotted numbers (`1.9` before `1.10`, `1.0` the same as `1.0.0`). Two that are not
+/// numbers, or that only differ after a `-` or `+`, are not said to be in any order.
+pub fn came_before(a: &str, b: &str) -> bool {
+    fn numbers(text: &str) -> Option<Vec<u64>> {
+        let numbers = text.split(['-', '+']).next()?.split('.');
+        numbers.map(|n| n.parse().ok()).collect()
+    }
+    let (Some(mut a), Some(mut b)) = (numbers(a), numbers(b)) else {
+        return false;
+    };
+    let parts = a.len().max(b.len());
+    a.resize(parts, 0);
+    b.resize(parts, 0);
+    a < b
+}
+
 /// The version `value`, a plugin's manifest or its entry in a market, asks for (`minAppVersion`)
 /// when that is newer than this NextEDA. Looked at before the rest, which this one may not know.
 pub fn needs_newer_app(value: &serde_json::Value) -> Option<&str> {
@@ -936,6 +953,27 @@ mod tests {
         }
         assert!(app_version("0.10.0") > app_version("0.9.9"));
         assert_eq!(app_version("1.2.3-beta.1"), Some([1, 2, 3]));
+        for (a, b) in [
+            ("0.9.9", "0.10.0"),
+            // Numbered with other than three parts, and with build metadata.
+            ("1.9", "1.10"),
+            ("1", "1.0.1"),
+            ("1.2.3.4", "1.2.3.5"),
+            ("20261231235959", "20270101000000"),
+            ("1.2.2+7", "1.2.3+1"),
+        ] {
+            assert!(came_before(a, b) && !came_before(b, a), "{a} {b}");
+        }
+        for (a, b) in [
+            ("1.0.0", "1.0.0"),
+            ("1.0", "1.0.0"),
+            ("1.0.0+1", "1.0.0+2"),
+            ("v1.0", "v2.0"),
+            ("1.0.0-beta", "1.0.0"),
+            ("spring", "2.0.0"),
+        ] {
+            assert!(!came_before(a, b) && !came_before(b, a), "{a} {b}");
+        }
     }
 
     #[test]

@@ -2768,6 +2768,7 @@ fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<
             .clone();
     assert_eq!(card["change"], "update");
     assert_eq!(card["previousVersion"], "1.0.0");
+    assert_eq!(card["older"], false);
     assert_eq!(
         card["adds"],
         json!(["运行插件自带的程序", "读这个项目里的文件"])
@@ -3702,6 +3703,38 @@ fn plugin_manager_installs_and_updates_from_a_market() -> Result<()> {
     let done = client.call_tool("plugin_update", json!({ "id": "liwei.parts" }))?;
     assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
     assert_eq!(installed_versions(&mut client)?, ["1.1.0"]);
+
+    // The maintainer goes back a version: offered, and never called anything else (#447).
+    list_in_market(&market, "1.0.2")?;
+    let listed = client.call_tool("market_list", json!({}))?;
+    let row = &listed["structuredContent"]["markets"][0]["plugins"][0];
+    assert_eq!(
+        (&row["update"], &row["older"]),
+        (&json!(true), &json!(true))
+    );
+    client.elicit = Some(Box::new(|_| {
+        ElicitReply::Answer(json!({ "action": "decline" }))
+    }));
+    client.call_tool("plugin_update", json!({ "id": "liwei.parts" }))?;
+    let asked = &client.server_requests.last().context("prompt")?["params"];
+    let card = &asked["_meta"]["io.nexteda/card"];
+    assert_eq!(
+        (&card["version"], &card["older"]),
+        (&json!("1.0.2"), &json!(true))
+    );
+    let message = asked["message"].as_str().context("message")?;
+    assert!(
+        message.starts_with("退回插件") && message.contains("这是退回旧版本：现在装的是 1.1.0"),
+        "{message}"
+    );
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    list_in_market(&market, "1.1.0")?;
+    let listed = client.call_tool("market_list", json!({}))?;
+    let row = &listed["structuredContent"]["markets"][0]["plugins"][0];
+    assert_eq!(
+        (&row["update"], &row["older"]),
+        (&json!(false), &json!(false))
+    );
 
     // The first file put back: refused, the newer list stays, and nothing goes back a version.
     fs::write(market.join("marketplace.json"), first)?;

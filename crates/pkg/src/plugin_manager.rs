@@ -17,7 +17,9 @@ use nexteda_host::user_plugins::{
 use nexteda_host::workspace::display_path;
 use nexteda_plugin_sdk::endorsement::{EndorsementTier, VerifiedEndorsement};
 use nexteda_plugin_sdk::web::allowed_sites;
-use nexteda_plugin_sdk::{DataScope, FilesystemScope, OutputScope, PluginKind, PluginManifest};
+use nexteda_plugin_sdk::{
+    DataScope, FilesystemScope, OutputScope, PluginKind, PluginManifest, came_before,
+};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
     ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -493,9 +495,12 @@ impl PluginManager {
                         let update = record.is_some_and(|r| {
                             r.market.as_ref() == Some(location) && r.digest != entry.digest
                         });
+                        let older = version
+                            .as_deref()
+                            .is_some_and(|v| came_before(&entry.version, v));
                         json!({ "id": entry.id, "name": entry.name,
                             "description": entry.description, "version": entry.version,
-                            "permissions": entry.permissions, "published": entry.published,
+                            "older": older, "permissions": entry.permissions, "published": entry.published,
                             "endorsement": market.endorsement(&entry.id),
                             "endorsementProblem": market.endorsement_problem(&entry.id),
                             "justReleased": entry.just_released(market::now_ms()),
@@ -702,6 +707,9 @@ impl PluginManager {
             _ => Vec::new(),
         };
         let update = staged.replaces.is_some();
+        let older = old
+            .as_ref()
+            .filter(|old| came_before(&m.version, &old.version));
         let endorsement = &staged.inspected.endorsement;
         // A maker vouching for their own plugin is not somebody else having looked at it.
         let reviewed = endorsement.tier == EndorsementTier::Audited;
@@ -710,6 +718,7 @@ impl PluginManager {
             "change": if update { "update" } else { "install" },
             "id": m.id, "name": m.name, "description": description, "version": m.version,
             "previousVersion": old.as_ref().map(|o| o.version.clone()),
+            "older": older.is_some(),
             "reads": reads, "sites": sites(m),
             "usesKey": m.permissions.site_auth.is_some(),
             "submits": m.permissions.submit, "wont": wont, "also": also, "adds": adds,
@@ -728,7 +737,11 @@ impl PluginManager {
         let mut brands = mentioned_vendors(&[&m.name, &m.signature.publisher]);
         brands.retain(|brand| !own.contains(brand));
         card["brands"] = json!(brands);
-        let title = if update { "更新" } else { "加上" };
+        let title = match (older, update) {
+            (Some(_), _) => "退回",
+            (None, true) => "更新",
+            (None, false) => "加上",
+        };
         let mut message = format!(
             "{title}插件「{}」{}？\n{}\n会读：{reads}\n不会：{}\n",
             escape_for_prompt(&m.name),
@@ -736,6 +749,10 @@ impl PluginManager {
             escape_for_prompt(&description),
             wont.join("、"),
         );
+        if let Some(old) = older {
+            let now = escape_for_prompt(&old.version);
+            message.push_str(&format!("这是退回旧版本：现在装的是 {now}\n"));
+        }
         for more in &also {
             message.push_str(&format!("还会：{more}\n"));
         }
