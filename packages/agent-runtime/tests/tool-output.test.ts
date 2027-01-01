@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -248,6 +249,34 @@ describe("ToolOutputGate", () => {
       expect(readdirSync(root)).toEqual([]);
       expect(readFileSync(path.join(cache, "tool-outputs", out.spilled?.id as string), "utf8")).toBe(payload);
       expect(gate.read({ id: out.spilled?.id, pointer: "/layers" }).text).toMatch(/\n4$/);
+    });
+
+    it("clears up after read-only sessions that ended long ago, and after nobody else", () => {
+      const cache = makeTempDir();
+      const outputs = path.join(cache, "tool-outputs");
+      const elsewhere = makeTempDir();
+      writeFileSync(path.join(elsewhere, "mine.txt"), "x");
+      const put = (name: string, days: number) => {
+        const dir = path.join(outputs, name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(path.join(dir, "a.txt"), "x");
+        const at = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+        utimesSync(dir, at, at);
+      };
+      put("old", 8);
+      put("recent", 6);
+      put("s1", 30);
+      put("not a session", 30);
+      symlinkSync(elsewhere, path.join(outputs, "link"), "junction");
+      writeFileSync(path.join(outputs, "file"), "x");
+      utimesSync(path.join(outputs, "file"), new Date(0), new Date(0));
+      const open = (untrustedReadonly: boolean) =>
+        makeGate(makeTempDir(), { readonlyCacheDir: cache, untrustedReadonly });
+      open(false);
+      expect(readdirSync(outputs)).toContain("old");
+      open(true);
+      expect(readdirSync(outputs).sort()).toEqual(["file", "link", "not a session", "recent", "s1"]);
+      expect(readdirSync(elsewhere)).toEqual(["mine.txt"]);
     });
 
     it("rejects a cache directory inside the project root", () => {
