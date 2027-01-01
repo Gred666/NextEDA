@@ -578,6 +578,59 @@ describe("右边的图跟着卡在问的那一张", () => {
   });
 });
 
+describe("说了要做却停下，自动提醒过一次", () => {
+  const line = { type: "notice", text: "说了要做却停下了，已自动提醒一次" } as const;
+  const nudged: ChatAction = {
+    type: "server",
+    messages: [{ type: "turn/signal", turnId: "t1", signal: { kind: "unfinished_nudge", role: "lead" } }],
+  };
+  const live = run([
+    ready,
+    { type: "send", turnId: "t1", text: "检查一下" },
+    event("t1", { kind: "text", text: "接下来我去" }),
+    event("t1", { kind: "text", text: "跑 DRC。" }),
+    nudged,
+  ]);
+
+  it("那一行接在回复后面，这一轮还在跑；后来的字另起一段，前面的不动", () => {
+    expect(live.activeTurnId).toBe("t1");
+    expect(live.items[1]).toMatchObject({
+      status: "streaming",
+      parts: [{ type: "text", text: "接下来我去跑 DRC。" }, line],
+    });
+    const s = run(
+      [event("t1", { kind: "text", text: "没有" }), event("t1", { kind: "text", text: "问题。" })],
+      live,
+    );
+    expect(s.items[1]).toMatchObject({
+      parts: [{ type: "text", text: "接下来我去跑 DRC。" }, line, { type: "text", text: "没有问题。" }],
+    });
+  });
+
+  it("重开后是同一行，不是用户的话", () => {
+    const done = run([event("t1", { kind: "text", text: "没有问题。" }), end("t1", "done")], live);
+    const reopened = run([
+      {
+        type: "server",
+        messages: [
+          {
+            type: "hello",
+            transcript: [
+              { role: "user", text: "检查一下" },
+              { role: "assistant", text: "接下来我去跑 DRC。" },
+              { role: "nudge" },
+              { role: "assistant", text: "没有问题。" },
+            ],
+          },
+        ],
+      },
+    ]);
+    const shown = (s: ChatState) => s.items.map((i) => (i.kind === "agent" ? i.parts : i.text));
+    expect(shown(reopened)).toEqual(shown(done));
+    expect(reopened.items.map((i) => i.kind)).toEqual(["user", "agent"]);
+  });
+});
+
 describe("整理过历史的对话", () => {
   const line = { type: "notice", text: "更早的对话已整理成要点，原话都还在上面" } as const;
   const compacted = (role: string): ChatAction => ({

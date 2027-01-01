@@ -249,6 +249,7 @@ pnpm -C packages/agent-runtime test
 - 编排流程的执行引擎（#546，假模型加模拟宿主，离线）：`pnpm -C packages/agent-runtime exec vitest run tests/workflow-runner.test.ts tests/workflow-resume.test.ts`。真宿主、真插件、真的杀进程再接着跑（先 `cargo build --locked -p nexteda-host`、`pnpm -C packages/agent-runtime build`，缺了就跳过）：`node --test testcases/lib/workflow.test.mjs`。
 - 用户写的角色（#546）：`pnpm -C packages/agent-runtime exec vitest run tests/role-files.test.ts tests/guard-exec.test.ts`（后一个要先 `cargo build -p nexteda-host`）、`pnpm -C apps/desktop exec vitest run src/worker/roles.test.ts`、`pnpm -C apps/desktop e2e e2e/roles.spec.ts`（真 Worker、真宿主、假网关）。
 - 锚定设计契约（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/pinned-contract.test.ts`。
+- 说了要做却停下，提醒一次：`pnpm -C packages/agent-runtime exec vitest run tests/unfinished-nudge.test.ts`；真窗口先 `pnpm -C apps/desktop build`，再 `pnpm -C apps/desktop exec playwright test chat-ui -g "说了要做却停下"`（不要宿主）。真实模型未验证。
 - 水位折叠与交接单（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/compaction.test.ts`。
 - 技能包目录（#254）：`pnpm -C packages/agent-runtime exec vitest run tests/pack-catalog.test.ts`；桌面端 e2e 里「技能包目录」一例（真实宿主 + 假网关）验证目录进前缀、前缀逐请求不变、会话记录里有真实 `pack_read`。
 - 等模型的上限和重试（#657）：`pnpm -C packages/agent-runtime exec vitest run tests/wait-and-retry.test.ts`（本机假服务端走真的官方 SDK，约 25 s）、`pnpm -C apps/desktop exec vitest run src/worker/model-errors.test.ts`、`pnpm -C apps/desktop e2e e2e/chat-ui.spec.ts`（真窗口，「模型忙」一例）。没有密钥，真实服务端未验证。

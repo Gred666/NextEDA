@@ -19,6 +19,7 @@ import type {
   ToolCallBlock,
   ToolResultBlock,
 } from "./models/types.js";
+import { isNudge } from "./unfinished-nudge.js";
 
 /**
  * How an image sits in the session file: its bytes live in `.nexteda/images/`, named by their SHA-256,
@@ -67,8 +68,12 @@ export interface UsageAttribution {
 /**
  * One thing said in a conversation, or the place where its earlier part was folded away from the model.
  * The history is what the model gets; this is what people said, so a fold takes nothing out of it.
+ * `nudge` is where the runtime asked the lead to do what its last reply had only announced.
  */
-export type TranscriptEntry = { role: "user" | "assistant"; text: string } | { role: "fold" };
+export type TranscriptEntry =
+  | { role: "user" | "assistant"; text: string }
+  | { role: "fold" }
+  | { role: "nudge" };
 
 /** Adds the words of a message, if it has any. Tool calls, images and thinking are not words. */
 export function addSaid(
@@ -76,8 +81,9 @@ export function addSaid(
   role: "user" | "assistant",
   blocks: readonly { type: string; text?: string }[],
 ): void {
+  if (role === "user" && blocks.some(isNudge)) transcript.push({ role: "nudge" });
   const text = blocks
-    .flatMap((b) => (b.type === "text" ? [b.text] : []))
+    .flatMap((b) => (b.type === "text" && !(role === "user" && isNudge(b)) ? [b.text] : []))
     .join("\n")
     .trim();
   if (text) transcript.push({ role, text });

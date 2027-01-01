@@ -211,3 +211,9 @@ OpenAI SDK 遇到 `[DONE]` 或连接提前断开都只是让迭代结束，分�
 触发整理的那句用户话只写在那条 `compaction` 记录的快照里（`runTurnSteps`：「never double-persist it」）。要从会话文件里读「说过什么」，只看 `message` 记录会漏掉它；读法见 `session.ts` 的 `load()`。改写入方式时，旧文件仍是这个样子，读法不能删。
 
 守它的测试：`packages/agent-runtime/tests/transcript.test.ts` 的 `takes the message that set off a fold from the snapshot, where alone it was written`
+
+## user 角色的消息不都是用户说的（2027-01-01）
+
+交接单和自动提醒在历史里都是 user 消息，因为协议只有这个角色。要数用户的话、摘用户的请求、显示对话时，只看 `role === "user"` 会把它们当成用户说的，一直带进交接单和重开后的气泡。按开头的标记认：`isNudge`，交接单见 `compaction.ts`。
+
+守它的测试：`packages/agent-runtime/tests/unfinished-nudge.test.ts` 的 `stays out of a fold's requests and is not labelled as the user in the originals`；`packages/agent-runtime/tests/unfinished-nudge.test.ts` 的 `is asked once, goes on, and reads back the same`

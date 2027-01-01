@@ -226,6 +226,56 @@ test("杀掉 Worker：窗口不崩，出现退出提示和重新启动；重启�
   await app.close();
 });
 
+test("说了要做却停下：提醒一次，接着做完；重开后那一行还在，不是用户的话", async () => {
+  await gateway.close();
+  // 网关看最后一句用户的话：提醒也是一条，回给它的是一次真的工具调用
+  gateway = await startGateway((said, done) => {
+    if (said.includes("[NextEDA reminder]"))
+      return done === 0
+        ? { say: "好，现在算。", tool: "run_tool_script", input: { code: "return 3.3 / 4700;" } }
+        : { say: "上拉电流约 0.7 mA，在允许范围内。" };
+    return { say: said.includes("算一下") ? "原理图读完了，接下来我去计算上拉电流。" : "DRC 没有问题。" };
+  });
+  let { app, page } = await launch();
+  const log = () => pane(page).getByRole("log");
+  const line = () => log().getByText("说了要做却停下了，已自动提醒一次", { exact: true });
+  const idle = () => expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+  // 做完了的回复不提醒
+  await box(page).fill("检查过了吗");
+  await box(page).press("Enter");
+  await expect(log()).toContainText("DRC 没有问题。");
+  await idle();
+  await expect(line()).toHaveCount(0);
+
+  await box(page).fill("算一下上拉电流");
+  await box(page).press("Enter");
+  await expect(log()).toContainText("上拉电流约 0.7 mA，在允许范围内。");
+  await idle();
+  const inOrder = /接下来我去计算上拉电流。说了要做却停下了，已自动提醒一次好，现在算。.*上拉电流约 0\.7 mA/s;
+  await expect(line()).toHaveCount(1);
+  await expect(log()).toContainText(inOrder);
+  await expect(log()).not.toContainText("NextEDA reminder");
+  expect((await log().textContent())?.split("接下来我去计算上拉电流。")).toHaveLength(2);
+  // 一次普通的，三次这一轮的：说了要做、提醒后调工具、说结果
+  expect(gateway.requests).toHaveLength(4);
+  await shot(page, "nudge-live");
+  if (SHOTS) {
+    await page.setViewportSize({ width: 480, height: 720 });
+    await shot(page, "nudge-narrow");
+  }
+
+  await app.close();
+  ({ app, page } = await launch());
+  await expect(line()).toHaveCount(1);
+  await expect(log()).toContainText(inOrder);
+  await expect(log()).not.toContainText("NextEDA reminder");
+  // 只有用户自己说的两句画成用户的话
+  await expect(log().locator("[class*=user]")).toHaveText(["检查过了吗", "算一下上拉电流"]);
+  await shot(page, "nudge-reopened");
+  await app.close();
+});
+
 test("在跑的一轮遇到 Worker 崩溃：这一轮标失败并说原因", async () => {
   const { app, page } = await launch();
   await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");

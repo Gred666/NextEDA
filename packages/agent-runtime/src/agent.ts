@@ -90,7 +90,14 @@ import {
   TOOL_SCRIPT_TOOL_NAME,
   type ToolScriptLimits,
 } from "./tool-script.js";
-import { type LedgerEntry, type TurnEndReason, TurnLedger, turnEndingOf } from "./turn-ledger.js";
+import {
+  type Ending,
+  type LedgerEntry,
+  type TurnEndReason,
+  TurnLedger,
+  turnEndingOf,
+} from "./turn-ledger.js";
+import { nudgeMessage, shouldNudge } from "./unfinished-nudge.js";
 
 const MAX_TOOL_TITLE_CHARS = 40;
 
@@ -149,6 +156,10 @@ export type AgentEvent =
   | { type: "doom_loop_tripped"; role: string; toolName: string; repeats: number; reason: string }
   /** The turn stopped at its step limit with an answer, not an error; the conversation can go on from there. */
   | { type: "step_limit_reached"; role: string; steps: number }
+  /** The reply said what it would do next and ended without doing it: it is asked once to go on. */
+  | { type: "unfinished_nudge"; role: string }
+  /** That request failed. The turn ends with the reply before it, not with an error. */
+  | { type: "unfinished_nudge_failed"; role: string; message: string; status?: number }
   | { type: "turn_aborted"; role: string; step: number }
   /** A request failed in a way worth trying again; `seconds` is the pause before it. */
   | ({ type: "model_retry_wait"; role: string } & RetryWait)
@@ -373,7 +384,7 @@ export class LeadEngineerAgent {
   private readonly ledger?: TurnLedger;
   private ledgerFailed = false;
   /** The running turn as the ledger knows it; `cut` is set when it stops short with a reply. */
-  private turn?: { id: string; cut?: "step_limit" | "repeated_failures" };
+  private turn?: { id: string; cut?: Ending };
   private readonly blockedCalls = new Set<string>();
 
   constructor(options: LeadAgentOptions) {
@@ -504,7 +515,7 @@ export class LeadEngineerAgent {
     this.unsavedRepair = answerOpenCalls(this.history, interruptedResult);
     this.transcript.length = 0;
     for (const e of loaded.transcript) {
-      this.transcript.push(e.role === "fold" ? e : { role: e.role, text: redactor.text(e.text) });
+      this.transcript.push("text" in e ? { role: e.role, text: redactor.text(e.text) } : e);
     }
     this.totalUsage = loaded.totalUsage;
     return loaded.recordCount;
@@ -528,7 +539,7 @@ export class LeadEngineerAgent {
       const { provider, model } = this.router?.resolveRoleTarget(role, 0, this.profile.model) ?? this.target;
       this.record({ kind: "turn_start", text: userText, images: images.length, role, provider, model });
       const reply = await this.runTurnSteps(userText, images, options);
-      this.record({ kind: "turn_end", reason: this.turn.cut ?? "completed" });
+      this.record({ kind: "turn_end", ...(this.turn.cut ?? { reason: "completed" }) });
       return reply;
     } catch (err) {
       this.record({ kind: "turn_end", ...turnEndingOf(err, options.signal) });
@@ -644,7 +655,12 @@ export class LeadEngineerAgent {
 
     let lastFailSig: string | null = null;
     let consecutiveFailRepeats = 0;
-    let persistedUserTurn = false;
+    // The user turn the next reply answers. Only the newly added user blocks; if appended onto a trailing
+    // tool_result turn, those tool_result blocks were already persisted and JsonlSessionStore.load()
+    // re-merges them.
+    let unsaved: NeutralMessage | undefined = { role: "user", blocks: [...userBlocks] };
+    // `note` joins the history with the reply to it, so a request that fails leaves nothing of it.
+    let nudge: { after: AssistantMessage; note: NeutralMessage; answered: boolean } | undefined;
     let overflowRetried = false;
 
     for (let step = 0; step < this.maxStepsPerTurn; step++) {
@@ -660,17 +676,19 @@ export class LeadEngineerAgent {
       const tools = disclosure.activeTools();
       this.fixed = { system, tools };
 
+      const asked = nudge && !nudge.answered ? nudge : undefined;
+      const history = asked ? [...this.history, asked.note] : [...this.history];
       // Compute compaction on a candidate view first so step-0 failure rolls back cleanly without corrupting history or JSONL.
       const pendingCompaction = this.compaction
         ? compactHistory(
             system,
-            this.history,
+            history,
             withContextWindow(this.compaction, this.router, this.profile.name, this.profile.model),
             tools,
             this.keepOriginals(tools),
           )
         : null;
-      const requestHistory = pendingCompaction?.compacted ? pendingCompaction.history : [...this.history];
+      const requestHistory = pendingCompaction?.compacted ? pendingCompaction.history : history;
 
       const estimatedChars = estimateHistoryChars(system, requestHistory);
       const plannedTarget = this.router
@@ -764,6 +782,20 @@ export class LeadEngineerAgent {
           this.rollbackUserInput(appendedToTrailingToolResult, trailing, trailingPrevLen, rollbackLen);
           this.transcript.length = rollbackSaid;
         }
+        if (asked && !signal?.aborted) {
+          // The reply the user already read stands; the ledger and the event say why it stops there.
+          const cut = turnEndingOf(err, signal);
+          if (this.turn) this.turn.cut = cut;
+          const { message = "", status } = cut;
+          const failed = {
+            message: this.redactor().text(message),
+            ...(status === undefined ? {} : { status }),
+          };
+          this.onEvent?.({ type: "unfinished_nudge_failed", role: this.profile.name, ...failed });
+          const text = extractText(asked.after);
+          this.onEvent?.({ type: "assistant_reply", role: this.profile.name, text });
+          return asked.after;
+        }
         if (signal?.aborted || isAbortError(err)) {
           this.onEvent?.({ type: "turn_aborted", role: this.profile.name, step });
         }
@@ -795,6 +827,12 @@ export class LeadEngineerAgent {
       });
       assistant = continued.reply;
       step += continued.requests;
+      if (asked) {
+        asked.answered = true;
+        unsaved = asked.note;
+        this.history.push(asked.note);
+        addSaid(this.transcript, "user", asked.note.blocks);
+      }
       if (pendingCompaction?.compacted) {
         this.history.length = 0;
         this.history.push(...pendingCompaction.history);
@@ -808,12 +846,10 @@ export class LeadEngineerAgent {
         });
         this.persistCompaction(pendingCompaction.beforeTokens, pendingCompaction.afterTokens);
         // The compacted snapshot already includes the new user turn; never double-persist it.
-        persistedUserTurn = true;
-      } else if (!persistedUserTurn) {
-        persistedUserTurn = true;
-        // Persist only the newly added user blocks; if appended onto a trailing tool_result turn,
-        // those tool_result blocks were already persisted and JsonlSessionStore.load() re-merges them.
-        this.persistMessage({ role: "user", blocks: [...userBlocks] });
+        unsaved = undefined;
+      } else if (unsaved) {
+        this.persistMessage(unsaved);
+        unsaved = undefined;
       }
       // Before it is kept: events, results and replayed history all say the tool's real name.
       repairToolNames(assistant, allAllowedMap, this.knownTools);
@@ -846,6 +882,7 @@ export class LeadEngineerAgent {
           step: baseStep + i + 1,
           ...to,
           ms,
+          ...(asked && i === 0 ? { nudged: true as const } : {}),
           finish: piece.cutOff ? "output_limit" : pieceCalls ? "tool_calls" : "end",
           inputTokens,
           outputTokens,
@@ -862,6 +899,11 @@ export class LeadEngineerAgent {
 
       const text = extractText(assistant);
       if (toolCalls.length === 0) {
+        if (!nudge && shouldNudge(assistant, this.maxStepsPerTurn - 1 - step, signal)) {
+          nudge = { after: assistant, note: nudgeMessage(), answered: false };
+          this.onEvent?.({ type: "unfinished_nudge", role: this.profile.name });
+          continue;
+        }
         this.onEvent?.({ type: "assistant_reply", role: this.profile.name, text });
         return assistant;
       }
@@ -937,7 +979,7 @@ export class LeadEngineerAgent {
             repeats: consecutiveFailRepeats,
             reason,
           });
-          if (this.turn) this.turn.cut = "repeated_failures";
+          if (this.turn) this.turn.cut = { reason: "repeated_failures" };
           const text = repeatedFailureReply(consecutiveFailRepeats);
           const breakerReply: AssistantMessage = {
             role: "assistant",
@@ -959,7 +1001,7 @@ export class LeadEngineerAgent {
     // The model kept calling tools to the end. Everything it did is in the history, so the turn closes with
     // a reply and the next message carries on from here, instead of failing with the work thrown away.
     this.onEvent?.({ type: "step_limit_reached", role: this.profile.name, steps: this.maxStepsPerTurn });
-    if (this.turn) this.turn.cut = "step_limit";
+    if (this.turn) this.turn.cut = { reason: "step_limit" };
     const text = stepLimitReply(this.maxStepsPerTurn);
     const pauseReply: AssistantMessage = {
       role: "assistant",

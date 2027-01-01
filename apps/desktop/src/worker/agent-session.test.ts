@@ -235,6 +235,27 @@ describe("AgentSession", () => {
     expect(texts.join("")).not.toMatch(/Doom|jlceda_apply|step/);
   });
 
+  it("提醒后的那次请求失败：在这一轮里说原因和怎么接着做，抹掉密钥", () => {
+    const { session, sent, emit } = setup(
+      (t) => t.replace("sk-secret", "[已隐藏]"),
+      (err) => ({
+        message: `这一轮没有做完。${(err as Error).message}（${(err as { status?: number }).status}）。`,
+      }),
+    );
+    session.handle(start("t1"));
+    emit({ type: "unfinished_nudge_failed", role: "lead", message: "太忙 sk-secret", status: 529 });
+    expect(sent).toEqual([
+      {
+        type: "turn/event",
+        turnId: "t1",
+        event: {
+          kind: "notice",
+          text: "提醒后没有接上：太忙 [已隐藏]（529）。之后说「继续」就能接着做。",
+        },
+      },
+    ]);
+  });
+
   it("子 Agent 的文字不进主对话", () => {
     expect(toTurnEvent({ type: "text_delta", role: "reviewer", text: "x" })).toBeUndefined();
   });
@@ -626,6 +647,7 @@ describe("用量和运行时信号（#238）", () => {
       { type: "optional_fields_dropped", role: "lead", ...ref, fields: ["store"] },
       { type: "subagent_started", name: "reviewer", depth: 1 },
       { type: "subagent_finished", name: "reviewer", depth: 1 },
+      { type: "unfinished_nudge", role: "lead" },
       { type: "assistant_reply", role: "lead", text: "不是信号" },
     ];
     for (const e of events) emit(e);
@@ -637,6 +659,7 @@ describe("用量和运行时信号（#238）", () => {
       { kind: "optional_fields_dropped", role: "lead", ...ref, fields: ["store"] },
       { kind: "subagent_started", name: "reviewer", depth: 1 },
       { kind: "subagent_finished", name: "reviewer", depth: 1 },
+      { kind: "unfinished_nudge", role: "lead" },
     ]);
     expect(sent.every((m) => m.type === "turn/signal" && m.turnId === "t1")).toBe(true);
   });
