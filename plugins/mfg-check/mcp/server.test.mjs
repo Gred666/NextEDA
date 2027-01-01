@@ -244,6 +244,9 @@ test('the tools write only into runDir and leave project untouched', options, as
       files: ['pcb.svg', 'board-top.svg', 'board-bottom.svg', 'board.json'],
       pathsRelativeToRunDir: true,
     });
+    assert.deepEqual(drawn._meta, {
+      'io.nexteda/board': { pcb: 'pcb.svg', top: 'board-top.svg', bottom: 'board-bottom.svg', maskColorChosen: true },
+    });
     assert.deepEqual(fs.readdirSync(drawnIn).sort(), [...drawn.structuredContent.files].sort());
     const board = JSON.parse(fs.readFileSync(path.join(drawnIn, 'board.json'), 'utf8'));
     assert.deepEqual(board.sources, [{ file: 'gerber.zip', sha256: crypto.createHash('sha256').update(fs.readFileSync(pack.gerberZip)).digest('hex') }]);

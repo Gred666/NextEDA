@@ -223,6 +223,9 @@ test('the outline: openings, pieces in any order, and one that does not close', 
   // A slot in the middle, drawn the same way round as the edge, and an island in it.
   const slot = board(box(0, 0, 20, 10) + box(6, 2, 14, 8) + box(9, 4, 11, 6));
   assert.deepEqual([slot.top(3, 5), slot.top(7, 5), slot.top(10, 5)], [FINISH_COLORS.gold, null, FINISH_COLORS.gold]);
+  // The dark base lies under the board only: not in the slot, not past the edge.
+  const base = see(slot, 'pcb.svg');
+  assert.deepEqual([[3, 5], [7, 5], [-0.5, 5]].map(([x, y]) => base(x, y, 'background')), ['#000000', null, null]);
   const pieces = board(`${line([20, 10], [20, 0])}${line([0, 0], [0, 10])}${line([0.004, 0], [20, 0])}${line([0, 10], [20, 10])}`);
   assert.deepEqual([pieces.board.size, pieces.board.warnings.map(w => w.code)], [{ width: 20, height: 10 }, ['layer-missing', 'layer-missing', 'layer-missing', 'parts-unknown']]);
   // A line across a round-cornered board, say a V-cut, is no edge; an open edge with a closed slot in it is.
