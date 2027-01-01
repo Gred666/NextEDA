@@ -64,6 +64,10 @@ export function tryParseJsonRecord(text: string): Record<string, unknown> | unde
   }
 }
 
+/** What a tool calls itself, on one line; empty if it has no title. */
+export const toolTitle = (spec: ToolSpec | undefined): string =>
+  oneLine(spec?.annotations?.title ?? "", MAX_TOOL_TITLE_CHARS);
+
 /**
  * Run one call between its `tool_called` and its `tool_ended`, so every call announced is ended once, however
  * it ends. What the events quote has its keys hidden, as the history does.
@@ -88,7 +92,7 @@ export async function announceCall(
     onEvent?.(event.type === "tool_blocked" ? { ...event, reason: redactor.text(event.reason) } : event);
   };
   const args = redactor.args(call.arguments);
-  const title = oneLine(spec?.annotations?.title ?? "", MAX_TOOL_TITLE_CHARS);
+  const title = toolTitle(spec);
   emit({ type: "tool_called", ...of, args, ...(title ? { title } : {}) });
   const started = performance.now();
   const ended = (result: ToolResultBlock) => {

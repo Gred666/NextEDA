@@ -1,8 +1,8 @@
-import type { AgentEvent, TurnSummary } from "@nexteda/agent-runtime";
+import type { AgentEvent, TranscriptStep, TurnSummary } from "@nexteda/agent-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ChatAction, type ChatState, chatReducer, initialChatState } from "../renderer/chat/chat-state";
 import { summarizeTool } from "../renderer/chat/tool-summary";
-import type { ServerMessage, TranscriptEntry } from "../shared/agent-protocol";
+import type { ServerMessage } from "../shared/agent-protocol";
 import {
   AgentSession,
   MAX_TOOL_TEXT_CHARS,
@@ -481,6 +481,87 @@ describe("AgentSession", () => {
       transcript: [{ role: "user", text: "旧的一句" }],
     });
   });
+
+  it("hello 里做过的步骤和进行中收到的一样：插件起的名字、截短、抹掉密钥", () => {
+    const long = { path: "a".repeat(5000) };
+    // 太长的参数，运行时只留下开头的文字
+    const kept = (args: object | string) =>
+      args === long ? `${JSON.stringify(args, null, 2).slice(0, 4000)}…` : args;
+    const secret = { command: "deploy sk-secret" };
+    type Call = {
+      id: string;
+      name: string;
+      args: object | string;
+      result?: { isError: boolean; text: string };
+    };
+    const calls: Call[] = [
+      {
+        id: "a",
+        name: "parts__find",
+        args: { q: "LDO" },
+        result: { isError: false, text: "x".repeat(5000) },
+      },
+      {
+        id: "b",
+        name: "exec_project_command",
+        args: secret,
+        result: { isError: true, text: "sk-secret 不对" },
+      },
+      { id: "c", name: "workspace_read_file", args: long, result: { isError: false, text: "" } },
+      { id: "d", name: "workspace_status", args: {} },
+    ];
+    const sent: ServerMessage[] = [];
+    let emit: (e: AgentEvent) => void = () => {};
+    const session = new AgentSession(
+      (onEvent) => {
+        emit = onEvent;
+        return {
+          runTurn: () => new Promise(() => {}),
+          transcript: () => calls.map((c) => ({ role: "step", ...c, args: kept(c.args) }) as TranscriptStep),
+          titleOf: (tool) => (tool === "parts__find" ? "找元件" : undefined),
+        };
+      },
+      (m) => sent.push(m),
+      (t) => t.replaceAll("sk-secret", "[已隐藏]"),
+    );
+    const past = structuredClone(session.hello());
+    expect(JSON.stringify(past)).not.toContain("sk-secret");
+    calls.push({ id: "e", name: "x", args: "deploy sk-secret…" });
+    expect(JSON.stringify(session.hello())).not.toContain("sk-secret");
+    calls.pop();
+
+    session.handle(start("t1"));
+    for (const { id, name, args, result } of calls) {
+      emit({
+        ...called(id, name, args as Record<string, unknown>),
+        ...(name === "parts__find" ? { title: "找元件" } : {}),
+      });
+      if (result) emit(ended(id, result.text, result.isError));
+    }
+    // 两边过同一个 reducer；编号和时间本来就不一样，停下时没有结果的那一步进行中还在转
+    const plain = (parts: object[]) =>
+      parts.map((p) => ({ ...p, callId: 0, startedAt: undefined, endedAt: undefined, stopped: undefined }));
+    const reopened = chatReducer(initialChatState, { type: "server", messages: [past] }).items[0];
+    const before = reopened?.kind === "agent" ? reopened.parts : [];
+    expect(before.map((p) => p.type === "tool" && p.stopped === true)).toEqual([false, false, false, true]);
+    expect(plain(before)).toEqual(plain(stepsOnScreen(sent)));
+  });
+
+  it("中途才授权的插件：刷新窗口后，做过的步骤还用它给自己起的名字", () => {
+    const step = { role: "step", id: "a", name: "parts__find", args: {} } as const;
+    let emit: (e: AgentEvent) => void = () => {};
+    const session = new AgentSession(
+      (onEvent) => {
+        emit = onEvent;
+        return { runTurn: () => new Promise(() => {}), transcript: () => [step], titleOf: () => undefined };
+      },
+      () => {},
+      (t) => t,
+    );
+    session.handle(start("t1"));
+    emit({ ...called("a", "parts__find", {}), title: "找元件" });
+    expect(session.hello()).toMatchObject({ transcript: [{ name: "parts__find", title: "找元件" }] });
+  });
 });
 
 describe("决策卡", () => {
@@ -688,7 +769,7 @@ describe("窗口重载时一轮还在跑", () => {
 
   /** 一个真会话接两个窗口：`live` 从头看着，`reload()` 是此刻重新打开的 */
   function world() {
-    const said: TranscriptEntry[] = [
+    const said: ReturnType<SessionAgent["transcript"]>[number][] = [
       { role: "user", text: "旧问" },
       { role: "assistant", text: "旧答" },
     ];

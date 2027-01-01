@@ -14,6 +14,7 @@ import {
   readTurns,
   StdioMcpClient,
   type StdioMcpClientOptions,
+  toolTitle,
 } from "@nexteda/agent-runtime";
 import {
   type HostStatus,
@@ -184,6 +185,8 @@ async function createSession(
     );
   // 项目要连宿主却没连上：宿主管的球权和写保护都没了，退回只读，不放开本机命令
   if (config.host && config.projectDir && !host) policy.setUntrustedReadonly(true);
+  const hostTools = host ? await host.listTools() : undefined;
+  const titles = new Map(hostTools?.map((t) => [t.name, toolTitle(t)]));
   // 宿主打开项目时补好了角色文件的保护，之后才读
   const roles = loadRoles({
     env: process.env,
@@ -191,7 +194,7 @@ async function createSession(
     trusted: !policy.isUntrustedReadonly(),
     registry,
     router,
-    ...(host ? { hostTools: (await host.listTools()).map((t) => t.name) } : {}),
+    ...(hostTools ? { hostTools: hostTools.map((t) => t.name) } : {}),
   });
   // 宿主里装了技能包：把目录放进系统提示词的静态前缀，主程按目录用 pack_read 现读正文（#254）。
   // 一个会话取一次，内容不变字节就不变，不破坏提示缓存
@@ -238,6 +241,7 @@ async function createSession(
           }
         },
         transcript: () => agent.getTranscript(),
+        titleOf: (tool) => titles.get(tool),
         lastTurn: () => (sessionStore ? readTurns(config.projectDir ?? "", SESSION_ID)[0] : undefined),
         stats: () => {
           const total = agent.getTotalUsage();

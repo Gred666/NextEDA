@@ -347,7 +347,7 @@ function addFoldLine(item: Extract<ChatItem, { kind: "agent" }>): ChatItem {
   return { ...item, parts: [...item.parts.slice(0, end), FOLD_LINE, ...item.parts.slice(end)] };
 }
 
-/** 保存的对话摆回原样：两句用户话之间的回复算一轮，和进行中看到的一样 */
+/** 保存的对话摆回原样：两句用户话之间的回复和步骤算一轮，和进行中看到的一样 */
 function restored(transcript: readonly TranscriptEntry[]): ChatItem[] {
   const items: ChatItem[] = [];
   for (const [n, entry] of transcript.entries()) {
@@ -355,13 +355,27 @@ function restored(transcript: readonly TranscriptEntry[]): ChatItem[] {
       items.push({ kind: "user", id: `h-u${n}`, text: entry.text });
       continue;
     }
-    const part: AgentPart =
-      "text" in entry ? { type: "text", text: entry.text } : entry.role === "fold" ? FOLD_LINE : NUDGE_LINE;
+    const part = restoredPart(entry, n);
     const last = items.at(-1);
     if (last?.kind === "agent") last.parts.push(part);
     else items.push({ kind: "agent", id: `h-a${n}`, parts: [part], status: "done", thinking: false });
   }
   return items;
+}
+
+function restoredPart(entry: Exclude<TranscriptEntry, { role: "user" }>, n: number): AgentPart {
+  switch (entry.role) {
+    case "fold":
+      return FOLD_LINE;
+    case "nudge":
+      return NUDGE_LINE;
+    case "step": {
+      const { role: _role, ...step } = entry;
+      return { type: "tool", callId: n, ...step, ...(step.result ? {} : { stopped: true }) };
+    }
+    default:
+      return { type: "text", text: entry.text };
+  }
 }
 
 function interrupted(figure: Figure): Figure {

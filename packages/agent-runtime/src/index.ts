@@ -212,6 +212,7 @@ export {
   type LoadedSession,
   type SessionRecord,
   type TranscriptEntry,
+  type TranscriptStep,
 } from "./session.js";
 export {
   type IndependentReviewOptions,
@@ -244,7 +245,7 @@ export {
   TOOL_SCRIPT_TOOL_NAME,
   type ToolScriptLimits,
 } from "./tool-script.js";
-export { runToolStep } from "./tool-step.js";
+export { runToolStep, toolTitle } from "./tool-step.js";
 export {
   type LedgerRecord,
   readTurns,

@@ -12,6 +12,7 @@ import {
 import path from "node:path";
 import { foldNumber, isHandoffNote } from "./compaction.js";
 import { imageRelativePath, imageSha256, mapImages } from "./images.js";
+import { isStepLimitNote } from "./loop-parts.js";
 import type {
   ImageBlock,
   NeutralMessage,
@@ -19,6 +20,7 @@ import type {
   ToolCallBlock,
   ToolResultBlock,
 } from "./models/types.js";
+import { NOT_STARTED } from "./tool-script.js";
 import { isNudge } from "./unfinished-nudge.js";
 
 /**
@@ -66,27 +68,61 @@ export interface UsageAttribution {
 }
 
 /**
- * One thing said in a conversation, or the place where its earlier part was folded away from the model.
- * The history is what the model gets; this is what people said, so a fold takes nothing out of it.
+ * One thing said or done in a conversation, or the place where its earlier part was folded away from the model.
+ * The history is what the model gets; this is what people saw, so a fold takes nothing out of it.
  * `nudge` is where the runtime asked the lead to do what its last reply had only announced.
  */
 export type TranscriptEntry =
   | { role: "user" | "assistant"; text: string }
   | { role: "fold" }
-  | { role: "nudge" };
+  | { role: "nudge" }
+  | TranscriptStep;
 
-/** Adds the words of a message, if it has any. Tool calls, images and thinking are not words. */
-export function addSaid(
-  transcript: TranscriptEntry[],
-  role: "user" | "assistant",
-  blocks: readonly { type: string; text?: string }[],
-): void {
-  if (role === "user" && blocks.some(isNudge)) transcript.push({ role: "nudge" });
-  const text = blocks
-    .flatMap((b) => (b.type === "text" && !(role === "user" && isNudge(b)) ? [b.text] : []))
-    .join("\n")
-    .trim();
+/** One tool call of the lead. Long texts are cut, as a conversation can have thousands of them. */
+export interface TranscriptStep {
+  role: "step";
+  id: string;
+  name: string;
+  /** Arguments too long to keep: how they begin, as JSON. */
+  args: Record<string, unknown> | string;
+  /** Missing when the turn was stopped first. */
+  result?: { isError: boolean; text: string };
+}
+
+const MAX_STEP_CHARS = 4000;
+
+/** A copy: a slice would keep the whole text in memory. */
+const cut = (text: string) =>
+  text.length > MAX_STEP_CHARS ? `${Buffer.from(text.slice(0, MAX_STEP_CHARS)).toString()}…` : text;
+
+const wordsOf = (blocks: readonly { type: string; text?: string }[]) =>
+  blocks.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
+
+/** Adds what a message says and does, and to earlier steps what came of them. Images and thinking are neither. */
+export function addToTranscript(transcript: TranscriptEntry[], { role, blocks }: NeutralMessage): void {
+  for (const block of blocks) {
+    if (block.type !== "tool_result") continue;
+    const at = transcript.findLastIndex((e) => e.role === "step" && e.id === block.call_id);
+    const step = transcript[at];
+    if (step?.role !== "step") continue;
+    const text = wordsOf(block.blocks.filter((b) => !isStepLimitNote(b)));
+    if (text === NOT_STARTED) continue;
+    transcript[at] = { ...step, result: { isError: block.is_error === true, text: cut(text) } };
+  }
+  const nudges = (b: { type: string; text?: string }) => role === "user" && isNudge(b);
+  if (blocks.some(nudges)) transcript.push({ role: "nudge" });
+  const text = wordsOf(blocks.filter((b) => !nudges(b))).trim();
   if (text) transcript.push({ role, text });
+  for (const block of blocks) {
+    if (block.type !== "tool_call") continue;
+    const args = JSON.stringify(block.arguments, null, 2);
+    transcript.push({
+      role: "step",
+      id: block.id,
+      name: block.name,
+      args: args.length > MAX_STEP_CHARS ? cut(args) : block.arguments,
+    });
+  }
 }
 
 export interface LoadedSession {
@@ -183,8 +219,11 @@ export class JsonlSessionStore {
     return fileStat;
   }
 
-  load(): LoadedSession {
+  /** `hide` takes keys out of each message. */
+  load(hide: <T extends NeutralMessage>(message: T) => T = (message) => message): LoadedSession {
     let history: NeutralMessage[] = [];
+    // How many at its start are as the last snapshot has them: only the last one's are worth hiding keys in.
+    let asWritten = 0;
     const transcript: TranscriptEntry[] = [];
     let folds = 0;
     let totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
@@ -218,12 +257,15 @@ export class JsonlSessionStore {
         maxSeq = rec.seq;
       }
       if (rec.kind === "tool_result") {
-        const message = this.loadImages({ role: "user", blocks: [rec.result] });
+        const clean = hide({ role: "user", blocks: [rec.result] } as NeutralMessage);
+        addToTranscript(transcript, clean);
+        const message = this.loadImages(clean);
         early.push(message.blocks[0] as ToolResultBlock);
       } else if (rec.kind === "message") {
-        const message = this.loadImages(rec.message);
-        // The record as written: a lost image reads as a text block once loaded.
-        addSaid(transcript, rec.message.role, rec.message.blocks);
+        const clean = hide(rec.message);
+        const message = this.loadImages(clean);
+        // Not the loaded one: a lost image reads as a text block there.
+        addToTranscript(transcript, clean);
         if (early.length > 0) {
           if (!hasToolResult(message)) {
             history.push({ role: "user", blocks: early });
@@ -249,22 +291,22 @@ export class JsonlSessionStore {
         if (fold > folds) {
           const last = rec.history.at(-1);
           if (last?.role === "user") {
-            addSaid(
-              transcript,
-              "user",
-              last.blocks.filter((b) => !isHandoffNote(b)),
-            );
+            // Not its tool results: what came back has its own record, and a repair's are for the model alone.
+            const blocks = last.blocks.filter((b) => b.type === "text" && !isHandoffNote(b));
+            addToTranscript(transcript, hide({ role: "user", blocks }));
           }
         }
         if (fold > folds) transcript.push({ role: "fold" });
         folds = Math.max(folds, fold);
         history = rec.history.map((msg) => this.loadImages(msg));
+        asWritten = history.length;
       } else if (rec.kind === "usage") {
         totalUsage = addTokenUsage(totalUsage, rec.usage);
       }
     }
     // The process ended during the step: what had come back is all there is of its message.
     if (early.length > 0) history.push({ role: "user", blocks: early });
+    for (let i = 0; i < asWritten; i++) history[i] = hide(history[i] as NeutralMessage);
     this.nextSeq = maxSeq + 1;
     return { history, transcript, totalUsage, recordCount };
   }

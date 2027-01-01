@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { DECLINED } from "../../shared/agent-protocol";
 import { explainProblem } from "../../shared/problem";
 import type { AgentPart } from "./chat-state";
 import { summarizeCall, summarizeTool } from "./tool-summary";
@@ -132,8 +133,38 @@ it("运行时的「不允许」换成普通话，不带内部工具名", () => {
   expect(got.outcome).toBe("已拦截：这个工具现在不能用");
 });
 
+it("没让执行的步骤，重开后和进行中说的一样：只读、没让运行的命令、用户不同意", () => {
+  const outcome = (name: string, blocked: string, result = blocked) => {
+    const live = summarizeTool(tool(name, { blocked }));
+    // 重开后摆回来的只有结果的文字
+    expect(summarizeTool(tool(name, { result: { isError: true, text: result } }))).toEqual(live);
+    return live.outcome;
+  };
+  const command = (blockedReason: string) =>
+    JSON.stringify({ executed: false, exitCode: null, blockedReason });
+  const exec = "exec_project_command";
+  expect(outcome("x__write", 'Tool "x__write" is blocked in untrusted/readonly project mode.')).toBe(
+    "已拦截：项目是只读的",
+  );
+  expect(outcome(exec, "没有连上项目宿主", command("没有连上项目宿主"))).toBe("已拦截：没有连上项目宿主");
+  expect(outcome("x__order", DECLINED)).toBe("你没有同意，没有执行");
+  expect(outcome(exec, DECLINED, command(DECLINED))).toBe("你没有同意，没有执行");
+  // 别的错误里引了这句话的，仍是失败
+  expect(
+    summarizeTool(
+      tool("x", { result: { isError: true, text: '日志：Tool "y" is not permitted for agent "z".' } }),
+    ).state,
+  ).toBe("failed");
+});
+
 it("调用没传完整、工具不存在，也换成普通话", () => {
-  const outcome = (blocked: string) => summarizeTool(tool("x", { blocked })).outcome;
+  const outcome = (blocked: string) => {
+    const live = summarizeTool(tool("x", { blocked }));
+    // 重开后摆回来的只有结果的文字，说的要一样
+    const text = { isError: true, text: blocked };
+    expect(summarizeTool(tool("x", { result: text }))).toEqual(live);
+    return live.outcome;
+  };
   expect(outcome("The call did not run: your reply hit the output limit")).toBe(
     "已拦截：调用内容不完整，没有执行",
   );

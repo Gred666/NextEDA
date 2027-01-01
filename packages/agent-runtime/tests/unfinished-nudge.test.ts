@@ -141,7 +141,14 @@ describe("a reply that announces work and stops", () => {
     );
     expect(order).toEqual(["usage", "unfinished_nudge", "usage", "usage"]);
 
-    const said = [you("检查一下"), it_(WILL), nudge, it_("好，现在跑。"), it_("DRC 没有问题。")];
+    const ran = {
+      role: "step",
+      id: expect.any(String),
+      name: "run_drc",
+      args: {},
+      result: { isError: false, text: "0 errors" },
+    };
+    const said = [you("检查一下"), it_(WILL), nudge, it_("好，现在跑。"), ran, it_("DRC 没有问题。")];
     expect(agent.getTranscript()).toEqual(said);
     const again = lead(root, [say("在")]);
     expect(again.agent.getTranscript()).toEqual(said);

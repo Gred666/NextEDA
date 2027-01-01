@@ -3,6 +3,7 @@
 
 import {
   type AgentEvent,
+  type TranscriptEntry as KeptEntry,
   type RetryReason,
   repeatedFailureReply,
   secretValues,
@@ -10,18 +11,20 @@ import {
   type TurnSummary,
 } from "@nexteda/agent-runtime";
 import { parseClientMessage } from "../main/guard";
-import type {
-  ContextUsage,
-  DecisionRequest,
-  PageCall,
-  ServerMessage,
-  SessionUsage,
-  TokenCounts,
-  TranscriptEntry,
-  TurnEvent,
-  TurnReplay,
-  TurnSignal,
-  UnfinishedTurn,
+import {
+  type ContextUsage,
+  DECLINED,
+  type DecisionRequest,
+  type PageCall,
+  type ServerMessage,
+  type SessionUsage,
+  type TokenCounts,
+  type ToolInput,
+  type TranscriptEntry,
+  type TurnEvent,
+  type TurnReplay,
+  type TurnSignal,
+  type UnfinishedTurn,
 } from "../shared/agent-protocol";
 import type { ShopAction } from "../shared/plugin-shop";
 import { effortNotice } from "./effort-text";
@@ -31,7 +34,9 @@ const LEAD_ROLE = "lead";
 
 export interface SessionAgent {
   runTurn(text: string, images: [], options: { signal: AbortSignal }): Promise<unknown>;
-  transcript(): readonly TranscriptEntry[];
+  transcript(): readonly KeptEntry[];
+  /** 会话开始时就有的插件工具给自己起的名字；没起的没有 */
+  titleOf?(tool: string): string | undefined;
   /** 会话累计用量和主程上下文：恢复的会话一接上就能画圆环。什么都没用过时没有 `usage` */
   stats?(): { usage?: SessionUsage; context?: ContextUsage };
   /** 运行记录里的最后一轮；不保存对话时没有 */
@@ -77,6 +82,8 @@ export class AgentSession {
   private readonly calls = new Map<string, number>();
   /** 这一轮里出现过的子助手，按出现先后编号：界面靠它说清一步是谁做的 */
   private readonly helpers = new Map<string, number>();
+  /** 这个进程里用过的工具给自己起的名字：中途才授权的插件，会话开始时还不知道 */
+  private readonly titles = new Map<string, string>();
 
   /** `makeAgent` 拿到事件回调，由它交给运行时的 `onEvent` */
   constructor(
@@ -103,8 +110,8 @@ export class AgentSession {
     const transcript = this.agent.transcript();
     return {
       type: "hello",
-      // 在跑的一轮不从记录里摆：记录里只有话，没有步骤，也还没说完
-      transcript: turn ? transcript.slice(0, turn.said) : transcript,
+      // 在跑的一轮不从记录里摆：它还没说完，有 `replay`
+      transcript: (turn ? transcript.slice(0, turn.said) : transcript).map((e) => this.shown(e)),
       ...this.agent.stats?.(),
       ...(unfinished ? { unfinished } : {}),
       ...(turn
@@ -118,6 +125,27 @@ export class AgentSession {
           }
         : {}),
     };
+  }
+
+  private shown(entry: KeptEntry): TranscriptEntry {
+    if (entry.role !== "step") return entry;
+    const { role, name, args, result } = entry;
+    const title = this.titles.get(name) ?? this.agent.titleOf?.(name);
+    return {
+      role,
+      name,
+      ...(title ? { title } : {}),
+      ...(typeof args === "string" ? { input: this.redact(args) } : this.toolInput(args)),
+      ...(result ? { result: { ...result, text: clip(this.redact(result.text)) } } : {}),
+    };
+  }
+
+  private toolInput(args: Record<string, unknown>): ToolInput {
+    const input = JSON.stringify(args, null, 2);
+    const redacted = this.redact(input);
+    // 参数里出现了密钥：文字抹掉，对象不发（对象不能原样抹），界面退回只写动作名
+    const sendable = input.length <= MAX_TOOL_TEXT_CHARS && redacted === input;
+    return { input: clip(redacted), ...(sendable ? { args } : {}) };
   }
 
   private unfinished(): UnfinishedTurn | undefined {
@@ -230,7 +258,7 @@ export class AgentSession {
       if (!pending) return;
       this.decisions.delete(message.id);
       if (this.turn) record(this.turn.replay, { ...message, type: "decision/answered" });
-      pending.resolve(message.approved ? { approved: true } : { approved: false, reason: "用户拒绝了" });
+      pending.resolve(message.approved ? { approved: true } : { approved: false, reason: DECLINED });
     } else {
       void this.runTurn(message.turnId, message.input);
     }
@@ -275,12 +303,9 @@ export class AgentSession {
     if (event.type === "tool_called") {
       const callId = this.calls.size;
       this.calls.set(event.callId, callId);
+      if (event.title) this.titles.set(event.name, event.title);
       const run = event.subagentRunId;
       if (run && !this.helpers.has(run)) this.helpers.set(run, this.helpers.size + 1);
-      const input = JSON.stringify(event.args, null, 2);
-      const redacted = this.redact(input);
-      // 参数里出现了密钥：文字抹掉，对象不发（对象不能原样抹），界面退回只写动作名
-      const sendable = input.length <= MAX_TOOL_TEXT_CHARS && redacted === input;
       this.sendInTurn({
         type: "turn/event",
         turnId,
@@ -289,8 +314,7 @@ export class AgentSession {
           callId,
           name: event.name,
           ...(event.title ? { title: event.title } : {}),
-          input: clip(redacted),
-          ...(sendable ? { args: event.args } : {}),
+          ...this.toolInput(event.args),
           ...(run ? { helper: this.helpers.get(run) as number } : {}),
         },
       });

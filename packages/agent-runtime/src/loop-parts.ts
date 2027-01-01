@@ -20,11 +20,17 @@ export function repeatedFailureReply(times: number): string {
   return `同一个操作连续失败了 ${times} 次，先停下来了。可以换个说法，或者告诉我哪里不对，我再接着做。`;
 }
 
+const STEP_LIMIT_MARK = "[step limit]";
+
+/** For the model alone: people read how the turn ended in its last reply. */
+export const isStepLimitNote = (block: { type: string; text?: string }): boolean =>
+  block.type === "text" && block.text?.startsWith(STEP_LIMIT_MARK) === true;
+
 /** Tells the model, inside the last tool result, that the next step is the last one of this turn. */
 export function addStepLimitNote(results: ToolResultBlock[], what: string): void {
   results.at(-1)?.blocks.push({
     type: "text",
-    text: `[step limit] Your next reply is the last one of this turn; tool calls in it will not be followed up. ${what}`,
+    text: `${STEP_LIMIT_MARK} Your next reply is the last one of this turn; tool calls in it will not be followed up. ${what}`,
   });
 }
 

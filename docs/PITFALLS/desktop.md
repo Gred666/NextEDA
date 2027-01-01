@@ -345,3 +345,9 @@ Worker 比页面活得久。刷新后的窗口只靠 `hello.running.replay` 摆�
 `sandbox="allow-scripts"` 加 `connect-src 'none'`，`fetch`、图片、预连接、跳转都拦得住，`RTCPeerConnection` 拦不住：给它一个 `turn:` 地址，它就去连，登录名里能写任何内容。`webrtc 'block'` 这条策略 Electron 45 不认，`setWebRTCIPHandlingPolicy("disable_non_proxied_udp")` 只管 UDP，走 TCP 的 TURN 照样连得上（都实测过）。做法：窗口的会话设一个连不上的代理，加上那条 UDP 策略，两样缺一样都漏（`main/plugin-page.ts` 的 `keepOffline`）。测「出不去」要在本机真开端口数连接，看页面自己报的错没有用。
 
 守它的测试：`apps/desktop/e2e/host.spec.ts` 的 `插件的页面：联不上网、碰不到窗口、跳不走，只能用自己的只读工具，也只能读交给它的文件`
+
+## 收着的 `<details>` 里也别先画好（2027-01-01）
+
+`<details>` 收着时里面看不见，但元素照样在页面上、照样占内存。一场 2000 步的对话，每步的参数和结果都先画好，页面进程占 2.4 GB、刷新要 2.4 秒；打开过才画，191 MB、0.13 秒（本机实测）。会重复很多次的折叠内容用 `chat/Fold.tsx`，里面的写成函数。
+
+守它的测试：`apps/desktop/src/renderer/chat/Steps.dom.test.ts` 的 `收着的步骤不画里面的：点开才有每一步，再点开才有参数和结果；收回去还留着`

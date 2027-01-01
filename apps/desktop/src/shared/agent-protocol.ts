@@ -128,13 +128,21 @@ export interface RolesReport {
 }
 
 /**
- * 对话里说过的一句话；`fold` 是更早的部分从给模型的历史里整理走的地方，`nudge` 是主程说了要做却停下、
- * 运行时提醒过它的地方（和运行时的同名类型一致）
+ * 对话里说过的一句话、做过的一步；`fold` 是更早的部分从给模型的历史里整理走的地方，`nudge` 是主程说了要做却停下、
+ * 运行时提醒过它的地方
  */
 export type TranscriptEntry =
   | { role: "user" | "assistant"; text: string }
   | { role: "fold" }
-  | { role: "nudge" };
+  | { role: "nudge" }
+  /** 主程的一次工具调用，字段和进行中收到的一样；没有 `result` 的是停下时还没有结果 */
+  | ({ role: "step"; name: string; title?: string; result?: { isError: boolean; text: string } } & ToolInput);
+
+/** 一次调用的参数。`args` 在参数太长或出现过密钥时没有 */
+export interface ToolInput {
+  input: string;
+  args?: Record<string, unknown>;
+}
 
 /** 在跑的一轮的一条消息，重载的窗口按顺序过一遍。`decision/answered` 是这张卡在原来的窗口里答过了 */
 export type TurnReplay =
@@ -185,6 +193,9 @@ export interface DecisionDiff {
   /** 有图却没拿到时，写明是哪张、为什么 */
   missing: string[];
 }
+
+/** 用户在卡上点了不同意时，运行时写进那一步结果里的原因；界面靠它认出来不是出错 */
+export const DECLINED = "用户拒绝了";
 
 /** 要用户拿主意的事（决策卡）：运行时的副作用审批，或宿主经 MCP elicitation 发来的确认 */
 export interface DecisionRequest {

@@ -210,7 +210,9 @@ OpenAI SDK 遇到 `[DONE]` 或连接提前断开都只是让迭代结束，分�
 
 触发整理的那句用户话只写在那条 `compaction` 记录的快照里（`runTurnSteps`：「never double-persist it」）。要从会话文件里读「说过什么」，只看 `message` 记录会漏掉它；读法见 `session.ts` 的 `load()`。改写入方式时，旧文件仍是这个样子，读法不能删。
 
-守它的测试：`packages/agent-runtime/tests/transcript.test.ts` 的 `takes the message that set off a fold from the snapshot, where alone it was written`
+从快照里只取文字，不取同一条消息里的工具结果：结果都有自己的记录，快照里多出来的是补给模型看的。应用在一步中途被杀、重开后的第一句话又触发整理时，那里是「The application closed before this call returned…」和宿主审计记录的末尾（2027-01-01 审查时复现）。
+
+守它的测试：`packages/agent-runtime/tests/transcript.test.ts` 的 `takes the message that set off a fold from the snapshot, where alone it was written`；`packages/agent-runtime/tests/transcript.test.ts` 的 `shows a call the app closed on as one without a result, also when the next message sets off a fold`
 
 ## user 角色的消息不都是用户说的（2027-01-01）
 
