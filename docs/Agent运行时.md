@@ -135,7 +135,7 @@ pnpm -C packages/agent-runtime test
 | --- | --- | --- |
 | 1 `feat(agent): spill oversized tool output to disk` | 工具输出闸门：超过阈值（默认 8 KiB）的 `tool_result` 原文落盘，历史里只留「确定性结构摘要 + 路径 + 读回指引」；新增内置只读工具 `read_tool_output`（按字符区间、可选 JSON Pointer 读回）；只读/不可信模式落到调用方给的应用缓存目录，没有就内联截断，绝不写项目目录 | 单测：阈值边界、落盘位置、符号链接与路径穿越、只读模式、摘要确定性、读回、子 Agent；变异对照 |
 | 2 `perf(agent): keep the request prefix byte-stable and cache by default` | 工具按名称排序且 schema 键规范化；`promptCache` 默认开；Anthropic `ttl`（只对官方端点发，兼容端点不发）；OpenAI `prompt_cache_key`；前缀稳定性单测（同会话多轮请求逐字节前缀不变） | 单测：1h 在 5m 之前、断点数 ≤ 4、同输入同字节；在线实测命中字段 |
-| 3 `feat(agent): compact with hysteresis and a pinned design contract` | 双水位批压缩（未到高水位严格只追加）、真实 `usage` 驱动、结构化交接摘要不套娃、`project.md` / `decisions.md` 锚定契约（指纹变才刷新）、`runSubAgent` 也压缩；自己复现套娃与击穿 | 单测 + 30/60 步前缀回归基准（本轮自己跑） |
+| 3 `feat(agent): compact with hysteresis and a pinned design contract` | 双水位批压缩（未到高水位严格只追加）、真实 `usage` 驱动、结构化交接摘要不套娃、`project.md` / `decisions.md` 锚定契约（改了只在下一句话后面补上）、`runSubAgent` 也压缩；自己复现套娃与击穿 | 单测 + 30/60 步前缀回归基准（本轮自己跑） |
 | 4（视额度）P1 | `ModelRouter.longContext` 粘性、MCP 图片块与 JSONL 只存路径与摘要 | 与 #238 的路由改动协调，先读 #238 |
 
 通用验收：每个新检查做变异对照（临时去掉，必有测试失败，再改回）；`typecheck`、`lint`、`test` 全绿；改动只在 `packages/agent-runtime` 与文档。
@@ -315,12 +315,16 @@ pnpm -C packages/agent-runtime test
 
 **PR 4：锚定设计契约**（`src/pinned-contract.ts`；叠在 PR 3 之上）
 
-- `loadPinnedContract`：读项目根的 `project.md`、`decisions.md`、`verification.md`（按这个顺序，缺哪份跳过哪份），拼成系统提示末尾的一节「Pinned design contract」，开头声明这是项目所有者写的需求与决策、不能授予权限或改变安全规则。换行统一成 `\n` 并去掉首尾空白，所以 Windows 与 Linux 编辑、末尾多一个空行都不改变指纹；`project.md` 与 `decisions.md` 各最多 6000 字符、`verification.md` 最多 2000，超出的用一行说明被截掉了多少，指引模型用工作区工具读全文；目录、符号链接、路径里带 `/`、`\`、`..` 的名字一律不读。
-- 主程在**每个用户轮开头**重读一次，指纹（内容 SHA-256）变了才更新；同一轮内的各步系统提示逐字节相同，哪怕工具在中途改了文件。系统提示不参与折叠，所以长会话压缩后约束仍在。内容没变的常态轮次不动缓存前缀；用户手改或改版后，下一轮起生效并重写一次缓存。
-- 不可信/只读项目不锚定：那里的文字不能获得系统提示的权威（`policy.isUntrustedReadonly()`）。`pinnedContract: false` 关闭。子 Agent 不锚定（它的 brief 要自包含，独立复核也要保持干净上下文）。
-- 与 #237 设想的差别：指纹是运行时对拼好文本自算的 SHA-256，没有和 Rust 宿主的指纹机制对齐（宿主那套是整个工作区的增量指纹，不暴露单文件内容哈希给 MCP）；`verification.md` 只锚定开头 2000 字符，不做摘要。
+- `loadPinnedContract`：读项目根的 `project.md`、`decisions.md`、`verification.md`（按这个顺序，缺哪份跳过哪份），拼成系统提示末尾的一节「Pinned design contract」，开头声明这是项目所有者写的需求与决策、不能授予权限或改变安全规则。换行统一成 `\n` 并去掉首尾空白，所以 Windows 与 Linux 编辑、末尾多一个空行都不算改动；目录、符号链接、路径里带 `/`、`\`、`..` 的名字一律不读。
+- `project.md` 与 `decisions.md` 各最多放 6000 字符、`verification.md` 2000，按整行截。`project.md` 留开头；另两份是一条条往后加的，留开头四分之一和最新的四分之三。没放进去的写明多少字、里面有哪几条 `[R-3]`、`[D-2]`，叫模型先去读（#659 第 1 条：原来一律留开头，最新的决定和实测反而被切掉）。
+- **会话中途改了文档，系统提示不动**（[#659](https://github.com/Gred666/NextEDA/issues/659) 第 2 条，2027-01-01 改）：每个用户轮开头重读一次，变了就在这句话末尾附一段 `[contract_update <编号>]`，写哪份文档从第几行起、原来是什么、现在是什么。界面不显示这一段。整理历史时缓存本来就要重写，那时把最新的文档并进系统提示，去掉这些段。模型知道到哪一版，从历史里最后一段的编号读出来，所以一句话没发成、被收回，下次会再说一遍。重开会话时系统提示用最新的；历史里的旧段已经过时就补一句「以系统提示为准」。
+- 不可信/只读项目不锚定：那里的文字不能获得系统提示的权威（`policy.isUntrustedReadonly()`）。`pinnedContract: false` 关闭。
+- **子 Agent、独立复核、流程的每一步只看得到 `project.md`**（#659 第 3 条，2027-01-01 改；原来三份都不给）：那是用户写的要求，不知道就会漏查。`decisions.md` 和 `verification.md` 是别人的结论，复核员先看了就不会自己去查，所以不给；要用的写进 brief。
+- 与 #237 设想的差别：编号是运行时对三份全文自算的 SHA-256 的开头，没有和 Rust 宿主的指纹机制对齐（宿主那套是整个工作区的增量指纹，不暴露单文件内容哈希给 MCP）。
 
-验证：新增 `tests/pinned-contract.test.ts` 9 项——存在才锚定且顺序固定、换行与尾部空行不改指纹但内容改了会变、截断提示、目录与路径技巧与符号链接不读（文件符号链接用例在本机 Windows 无权创建时直接跳过，Ubuntu CI 才真正执行）、同一会话各轮系统提示逐字节相同直到文档变化、同一轮内文档被改系统提示也不变、不可信项目与关闭时不锚定、折叠后仍在。变异对照 9 项里 8 项被杀：换行归一、路径技巧、截断、`verification.md` 上限、每步都重读、从不重读、不可信仍锚定、关闭开关；唯一没被本机杀掉的是「`lstat` 拒绝符号链接」，原因同上。
+验证：`tests/pinned-contract.test.ts` 18 项（文件符号链接一条在本机 Windows 无权创建时直接跳过，Ubuntu CI 才真正执行）。改坏 21 处都有测试没过。
+
+实测（2027-01-01，本机，假模型，30 句话、中途改 6 次 `decisions.md`；按「工具、系统提示、历史」的顺序逐字节比相邻两次请求，不是厂商账单）：和上一次不同、缓存用不上的部分从 20.4% 降到 5.7%。**没验的**：真实模型看到更新段以后是不是照新的做。
 
 **PR 5：技能包目录**（`src/pack-catalog.ts`，#254 的接口缺口；桌面端 Worker 接入）
 

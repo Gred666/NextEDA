@@ -1,6 +1,7 @@
 import { replaceInspectedImages } from "./images.js";
 import type { NeutralMessage, ToolSpec } from "./models/types.js";
 import { pasteIn } from "./paste.js";
+import { isContractUpdate } from "./pinned-contract.js";
 import { isNudge } from "./unfinished-nudge.js";
 
 /**
@@ -344,7 +345,7 @@ function foldInto(
     if (msg.role === "user") {
       const words: string[] = [];
       for (const block of msg.blocks) {
-        if (block.type !== "text" || isNudge(block)) continue;
+        if (block.type !== "text" || isNudge(block) || isContractUpdate(block)) continue;
         const { id, chars, start } = pasteIn(block) ?? {};
         words.push(id ? `(pasted ${chars} characters, saved as ${id})` : block.text.trim());
         // The same text pasted again has the same id.
@@ -424,8 +425,10 @@ export function foldTranscript(folded: readonly NeutralMessage[], earlier: reado
   const entries = earlier.length > 0 ? [`Earlier folded messages: ${earlier.join(" ")}`] : [];
   for (const msg of folded) {
     for (const block of msg.blocks) {
-      if (block.type === "text") entries.push(isNudge(block) ? block.text : `[${msg.role}] ${block.text}`);
-      else if (block.type === "image") entries.push(`[${msg.role}] (image)`);
+      if (block.type === "text") {
+        const note = isNudge(block) || isContractUpdate(block);
+        entries.push(note ? block.text : `[${msg.role}] ${block.text}`);
+      } else if (block.type === "image") entries.push(`[${msg.role}] (image)`);
       else if (block.type === "tool_call") {
         entries.push(`[call] ${block.name} ${clip(JSON.stringify(block.arguments), CALL_ARGS_MAX_CHARS)}`);
       } else if (block.type === "tool_result") {

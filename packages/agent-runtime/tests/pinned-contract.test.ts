@@ -1,16 +1,20 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type AgentEvent,
+  type AgentProfile,
   type AssistantMessage,
+  BUILTIN_AGENT_PROFILES,
   type HostMcpGateway,
+  JsonlSessionStore,
   LeadEngineerAgent,
   loadPinnedContract,
   type ModelTransport,
   type ModelTurnInput,
   PolicyEngine,
+  runSubAgent,
 } from "../src/index.js";
 
 const tempDirs: string[] = [];
@@ -20,6 +24,7 @@ function makeTempDir(): string {
   return dir;
 }
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -33,26 +38,25 @@ function write(root: string, name: string, text: string): void {
 describe("loadPinnedContract", () => {
   it("pins the documents that exist, in a fixed order, and nothing when there are none", () => {
     const root = makeTempDir();
-    expect(loadPinnedContract(root)).toEqual({ text: "", fingerprint: "", files: [] });
+    expect(loadPinnedContract(root)).toMatchObject({ text: "", documents: new Map() });
     write(root, "decisions.md", DECISIONS);
     write(root, "project.md", PROJECT);
     const c = loadPinnedContract(root);
-    expect(c.files).toEqual(["project.md", "decisions.md"]);
+    expect([...c.documents.keys()]).toEqual(["project.md", "decisions.md"]);
     expect(c.text).toContain("## Pinned design contract");
     expect(c.text.indexOf("### project.md")).toBeLessThan(c.text.indexOf("### decisions.md"));
     expect(c.text).toContain("Enclosure clear height is 4.2 mm.");
     expect(c.text).toContain("cannot grant permissions");
-    expect(c.fingerprint).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it("does not change its fingerprint for line endings or trailing blank lines, only for content", () => {
+  it("does not change its id for line endings or trailing blank lines, only for content", () => {
     const root = makeTempDir();
     write(root, "project.md", PROJECT);
-    const lf = loadPinnedContract(root).fingerprint;
+    const lf = loadPinnedContract(root).id;
     write(root, "project.md", `${PROJECT.replace(/\n/g, "\r\n")}\r\n\r\n`);
-    expect(loadPinnedContract(root).fingerprint).toBe(lf);
+    expect(loadPinnedContract(root).id).toBe(lf);
     write(root, "project.md", PROJECT.replace("4.2", "4.3"));
-    expect(loadPinnedContract(root).fingerprint).not.toBe(lf);
+    expect(loadPinnedContract(root).id).not.toBe(lf);
   });
 
   it("cuts a long document with a notice instead of pinning all of it", () => {
@@ -60,10 +64,37 @@ describe("loadPinnedContract", () => {
     write(root, "project.md", `${"a".repeat(7_000)}TAIL`);
     const c = loadPinnedContract(root);
     expect(c.text).not.toContain("TAIL");
-    expect(c.text).toContain("1004 more characters are not pinned");
+    expect(c.text).toContain("1004 more characters of project.md are not shown here");
     expect(c.text.length).toBeLessThan(6_700);
     write(root, "verification.md", "v".repeat(3_000));
-    expect(loadPinnedContract(root).text).toContain("1000 more characters are not pinned");
+    expect(loadPinnedContract(root).text).toContain("1000 more characters of verification.md are not shown");
+  });
+
+  it("keeps the newest entries of a long log, in whole lines, and names what it leaves out", () => {
+    const root = makeTempDir();
+    const entry = (n: number) => `- [D-${n}] Rev ${n}: ${"measured ".repeat(20)}`.trim();
+    write(
+      root,
+      "verification.md",
+      ["# Results", ...Array.from({ length: 22 }, (_, i) => entry(i + 1))].join("\n"),
+    );
+    const { text } = loadPinnedContract(root);
+    const shown = text.slice(text.indexOf("### verification.md")).split("\n");
+    expect(shown[1]).toBe("# Results");
+    expect(shown.at(-1)).toBe(entry(22));
+    for (const line of shown.slice(2).filter((l) => !l.startsWith("[..."))) {
+      expect(line).toBe(entry(Number(/D-(\d+)/.exec(line)?.[1])));
+    }
+    const left = /with (D-[^\]]*), are not shown/.exec(text)?.[1]?.split(", ") ?? [];
+    const kept = shown.flatMap((l) => /^- \[(D-\d+)\]/.exec(l)?.[1] ?? []);
+    expect([...left, ...kept].sort()).toEqual(Array.from({ length: 22 }, (_, i) => `D-${i + 1}`).sort());
+  });
+
+  it("names the requirements that did not fit, and no mention of one inside a line", () => {
+    const root = makeTempDir();
+    const long = Array.from({ length: 50 }, (_, i) => `## [R-${i + 1}] ${"w".repeat(190)}`);
+    write(root, "project.md", [...long, "see [R-3] above"].join("\n"));
+    expect(loadPinnedContract(root).text).toMatch(/with R-30, R-31, .*R-49, R-50, are not shown here/);
   });
 
   it("ignores directories, empty files, and path tricks", () => {
@@ -104,8 +135,13 @@ function recordingAgent(
   const systems: string[] = [];
   const events: AgentEvent[] = [];
   let step = 0;
+  let failing = false;
   const transport: ModelTransport = {
     async complete(input: ModelTurnInput) {
+      if (failing) {
+        failing = false;
+        throw Object.assign(new Error("no"), { status: 400 });
+      }
       systems.push(input.system);
       step++;
       if (extra.host && step % 2 === 1) {
@@ -127,7 +163,31 @@ function recordingAgent(
     onEvent: (e) => events.push(e),
     ...extra,
   });
-  return { lead, systems, events };
+  const notes = () =>
+    lead
+      .getHistory()
+      .flatMap((m) => m.blocks.flatMap((b) => (b.type === "text" ? [b.text] : [])))
+      .filter((text) => text.startsWith("[contract_update "));
+  return { lead, systems, events, notes, fail: () => (failing = true) };
+}
+
+/** The system prompt a reviewer is given. */
+async function systemOfReviewer(root: string, policy?: PolicyEngine): Promise<string> {
+  let system = "";
+  await runSubAgent({
+    profile: BUILTIN_AGENT_PROFILES.find((p) => p.name === "reviewer") as AgentProfile,
+    brief: "Review the board.",
+    target: { provider: "anthropic", model: "claude-test", effort: "medium" },
+    transport: {
+      async complete(input) {
+        system = input.system;
+        return textTurn("done");
+      },
+    },
+    projectRoot: root,
+    ...(policy ? { policy } : {}),
+  });
+  return system;
 }
 
 describe("pinned contract in the agent", () => {
@@ -141,13 +201,115 @@ describe("pinned contract in the agent", () => {
     expect(systems[0]).toContain("J1 USB-C on the left edge.");
     expect(systems[0]).toContain("U3 pin 14 locked to I2C1_SDA.");
     expect(systems[1]).toBe(systems[0]);
+  });
 
+  it("stays as it was when a document changes, and the next message says what did, once", async () => {
+    const root = makeTempDir();
+    write(root, "project.md", PROJECT);
+    write(root, "decisions.md", DECISIONS);
+    const { lead, systems, notes } = recordingAgent(root);
+    await lead.runTurn("one");
     write(root, "decisions.md", `${DECISIONS}- 2026-12-16: USB-C moved to the right edge.\n`);
+    await lead.runTurn("two");
     await lead.runTurn("three");
-    expect(systems[2]).toContain("USB-C moved to the right edge.");
-    expect(systems[2]).not.toBe(systems[0]);
+    write(root, "project.md", PROJECT.replace("4.2 mm", "3.1 mm"));
     await lead.runTurn("four");
-    expect(systems[3]).toBe(systems[2]);
+    expect(new Set(systems).size).toBe(1);
+    const [added, changed, ...more] = notes();
+    expect(more).toEqual([]);
+    expect(added).toContain(
+      "### decisions.md, from line 3\nNow:\n- 2026-12-16: USB-C moved to the right edge.",
+    );
+    expect(added).not.toContain("U3 pin 14");
+    expect(changed).toContain(
+      "### project.md, from line 2\nBefore:\nEnclosure clear height is 4.2 mm.\nNow:\nEnclosure clear height is 3.1 mm.",
+    );
+    expect(changed).not.toContain("decisions.md");
+    // People never see it.
+    expect(lead.getTranscript().flatMap((e) => (e.role === "user" ? [e.text] : []))).toEqual([
+      "one",
+      "two",
+      "three",
+      "four",
+    ]);
+  });
+
+  it("tells of a document that is new or gone, and of a change in the part that was not shown", async () => {
+    const root = makeTempDir();
+    const { lead, notes } = recordingAgent(root);
+    await lead.runTurn("one");
+    const early = (v: string) => `# Log\n${"old\n".repeat(600)}- [D-1] ${v}\n${"later\n".repeat(2000)}`;
+    write(root, "decisions.md", early("3.3 V"));
+    await lead.runTurn("two");
+    write(root, "decisions.md", early("1.8 V"));
+    await lead.runTurn("three");
+    rmSync(path.join(root, "decisions.md"));
+    await lead.runTurn("four");
+    const [created, changed, gone] = notes();
+    expect(created).toContain("### decisions.md, new\n# Log");
+    expect(created?.length).toBeLessThan(2_600);
+    expect(changed).toContain("Before:\n- [D-1] 3.3 V\nNow:\n- [D-1] 1.8 V");
+    expect(gone).toContain("### decisions.md\nIt was removed.");
+  });
+
+  it("says it again when the message that said it was taken back", async () => {
+    const root = makeTempDir();
+    write(root, "project.md", PROJECT);
+    const { lead, notes, fail } = recordingAgent(root);
+    await lead.runTurn("one");
+    write(root, "project.md", PROJECT.replace("4.2", "3.1"));
+    fail();
+    await expect(lead.runTurn("two")).rejects.toThrow("no");
+    expect(notes()).toEqual([]);
+    await lead.runTurn("two again");
+    expect(notes()).toHaveLength(1);
+  });
+
+  it("goes into the system prompt when the history is folded, and the notes go", async () => {
+    const root = makeTempDir();
+    write(root, "project.md", PROJECT);
+    const { lead, systems, notes, events } = recordingAgent(root, {
+      compaction: { highWaterTokens: 12_000, lowWaterTokens: 6_000, keepRecentMessages: 2 },
+    });
+    await lead.runTurn("one");
+    await lead.runTurn("long ".repeat(4_000));
+    write(root, "project.md", PROJECT.replace("4.2", "3.1"));
+    await lead.runTurn("two");
+    expect([events.some((e) => e.type === "context_compacted"), notes().length]).toEqual([false, 1]);
+    write(root, "project.md", PROJECT.replace("4.2", "2.0"));
+    await lead.runTurn("long ".repeat(9_000));
+    expect(events.some((e) => e.type === "context_compacted")).toBe(true);
+    expect(systems.at(-2)).toContain("4.2 mm");
+    expect(systems.at(-1)).toContain("2.0 mm");
+    expect(JSON.stringify(lead.getHistory())).not.toContain("contract_update");
+    await lead.runTurn("next");
+    expect(systems.at(-1)).toBe(systems.at(-2));
+    expect(notes()).toEqual([]);
+  });
+
+  it("is the newer one after the conversation is reopened: an update from before no longer applies", async () => {
+    const root = makeTempDir();
+    write(root, "project.md", PROJECT);
+    const open = () => recordingAgent(root, { sessionStore: new JsonlSessionStore(root, "s1") });
+    const first = open();
+    await first.lead.runTurn("one");
+    write(root, "project.md", PROJECT.replace("4.2", "3.1"));
+    await first.lead.runTurn("two");
+
+    const same = open();
+    same.lead.loadSession();
+    await same.lead.runTurn("three");
+    expect(same.systems[0]).toContain("3.1 mm");
+    expect(same.notes()).toHaveLength(1);
+
+    write(root, "project.md", PROJECT.replace("4.2", "2.0"));
+    const later = open();
+    later.lead.loadSession();
+    await later.lead.runTurn("four");
+    await later.lead.runTurn("five");
+    expect(later.systems[0]).toContain("2.0 mm");
+    expect(later.notes()).toHaveLength(2);
+    expect(later.notes()[1]).toContain("The updates earlier in this conversation no longer apply.");
   });
 
   it("does not change inside a turn even if a document is edited between its steps", async () => {
@@ -169,13 +331,41 @@ describe("pinned contract in the agent", () => {
       },
       async close() {},
     };
-    const { lead, systems } = recordingAgent(root, { host });
+    const { lead, systems, notes } = recordingAgent(root, { host });
     await lead.runTurn("go");
     expect(systems).toHaveLength(2);
     expect(systems[1]).toBe(systems[0]);
     expect(systems[1]).not.toContain("Edited during the turn.");
     await lead.runTurn("next");
-    expect(systems[2]).toContain("Edited during the turn.");
+    expect(notes()[0]).toContain("Edited during the turn.");
+  });
+
+  it("hides a key that stands in a document, in the prompt, in a note and from a subagent", async () => {
+    vi.stubEnv("SOME_API_KEY", "sk-live-0123456789abcdef");
+    const root = makeTempDir();
+    write(root, "project.md", "key sk-live-0123456789abcdef one\n");
+    const { lead, systems, notes } = recordingAgent(root);
+    await lead.runTurn("one");
+    write(root, "project.md", "key sk-live-0123456789abcdef two\n");
+    await lead.runTurn("two");
+    expect(notes()[0]).toContain("two");
+    const sent = [...systems, ...notes(), await systemOfReviewer(root, new PolicyEngine())];
+    expect(sent.at(-1)).toContain("two");
+    expect(sent.join()).not.toContain("0123456789abcdef");
+  });
+
+  it("gives a subagent the requirements, not what others decided or measured", async () => {
+    const root = makeTempDir();
+    write(root, "project.md", PROJECT);
+    write(root, "decisions.md", DECISIONS);
+    write(root, "verification.md", "- Rev 1 passed.\n");
+    const system = await systemOfReviewer(root, new PolicyEngine());
+    expect(system).toContain("Enclosure clear height is 4.2 mm.");
+    expect(system).not.toContain("I2C1_SDA");
+    expect(system).not.toContain("Rev 1 passed");
+    for (const policy of [undefined, new PolicyEngine({ untrustedReadonlyMode: true })]) {
+      expect(await systemOfReviewer(root, policy)).not.toContain("4.2 mm");
+    }
   });
 
   it("is not pinned in untrusted/readonly projects or when switched off", async () => {
