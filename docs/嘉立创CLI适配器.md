@@ -15,7 +15,7 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 - **`jlceda_self_test`**：客户端升级后试一遍哪些还能用。给了工作副本就连读板、DRC、导出、改图回读一起试，试的改动不留下。新版第一次只比接口，那已经占掉一次调用能起的 200 次程序里的 119 次，其余的再调一次才试。
 - **代码**：`process.rs` 起命令行、认版本；`session.rs` 会话和送脚本；`project.rs` 工程和文件清单；`drift.rs`、`capability.rs` 接口比对；`tools.rs` 工具。
 
-没在真机上跑过这一版：测试用的是假的命令行（`tests/common/mock_lceda.rs`），编成 WASM 经真宿主也只对着它跑过。真机上跑一遍：`node scripts/live-jlceda.mjs`，见 [VERIFICATION](VERIFICATION.md)。
+真机：2027-01-01 在 Windows、`4.1.148.7025a4ca`、半离线、窗口开着时整套跑过，11 项全过。平时的测试和 CI 用假的命令行（`tests/common/mock_lceda.rs`），查不出真编辑器的变化，所以换了客户端版本就再跑一遍 `node scripts/live-jlceda.mjs`，见 [VERIFICATION](VERIFICATION.md)。多页工程只画一页、macOS 和 Linux 上的真机没跑过。
 
 下面是按时间记的调研和实测，里面的 `live_mcp_*`、`outputDir`、`unknown_outcome` 是当时的名字。讲旧程序怎么起、怎么共用会话、怎么撤回的几节已删，要看翻这份文件在 2026-12-30 之前的历史。
 
