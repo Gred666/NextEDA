@@ -283,6 +283,7 @@ export {
   type CheckWorkflowOptions,
   checkWorkflow,
   type PlannedStep,
+  previewWorkflow,
   tokenPrice,
   type WorkflowPlan,
 } from "./workflow/preflight.js";

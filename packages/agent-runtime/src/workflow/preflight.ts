@@ -84,6 +84,17 @@ export function checkWorkflow(workflow: Workflow, options: CheckWorkflowOptions)
   return { problems, ...(problems.some((p) => p.blocking) ? {} : { plan }) };
 }
 
+/**
+ * Each step as it would run with nothing filled in yet, whatever is wrong with it: what a person reads before
+ * they agree to it. An input without a default keeps its `{{name}}`.
+ */
+export function previewWorkflow(
+  workflow: Workflow,
+  { profiles, router, registry }: Pick<CheckWorkflowOptions, "profiles" | "router" | "registry">,
+): WorkflowPlan {
+  return new Preflight(workflow, { profiles, router, registry }).run();
+}
+
 class Preflight {
   readonly problems: WorkflowProblem[] = [];
   private readonly readOnlyPolicy = new PolicyEngine({ untrustedReadonlyMode: true });

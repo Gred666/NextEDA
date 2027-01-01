@@ -11,7 +11,12 @@ import { ModelRouter, type RoutingConfig } from "../src/models/router.js";
 import type { ToolSpec } from "../src/models/types.js";
 import { AgentProfileRegistry } from "../src/profiles.js";
 import { describeWorkflowProblem, parseWorkflow } from "../src/workflow/format.js";
-import { type CheckWorkflowOptions, checkWorkflow, tokenPrice } from "../src/workflow/preflight.js";
+import {
+  type CheckWorkflowOptions,
+  checkWorkflow,
+  previewWorkflow,
+  tokenPrice,
+} from "../src/workflow/preflight.js";
 
 /** The tools of the host and the plugins in this repository, named as the host names them. */
 const SURFACE = new URL("../../../tool-surface/", import.meta.url);
@@ -101,6 +106,34 @@ describe("the three workflows of docs/编排流程.md", () => {
     expect(second?.role).toMatchObject({ name: "reviewer", readOnly: true });
     expect(signoff).toEqual({ step: expect.objectContaining({ kind: "confirm" }) });
   });
+});
+
+it("can be read before anything is filled in: defaults in place, models named, wrong steps kept", () => {
+  const { workflow } = parseWorkflow(`name: 试
+description: 试
+inputs:
+  board: { label: 哪块板 }
+  by: { default: openai/gpt-6.3-astra }
+steps:
+  draw: { role: nobody, do: "画 {{board}}" }
+  look: { role: reviewer, model: "{{by}}", needs: draw, do: "看 {{board}}，用 {{by}}" }
+`);
+  if (!workflow) throw new Error("does not parse");
+  const registry = new ProviderRegistry();
+  const transport = { complete: () => Promise.reject(new Error("nothing is sent")) };
+  const router = new ModelRouter({ registry, transport, routing: ROUTING, env: ENV });
+  const profiles = AgentProfileRegistry.discover({ userDir: roles });
+  const { steps, limits } = previewWorkflow(workflow, { profiles, router, registry });
+  expect(limits).toEqual({ steps: 100, tokens: 500_000 });
+  expect(steps).toMatchObject([
+    { step: { id: "draw", do: "画 {{board}}" } },
+    {
+      // A reviewer's step has to pass its own review, also when the file leaves it out.
+      step: { do: "看 {{board}}，用 openai/gpt-6.3-astra", pass: ["review"] },
+      runsOn: { provider: "openai", model: "gpt-6.3-astra" },
+    },
+  ]);
+  expect(steps[0]?.runsOn).toBeUndefined();
 });
 
 describe("what stops a workflow before it starts", () => {
