@@ -1,5 +1,5 @@
 // 模型调用失败时，把 SDK 的错误翻成用户能照着做的话（#250：填错或额度不足时给出可操作的提示）。纯函数。
-import { UnsupportedEffortError } from "@nexteda/agent-runtime";
+import { isOutOfCredit, retryDelayMs, UnsupportedEffortError } from "@nexteda/agent-runtime";
 import { explainProblem } from "../shared/problem";
 import { PROVIDER_LABELS, type ProviderId } from "../shared/settings";
 import { effortNames } from "./effort-text";
@@ -16,6 +16,9 @@ const statusOf = (err: unknown): number | undefined => {
   const status = (err as { status?: unknown } | null)?.status;
   return typeof status === "number" ? status : undefined;
 };
+
+const waitText = (seconds: number) =>
+  seconds < 120 ? `${Math.ceil(seconds)} 秒` : `${Math.ceil(seconds / 60)} 分钟`;
 
 export function explainModelError(err: unknown, provider: string, model: string): ExplainedError {
   const original = err instanceof Error ? err.message : String(err);
@@ -35,15 +38,21 @@ export function explainModelError(err: unknown, provider: string, model: string)
     };
   }
   if (/Missing API key/i.test(original)) return settings(`还没有设置 ${vendor} 的密钥。`);
-  // 额度和余额在不同厂商分别是 402、429、403 或 400 加文字，先看文字和错误码。
-  // 百炼欠费是 Arrearage、免费额度用完是 AllocationQuota.FreeTierOnly（help.aliyun.com/zh/model-studio/error-code）
-  const code = (err as { code?: unknown } | null)?.code;
-  const overdue = /arrearage|in good standing|free.?tier/i.test(`${String(code)} ${original}`);
-  if (
-    status === 402 ||
-    overdue ||
-    /insufficient|credit balance|billing|exceeded your current quota|余额|欠费/i.test(original)
-  ) {
+  // 按文字认：运行记录里读回来的错误只剩文字
+  const silent = /sent no content for (\d+) s/.exec(original);
+  if (silent) {
+    return settings(
+      `${vendor} 连续 ${waitText(Number(silent[1]))}没有新内容，已经停止等待。再发一次试试，或到设置里换模型。`,
+    );
+  }
+  const delayMs = retryDelayMs(err);
+  if (delayMs) {
+    return settings(
+      `${vendor} 要求 ${waitText(delayMs / 1000)}后才能再试。到时再发，或在设置里换密钥或模型。`,
+    );
+  }
+  // 额度和余额的状态码各家不同，先于状态码看
+  if (isOutOfCredit(err)) {
     return settings(`${vendor} 的余额或额度不足。去它的控制台充值，或在设置里换一个密钥。`);
   }
   if (status === 401 || status === 403) {

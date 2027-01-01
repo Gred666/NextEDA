@@ -1,4 +1,4 @@
-import { UnsupportedEffortError } from "@nexteda/agent-runtime";
+import { ModelStalledError, UnsupportedEffortError } from "@nexteda/agent-runtime";
 import { describe, expect, it } from "vitest";
 import { toTurnEvent } from "./agent-session";
 import { explainModelError } from "./model-errors";
@@ -69,6 +69,38 @@ describe("explainModelError", () => {
     expect(r.message).not.toContain("upstream");
     expect(r).toMatchObject({ detail: "upstream exploded" });
     expect(r.action).toBeUndefined();
+  });
+});
+
+describe("等模型和重试", () => {
+  it("太久没有新内容：说等了多久、能怎么办；从运行记录里读回来的也一样", () => {
+    const said = "OpenAI 连续 10 分钟没有新内容，已经停止等待。再发一次试试，或到设置里换模型。";
+    const err = new ModelStalledError(600_000);
+    expect(explainModelError(err, "openai", "m").message).toBe(said);
+    expect(explainModelError(new Error(err.message), "openai", "m").message).toBe(said);
+  });
+
+  it("服务端要求等得太久：说要等多久；额度的字样带着等待时间的，也是等，不是没钱", () => {
+    const busy = (seconds: string, message: string) =>
+      Object.assign(http(429, message), { headers: new Headers({ "retry-after": seconds }) });
+    expect(explainModelError(busy("90", "rate limited"), "openai", "m").message).toContain(
+      "OpenAI 要求 90 秒后才能再试",
+    );
+    expect(explainModelError(busy("3600", "check your billing details"), "gemini", "m").message).toContain(
+      "要求 60 分钟后才能再试",
+    );
+  });
+
+  it("每次重试一行提示，子助手的写明是谁在等", () => {
+    const wait = { type: "model_retry_wait", reason: "overloaded", seconds: 4, attempt: 3 } as const;
+    expect(toTurnEvent({ ...wait, role: "lead" })).toEqual({
+      kind: "notice",
+      text: "模型服务正忙，4 秒后再试（第 3 次）。",
+    });
+    expect(toTurnEvent({ ...wait, role: "reviewer" })).toEqual({
+      kind: "notice",
+      text: "子助手在等：模型服务正忙，4 秒后再试（第 3 次）。",
+    });
   });
 });
 
