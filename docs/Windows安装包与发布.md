@@ -39,6 +39,8 @@
 
 ### 2.2 插件目录「按清单精简暂存」本机实测
 
+> 2026-12-20 的数，那时安装包带三个内置插件。现在没有内置插件，安装包只带官方市场里签了名的（#615），`eda-jlceda` 也改成了 WASM（#638）。
+
 在仓库工作树 `plugins/` 上实测直接复制整个目录 vs 仅按 `nexteda-plugin.json` 的 `files` 清单暂存（脚本按 `crates/host/src/plugins.rs` 逐字节相同的 `SHA256(rel + "\0" + file_sha256 + "\n")` 算法复算校验）：
 
 | 插件目录 | 插件 ID | `kind` | `entry` | 整目录体积 | 按清单暂存体积 | `files` 数 | 实测 SHA-256 校验 |
@@ -46,7 +48,7 @@
 | `plugins/eda-jlceda` | `nexteda.eda-jlceda` | `process` | `nexteda-eda-jlceda`（裸名 `.exe`） | 426.8 KB（含 Rust 源码/测试） | **68.7 KB**（省 **84%**） | 9 | 通过 |
 | `plugins/pack-jlceda-basics` | `nexteda.pack-jlceda-basics` | `pack` | 无 | 2.4 KB | **2.4 KB** | 2 | 通过 |
 | `plugins/review-schematic` | `nexteda.review-schematic` | `process` | `mcp/server.mjs`（Node 脚本） | 460.3 KB | **460.3 KB**（全部 38 项均在 `files` 内，须原样保留） | 38 | 通过 |
-| **合计（当前 3 个内置插件）** | — | — | 自动识别裸名 `.exe`：`nexteda-eda-jlceda.exe` | 889.5 KB | **531.4 KB** | 49 | 耗时 **135.16 ms**；篡改 1 字节负例 100% 捕获 |
+| **合计（当时 3 个内置插件）** | — | — | 自动识别裸名 `.exe`：`nexteda-eda-jlceda.exe` | 889.5 KB | **531.4 KB** | 49 | 耗时 **135.16 ms**；篡改 1 字节负例 100% 捕获 |
 
 **关键实测教训**：
 1. 暂存脚本**绝对不能**用黑名单（例如盲目排除 `tests/`）去删减插件目录——`plugins/review-schematic/nexteda-plugin.json` 的 `files` 明确覆盖了 `tests/*.test.mjs`、`patches/*.patch` 等 38 个文件，删掉任何一项都会导致 `nexteda-host` 启动时 `contentSha256 mismatch` 拒载！正确做法是**白名单复制**（仅复制 `nexteda-plugin.json` + `manifest.files` 所列全部普通文件，拒绝符号链接与路径穿越），再直接调用打包进去的 `nexteda-host.exe plugins <staged>/plugins` 做最终权威核验。
