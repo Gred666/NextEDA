@@ -50,13 +50,13 @@ export function explainModelError(err: unknown, provider: string, model: string)
   const silent = /sent no content for (\d+) s/.exec(original);
   if (silent) {
     return settings(
-      `${vendor} 连续 ${waitText(Number(silent[1]))}没有新内容，已经停止等待。再发一次试试，或到设置里换模型。`,
+      `${vendor} 连续 ${waitText(Number(silent[1]))}没有新内容，已经停止等待。再试一次，或到设置里换模型。`,
     );
   }
   const delayMs = retryDelayMs(err);
   if (delayMs) {
     return settings(
-      `${vendor} 要求 ${waitText(delayMs / 1000)}后才能再试。到时再发，或在设置里换密钥或模型。`,
+      `${vendor} 要求 ${waitText(delayMs / 1000)}后才能再试。到时再试，或在设置里换密钥或模型。`,
     );
   }
   // 额度和余额的状态码各家不同，先于状态码看
@@ -82,9 +82,9 @@ export function explainModelError(err: unknown, provider: string, model: string)
     return settings(`${vendor} 说请求太频繁或额度用完（429）。等一会儿再试，或在设置里换密钥或模型。`);
   }
   if (reason === "overloaded") {
-    return settings(`${vendor} 正忙，没能答完。过几分钟再发一次，或到设置里换模型。`);
+    return settings(`${vendor} 正忙，没能答完。过几分钟再试，或到设置里换模型。`);
   }
-  if (reason === "server_error") return notDone(`${vendor} 的服务出错了。过几分钟再发一次。`);
+  if (reason === "server_error") return notDone(`${vendor} 的服务出错了。过几分钟再试一次。`);
   if (status === 404 || (status === 400 && /model/i.test(original))) {
     return settings(`${vendor} 不认识模型「${model}」，或你的账号没有它。到设置里改模型名。`);
   }
@@ -94,7 +94,7 @@ export function explainModelError(err: unknown, provider: string, model: string)
   ) {
     return settings(`连不上 ${vendor}。检查网络和代理；自定义端点还要核对网址。`);
   }
-  if (reason === "connection") return notDone(`和 ${vendor} 的连接断了。再发一次。`);
+  if (reason === "connection") return notDone(`和 ${vendor} 的连接断了。再试一次。`);
   // 不交给 explainProblem：对方的原话里提到 timeout、文件，说的不是这台电脑
   if (status !== undefined) {
     return notDone(`${vendor} 没有接受这次请求（HTTP ${status}）。再试一次；还不行就把技术细节发给维护者。`);

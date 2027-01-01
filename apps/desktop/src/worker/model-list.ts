@@ -1,5 +1,11 @@
 // 给界面的模型清单：每家配好密钥的厂商有哪些能对话的模型、各自的上下文上限和思考档位（#238）。
-import { listModels, modelEffort, type ProviderRegistry } from "@nexteda/agent-runtime";
+import {
+  discoverModelSpecs,
+  listModels,
+  modelEffort,
+  type ProviderRegistry,
+  type WorkflowRunOptions,
+} from "@nexteda/agent-runtime";
 import type { ModelInfo, ModelsReport, WorkerConfig } from "../shared/agent-protocol";
 import { KEY_ENV, PROVIDER_IDS, type ProviderId } from "../shared/settings";
 
@@ -74,3 +80,23 @@ export async function reportModels(
     ...(current.reviewer ? { reviewer: used(current.reviewer) } : {}),
   };
 }
+
+const PRICES_TIMEOUT_MS = 10_000;
+
+/**
+ * 流程限花费要用的标价，只有 OpenRouter 给。设置页没有这一家（密钥从环境变量来），上面的清单不会问它，也不带价格。
+ * 每次核对现取：启动时没有网，后来有了也能用。取不到就当没有标价，核对时会说明。
+ */
+export const openRouterPrices =
+  (
+    registry: ProviderRegistry,
+    env: Readonly<Record<string, string | undefined>>,
+    fetchImpl: typeof fetch = fetch,
+  ): NonNullable<WorkflowRunOptions["listing"]> =>
+  async () => {
+    const models = await discoverModelSpecs(registry, "openrouter", {
+      env,
+      fetchImpl: (url, init) => fetchImpl(url, { ...init, signal: AbortSignal.timeout(PRICES_TIMEOUT_MS) }),
+    }).catch(() => []);
+    return ({ model }) => models.find((m) => m.id === model);
+  };

@@ -247,6 +247,7 @@ pnpm -C packages/agent-runtime test
 - 工具输出落盘闸门（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/tool-output.test.ts`。文件符号链接相关用例在没有创建权限的 Windows 账号上直接跳过，Ubuntu CI 才真正执行。
 - 粘贴的长内容（alma 借鉴第 20 项）：`pnpm -C packages/agent-runtime exec vitest run tests/paste.test.ts`、`pnpm -C apps/desktop exec vitest run src/renderer/chat/Composer.dom.test.ts src/worker/agent-session.test.ts src/main/guard.test.ts`；真窗口先构建两边，再 `pnpm -C apps/desktop exec playwright test e2e/host.spec.ts -g "粘贴 534"`。
 - 哪些命令先问（`docs/命令护栏.md`）：`pnpm -C packages/agent-runtime exec vitest run tests/policy-guarded.test.ts tests/guard-exec.test.ts`（后一个要先 `cargo build -p nexteda-host`，或用 `NEXTEDA_HOST_BIN` 指到编好的宿主）。
+- 流程页的后台（#546，真执行引擎、假模型）：`pnpm -C apps/desktop exec vitest run src/worker/workflows.test.ts`；真应用里：`pnpm -C apps/desktop e2e agent-worker`。
 - 编排流程的执行引擎（#546，假模型加模拟宿主，离线）：`pnpm -C packages/agent-runtime exec vitest run tests/workflow-runner.test.ts tests/workflow-resume.test.ts`。真宿主、真插件、真的杀进程再接着跑（先 `cargo build --locked -p nexteda-host`、`pnpm -C packages/agent-runtime build`，缺了就跳过）：`node --test testcases/lib/workflow.test.mjs`。
 - 用户写的角色（#546）：`pnpm -C packages/agent-runtime exec vitest run tests/role-files.test.ts tests/guard-exec.test.ts`（后一个要先 `cargo build -p nexteda-host`）、`pnpm -C apps/desktop exec vitest run src/worker/roles.test.ts`、`pnpm -C apps/desktop e2e e2e/roles.spec.ts`（真 Worker、真宿主、假网关）。
 - 锚定设计契约（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/pinned-contract.test.ts`。

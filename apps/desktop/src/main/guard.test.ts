@@ -136,6 +136,45 @@ describe("端口消息", () => {
     expect(parseClientMessage({ ...answer, approved: "是" })).toBeUndefined();
   });
 
+  it("流程页的动作：格式不对的丢掉，多带的字段不透传", () => {
+    const sent = (action: unknown) => parseClientMessage({ type: "workflow/do", action });
+    const runId = "0b0b0b0b-1111-4222-8333-444444444444";
+    const digest = "a".repeat(64);
+    for (const action of [
+      { do: "load" },
+      { do: "pause" },
+      { do: "check", id: "draw", inputs: { 板子: "a" } },
+      { do: "start", id: "draw", inputs: {}, digest },
+      // 编号就是文件名
+      { do: "start", id: "画原理图 v2", inputs: {} },
+      { do: "resume", runId },
+      { do: "forget", runId },
+      { do: "retry", step: "draw" },
+      { do: "answer", step: "ok", asked: 1, choice: "redo", note: "" },
+      { do: "raise", limits: { steps: 10 } },
+    ])
+      expect(sent({ ...action, x: 1 }), action.do).toEqual({ type: "workflow/do", action });
+    for (const bad of [
+      null,
+      { do: "rm" },
+      { do: "start", id: "../x", inputs: {} },
+      { do: "start", id: "..\\x", inputs: {} },
+      { do: "start", id: "", inputs: {} },
+      { do: "start", id: "画".repeat(65), inputs: {} },
+      { do: "retry", step: "画" },
+      { do: "start", id: "draw", inputs: { a: 1 } },
+      { do: "start", id: "draw", inputs: { a: "x".repeat(20_001) } },
+      { do: "start", id: "draw", inputs: {}, digest: "x" },
+      { do: "resume", runId: "../../x" },
+      { do: "answer", step: "ok", asked: 1, choice: "yes", note: "" },
+      { do: "answer", step: "ok", asked: 1.5, choice: "redo", note: "" },
+      { do: "raise", limits: {} },
+      { do: "raise", limits: { steps: Number.NaN } },
+      { do: "raise", limits: { steps: "9" } },
+    ])
+      expect(sent(bad), JSON.stringify(bad)).toBeUndefined();
+  });
+
   it("输入正好到上限放行，超一个字或全是空白退回并带原因", () => {
     expect(
       parseClientMessage({ type: "turn/start", turnId: "t", input: "字".repeat(MAX_INPUT_CHARS) }),

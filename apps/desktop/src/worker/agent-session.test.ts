@@ -314,6 +314,24 @@ describe("AgentSession", () => {
     expect(sent[0]).toMatchObject({ message: "这一轮没有做完", detail: "raw [已隐藏]" });
   });
 
+  it("流程在跑时不开新的一轮，说为什么；流程页的动作原样转过去", async () => {
+    let why: string | undefined = "流程正在跑";
+    const workflow = vi.fn();
+    const { session, sent, turns } = setup(undefined, undefined, { busy: () => why, workflow });
+    session.handle({ type: "workflow/do", action: { do: "pause" } });
+    expect(workflow).toHaveBeenCalledWith({ do: "pause" });
+    session.handle(start("t1"));
+    expect(sent).toEqual([{ type: "turn/end", turnId: "t1", outcome: "failed", message: why }]);
+    expect(turns).toHaveLength(0);
+    why = undefined;
+    session.handle(start("t2"));
+    expect(turns).toHaveLength(1);
+    expect(session.chatting).toBe(true);
+    turns[0]?.finish();
+    await tick();
+    expect(session.chatting).toBe(false);
+  });
+
   it("上一轮没结束时再开一轮：新的直接 failed，旧的不受影响", async () => {
     const { session, sent, turns } = setup();
     session.handle(start("t1"));

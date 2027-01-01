@@ -2,6 +2,7 @@
 // 对话数据走 MessagePort，渲染进程直连 Worker，不经主进程；Worker 的状态走 IPC，因为 Worker 死了端口也跟着死。
 import type { Paste } from "./paste";
 import type { ShopAction, ShopState } from "./plugin-shop";
+import type { WorkflowAction, WorkflowsState } from "./workflows";
 
 /** 渲染进程 → 主进程（send）：我准备好收端口了 */
 export const AGENT_CONNECT_CHANNEL = "agent:connect";
@@ -173,7 +174,9 @@ export type ClientMessage =
   | ({ type: "page/call" } & PageCall)
   /** 插件页上的一个动作；要不要做由插件管理服务再问用户 */
   | { type: "shop/do"; action: ShopAction }
-  | { type: "shop/answer"; id: string; approved: boolean };
+  | { type: "shop/answer"; id: string; approved: boolean }
+  /** 流程页上的一个动作 */
+  | { type: "workflow/do"; action: WorkflowAction };
 
 /** 一张并排对照的渲染图。`data` 是 base64，界面自己拼 `data:` 地址，只认下面两种格式 */
 export interface DiffImage {
@@ -443,6 +446,8 @@ export type WorkerControl = { type: "export-bundle"; outputPath: string };
 export type ServerMessage =
   /** 插件页；用户打开过才有，有变化就整份发 */
   | { type: "shop"; state: ShopState }
+  /** 流程页；用户打开过才有，有变化就整份发 */
+  | { type: "workflows"; state: WorkflowsState }
   /**
    * 端口接通时发一次：Worker 手里已有的对话（有项目目录时来自 .nexteda/sessions），重启和重载后靠它恢复界面。
    * 收到它之前窗口不知道有没有在跑的一轮，不接新的话。有一轮在跑时 `transcript` 不含这一轮，它在 `running` 里

@@ -74,7 +74,7 @@ describe("explainModelError", () => {
 
 describe("等模型和重试", () => {
   it("太久没有新内容：说等了多久、能怎么办；从运行记录里读回来的也一样", () => {
-    const said = "OpenAI 连续 10 分钟没有新内容，已经停止等待。再发一次试试，或到设置里换模型。";
+    const said = "OpenAI 连续 10 分钟没有新内容，已经停止等待。再试一次，或到设置里换模型。";
     const err = new ModelStalledError(600_000);
     expect(explainModelError(err, "openai", "m").message).toBe(said);
     expect(explainModelError(new Error(err.message), "openai", "m").message).toBe(said);
@@ -96,17 +96,17 @@ describe("等模型和重试", () => {
 
   it("再试过还是不行：说是对方忙、对方出错还是断线，不说成没料到的错", () => {
     const say = (err: unknown) => explainModelError(err, "openai", "m");
-    const busy = "OpenAI 正忙，没能答完。过几分钟再发一次，或到设置里换模型。";
+    const busy = "OpenAI 正忙，没能答完。过几分钟再试，或到设置里换模型。";
     expect(say(http(529, "529 Overloaded"))).toMatchObject({ message: busy, action: "open-settings" });
     // 流里报的错没有状态码；运行记录里读回来的只剩文字
     expect(say(new Error("Overloaded (type: overloaded_error)")).message).toBe(busy);
     expect(say(Object.assign(new Error("Rate limited"), { code: 429 })).message).toContain("请求太频繁");
 
-    const broken = "这一轮没有做完。OpenAI 的服务出错了。过几分钟再发一次。";
+    const broken = "这一轮没有做完。OpenAI 的服务出错了。过几分钟再试一次。";
     expect(say(http(504, "504 Gateway Timeout")).message).toBe(broken);
     expect(say(Object.assign(new Error("Provider disconnected"), { code: 502 })).message).toBe(broken);
 
-    const cut = "这一轮没有做完。和 OpenAI 的连接断了。再发一次。";
+    const cut = "这一轮没有做完。和 OpenAI 的连接断了。再试一次。";
     expect(say(new TypeError("terminated")).message).toBe(cut);
     expect(say(new Error("Anthropic stream ended without a message_stop event.")).message).toBe(cut);
   });

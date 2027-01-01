@@ -28,6 +28,7 @@ import {
 } from "../shared/agent-protocol";
 import { type Paste, pasteOf, shownPaste } from "../shared/paste";
 import type { ShopAction } from "../shared/plugin-shop";
+import type { WorkflowAction } from "../shared/workflows";
 import { effortNotice } from "./effort-text";
 
 /** 主程的角色名；子 Agent 的文字是它们的内部工作，不进主对话 */
@@ -64,6 +65,9 @@ export interface SessionActions {
   answerShop?(id: string, approved: boolean): void;
   openPage?(uri: string): void;
   callFromPage?(call: PageCall): void;
+  workflow?(action: WorkflowAction): void;
+  /** 现在为什么不能开始新的一轮 */
+  busy?(): string | undefined;
 }
 
 export class AgentSession {
@@ -108,6 +112,11 @@ export class AgentSession {
     private readonly actions: SessionActions = {},
   ) {
     this.agent = makeAgent((event) => this.onAgentEvent(event));
+  }
+
+  /** 正在做一轮 */
+  get chatting(): boolean {
+    return this.turn !== null;
   }
 
   hello(): ServerMessage {
@@ -235,7 +244,8 @@ export class AgentSession {
     });
   }
 
-  private closeDecisions(reason: string): void {
+  /** 开着的卡都按拒绝算：问的那件事已经停了 */
+  closeDecisions(reason: string): void {
     for (const [id, { resolve }] of this.decisions) {
       resolve({ approved: false, reason });
       this.sendInTurn({ type: "decision/closed", id });
@@ -261,6 +271,8 @@ export class AgentSession {
       this.actions.openPage?.(message.uri);
     } else if (message.type === "page/call") {
       this.actions.callFromPage?.(message);
+    } else if (message.type === "workflow/do") {
+      this.actions.workflow?.(message.action);
     } else if (message.type === "shop/do") {
       this.actions.shop?.(message.action);
     } else if (message.type === "shop/answer") {
@@ -277,8 +289,9 @@ export class AgentSession {
   }
 
   private async runTurn(turnId: string, input: string, pasted: readonly string[]): Promise<void> {
-    if (this.turn) {
-      this.send({ type: "turn/end", turnId, outcome: "failed", message: "上一轮还没结束" });
+    const busy = this.turn ? "上一轮还没结束" : this.actions.busy?.();
+    if (busy) {
+      this.send({ type: "turn/end", turnId, outcome: "failed", message: busy });
       return;
     }
     const abort = new AbortController();

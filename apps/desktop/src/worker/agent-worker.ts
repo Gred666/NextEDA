@@ -23,6 +23,7 @@ import {
   type WorkerConfig,
   type WorkerReport,
 } from "../shared/agent-protocol";
+import { explainProblem } from "../shared/problem";
 import { KEY_ENV } from "../shared/settings";
 import { AgentSession, secretRedactor, sessionUsage } from "./agent-session";
 import { authorizePlugin } from "./authorize";
@@ -30,13 +31,14 @@ import { BoardFeed, type BoardMessage, boardOptions } from "./board";
 import { askedBy, type CardParts, diffOf } from "./diff-card";
 import { exportBundle } from "./export-bundle";
 import { explainModelError } from "./model-errors";
-import { reportModels } from "./model-list";
+import { openRouterPrices, reportModels } from "./model-list";
 import { PartsFeed } from "./parts";
 import { PluginPages } from "./plugin-pages";
 import { PluginShop } from "./plugin-shop";
 import { customWindowProbe, providerRegistry } from "./registry";
-import { loadRoles, readonlyCacheDir } from "./roles";
+import { loadRoles, readonlyCacheDir, userDataDir } from "./roles";
 import { leadTarget } from "./target";
+import { Workflows } from "./workflows";
 
 /** 跨天会话的 id：一个项目目录一份对话 */
 const SESSION_ID = "desktop";
@@ -110,6 +112,7 @@ async function createSession(
   parts: PartsFeed;
   pages: PluginPages | undefined;
   shop: PluginShop | undefined;
+  workflows: Workflows;
   roles: ServerMessage;
   exportTo: (outputPath: string) => void;
   latestModels: () => ServerMessage | undefined;
@@ -204,28 +207,55 @@ async function createSession(
       ? new JsonlSessionStore(config.projectDir, SESSION_ID)
       : undefined;
   const cacheDir = config.projectDir && readonlyCacheDir(process.env, config.projectDir);
+  const redact = secretRedactor(process.env);
+  const dataDir = userDataDir(process.env);
+  // 主程和流程里的每一步用同一套：模型、权限、命令护栏、宿主
+  const shared = {
+    ...(config.host
+      ? {
+          commandGuard: {
+            hostBin: config.host.bin,
+            privateDirs: config.host.privateDirs ?? [],
+            readOnlyDirs: config.host.readOnlyDirs ?? [],
+            // 主进程里也有解密后的模型密钥
+            protectPids: [process.ppid],
+            hiddenEnv: Object.values(KEY_ENV),
+          },
+        }
+      : {}),
+    target: leadTarget(config, spec),
+    transport,
+    router,
+    policy,
+    profiles: roles.profiles,
+    ...(host ? { host } : {}),
+  };
+  const workflows = new Workflows({
+    run: {
+      ...shared,
+      registry,
+      listing: openRouterPrices(registry, process.env),
+      ...(config.projectDir ? { projectRoot: config.projectDir } : {}),
+      ...(dataDir ? { userDataDir: dataDir } : {}),
+      ...(cacheDir ? { readonlyCacheDir: cacheDir } : {}),
+    },
+    send: (state) => send({ type: "workflows", state }),
+    chatting: () => session?.chatting ?? false,
+    closeCards: (reason) => session?.closeDecisions(reason),
+    explain: (err, target) => {
+      // 不带模型的是流程自己的错，不往厂商身上猜
+      if (!target) return explainProblem(err instanceof Error ? err.message : String(err));
+      const on = parseModelSpec(target) ?? spec;
+      const { message, detail } = explainModelError(err, on.provider, on.model);
+      return { text: message.replace(/^这一轮没有做完。/, ""), ...(detail ? { detail } : {}) };
+    },
+    redact,
+  });
   session = new AgentSession(
     (onEvent) => {
       const agent = new LeadEngineerAgent({
         projectRoot: config.projectDir ?? "",
-        ...(config.host
-          ? {
-              commandGuard: {
-                hostBin: config.host.bin,
-                privateDirs: config.host.privateDirs ?? [],
-                readOnlyDirs: config.host.readOnlyDirs ?? [],
-                // 主进程里也有解密后的模型密钥
-                protectPids: [process.ppid],
-                hiddenEnv: Object.values(KEY_ENV),
-              },
-            }
-          : {}),
-        target: leadTarget(config, spec),
-        transport,
-        router,
-        policy,
-        profiles: roles.profiles,
-        ...(host ? { host } : {}),
+        ...shared,
         ...(packCatalog ? { skillsMarkdown: packCatalog } : {}),
         sessionStore,
         ...(cacheDir ? { toolOutput: { readonlyCacheDir: cacheDir } } : {}),
@@ -256,7 +286,7 @@ async function createSession(
       };
     },
     send,
-    secretRedactor(process.env),
+    redact,
     (err) => explainModelError(err, spec.provider, spec.model),
     {
       authorizePlugin: (pluginId) => {
@@ -269,6 +299,8 @@ async function createSession(
       callFromPage: (call) => void pages?.call(call),
       shop: (action) => void shop?.act(action),
       answerShop: (id, approved) => shop?.answer(id, approved),
+      workflow: (action) => void workflows.act(action),
+      busy: () => workflows.busy(),
     },
   );
   // 看板：宿主连上了才有数据；不等第一份取完，免得拖慢就绪
@@ -292,7 +324,7 @@ async function createSession(
   void reportModels(
     config,
     { registry, env: process.env, current: { lead: spec, ...(reviewer ? { reviewer } : {}) } },
-    secretRedactor(process.env),
+    redact,
   ).then((report) => {
     models = { type: "models", ...report };
     send(models);
@@ -304,6 +336,7 @@ async function createSession(
     parts,
     pages,
     shop,
+    workflows,
     roles: { type: "roles", ...roles.report },
     exportTo,
     latestModels: () => models,
@@ -317,7 +350,7 @@ async function main(): Promise<void> {
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const { session, hostStatus, board, parts, pages, shop, roles, exportTo, latestModels } =
+  const { session, hostStatus, board, parts, pages, shop, workflows, roles, exportTo, latestModels } =
     await createSession(config, send);
 
   parentPort.on("message", (event) => {
@@ -349,6 +382,8 @@ async function main(): Promise<void> {
     });
     const inShop = shop?.latest();
     if (inShop) port.postMessage({ type: "shop", state: inShop });
+    const flows = workflows.latest();
+    if (flows) port.postMessage({ type: "workflows", state: flows });
     const listed = latestModels();
     if (listed) port.postMessage(listed);
     board?.setActive(true);

@@ -4,6 +4,7 @@ import type { ClientMessage } from "../shared/agent-protocol";
 import { PAGE_URI, parsePageCall } from "../shared/page-call";
 import { MAX_INPUT_CHARS } from "../shared/paste";
 import { parseShopAction } from "../shared/plugin-shop";
+import { parseWorkflowAction } from "../shared/workflows";
 
 /** 请求是否来自本应用的页面：开发时只认开发服务器同源；否则只认自己的 index.html（去掉 `?`、`#` 后整串比对） */
 export function ownPage(pagePath: string, devUrl: string | undefined): (url: string | undefined) => boolean {
@@ -70,6 +71,10 @@ export function parseClientMessage(value: unknown): ClientMessage | RejectedTurn
   }
   if (type === "shop/do") {
     const action = parseShopAction((value as { action?: unknown }).action);
+    return action && { type, action };
+  }
+  if (type === "workflow/do") {
+    const action = parseWorkflowAction((value as { action?: unknown }).action);
     return action && { type, action };
   }
   if (type === "page/call") {
