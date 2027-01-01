@@ -22,6 +22,7 @@ import { RoleProblems } from "./project/RoleProblems";
 import { useProject } from "./project/useProject";
 import { useProjectActions } from "./project/useProjectActions";
 import { SettingsDialog } from "./settings/SettingsDialog";
+import { useSheetFocus } from "./sheet/focus";
 import { type Leaving, useStopGate } from "./shell/StopGate";
 import { TitleBar } from "./shell/TitleBar";
 import { Shop } from "./shop/Shop";
@@ -64,6 +65,15 @@ export function App() {
     }
     lastDir.current = dir;
   }, [dir, forgetProject]);
+
+  // 在首页上点了位号（决定卡里的）：是要看图
+  useEffect(
+    () =>
+      useSheetFocus.subscribe((now, before) => {
+        if (now.turn !== before.turn) setVisiting(false);
+      }),
+    [],
+  );
 
   // 会换掉助手进程的动作都经这里：有一轮在跑就先问
   const gate = useStopGate(chat, project);
