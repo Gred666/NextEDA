@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { ServerMessage, TurnSignal } from "../../shared/agent-protocol";
 import { chatStatus } from "../home/recent-text";
-import { type ChatAction, type ChatState, canSend, chatReducer, initialChatState } from "./chat-state";
+import {
+  type ChatAction,
+  type ChatState,
+  canSend,
+  chatReducer,
+  type Figure,
+  initialChatState,
+  shownFigure,
+} from "./chat-state";
 
 const run = (actions: ChatAction[], from: ChatState = initialChatState) => actions.reduce(chatReducer, from);
 const ready = { type: "worker", state: { phase: "ready", host: { state: "none" } } } as const;
@@ -856,5 +864,37 @@ describe("接上 Worker 之前（hello 还没到）", () => {
     expect(canSend(done)).toBe(true);
     const late = run([event("t1", { kind: "text", text: "晚到" })], done);
     expect(late).toEqual(done);
+  });
+});
+
+describe("原理图那页摆哪一张", () => {
+  const image = (name: string) => ({ name, mime: "image/svg+xml" as const, data: btoa(name) });
+  const told = (name: string, edited?: true): ChatAction => ({
+    type: "server",
+    messages: [{ type: "sheet", sheet: { image: image(name), ...(edited ? { edited } : {}) } }],
+  });
+  const figure = (state: Figure["state"], name = "a"): Figure => ({ id: "d1", after: image(name), state });
+
+  it("没问过就摆上次写进工程的；问过的在先，只有说的是同一张图时才标后来改过", () => {
+    expect(shownFigure(initialChatState)).toBeNull();
+    const { sheet } = run([told("a", true)]);
+    expect(shownFigure({ figure: null, sheet })).toMatchObject({
+      after: image("a"),
+      kept: true,
+      edited: true,
+    });
+    expect(shownFigure({ figure: figure("approved"), sheet })).toMatchObject({ id: "d1", edited: true });
+    expect(shownFigure({ figure: figure("approved", "b"), sheet })?.edited).toBeUndefined();
+    expect(shownFigure({ figure: figure("pending"), sheet })?.edited).toBeUndefined();
+  });
+
+  it("只是变旧了，图还是原来那个对象，画布不重画；换项目、关项目就清掉", () => {
+    const first = run([told("a")]);
+    const later = run([told("a", true)], first);
+    expect(later.sheet).toEqual({ image: image("a"), edited: true });
+    expect(later.sheet?.image).toBe(first.sheet?.image);
+    expect(run([told("b")], later).sheet).toEqual({ image: image("b") });
+    for (const chat of [true, false])
+      expect(chatReducer(later, { type: "forget-project", chat }).sheet).toBeNull();
   });
 });

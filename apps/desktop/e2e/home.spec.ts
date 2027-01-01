@@ -3,11 +3,11 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
-import { keepBoard } from "../src/main/kept-board";
+import { keepBoard, keepSheet } from "../src/main/kept-pictures";
 import { ProjectStore } from "../src/main/project-store";
 import { type Gateway, startGateway } from "./gateway";
 import { launchApp } from "./launch";
-import { drawnBoard } from "./sheets";
+import { drawnBoard, realSheet } from "./sheets";
 
 // 首页「我的板子」（#331）。不需要宿主程序：宿主指到一个不存在的地方，只验首页自己的事。
 const apps = new Set<ElectronApplication>();
@@ -163,13 +163,19 @@ test("首页：板子能点开、信任跟着目录走；目录没了说清楚�
 
 test("我的板子：画过的按同一比例摆，点 NextEDA 随时能来，回去时对话还停在原处", async () => {
   const [sensor, buck, gone] = [folder("温湿度小板"), folder("12V 转 5V 降压"), folder("USB 转串口")];
+  const drawn = folder("电平转换");
   // 用例 1 的真实生产文件画的正面；第二块大一倍
   const top = await drawnBoard("board-top.svg");
   const twice = top.replace('width="50.8mm" height="34.036mm"', 'width="101.6mm" height="68.072mm"');
   const store = new ProjectStore(folder("userData"));
   const keep = (dir: string, svg: string) =>
     keepBoard(store.boardFile(dir), { drawing: { top: svg, maskColorChosen: false }, sources: new Map() });
-  for (const dir of [gone, sensor, buck]) await store.open(dir);
+  for (const dir of [gone, drawn, sensor, buck]) await store.open(dir);
+  const sheet = Buffer.from(realSheet()).toString("base64");
+  keepSheet(store.sheetFile(drawn), {
+    sheet: { image: { name: "after.svg", mime: "image/svg+xml", data: sheet } },
+    sources: new Map(),
+  });
   keep(sensor, top);
   keep(buck, twice);
   await rm(gone, { recursive: true, force: true });
@@ -177,15 +183,19 @@ test("我的板子：画过的按同一比例摆，点 NextEDA 随时能来，�
   const { page } = await launch();
   const picture = (dir: string) => tile(page, dir).locator("img");
   await expect(picture(sensor)).toBeVisible();
-  const drawn = () =>
+  const widths = () =>
     Promise.all([sensor, buck].map(async (dir) => (await picture(dir).boundingBox()) as { width: number }));
-  const [small, big] = (await drawn()) as [{ width: number }, { width: number }];
+  const [small, big] = (await widths()) as [{ width: number }, { width: number }];
   expect(big.width / small.width).toBeCloseTo(2, 1);
   await expect(boards(page)).toContainText("20 mm");
   // 图真的画出来了，不是一个裂开的框
   expect(
     await picture(sensor).evaluate((img) => (img as unknown as { naturalWidth: number }).naturalWidth),
   ).toBe(192);
+  // 只有原理图的摆图纸，不参加比大小
+  const paper = (await picture(drawn).boundingBox()) as { width: number; height: number };
+  expect(paper.width / paper.height).toBeGreaterThan(1.2);
+  expect(paper.height).toBeGreaterThan(150);
   await expect(tile(page, gone)).toContainText("文件夹不在了");
   await expect(tile(page, gone).getByRole("button")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "回到对话" })).toHaveCount(0);
@@ -233,7 +243,7 @@ test("我的板子：画过的按同一比例摆，点 NextEDA 随时能来，�
     };
     return document.querySelectorAll('section[aria-label="我的板子"] img').length;
   });
-  expect(atOnce).toBe(2);
+  expect(atOnce).toBe(3);
   await page.getByRole("button", { name: "回到对话" }).click();
 
   // 点打开着的那块也是回去；在首页说一句话，直接看到回答

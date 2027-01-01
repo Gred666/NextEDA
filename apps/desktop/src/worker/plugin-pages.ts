@@ -3,6 +3,7 @@
 import type { HostMcpGateway, HostToolResult } from "@nexteda/agent-runtime";
 import type { PageCall, PageResult, ServerMessage } from "../shared/agent-protocol";
 import { toolPrefix } from "./board";
+import { watched } from "./watched";
 
 type PageMessage = Extract<ServerMessage, { type: `page/${string}` }>;
 type Json = Record<string, unknown>;
@@ -45,17 +46,10 @@ export class PluginPages {
 
   /** 助手自己的调用经过这里 */
   wrap<T extends HostMcpGateway>(host: T): T {
-    return new Proxy(host, {
-      get: (target, prop) => {
-        const value = Reflect.get(target, prop, target) as unknown;
-        if (prop !== "callTool")
-          return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
-        return async (...args: Parameters<HostMcpGateway["callTool"]>) => {
-          const result = await target.callTool(...args);
-          void this.offer(result);
-          return result;
-        };
-      },
+    return watched(host, async (next, ...args) => {
+      const result = await next(...args);
+      void this.offer(result);
+      return result;
     });
   }
 

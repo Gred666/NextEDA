@@ -37,6 +37,7 @@ import { PluginPages } from "./plugin-pages";
 import { PluginShop } from "./plugin-shop";
 import { customWindowProbe, providerRegistry } from "./registry";
 import { loadRoles, readonlyCacheDir } from "./roles";
+import { SheetFeed } from "./sheet";
 import { leadTarget } from "./target";
 
 /** 跨天会话的 id：一个项目目录一份对话 */
@@ -110,6 +111,7 @@ async function createSession(
   board: BoardFeed | undefined;
   parts: PartsFeed;
   drawing: DrawingFeed | undefined;
+  sheet: SheetFeed | undefined;
   pages: PluginPages | undefined;
   shop: PluginShop | undefined;
   roles: ServerMessage;
@@ -138,6 +140,7 @@ async function createSession(
   let session: AgentSession | undefined;
   let board: BoardFeed | undefined;
   let pages: PluginPages | undefined;
+  let sheet: SheetFeed | undefined;
   // 物料页的数据从工具调用里读
   const parts = new PartsFeed(send);
   const ask = (request: DecisionCardRequest, options?: { signal?: AbortSignal }) => {
@@ -159,6 +162,7 @@ async function createSession(
     async (r, context) => {
       // 宿主连上之后才会问；运行时把它当不透明的 attachment 带过来
       const diff = await diffOf(r.card, rawHost);
+      sheet?.asking(r.tool, r.card, diff);
       const asks = askedBy(r.card);
       const attachment: CardParts = { ...(diff ? { diff } : {}), ...(asks ? { asks } : {}) };
       return policy.confirmHostRequest({ ...r, attachment }, context);
@@ -166,10 +170,14 @@ async function createSession(
   );
   // 插件的页面：助手做出来的文件，哪个页面画得了就交给它
   pages = rawHost ? new PluginPages(rawHost, send) : undefined;
-  // PCB 页和外观页的图
+  // PCB 页和外观页的图，原理图页下次打开还看得到的图
   const drawing = rawHost ? new DrawingFeed(rawHost, send, config.boardFile) : undefined;
+  sheet = rawHost ? new SheetFeed(rawHost, send, config.sheetFile) : undefined;
   // 助手的调用经过这几层；看板等别的用途仍用原来的连接
-  const host = rawHost && pages && drawing ? parts.wrap(drawing.wrap(pages.wrap(rawHost))) : undefined;
+  const host =
+    rawHost && pages && drawing && sheet
+      ? parts.wrap(sheet.wrap(drawing.wrap(pages.wrap(rawHost))))
+      : undefined;
   // 插件页：另起一个管理服务，助手碰不到它。没有项目也能用
   const manager = config.host;
   const shop =
@@ -281,6 +289,7 @@ async function createSession(
       send({ type: "board", ...message });
       void parts.recheck();
       void drawing?.recheck();
+      void sheet?.recheck();
       const plugins = message.snapshot?.plugins;
       if (plugins) report({ type: "projectFiles", kinds: plugins.flatMap((p) => p.projectFiles ?? []) });
     };
@@ -308,6 +317,7 @@ async function createSession(
     board,
     parts,
     drawing,
+    sheet,
     pages,
     shop,
     roles: { type: "roles", ...roles.report },
@@ -323,7 +333,7 @@ async function main(): Promise<void> {
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const { session, hostStatus, board, parts, drawing, pages, shop, roles, exportTo, latestModels } =
+  const { session, hostStatus, board, parts, drawing, sheet, pages, shop, roles, exportTo, latestModels } =
     await createSession(config, send);
 
   parentPort.on("message", (event) => {
@@ -350,6 +360,9 @@ async function main(): Promise<void> {
     if (latest) port.postMessage({ type: "board", ...latest });
     const known = parts.latest();
     if (known) port.postMessage(known);
+    // 原理图在前：两种图都有时，窗口停在后到的板子那一页
+    const written = sheet?.latest();
+    if (written) port.postMessage(written);
     const drawn = drawing?.latest();
     if (drawn) port.postMessage(drawn);
     void pages?.latest().then((shown) => {

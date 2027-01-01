@@ -43,6 +43,8 @@ export interface WorkerConfig {
   projectDir?: string;
   /** 这个项目画好的板子存在哪，下次打开还看得到。在应用自己的目录里，不进项目 */
   boardFile?: string;
+  /** 同上，上次写进工程的原理图 */
+  sheetFile?: string;
   /** 没有项目目录或没有信任时只读：不开本机 shell、不落盘，宿主也只读 */
   readonly: boolean;
   /** 看板核对宿主状态的最短间隔（毫秒），默认 5000；测试里调短或调长 */
@@ -68,6 +70,13 @@ export interface BoardDrawing {
   /** 阻焊颜色是不是用户选的 */
   maskColorChosen: boolean;
   /** 画的时候用的工程文件，和现在工程里的不一样了 */
+  edited?: true;
+}
+
+/** 上次写进工程的那次改动，改后的原理图。图是插件画的，不可信，净化过才能放进页面 */
+export interface WrittenSheet {
+  image: DiffImage;
+  /** 写进去以后，那几个文件又变了 */
   edited?: true;
 }
 
@@ -483,6 +492,7 @@ export type ServerMessage =
   /** 能派哪些角色、哪些角色文件有问题；窗口接上时发，改了文件要换新的助手进程才变 */
   | ({ type: "roles" } & RolesReport)
   | { type: "drawing"; drawing: BoardDrawing }
+  | { type: "sheet"; sheet: WrittenSheet }
   /** 助手做出了这个页面画得了的文件 */
   | { type: "page/show"; uri: string; result: PageResult }
   | { type: "page/opened"; uri: string; html?: string; error?: string }

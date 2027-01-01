@@ -1540,6 +1540,39 @@ async function frames(page: Page, act: () => Promise<unknown>) {
 const FAB = join(REPO, "testcases", "01-mcu-sht40-board", "fixtures", "export", "mfg");
 const button = (page: Page, name: string) => stage(page).getByRole("button", { name, exact: true });
 
+test("写进工程的原理图：刷新、重开都还在，工程又改过就说", async () => {
+  const after = realSheet();
+  const { app, page, sheet } = await figurePending({ before: withoutParts(after, ["R7"]), after });
+  // 上一张卡刚答完的一小会儿里点「同意」不算，没算上就再点
+  const card = pane(page).getByRole("region", { name: /写进你的工程/ });
+  await expect(async () => {
+    await card.getByRole("button", { name: /^同意/ }).click({ timeout: 1000 });
+    await expect(card).toHaveCount(0, { timeout: 1000 });
+  }).toPass();
+  await expect(sheet).toContainText("你同意了这处改动。");
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  const kept = () => stage(page).getByRole("tabpanel", { name: "原理图" });
+  // 刷新以后，这次问过的那张卡没了，图还在
+  await page.reload();
+  await expect(kept()).toContainText("上次写进工程的原理图。");
+  await expect(shown(kept(), '[data-ref="R7"]')).toBeVisible();
+  await expect(kept().getByRole("button", { name: "改前" })).toHaveCount(0);
+  await app.close();
+
+  const again = await launch();
+  const back = stage(again.page).getByRole("tabpanel", { name: "原理图" });
+  await expect(back).toContainText("上次写进工程的原理图。");
+  await expect(back).not.toContainText("之后工程又改过");
+  await expect(shown(back, '[data-ref="R7"]')).toBeVisible();
+  await shot(again.page, "sheet-kept");
+  writeFileSync(join(project, "hardware", "board1", "board.txt"), "用户自己改的\n");
+  await expect(back).toContainText("之后工程又改过，这是改之前的样子。");
+  // 首页摆的也是它
+  await again.page.getByRole("button", { name: "NextEDA 首页" }).click();
+  await expect(again.page.getByRole("region", { name: "我的板子" }).locator("img")).toBeVisible();
+  await again.app.close();
+});
+
 test("PCB 页和外观页：用例 1 的真实生产文件画出来，图层能开关、器件和对话互指、正反面、改过就标旧", async () => {
   cpSync(FAB, join(project, "fab"), { recursive: true });
   const { app, page } = await launch({ NEXTEDA_HOST_BIN: hostWithNode(userData) });

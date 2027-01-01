@@ -71,9 +71,11 @@ export function Stage({
     ...TABS,
     ...pages.map((page) => [page.uri, page.title] as const),
   ];
+  // 上次留下的原理图和板子都在：看更靠后的板子
+  const drawingFirst = Boolean(figure?.kept && drawing);
   // 画板子的插件可能只画了成品两面
   const boardTab = drawing?.pcb ? "pcb" : "look";
-  const [chosen, setTab] = useState<Tab>(figure ? "sch" : drawing ? boardTab : "chk");
+  const [chosen, setTab] = useState<Tab>(figure && !drawingFirst ? "sch" : drawing ? boardTab : "chk");
   // 插件停用或卸掉了，它的页就没了
   const tab = tabs.some(([key]) => key === chosen) ? chosen : "chk";
   // 打开过的插件页面和板子留着，翻回来不用重新加载，镜头也还在原处
@@ -97,7 +99,7 @@ export function Stage({
   const [seen, setSeen] = useState(figure?.id);
   if (figure && figure.id !== seen) {
     setSeen(figure.id);
-    setTab("sch");
+    if (!drawingFirst) setTab("sch");
   }
   // 助手画好了板子：翻到 PCB 页。有改动在等用户决定时不翻走，正看着外观就留在外观
   const [drawn, setDrawn] = useState(drawing);
@@ -337,19 +339,23 @@ function Schematic({
             after={figure.after}
             side={side}
             pending={figure.state === "pending"}
+            kept={figure.kept}
             evidence={evidence}
             active={active}
             listed={listed}
             toggled={Boolean(figure.before && figure.after)}
-            caveat={caveatOf(side, figure.state, figure.outdated)}
+            caveat={caveatOf(side, figure.state, figure.outdated ?? figure.edited)}
           />
         </div>
       ) : (
         <Blank title="这张图显示不了" />
       )}
       <figcaption>
-        {name}：
-        {figure.interrupted ? "助手退出前在问的改动，写没写进去以工程里的为准。" : FIGURE_NOTE[figure.state]}
+        {figure.kept ? "上次写进工程的原理图。" : `${name}：`}
+        {figure.interrupted
+          ? "助手退出前在问的改动，写没写进去以工程里的为准。"
+          : !figure.kept && FIGURE_NOTE[figure.state]}
+        {figure.edited && "之后工程又改过，这是改之前的样子。"}
       </figcaption>
     </figure>
   );

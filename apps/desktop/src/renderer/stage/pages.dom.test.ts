@@ -120,6 +120,35 @@ it("打不开时说原因", () => {
   expect(m.host.querySelector('[role="alert"]')?.textContent).toContain("打不开这一页：插件变了");
 });
 
+it("重开项目：摆上次写进工程的原理图，不说改前改后；后来又改过的写明", () => {
+  // jsdom 没有
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const m = mount();
+  const after = { name: "x", mime: "image/png" as const, data: "AAAA" };
+  const kept: Figure = { id: "kept", after, state: "approved", kept: true };
+  m.draw(both, { figure: kept });
+  expect(m.selected()).toBe("原理图");
+  const panel = m.host.querySelector("#stage-panel-sch");
+  expect(panel?.querySelector("figcaption")?.textContent).toBe("上次写进工程的原理图。");
+  expect(panel?.querySelector('[role="group"]')?.getAttribute("aria-label")).toMatch(/^原理图。/);
+  m.draw(both, { figure: { ...kept, edited: true } });
+  expect(panel?.textContent).toContain("上次写进工程的原理图。之后工程又改过，这是改之前的样子。");
+
+  // 上次的板子也在：不管谁先到，都停在 PCB 页
+  const arrivals: Partial<Parameters<typeof m.draw>[1]>[] = [{ figure: kept }, { drawing: BOARD }];
+  for (const order of [arrivals, arrivals.toReversed(), [{ figure: kept, drawing: BOARD }]]) {
+    const again = mount();
+    for (const arrived of order) again.draw(both, arrived);
+    expect(again.selected()).toBe("PCB");
+  }
+});
+
 const BOARD: BoardDrawing = { pcb: "<svg>1</svg>", top: "<svg>2</svg>", maskColorChosen: true };
 
 it("画好了板子就翻到 PCB 页；正看着外观留在外观；有改动在等决定时不翻走；只是变旧了也不翻", () => {
