@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 在装着嘉立创EDA 专业版的电脑上跑一遍真机测试，写一份能直接贴回来的结果。
 //   node scripts/live-jlceda.mjs [--cli <lceda-pro 的位置>] [--blank <空白工程的文件夹>]
-// 要 Rust、Node 22.13+，嘉立创设成半离线。只碰自己建的工程：空白工程建在编辑器的工程目录里，抄出来就删。
+// 要 Rust、Node 22.13+，嘉立创设成半离线并登录。只碰自己建的工程：空白工程建在编辑器的工程目录里，抄出来就删。
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -136,10 +136,12 @@ const blank = { NEXTEDA_EDA_SEED: path.join(work, "blank") };
 const drawn = { NEXTEDA_EDA_PROJECT: path.join(project, "project") };
 
 const ready =
-  step("嘉立创的命令行能用、是半离线", () => {
+  step("嘉立创的命令行能用、是半离线、登录了", () => {
     build = editor("--help").trim().split(/\r?\n/)[0];
     const { mode } = ask("mode", "query");
     if (mode !== "HALF_OFFLINE") throw new Error(`现在是 ${mode}，请在嘉立创的设置里改成半离线再跑`);
+    // 旧版没有这条命令，问不出来就往下跑
+    if (/"logged_out"/.test(editor("auth", "status"))) throw new Error("没有登录：打开嘉立创登录账号，开着它再跑");
     return build;
   }) &&
   step("编译", () => {

@@ -105,6 +105,22 @@ struct Baseline {
     catalog: Names,
     classes: BTreeMap<String, Names>,
     signatures: BTreeMap<String, Signature>,
+    later: Vec<Reviewed>,
+}
+
+/// A newer build whose changed signatures were tried out with our scripts and work as well.
+#[derive(Deserialize)]
+struct Reviewed {
+    signatures: BTreeMap<String, Signature>,
+}
+
+impl Baseline {
+    fn knows(&self, key: &str, signature: &Signature) -> bool {
+        let later = self.later.iter().map(|build| &build.signatures);
+        std::iter::once(&self.signatures)
+            .chain(later)
+            .any(|known| known.get(key) == Some(signature))
+    }
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -233,12 +249,12 @@ fn compare(baseline: &Baseline, scan: &Scan) -> Result<ApiDrift> {
         report.note(&format!("{owner}."), old, &current);
         for method in old.intersection(&current) {
             let key = format!("{owner}.{method}");
-            let Some(expected) = baseline.signatures.get(&key) else {
+            if !baseline.signatures.contains_key(&key) {
                 continue;
-            };
+            }
             let detail = answer(&[owner, method])?;
             let signature = Signature::deserialize(detail).with_context(|| key.clone())?;
-            if &signature != expected {
+            if !baseline.knows(&key, &signature) {
                 report.changed_signatures.insert(key);
             }
         }
@@ -435,6 +451,32 @@ mod tests {
                 .iter()
                 .any(|key| key.starts_with("PCB_Document."))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_later_reviewed_build_is_taken_as_it_is_and_no_further() -> Result<()> {
+        let baseline: Value = serde_json::from_str(include_str!("../templates/v1/api.json"))?;
+        for build in baseline["later"].as_array().context("later")? {
+            let signatures = build["signatures"].as_object().context("signatures")?;
+            // `is_async` stands for any difference from what was reviewed.
+            let answer = |args: &[&str], is_async: bool| {
+                let mut said = reviewed(args);
+                if let [.., class, "--method-name", method] = args
+                    && let Some(changed) = signatures.get(&format!("{class}.{method}"))
+                {
+                    said = changed.clone();
+                    said["isAsync"] = json!(is_async);
+                }
+                Ok(said)
+            };
+            let dir = tempfile::tempdir()?;
+            let same = compared(&mut Scan::of(HEADER), dir.path(), |args| answer(args, true))?;
+            assert_eq!(same.changed_signatures, Names::new());
+            let other = compared(&mut Scan::of(HEADER), dir.path(), |args| answer(args, false))?;
+            let changed: Names = signatures.keys().cloned().collect();
+            assert_eq!(other.changed_signatures, changed);
+        }
         Ok(())
     }
 

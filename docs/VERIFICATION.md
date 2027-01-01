@@ -184,7 +184,7 @@ node testcases/run.mjs all --offline --out testcases/.out    # 全部用例的�
 node scripts/live-jlceda.mjs                       # lceda-pro 不在 PATH 上时加 --cli <它的完整路径>
 ```
 
-要先装好 Rust（`rust-toolchain.toml` 那一版）和 Node 22.13+，嘉立创设成半离线，联网（查料）。不用准备工程：它自己在编辑器的工程目录里建一份空白的，抄走就删；画好的用它画的用例 1。以前光画和布用例 1 就要 7 分多钟，整套更久。跑完打印一份结果，也写在 `target/live-jlceda.md`，没过的带原话，整份贴回来就行。最后一步看宿主走了以后嘉立创的后台服务还在不在。多页工程那一条要一份多页的工程，不在里面。
+要先装好 Rust（`rust-toolchain.toml` 那一版）和 Node 22.13+，嘉立创设成半离线、登录账号、开着停在首页，联网（查料）。没登录时 4.1.148 打不开工程，关掉窗口后登录可能就没了。不用准备工程：它自己在编辑器的工程目录里建一份空白的，抄走就删；画好的用它画的用例 1。以前光画和布用例 1 就要 7 分多钟，整套更久。跑完打印一份结果，也写在 `target/live-jlceda.md`，没过的带原话，整份贴回来就行。最后一步看宿主走了以后嘉立创的后台服务还在不在。多页工程那一条要一份多页的工程，不在里面。
 
 单独跑某一条：工程都先抄到临时目录再用，原来的不动。测试替宿主起 `lceda-pro`：在 `PATH` 上的，或 `NEXTEDA_EDA_CLI` 指的那个。用的是本机编译的插件；加上 `NEXTEDA_TEST_WASM=<nexteda-wasm 的路径>` 就用编成 WASM 的那个（先 `node scripts/build-plugins.mjs`）。
 
@@ -201,7 +201,7 @@ NEXTEDA_EDA_SEED=<空白工程> NEXTEDA_EDA_PROJECT=<画好的工程> cargo test
 | `a_finished_project_is_rendered_and_exported_for_review` | 渲染、导出审图用的文件夹；拿官方四层板跑会超过一次 8 MiB（#365、#446） |
 | `one_page_of_several_is_drawn_on` | 多页工程只画一页（#375）；`NEXTEDA_EDA_PROJECT` 换成多页的，`NEXTEDA_EDA_PAGE` 写页名 |
 | `parts_are_found_in_the_library` | 查料，不开工程 |
-| `the_reviewed_api_is_the_one_on_file` | 4.1.123 上接口和存的基线逐项一致；别的版本不比 |
+| `the_reviewed_api_is_the_one_on_file` | 4.1.123 上接口和存的基线逐项一致；别的版本不比，4.1.148 会列出变了的 6 个 |
 
 - 超长回答分段取、超长文字来回不坏：`cargo test --locked -p nexteda-eda-jlceda --lib session -- --include-ignored --nocapture`。
 - `NEXTEDA_KEEP=<目录>` 把渲染图和导出文件留一份出来看。

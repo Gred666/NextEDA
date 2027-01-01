@@ -413,7 +413,7 @@ fn the_self_test_uses_the_tools_and_leaves_the_project_as_it_was() -> Result<()>
     let on_it = changed.on_project(json!({}));
     let tried = upgraded.ok("jlceda_self_test", &on_it)?;
     assert_eq!(states(&tried.said)[0], "api fails");
-    // A call may run 200 programs, and the comparison took 118 of them.
+    // A call may run 200 programs, and the comparison took 119 of them.
     assert!(
         states(&tried.said)[1..]
             .iter()

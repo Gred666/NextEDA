@@ -10,7 +10,7 @@ const run = (code, eda, args) => new AsyncFunction('eda', '__NEXTEDA_ARGS__', co
 const target = {projectId:'p', schematicName:'S', pageName:'P1', page:'page', pcb:'pcb'};
 const ok = value => ({ok:true, value});
 
-function editor(calls = []) {
+function editor(calls = [], placed = [{pinNumber:'2', x:20, y:0}, {pinNumber:'1', x:-20, y:0}]) {
   const parts = new Map([['old', {primitiveId:'old', designator:'C1',
     pins:[{pinId:'old-1', pinNumber:'1'}, {pinId:'old-2', pinNumber:'2'}],
     properties:{Value:'1uF', Note:'keep', Designator:'C1', 'Unique ID':'u', Footprint:'f', 'Supplier Part':'C1'}}]]);
@@ -21,13 +21,12 @@ function editor(calls = []) {
     sch_Document:{waitForAllDocsConsistent:async () => ({ok:true}), save:log('save', () => true)},
     sch_SourceDocument:{waitForPersistReady:async () => ok({pendingDocs:[]})},
     sch_SourcePrimitiveComponent:{
-      add:log('add', o => { parts.set('new', {primitiveId:'new', designator:o.designator}); return ok(parts.get('new')); }),
+      add:log('add', o => { parts.set('new', {primitiveId:'new', designator:o.designator, pins:placed}); return ok(parts.get('new')); }),
       addNetFlag:log('addNetFlag', () => ok({primitiveId:'flag'})),
-      get:async o => ok([...parts.values()].find(p => p.designator === o.designator)),
+      get:async o => ok([...parts.values()].find(p => p.designator === o.designator || p.primitiveId === o.primitiveId)),
       update:log('update', () => ok({})),
     },
     sch_SourcePin:{
-      getGeometry:async () => ok([{pinNumber:'2', x:20, y:0}, {pinNumber:'1', x:-20, y:0}]),
       setNoConnect:log('setNoConnect', () => ok({})),
     },
     sch_SourcePrimitiveWire:{add:log('wire', o => ok({primitiveId:'w', net:o.net ?? ''}))},
@@ -81,8 +80,8 @@ test('draw reaches every unit of a part by its ID', async () => {
 
 test('draw stops at the first answer that is not the plan', async () => {
   const cases = [
-    [e => { e.sch_SourcePin.getGeometry = async () => ok([{pinNumber:'1', x:-20, y:0}, {pinNumber:'2', x:25, y:0}]); }, /pins of R1 are not where planned/],
-    [e => { e.sch_SourcePin.getGeometry = async () => ok([{pinNumber:'1', x:-20, y:0}]); }, /pins of R1/],
+    [e => { Object.assign(e, editor([], [{pinNumber:'1', x:-20, y:0}, {pinNumber:'2', x:25, y:0}])); }, /pins of R1 are not where planned/],
+    [e => { Object.assign(e, editor([], [{pinNumber:'1', x:-20, y:0}])); }, /pins of R1/],
     [e => { e.sch_SourcePrimitiveComponent.add = async () => ok({primitiveId:'new', designator:'R1?'}); }, /placed R1\? instead of R1/],
     [e => { e.sch_SourcePrimitiveWire.add = async o => ok({primitiveId:'w', net:(o.net ?? '') + '1'}); }, /wire of A was named A1/],
     [e => { e.sch_SourcePrimitiveComponent.addNetFlag = async () => ({ok:false, error:{code:'X'}}); }, /"code":"X"/],
@@ -120,7 +119,7 @@ test('resolve answers every number and never guesses a part', async () => {
 
 test('target needs a page name only when the board has several pages', async () => {
   const project = pages => ({
-    sys_Environment:{getEditorCurrentVersion:() => '4', isHalfOfflineMode:() => true},
+    sys_Environment:{getEditorCurrentVersion:() => '4', isHalfOfflineMode:() => true, getUserInfo:() => ({uuid:'u'})},
     dmt_Project:{waitForReady:async () => true, getCurrentProjectInfo:async () => ({uuid:'p', friendlyName:'n'})},
     dmt_Schematic:{getAllSchematicsInfo:async () => [{uuid:'s', name:'S', parentBoardName:'B', page:pages.map(name => ({name, uuid:'u' + name}))}]},
     dmt_Pcb:{getAllPcbsInfo:async () => [{uuid:'pcb', parentBoardName:'B'}]},

@@ -24,7 +24,7 @@ for (const change of changes) {
     }
     const x=edge+PART_GAP_SCH_UNITS-bounds.minX, y=ROW_Y_SCH_UNITS;
     const added=inner(await eda.sch_SourcePrimitiveComponent.add({...identity,libraryUuid:device.libraryUuid,name:device.name,x,y,designator}));
-    const placed=await part(added.primitiveId);
+    const placed=await part(added.primitiveId,device.symbol);
     check(added.designator===designator && placed.supplier_part===supplier_part && placed.x===x && placed.y===y, "placement mismatch");
     parts[designator]=placed;
   } else if (change.kind==="Connect") {

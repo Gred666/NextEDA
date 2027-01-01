@@ -150,15 +150,23 @@ pub(crate) fn read_failure(operation: AdapterOperation, error: anyhow::Error) ->
     error.context(AdapterError::Failed(cause))
 }
 
+/// 4.1.148 opens no project without an account.
+const SIGNED_OUT: &str = "嘉立创EDA 没有登录账号，这一步做不了。请打开嘉立创EDA 登录，开着它再试一次";
+
 fn decode(code: Option<i32>, stdout: &str, stderr: &str) -> Result<Value> {
     let body: Value = serde_json::from_str(stdout)
         .with_context(|| format!("invalid CLI JSON (exit {code:?}): {stderr}"))?;
     if code != Some(0) || body["ok"] != true {
         let error = &body["error"];
+        let signed_out = (error["message"].as_str()).is_some_and(|said| said.contains("尚未登录"));
         return Err(CliRejection {
             code: token(&error["code"]).unwrap_or_else(|| "UNKNOWN".into()),
             execution_state: token(&error["cause"]["executionState"]),
-            detail: format!("CLI exit {code:?}: {error} {stderr}"),
+            detail: if signed_out {
+                SIGNED_OUT.to_owned()
+            } else {
+                format!("CLI exit {code:?}: {error} {stderr}")
+            },
         }
         .into());
     }
@@ -469,6 +477,12 @@ mod tests {
             decode(Some(0), r#"{"ok":true,"value":false}"#, "").unwrap(),
             false
         );
+    }
+    #[test]
+    fn an_editor_without_an_account_says_what_to_do() {
+        let body = r#"{"ok":false,"error":{"cause":{"name":"Error"},"code":"EXECUTION_ERROR","message":"尚未登录，请登录后再试"}}"#;
+        let error = decode(Some(1), body, "EXECUTION_ERROR").unwrap_err();
+        assert_eq!(format!("{error:#}"), SIGNED_OUT);
     }
     #[test]
     fn reject_by_operation_not_by_exit_status_or_error_text() {

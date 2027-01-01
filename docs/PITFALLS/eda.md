@@ -81,6 +81,34 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 
 没有测试守：真的编辑器服务不自己退出，要装着嘉立创 EDA 的机器；`node scripts/live-jlceda.mjs` 最后一步会看它还在不在。
 
+## 工程编号跟着文件夹走（2027-01-01）
+
+Windows `4.1.148.7025a4ca` 实测：文件夹工程的 `projectId` 就是这个文件夹的完整路径（反斜杠）的 SHA-256，三个不同位置的副本都对得上。宿主每次调用都把工作副本抄到一个新位置，所以同一份没改过的工程，每次的 `projectId` 都不一样。
+
+- 它只能在同一次调用里用来认工程，不能拿来比两次调用，也不能算进要比对的摘要。`jlceda_read_board` 的 `digest` 原来算进去了，工程没动也会变；测试用的假命令行给的是固定编号，所以没测出来。
+- 图页、原理图、PCB 的编号写在工程文件里，换位置不变。
+
+守它的测试：`plugins/eda-jlceda/src/observation.rs` 的 `a_digest_is_of_documents_revision_build_and_content_wherever_the_folder_is`
+
+## 刚开的会话还不知道谁登录了（2027-01-01）
+
+Windows `4.1.148.7025a4ca` 半离线实测。命令行开的隐藏会话，能跑脚本以后 0.5–0.9 秒才载入登录的用户。在那之前 `getUserInfo()` 是空的 `{}`，打开工程报 `EXECUTION_ERROR`「尚未登录，请登录后再试」，和真没登录时一字不差；`lceda-pro auth status` 这时也说已登录。按编号查料、读符号不受影响。
+
+- `target.js` 打开工程前先等 `getUserInfo()` 有 `uuid`，最多 5 秒；等不到就让编辑器自己说。真没登录时，报的话由 `process.rs` 换成「请打开嘉立创EDA 登录」。
+- 手工试的时候中间多问一句 `auth status`，就正好拖过去了，每次都成功，看起来像偶发。要在出错的那一刻记下会话开了多久、`getUserInfo()` 是什么，才看得出来。
+- 关掉嘉立创的窗口以后，`auth status` 回到 `logged_out`（2027-01-01 见过一次）。跑真机测试时开着它。
+
+守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `target.js waits until the session knows who is signed in, and takes only the version it was told`；`plugins/eda-jlceda/src/process.rs` 的 `an_editor_without_an_account_says_what_to_do`
+
+## 没有外框的符号，引脚几何是空的（2027-01-01）
+
+Windows `4.1.148.7025a4ca` 实测：`SCH_SourcePin.getGeometry` 对 `C45783`（22 µF 电容）、`C2286`（LED）回 `ok`，列表却是空的，等多久都一样。接口说明里有一句「符号缺少本体包围盒时返回空列表」，这两个符号只画了线条。用例 1 在 4.1.128 上画成过，所以是新版才这样。板上只要有这种料，读板、放件、画图全都停下。
+
+- 用例 1 的 16 种料各放 8 个方向对过：`SCH_SourcePrimitiveComponent.get` 里的引脚位置和 `getGeometry` 一处不差，这两种料也有。`LIB_Symbol.getGeometry` 对这两个符号给得出外框和朝向，按器件的旋转、镜像换算后，和 `getGeometry` 给别的料的一致（只差小数尾差）。`common.js` 在空列表时这样补。
+- 不用画布的 `getPrimitivesBBox` 代替外框：它多出半条线宽，`C318884` 的还上下颠倒。
+
+守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `a part whose symbol has no outline still has its pins`
+
 ## 会话开着时别动工作副本目录
 
 #232，Windows `4.1.128.eafc08c8` 实测，用官方 4 层参考板的临时副本：

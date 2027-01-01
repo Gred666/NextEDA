@@ -25,9 +25,15 @@ impl Adapter<'_> {
 
 impl Observation {
     fn new(target: &Value, revision: String, build: &str, raw: Value) -> Result<Self> {
+        // The editor's ID of a project is the hash of its folder's path, and every call gets a copy
+        // in a folder of its own.
+        let mut documents = target.clone();
+        if let Some(target) = documents.as_object_mut() {
+            target.remove("projectId");
+        }
         let digest = nexteda_plugin_sdk::canonical_sha256(&(
             "jlceda.read.v1",
-            target,
+            documents,
             &revision,
             build,
             &raw,
@@ -64,7 +70,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_digest_tells_target_revision_build_and_content_apart() {
+    fn a_digest_is_of_documents_revision_build_and_content_wherever_the_folder_is() {
         let target = json!({"projectId":"private-project", "page":"p1", "pcb":"pcb1"});
         let raw = json!({"parts":{}, "placements":{}});
         let digest = |target: &Value, revision: &str, build: &str, raw: &Value| {
@@ -75,7 +81,9 @@ mod tests {
         for key in ["projectId", "page", "pcb"] {
             let mut other = target.clone();
             other[key] = json!("different");
-            assert_ne!(digest(&other, "r1", "build", &raw).unwrap(), base);
+            // A copy of the project elsewhere reads the same.
+            let same = digest(&other, "r1", "build", &raw).unwrap() == base;
+            assert_eq!(same, key == "projectId");
             other[key] = Value::Null;
             assert!(digest(&other, "r1", "build", &raw).is_err());
         }
