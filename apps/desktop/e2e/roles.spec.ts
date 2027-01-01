@@ -201,7 +201,7 @@ test("角色文件写错了：输入框上面说清哪个文件、怎么改；�
   await expect(problems).toContainText("你自己的角色「热设计」没有用上（热设计.md）：");
   await expect(problems).toContainText("description");
   await expect(problems).toContainText("项目里的角色「电源」没有用上（电源.md）：");
-  await expect(problems).toContainText("改好后重新打开项目才生效");
+  await expect(problems).toContainText("改好后重新启动应用就会生效");
   const shots = process.env.NEXTEDA_SCREENSHOTS;
   if (shots)
     await page.emulateMedia({ colorScheme: process.env.NEXTEDA_SCHEME === "dark" ? "dark" : "light" });

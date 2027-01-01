@@ -105,6 +105,8 @@ export interface ChatState {
   shop: ShopState | null;
   /** 角色文件哪里有问题 */
   roleProblems: RoleProblem[];
+  /** 现在这个助手进程里，「看不了图」已经说到几张 */
+  imagesSaid: Readonly<Record<string, number>>;
   /** 导出交付包的进度和结果（最近一次） */
   exportStatus: ExportStatus | null;
 }
@@ -148,6 +150,7 @@ export const initialChatState: ChatState = {
   authorizeError: null,
   shop: null,
   roleProblems: [],
+  imagesSaid: {},
   exportStatus: null,
 };
 
@@ -214,7 +217,7 @@ function exportLost(status: ExportStatus | null): ExportStatus | null {
 function onWorker(before: ChatState, worker: WorkerState): ChatState {
   if (worker.phase === "ready") return { ...before, worker };
   // 插件页、角色文件是旧进程读的，新进程要重新读
-  const state = { ...before, shop: null, roleProblems: [] };
+  const state = { ...before, shop: null, roleProblems: [], imagesSaid: {} };
   // 「正在启动」只在换新进程时出现（打开项目、信任、改设置、手动重启）：旧进程连同它手里的一轮都没了
   const hasPending = state.items.some(
     (i) => i.kind === "agent" && i.parts.some((p) => p.type === "decision" && p.state === "pending"),
@@ -316,9 +319,12 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
   }
   // 界面还没用到的消息只忽略，别当成对话事件处理
   if (message.type !== "turn/event" && message.type !== "turn/signal") return state;
-  const line = message.type === "turn/signal" ? signalLine(message.signal) : undefined;
-  if (message.type === "turn/signal" && (!line || alreadySaid(state.items, message.signal, line)))
-    return state;
+  const signal = message.type === "turn/signal" ? message.signal : undefined;
+  const line = signal && signalLine(signal);
+  if (signal && !line) return state;
+  const images = signal?.kind === "images_withheld" ? imagesKey(message.turnId, signal) : undefined;
+  // 图还在历史里，后面每次请求都会再报一次同样的张数，说一次就够；多了才是有新的
+  if (images && images.count <= (state.imagesSaid[images.key] ?? 0)) return state;
   const current = state.items.find((i) => i.kind === "agent" && i.id === message.turnId);
   // 这一轮已经有结局（比如 Worker 崩溃把它标成了失败）：按帧合并的队列里滞后的事件不能让它复活
   if (current && current.kind === "agent" && current.status !== "streaming") return state;
@@ -348,6 +354,12 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
         : i,
     ),
     activeTurnId: state.activeTurnId ?? message.turnId,
+    // 整理掉了旧图，张数从头数：后面的图就算不比原来多，也是新的
+    imagesSaid: images
+      ? { ...state.imagesSaid, [images.key]: images.count }
+      : line === FOLD_LINE
+        ? {}
+        : state.imagesSaid,
   };
 }
 
@@ -367,9 +379,11 @@ function signalLine(signal: TurnSignal): NoticeLine | undefined {
         `${lead ? "" : "子助手用的"}「${signal.model}」看不了图，有 ${signal.count} 张图没发给它。要它看图，在设置里换一个能看图的模型。`,
       );
     case "optional_fields_dropped":
-      // 别的字段只影响缓存，不影响它怎么想
-      return signal.fields.includes("reasoning_effort")
-        ? notice(`没有把思考强度发给「${signal.model}」：它的服务不接受，用的是它的默认档。`)
+      // 附加项是一起去掉的，分不出它不收的是哪一个。和思考无关的（缓存之类）不用说
+      return signal.fields.some((field) => field === "reasoning_effort" || field === "enable_thinking")
+        ? notice(
+            `「${signal.model}」的服务退回了带附加设置的请求，去掉后才收下。思考强度没有发给它，它按默认档回答。`,
+          )
         : undefined;
     case "context_window_lowered":
       return lead
@@ -380,10 +394,11 @@ function signalLine(signal: TurnSignal): NoticeLine | undefined {
   }
 }
 
-/** 图还在历史里，后面每次请求都会再报一次同样的张数，说一次就够 */
-const alreadySaid = (items: readonly ChatItem[], signal: TurnSignal, line: NoticeLine): boolean =>
-  signal.kind === "images_withheld" &&
-  items.some((i) => i.kind === "agent" && i.parts.some((p) => p.type === "notice" && p.text === line.text));
+/** 主程的历史跨轮都在；子助手每次派出去是一段新的历史，按轮分开数 */
+const imagesKey = (turnId: string, signal: TurnSignal & { kind: "images_withheld" }) => ({
+  key: `${signal.role === "lead" ? "lead" : turnId} ${signal.provider}/${signal.model}`,
+  count: signal.count,
+});
 
 /** 整理发生在请求这一步之前，信号却在回复之后才到：放到这一步的话前面，和重开后的顺序一样 */
 function addFoldLine(item: Extract<ChatItem, { kind: "agent" }>): ChatItem {

@@ -27,7 +27,7 @@ export function RoleProblems({ problems }: { problems: readonly RoleProblem[] })
         </p>
       ))}
       <div className={styles.exportRow}>
-        <p className={styles.exportLine}>{more > 0 ? `还有 ${more} 处。` : ""}改好后重新打开项目才生效。</p>
+        <p className={styles.exportLine}>{more > 0 ? `还有 ${more} 处。` : ""}改好后重新启动应用就会生效。</p>
         <button type="button" className={styles.text} onClick={() => setDismissed(all)}>
           收起
         </button>

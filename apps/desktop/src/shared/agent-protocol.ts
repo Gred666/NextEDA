@@ -465,7 +465,7 @@ export type ServerMessage =
   /** 授权插件没有成功（用户拒绝不算） */
   | { type: "plugin/authorize-failed"; message: string }
   | ({ type: "models" } & ModelsReport)
-  /** 能派哪些角色、哪些角色文件有问题；窗口接上时发，改了文件要重新打开项目才变 */
+  /** 能派哪些角色、哪些角色文件有问题；窗口接上时发，改了文件要换新的助手进程才变 */
   | ({ type: "roles" } & RolesReport)
   /** 助手做出了这个页面画得了的文件 */
   | { type: "page/show"; uri: string; result: PageResult }
