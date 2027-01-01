@@ -737,7 +737,11 @@ impl PluginManager {
         let mut brands = mentioned_vendors(&[&m.name, &m.signature.publisher]);
         brands.retain(|brand| !own.contains(brand));
         card["brands"] = json!(brands);
-        let title = if update { "更新" } else { "加上" };
+        let title = match (older, update) {
+            (Some(_), _) => "退回",
+            (None, true) => "更新",
+            (None, false) => "加上",
+        };
         let mut message = format!(
             "{title}插件「{}」{}？\n{}\n会读：{reads}\n不会：{}\n",
             escape_for_prompt(&m.name),

@@ -3724,7 +3724,7 @@ fn plugin_manager_installs_and_updates_from_a_market() -> Result<()> {
     );
     let message = asked["message"].as_str().context("message")?;
     assert!(
-        message.contains("这是退回旧版本：现在装的是 1.1.0"),
+        message.starts_with("退回插件") && message.contains("这是退回旧版本：现在装的是 1.1.0"),
         "{message}"
     );
     client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
