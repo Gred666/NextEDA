@@ -130,9 +130,12 @@ function Thing({ look, at, gone }: { look: Look; at: Size; gone: boolean }) {
   );
 }
 
+/** 上一回读到的：从对话回到首页时先照它摆，不先空一下再排开 */
+let lastRead: ReadonlyMap<string, Look> = new Map();
+
 /** 每个项目上次画的板子。列表重读一次就重取一次：刚画的要看得到。取齐了一起摆，免得比例来回变 */
 function useLooks(projects: RecentProject[]): ReadonlyMap<string, Look> {
-  const [looks, setLooks] = useState<ReadonlyMap<string, Look>>(new Map());
+  const [looks, setLooks] = useState(lastRead);
   useEffect(() => {
     let current = true;
     const look = async ({ dir }: RecentProject): Promise<[string, Look]> => {
@@ -140,7 +143,11 @@ function useLooks(projects: RecentProject[]): ReadonlyMap<string, Look> {
       if (!svg) return [dir, null];
       return [dir, { src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`, size: sizeOf(svg) }];
     };
-    void Promise.all(projects.map(look)).then((all) => current && setLooks(new Map(all)));
+    void Promise.all(projects.map(look)).then((all) => {
+      if (!current) return;
+      lastRead = new Map(all);
+      setLooks(lastRead);
+    });
     return () => {
       current = false;
     };

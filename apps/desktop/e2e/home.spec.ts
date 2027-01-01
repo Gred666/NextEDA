@@ -222,6 +222,19 @@ test("我的板子：画过的按同一比例摆，点 NextEDA 随时能来，�
   await expect(boards(page)).toHaveCount(0);
   expect(Math.abs((await scrolled()) - before)).toBeLessThan(2);
 
+  // 再去首页：图一上来就在，不先空一下再排开。点下去就查
+  const atOnce = await logo(page).evaluate(async (button) => {
+    (button as unknown as { click(): void }).click();
+    // 界面在这一个微任务里画出来；主进程读文件的回答最快也在下一轮
+    await Promise.resolve();
+    const { document } = globalThis as unknown as {
+      document: { querySelectorAll(selector: string): { length: number } };
+    };
+    return document.querySelectorAll('section[aria-label="我的板子"] img').length;
+  });
+  expect(atOnce).toBe(2);
+  await page.getByRole("button", { name: "回到对话" }).click();
+
   // 点打开着的那块也是回去；在首页说一句话，直接看到回答
   await logo(page).click();
   await tile(page, buck).getByRole("button").click();
