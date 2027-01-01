@@ -118,9 +118,13 @@ const worker = new WorkerSupervisor({
         readOnlyDirs: app.isPackaged ? [dirname(process.resourcesPath)] : [],
       },
     );
+    const boardFile = config.projectDir && projectStore?.boardFile(config.projectDir);
     return utilityProcess.fork(WORKER_PATH, [], {
       serviceName: "NextEDA Agent Worker",
-      env: { ...env, [WORKER_CONFIG_ENV]: JSON.stringify(config) } as Record<string, string>,
+      env: { ...env, [WORKER_CONFIG_ENV]: JSON.stringify({ ...config, boardFile }) } as Record<
+        string,
+        string
+      >,
     });
   },
   newChannel: () => new MessageChannelMain(),

@@ -41,6 +41,8 @@ export interface WorkerConfig {
   /** 覆盖主程厂商的网址（开发和测试指向本机网关） */
   baseUrl?: string;
   projectDir?: string;
+  /** 这个项目画好的板子存在哪，下次打开还看得到。在应用自己的目录里，不进项目 */
+  boardFile?: string;
   /** 没有项目目录或没有信任时只读：不开本机 shell、不落盘，宿主也只读 */
   readonly: boolean;
   /** 看板核对宿主状态的最短间隔（毫秒），默认 5000；测试里调短或调长 */

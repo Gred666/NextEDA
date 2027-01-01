@@ -1625,6 +1625,14 @@ test("PCB 页和外观页：用例 1 的真实生产文件画出来，图层能�
   await button(page, "重新画").click();
   await expect(log(page)).toContainText("再画出板子给我看");
   await app.close();
+
+  // 关掉重开：不用再画，上次的板子还在，也还记得它是改之前的
+  const again = await launch({ NEXTEDA_HOST_BIN: hostWithNode(userData) });
+  const back = stage(again.page).getByRole("tabpanel", { name: "PCB" });
+  await expect(back.locator("svg [data-ref]")).toHaveCount(25, { timeout: 30_000 });
+  await expect(back).toContainText("画完以后工程又改过", { timeout: 30_000 });
+  await shot(again.page, "pcb-reopened");
+  await again.app.close();
 });
 
 /** 打开项目，装着一个只会照格式画板子的插件；`big` 是让它交出来的图 */
