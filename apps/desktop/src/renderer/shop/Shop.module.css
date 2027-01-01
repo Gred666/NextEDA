@@ -1,0 +1,238 @@
+/* 插件页（design/设计.md 14.3，样稿 331-board-first.html 的「插件」）：不套卡片，分组用细线 */
+.shop {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px max(24px, calc((100vw - 1120px) / 2)) 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+}
+
+.shop :is(h1, h2, h3, p, ul) {
+  margin: 0;
+}
+
+.top {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 16px;
+}
+
+.top h1 {
+  font-size: 32px;
+  line-height: 40px;
+  font-weight: 300;
+}
+
+.end {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tabs {
+  display: flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-highest);
+}
+
+.tabs button {
+  height: 28px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  color: var(--color-on-surface-variant);
+  cursor: pointer;
+}
+
+.tabs button[aria-pressed="true"] {
+  background: var(--color-surface-container-lowest);
+  color: var(--color-on-surface);
+  font-weight: 600;
+}
+
+.field {
+  flex: 1 1 auto;
+  min-width: 0;
+  box-sizing: border-box;
+  height: var(--control-height);
+  padding: 0 12px;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-container-lowest);
+  color: var(--color-on-surface);
+  font: inherit;
+}
+
+.end .field {
+  flex: 0 1 220px;
+}
+
+.quiet {
+  color: var(--color-on-surface-variant);
+}
+
+/* 空着也占一行，忙起来下面的东西不跳 */
+.busy {
+  min-height: var(--text-sm-line);
+  color: var(--color-on-surface-variant);
+}
+
+.problem {
+  padding: 8px 12px;
+  border-inline-start: 2px solid var(--color-fail);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.section > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: var(--control-height);
+  border-bottom: 1px solid var(--color-outline-variant);
+  overflow-wrap: anywhere;
+}
+
+.section h2 {
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: var(--color-on-surface-variant);
+}
+
+.list {
+  padding: 0;
+  list-style: none;
+}
+
+.list > li {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--color-outline-variant);
+}
+
+.list > li > div {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.list h3 {
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.button,
+.link {
+  flex: none;
+  height: var(--control-height);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-container-highest);
+  color: var(--color-on-surface);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.link {
+  padding: 0 8px;
+  background: none;
+  color: var(--color-on-surface-variant);
+  font-weight: 400;
+}
+
+.button:hover:enabled,
+.link:hover:enabled {
+  background: color-mix(in srgb, currentColor var(--state-hover), var(--color-surface-container-highest));
+}
+
+.shop button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.adding {
+  display: flex;
+  gap: 8px;
+  max-width: 560px;
+}
+
+/* 开关：开着是墨色，靠圆点的位置也看得出来 */
+.switch {
+  flex: none;
+  width: 38px;
+  height: 22px;
+  padding: 3px;
+  border: 1px solid var(--color-outline);
+  border-radius: 11px;
+  background: none;
+  cursor: pointer;
+}
+
+.switch::before {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--color-outline);
+}
+
+.switch[aria-checked="true"] {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+}
+
+.switch[aria-checked="true"]::before {
+  margin-inline-start: 16px;
+  background: var(--color-on-primary);
+}
+
+.facts {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+}
+
+.fact {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+}
+
+.facts dt {
+  color: var(--color-on-surface-variant);
+}
+
+.facts dd {
+  grid-column: 2;
+  margin: 0;
+  overflow-wrap: anywhere;
+}

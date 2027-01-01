@@ -1,5 +1,6 @@
 // Worker 里一场对话的状态机：收渲染进程的消息、跑一轮、把 Agent 事件翻成端口消息。
 // 只引用运行时的类型（不进产物），所以单测用假 Agent 就能测取消、并发、出错的各种路径。
+
 import {
   type AgentEvent,
   type RetryReason,
@@ -22,6 +23,7 @@ import type {
   TurnSignal,
   UnfinishedTurn,
 } from "../shared/agent-protocol";
+import type { ShopAction } from "../shared/plugin-shop";
 import { effortNotice } from "./effort-text";
 
 /** 主程的角色名；子 Agent 的文字是它们的内部工作，不进主对话 */
@@ -48,6 +50,8 @@ export type DecisionAnswer = { approved: boolean; reason?: string };
 /** 不属于对话的操作：渲染进程点了按钮，由 Worker 里管宿主的那部分去做 */
 export interface SessionActions {
   authorizePlugin?(pluginId: string): void;
+  shop?(action: ShopAction): void;
+  answerShop?(id: string, approved: boolean): void;
   openPage?(uri: string): void;
   callFromPage?(call: PageCall): void;
 }
@@ -212,6 +216,10 @@ export class AgentSession {
       this.actions.openPage?.(message.uri);
     } else if (message.type === "page/call") {
       this.actions.callFromPage?.(message);
+    } else if (message.type === "shop/do") {
+      this.actions.shop?.(message.action);
+    } else if (message.type === "shop/answer") {
+      this.actions.answerShop?.(message.id, message.approved);
     } else if (message.type === "decision/answer") {
       const pending = this.decisions.get(message.id);
       if (!pending) return;

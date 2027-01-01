@@ -36,6 +36,7 @@
 }
 
 .open,
+.plugins,
 .settings {
   flex: none;
   border: 0;
@@ -52,9 +53,19 @@
   color: var(--color-on-surface);
 }
 
-/* 设置靠右，紧挨着系统的窗口按钮 */
-.settings {
+/* 插件和设置靠右，紧挨着系统的窗口按钮 */
+.plugins {
   margin-inline-start: auto;
+  height: 28px;
+  padding: 0 8px;
+}
+
+.plugins[aria-pressed="true"] {
+  color: var(--color-on-surface);
+  font-weight: 600;
+}
+
+.settings {
   width: var(--control-height);
   height: var(--control-height);
   display: inline-flex;
@@ -63,6 +74,7 @@
 }
 
 .open:hover,
+.plugins:hover,
 .settings:hover {
   background: color-mix(in srgb, currentColor var(--state-hover), transparent);
 }
@@ -72,6 +84,10 @@
   min-height: 0;
   display: grid;
   grid-template-rows: minmax(0, 1fr);
+}
+
+.workspace[hidden] {
+  display: none;
 }
 
 .solo {

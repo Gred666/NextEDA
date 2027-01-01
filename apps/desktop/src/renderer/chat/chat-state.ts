@@ -1,4 +1,5 @@
 // 对话栏的状态：一个纯函数 reducer，端口来的消息和用户操作都从这里过。不碰 DOM，好单测。
+
 import type {
   ChatBoard,
   DecisionRequest,
@@ -14,6 +15,7 @@ import type {
   UnfinishedTurn,
   WorkerState,
 } from "../../shared/agent-protocol";
+import type { ShopState } from "../../shared/plugin-shop";
 
 export type AgentPart =
   | { type: "text"; text: string }
@@ -96,6 +98,8 @@ export interface ChatState {
   shown: { pages: Record<string, PageResult>; latest: string | null };
   /** 授权插件没成功的原因；再点一次授权就清掉 */
   authorizeError: string | null;
+  /** 插件页；没打开过是 null */
+  shop: ShopState | null;
   /** 导出交付包的进度和结果（最近一次） */
   exportStatus: ExportStatus | null;
 }
@@ -129,6 +133,7 @@ export const initialChatState: ChatState = {
   parts: null,
   shown: NOTHING_SHOWN,
   authorizeError: null,
+  shop: null,
   exportStatus: null,
 };
 
@@ -192,8 +197,10 @@ function exportLost(status: ExportStatus | null): ExportStatus | null {
     : status;
 }
 
-function onWorker(state: ChatState, worker: WorkerState): ChatState {
-  if (worker.phase === "ready") return { ...state, worker };
+function onWorker(before: ChatState, worker: WorkerState): ChatState {
+  if (worker.phase === "ready") return { ...before, worker };
+  // 插件页是旧进程手里的，新进程要重新读
+  const state = { ...before, shop: null };
   // 「正在启动」只在换新进程时出现（打开项目、信任、改设置、手动重启）：旧进程连同它手里的一轮都没了
   const hasPending = state.items.some(
     (i) => i.kind === "agent" && i.parts.some((p) => p.type === "decision" && p.state === "pending"),
@@ -266,6 +273,7 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
       shown: { pages: { ...state.shown.pages, [message.uri]: message.result }, latest: message.uri },
     };
   if (message.type === "plugin/authorize-failed") return { ...state, authorizeError: message.message };
+  if (message.type === "shop") return { ...state, shop: message.state };
   if (message.type === "export") return { ...state, exportStatus: message.status };
   if (message.type === "decision/request") return onDecisionRequest(state, message);
   if (message.type === "decision/closed")

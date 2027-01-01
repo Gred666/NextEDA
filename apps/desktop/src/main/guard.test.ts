@@ -126,6 +126,15 @@ describe("端口消息", () => {
     expect(parseClientMessage({ ...read, resource: "x".repeat(2049) })).toBeUndefined();
   });
 
+  it("插件页的动作和回答：格式不对的丢掉", () => {
+    const load = { type: "shop/do", action: { do: "load" } };
+    expect(parseClientMessage({ ...load, x: 1 })).toEqual(load);
+    expect(parseClientMessage({ type: "shop/do", action: { do: "uninstall", id: "../x" } })).toBeUndefined();
+    const answer = { type: "shop/answer", id: "1", approved: true };
+    expect(parseClientMessage(answer)).toEqual(answer);
+    expect(parseClientMessage({ ...answer, approved: "是" })).toBeUndefined();
+  });
+
   it("输入正好到上限放行，超一个字或全是空白退回并带原因", () => {
     expect(
       parseClientMessage({ type: "turn/start", turnId: "t", input: "字".repeat(MAX_INPUT_CHARS) }),
