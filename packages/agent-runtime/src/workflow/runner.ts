@@ -4,7 +4,7 @@
  * subagent with a clean context, under the same policy, guard and host confirmations as any other.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { type AgentEvent, runSubAgent, type SubAgentRunOptions, subagentTarget } from "../agent.js";
+import type { AgentEvent } from "../agent-events.js";
 import type { HostMcpGateway } from "../mcp-client.js";
 import type { ProviderRegistry } from "../models/registry.js";
 import type { ModelRouter } from "../models/router.js";
@@ -13,6 +13,7 @@ import type { AgentProfile, AgentProfileRegistry } from "../profiles.js";
 import { createRedactor, type Redactor, secretValues } from "../redact.js";
 import type { ReviewSubmission } from "../review.js";
 import { LinkedRunFiles, ownRunLinks } from "../run-images.js";
+import { runSubAgent, type SubAgentRunOptions, subagentTarget } from "../sub-agent.js";
 import { READ_TOOL_OUTPUT_TOOL_NAME, ToolOutputGate } from "../tool-output.js";
 import { errorText, findWorkflows, type WorkflowFile, workflowNamed } from "./discover.js";
 import {

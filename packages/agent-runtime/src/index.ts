@@ -1,20 +1,5 @@
-export {
-  type AgentEvent,
-  type ContextStatus,
-  DELEGATE_SUBAGENT_TOOL_NAME,
-  type IndependentReviewOptions,
-  type LeadAgentOptions,
-  LeadEngineerAgent,
-  LOCAL_EXEC_TOOL_NAME,
-  type RunTurnOptions,
-  repeatedFailureReply,
-  runIndependentReview,
-  runSubAgent,
-  runToolStep,
-  type SubAgentRunOptions,
-  stepLimitReply,
-  type ToolEventCall,
-} from "./agent.js";
+export { type LeadAgentOptions, LeadEngineerAgent, type RunTurnOptions } from "./agent.js";
+export type { AgentEvent, ContextStatus, ToolEventCall } from "./agent-events.js";
 export {
   type CompactionOptions,
   type CompactionResult,
@@ -35,6 +20,7 @@ export {
   resolveContainedCwd,
 } from "./exec.js";
 export { imageRelativePath, MAX_TOOL_IMAGE_BYTES } from "./images.js";
+export { repeatedFailureReply, stepLimitReply } from "./loop-parts.js";
 export {
   HOST_CONFIRMATION_TIMEOUT_MS,
   type HostCallOptions,
@@ -168,6 +154,7 @@ export type {
   WireApi,
 } from "./models/types.js";
 export { type VendorFamily, vendorFamily } from "./models/vendors.js";
+export { DELEGATE_SUBAGENT_TOOL_NAME, LOCAL_EXEC_TOOL_NAME } from "./own-tools.js";
 export { buildPackCatalog, type PackCatalogOptions } from "./pack-catalog.js";
 export {
   DEFAULT_PINNED_FILES,
@@ -227,6 +214,12 @@ export {
   type TranscriptEntry,
 } from "./session.js";
 export {
+  type IndependentReviewOptions,
+  runIndependentReview,
+  runSubAgent,
+  type SubAgentRunOptions,
+} from "./sub-agent.js";
+export {
   estimateToolsTokens,
   type ProgressiveToolsOptions,
   SEARCH_TOOLS_SPEC,
@@ -251,6 +244,7 @@ export {
   TOOL_SCRIPT_TOOL_NAME,
   type ToolScriptLimits,
 } from "./tool-script.js";
+export { runToolStep } from "./tool-step.js";
 export {
   type LedgerRecord,
   readTurns,
