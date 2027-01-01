@@ -52,6 +52,29 @@ export function frameBox(box: Box, view: Size, fill: number, most = MAX_SCALE): 
   };
 }
 
+/** 浮在画布上的改前改后和缩放按钮占掉的地方，对准器件时让开（和样式表里的位置一致） */
+function insets(view: Size, toggled: boolean): { top: number; bottom: number } {
+  return view.width <= 520 ? { top: 92, bottom: 8 } : { top: toggled ? 48 : 8, bottom: 48 };
+}
+
+/** 把图坐标里的框摆进没被按钮占掉的那一块。`toggled`：上方浮着切换按钮；`card`：底下浮着的东西有多高 */
+export function aimAt(
+  box: Box,
+  viewBox: Box,
+  view: Size,
+  {
+    fill,
+    most,
+    toggled,
+    card = 0,
+  }: { fill: number; most?: number | undefined; toggled: boolean; card?: number },
+): Camera {
+  const { top, bottom } = insets(view, toggled);
+  const free = { width: view.width, height: view.height - top - bottom - card };
+  const cam = frameBox(toView(box, viewBox, view), free, fill, most);
+  return cam === HOME ? HOME : { ...cam, y: cam.y + top };
+}
+
 export function union(boxes: readonly Box[]): Box | null {
   if (boxes.length === 0) return null;
   let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
