@@ -28,8 +28,12 @@ function lastUserText(body: Gateway["requests"][number]["body"]): string {
   const last = [...body.messages].reverse().find((m) => m.role === "user");
   const content = last?.content;
   if (typeof content === "string") return content;
+  // 项目文档改了，运行时会在同一条消息后面另附一段说明；那不是用户说的
   return Array.isArray(content)
-    ? content.map((b: { type?: string; text?: string }) => (b.type === "text" ? b.text : "")).join("")
+    ? content
+        .map((b: { type?: string; text?: string }) => (b.type === "text" ? (b.text ?? "") : ""))
+        .filter((text) => !text.startsWith("[contract_update "))
+        .join("")
     : "";
 }
 
