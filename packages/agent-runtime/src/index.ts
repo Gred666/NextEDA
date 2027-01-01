@@ -125,9 +125,11 @@ export {
   isAbortError,
   isOutOfCredit,
   isRetryableProviderError,
+  isTooBigToLoad,
   type RetryPolicy,
   type RetryReason,
   retryDelayMs,
+  retryReason,
 } from "./models/retry.js";
 export {
   type AgentRole,

@@ -26,6 +26,7 @@ import {
   type WaitLimits,
   type WireApi,
 } from "../src/index.js";
+import { isOutOfCredit } from "../src/models/retry.js";
 import { isLocalEndpoint } from "../src/models/stall.js";
 
 // How long the model is waited for, and when a failed request is sent again. Every wire goes through the
@@ -253,17 +254,25 @@ interface Dispatcher {
   dispatch: (options: object, handler: unknown) => boolean;
 }
 /** The dispatcher of this process, which `fetch` and a proxy setting go through. */
-function useDispatcher(wrap: (usual: Dispatcher) => Dispatcher["dispatch"]) {
+function useDispatcher(wrap: ((usual: Dispatcher) => Dispatcher["dispatch"]) | undefined) {
   const key = Symbol.for("undici.globalDispatcher.1");
   // Node loads its undici on first use.
   new Headers();
-  const holder = globalThis as unknown as Record<symbol, Dispatcher>;
+  const holder = globalThis as unknown as Record<symbol, Dispatcher | undefined>;
   const usual = holder[key] as Dispatcher;
-  holder[key] = { dispatch: wrap(usual) };
+  holder[key] = wrap && { dispatch: wrap(usual) };
   cleanups.push(() => {
     holder[key] = usual;
   });
 }
+
+it("fails at once when the process has no dispatcher, instead of waiting for the limit", async () => {
+  const { baseUrl } = await serve(reply());
+  useDispatcher(undefined);
+  const error = await send(CHAT, baseUrl, { localMs: 2_000 }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(Error);
+  expect(error).not.toBeInstanceOf(ModelStalledError);
+});
 
 describe("which limit applies", () => {
   it.each([
@@ -369,6 +378,15 @@ describe("trying again", () => {
     ["a connection dropped inside the reply, before any text", cut, "connection"],
     ["a stream that just ends", endsEarly, "connection"],
     ["an error inside the stream", failsInStream, "server_error"],
+    [
+      "a limit per minute that links to the billing page",
+      fail(
+        429,
+        {},
+        { message: "Rate limit reached. Add a payment method at https://a.test/account/billing." },
+      ),
+      "rate_limit",
+    ],
   ])("%s", async (_, first, reason) => {
     const { state, baseUrl } = await serve(first, reply());
     const l = lead(baseUrl);
@@ -377,13 +395,42 @@ describe("trying again", () => {
     expect(l.waits()).toMatchObject([{ reason }]);
   });
 
-  it.each<[string, Answer]>([
+  it.each([
+    ["a proxy that does not get through", "UND_ERR_ABORTED"],
+    ["a connection the system ended", "ECONNABORTED"],
+    ["a network that is down", "ENETDOWN"],
+    ["a host that is down", "EHOSTDOWN"],
+  ])("%s", async (_, code) => {
+    const { state, baseUrl } = await serve(reply());
+    let asked = 0;
+    useDispatcher((usual) => (options, handler) => {
+      if (++asked > 1) return usual.dispatch(options, handler);
+      // As deep below "Connection error." as undici's ProxyAgent puts it.
+      throw new Error("Request was cancelled.", { cause: Object.assign(new Error("refused"), { code }) });
+    });
+    const l = lead(baseUrl);
+    await l.run();
+    expect(state.hits).toBe(1);
+    expect(l.waits()).toMatchObject([{ reason: "connection" }]);
+  });
+
+  const usedUpDay = {
+    message: "You exceeded your current quota, please check your plan and billing details.",
+    details: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }, { retryDelay: "1s" }],
+  };
+  it.each<[string, Answer, WireApi?]>([
     ["401", fail(401)],
     ["x-should-retry: false", fail(500, { "x-should-retry": "false" })],
     ["an account out of money", fail(429, {}, { message: "You exceeded your current quota" })],
-  ])("not after %s", async (_, answer) => {
+    ["a used-up day, though Gemini names a pause", fail(429, {}, usedUpDay), "gemini-generate-content"],
+    ["a used-up day of a free model", fail(429, {}, { message: "Limit exceeded: free-models-per-day" })],
+    [
+      "a local model too big for the memory",
+      fail(500, {}, { message: "model requires more system memory (8.0 GiB) than is available (5.2 GiB)" }),
+    ],
+  ])("not after %s", async (_, answer, api = CHAT) => {
     const { state, baseUrl } = await serve(answer);
-    const l = lead(baseUrl);
+    const l = lead(baseUrl, { api });
     await expect(l.run()).rejects.toThrow();
     expect(state.hits).toBe(1);
     expect(l.waits()).toEqual([]);
@@ -433,6 +480,14 @@ describe("trying again", () => {
     [
       "Gemini's RetryInfo, though the words are those of a used-up quota",
       fail(429, {}, { message: "You exceeded your current quota", details: [{ retryDelay: "1s" }] }),
+    ],
+    [
+      "Gemini's RetryInfo in an answer that is not marked as JSON, which the SDK quotes as text",
+      fail(
+        429,
+        { "content-type": "text/event-stream" },
+        { message: "You exceeded your current quota", details: [{ retryDelay: "1s" }] },
+      ),
     ],
   ])("waits as long as %s says", async (_, busy) => {
     const api = "gemini-generate-content";
@@ -564,6 +619,30 @@ describe("trying again", () => {
     expect(state.hits).toBe(3);
     expect(l.waits()).toMatchObject([{ reason: "overloaded" }]);
   });
+});
+
+describe("what the vendors write when the account is used up", () => {
+  it.each([
+    "Your credit balance is too low to access the Anthropic API.",
+    "You have reached your specified API usage limits.",
+    "You exceeded your current quota, please check your plan and billing details.",
+    "Insufficient Balance",
+    "insufficient_user_quota",
+    "Sorry, your account balance is insufficient",
+    "The free tier of the model has been exhausted.",
+    "Free allocated quota exceeded.",
+    "The postpaid bill is overdue.",
+    "BudgetLimitExceeded",
+    "余额不足或无可用资源包",
+  ])("%s", (message) => expect(isOutOfCredit(new Error(message))).toBe(true));
+
+  it.each([
+    "Rate limit reached. You can increase it at https://platform.openai.com/account/billing.",
+    "Allocated quota exceeded, please increase your quota limit.",
+    "You have insufficient permissions for this operation. Missing scopes: model.request",
+    "Insufficient system resources, please retry later",
+    "Invalid schema for function 'get_billing_info'",
+  ])("not: %s", (message) => expect(isOutOfCredit(new Error(message))).toBe(false));
 });
 
 describe("with a router", () => {

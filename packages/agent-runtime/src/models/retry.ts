@@ -94,10 +94,14 @@ export function retryDelayMs(err: unknown): number | undefined {
   if (told === "false" || (told !== "true" && !isRetryableProviderError(err))) return undefined;
   // Another model may answer these (`ModelRouter`); the same one has had its time, or is not running.
   const codes = codesOf(err);
-  if (codes.includes("MODEL_STALLED") || codes.includes("ECONNREFUSED")) return undefined;
+  if (codes.includes("MODEL_STALLED") || codes.includes("ECONNREFUSED") || isTooBigToLoad(err))
+    return undefined;
   // Gemini writes a per-minute limit in the words of a used-up quota; the pause it names tells them apart.
-  return askedDelayMs(err) ?? (isOutOfCredit(err) ? undefined : 0);
+  return askedDelayMs(err) ?? (isOutOfCredit(err) || PER_DAY.test(textOf(err)) ? undefined : 0);
 }
+
+/** In a limit's name or words, as in `free-models-per-day` and Gemini's `GenerateRequestsPerDay…`. */
+const PER_DAY = /per.?day/i;
 
 function askedDelayMs(err: unknown): number | undefined {
   const ms = Number.parseFloat(headerOf(err, "retry-after-ms") ?? "");
@@ -107,8 +111,10 @@ function askedDelayMs(err: unknown): number | undefined {
     const wait = Number.isFinite(Number(after)) ? Number(after) * 1000 : Date.parse(after) - Date.now();
     if (Number.isFinite(wait)) return Math.max(0, wait);
   }
-  // Gemini's SDK keeps no headers; its message is the response, with a google.rpc.RetryInfo in it.
-  const info = /"retryDelay":\s*"([\d.]+)s"/.exec(String((err as ProviderError | null)?.message));
+  // Gemini's SDK keeps no headers; its message is the response, with a google.rpc.RetryInfo in it. Quoted once
+  // more when the answer was not marked as JSON. For a used-up day too it names a pause, of a second or so.
+  const message = String((err as ProviderError | null)?.message);
+  const info = PER_DAY.test(message) ? null : /retryDelay\W+([\d.]+)s/.exec(message);
   return info ? Number(info[1]) * 1000 : undefined;
 }
 
@@ -119,16 +125,27 @@ function headerOf(err: unknown, name: string): string | undefined {
 
 /**
  * Whether the account is out of money or quota, by what the vendors write: the status is 402, 429, 403 or 400.
- * Not by the code `insufficient_quota`, which Qwen also gives for tokens per minute.
+ * Not by the code `insufficient_quota`, which Qwen also gives for tokens per minute, nor by a link to the
+ * billing page, which OpenAI and Groq add to a limit per minute.
  */
 export function isOutOfCredit(err: unknown): boolean {
   const { status, code, message = err } = (err ?? {}) as ProviderError;
   return (
     status === 402 ||
-    /insufficient(?!_quota)|credit.balance|billing|exceeded your current quota|(spend|usage).limit|arrearage|in good standing|free.?tier|余额|欠费|使用上限/i.test(
+    /insufficient(?!_quota)[\w ]{0,20}(balance|credit|fund|quota)|balance is insufficient|credit.balance|(?<!\/)\bbilling\b|exceeded your current quota|(spend|usage|budget).?limit|arrearage|overdue|in good standing|free.?(tier|allocated)|余额|欠费|使用上限/i.test(
       `${code} ${message}`,
     )
   );
+}
+
+/** Whether Ollama has not the memory to load the model, which it answers with a 500. */
+export function isTooBigToLoad(err: unknown): boolean {
+  return /requires more system memory|unable to load full model/i.test(textOf(err ?? {}));
+}
+
+/** Why a request failed, when another try may help; the person may have to make it. */
+export function retryReason(err: unknown): RetryReason | undefined {
+  return isRetryableProviderError(err) ? reasonOf(err) : undefined;
 }
 
 function reasonOf(err: unknown): RetryReason {
@@ -155,14 +172,19 @@ const RETRYABLE_CODES = new Set([
   "MODEL_STALLED",
   "ETIMEDOUT",
   "ECONNRESET",
+  "ECONNABORTED",
   "ECONNREFUSED",
   "EPIPE",
   "ENOTFOUND",
   "EAI_AGAIN",
+  "ENETDOWN",
   "ENETUNREACH",
+  "EHOSTDOWN",
   "EHOSTUNREACH",
   "UND_ERR_CONNECT_TIMEOUT",
   "UND_ERR_SOCKET",
+  // The proxy did not get through to the server.
+  "UND_ERR_ABORTED",
 ]);
 
 /** OpenRouter puts the status of an error inside a stream in `code`. */

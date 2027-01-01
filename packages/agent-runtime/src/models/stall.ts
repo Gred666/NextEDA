@@ -62,9 +62,13 @@ export function isLocalEndpoint(baseUrl: string | undefined): boolean {
  */
 export const NO_FETCH_TIMEOUT: object = {
   dispatcher: {
-    dispatch: (options: object, handler: unknown) =>
-      (globalThis as unknown as Record<symbol, { dispatch(o: object, h: unknown): boolean }>)[
+    dispatch(options: object, handler: unknown): boolean {
+      const own = (globalThis as unknown as Record<symbol, { dispatch(o: object, h: unknown): boolean }>)[
         Symbol.for("undici.globalDispatcher.1")
-      ]?.dispatch({ ...options, headersTimeout: 0, bodyTimeout: 0 }, handler),
+      ];
+      // `fetch` would wait for an answer that nobody asked for.
+      if (!own) throw new Error("This Node.js does not show the dispatcher of its fetch.");
+      return own.dispatch({ ...options, headersTimeout: 0, bodyTimeout: 0 }, handler);
+    },
   },
 };
