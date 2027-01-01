@@ -7,49 +7,16 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::Once;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tempfile::{TempDir, tempdir};
+
+mod built_plugins;
 
 const LEGACY: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
 const PLUGIN_ID: &str = "nexteda.experience";
 const QUERY: &str = "nexteda_experience__experience_query";
 const WRITE: &str = "nexteda_experience__experience_write";
-
-static BUILD_PLUGIN: Once = Once::new();
-
-fn build_experience_plugin() {
-    BUILD_PLUGIN.call_once(|| {
-        let mut cargo = Command::new(env!("CARGO"));
-        cargo
-            .args([
-                "build",
-                "--locked",
-                "--workspace",
-                "--bin",
-                "nexteda-experience",
-            ])
-            .current_dir(env!("CARGO_MANIFEST_DIR"));
-        if !cfg!(debug_assertions) {
-            cargo.arg("--release");
-        }
-        assert!(
-            cargo.status().expect("run cargo build").success(),
-            "cannot build nexteda-experience plugin binary"
-        );
-    });
-}
-
-fn experience_plugins_dir(root: &Path) -> Result<PathBuf> {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/experience-library");
-    let target = root.join("plugins/experience-library");
-    fs::create_dir_all(&target)?;
-    for name in ["nexteda-plugin.json", "README.md", "page.html"] {
-        fs::copy(source.join(name), target.join(name))?;
-    }
-    Ok(root.join("plugins"))
-}
 
 fn plugin_db_path(data: &Path) -> PathBuf {
     data.join("plugin-data")
@@ -89,10 +56,10 @@ impl Host {
     /// A host on its own fresh project, sharing the library in `data`, with `nexteda.experience`
     /// hosted and pinned.
     fn start(data: &TempDir, protocol: &str, elicitation: bool) -> Result<Self> {
-        build_experience_plugin();
+        built_plugins::helpers();
         let project = tempdir()?;
         let plugins_holder = tempdir()?;
-        let plugins = experience_plugins_dir(plugins_holder.path())?;
+        let plugins = built_plugins::alone("experience-library", plugins_holder.path());
         // Always pin the plugin first using a pinning session when the caller itself cannot elicit.
         if !elicitation {
             let mut pinner = Self::start_inner(data, &project, &plugins, LEGACY, true)?;
@@ -526,22 +493,16 @@ fn experience_survives_several_hosts_creating_and_writing_at_once() -> Result<()
 
 #[test]
 fn experience_keeps_whole_batches_when_the_host_is_killed_while_writing() -> Result<()> {
-    const ROUNDS: u32 = 30;
     const BATCH: usize = 100;
     let data = tempdir()?;
-    let batch = |name: &str| (0..BATCH).map(|i| part(&format!("{name}-{i}"))).collect();
-    // How long an approved batch takes here, so the kills can be spread across the whole write.
-    let mut first = Host::start(&data, LEGACY, true)?;
-    let started = Instant::now();
-    first.ok(WRITE, record(batch("SEED")))?;
-    let whole = started.elapsed();
-    drop(first);
-    let (mut lost, mut kept) = (0, 0);
-    for round in 0..ROUNDS {
+    Host::start(&data, LEGACY, true)?.ok(WRITE, record(vec![part("SEED")]))?;
+    // Whether an approved batch is in the library when the host is killed `after` the approval.
+    let written = |round: usize, after: Duration| -> Result<bool> {
         let mut host = Host::start(&data, LEGACY, true)?;
+        let parts = (0..BATCH).map(|i| part(&format!("R{round}-{i}"))).collect();
         host.send_request(
             "tools/call",
-            json!({ "name": WRITE, "arguments": record(batch(&format!("R{round}"))) }),
+            json!({ "name": WRITE, "arguments": record(parts) }),
         )?;
         loop {
             let message = host.read()?;
@@ -551,33 +512,41 @@ fn experience_keeps_whole_batches_when_the_host_is_killed_while_writing() -> Res
                 break;
             }
         }
-        std::thread::sleep(whole * round / (ROUNDS - 5));
+        std::thread::sleep(after);
         drop(host);
         let dump = Host::start(&data, LEGACY, true)?.dump()?;
-        let written = dump["parts"]
-            .as_array()
-            .context("parts")?
-            .iter()
-            .filter(|p| {
-                p["mpn"]
-                    .as_str()
-                    .is_some_and(|m| m.starts_with(&format!("R{round}-")))
-            })
-            .count();
-        match written {
-            0 => lost += 1,
-            BATCH => kept += 1,
+        assert_eq!(rows(&dump, "records"), rows(&dump, "parts"));
+        let mine = |p: &&Value| {
+            let mpn = p["mpn"].as_str().unwrap_or_default();
+            mpn.starts_with(&format!("R{round}-"))
+        };
+        match (dump["parts"].as_array().context("parts")?.iter())
+            .filter(mine)
+            .count()
+        {
+            0 => Ok(false),
+            BATCH => Ok(true),
             partial => bail!("round {round}: {partial} of {BATCH} entries survived"),
         }
-        assert_eq!(rows(&dump, "records"), rows(&dump, "parts"));
+    };
+    // First past the write, then ever closer to the moment it happens.
+    let (mut before, mut past) = (Duration::ZERO, Duration::from_millis(100));
+    let mut round = 0;
+    while !written(round, past)? {
+        ensure!(
+            past < Duration::from_secs(60),
+            "never written, even after {past:?}"
+        );
+        (before, past, round) = (past, past * 2, round + 1);
     }
-    ensure!(
-        lost > 0 && kept > 0,
-        "the kills missed the write: {lost} lost, {kept} kept, a batch takes {whole:?}"
-    );
-    eprintln!(
-        "killed {ROUNDS} times (a batch takes {whole:?}): {lost} not written, {kept} written whole"
-    );
+    for round in round + 1..round + 9 {
+        let between = (before + past) / 2;
+        match written(round, between)? {
+            true => past = between,
+            false => before = between,
+        }
+    }
+    eprintln!("an approved batch is written between {before:?} and {past:?} after the approval");
     Ok(())
 }
 
@@ -603,58 +572,6 @@ fn experience_reports_a_damaged_library_and_leaves_it_alone() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn experience_migrates_legacy_database_with_backup_and_row_count_check() -> Result<()> {
-    let data = tempdir()?;
-    let mut seed = Host::start(&data, LEGACY, true)?;
-    seed.ok(
-        WRITE,
-        json!({
-            "action": "record",
-            "parts": [part("LEGACY-SHT40")],
-            "preferences": [{ "statement": "优先 0603", "quote": "用 0603", "date": "2026-12-23", "scope": "all" }]
-        }),
-    )?;
-    drop(seed);
-
-    // Move the seeded database into the legacy host location `<data>/experience/` and wipe
-    // `<data>/plugin-data/` to simulate upgrading from the pre-plugin host.
-    let legacy_dir = data.path().join("experience");
-    fs::create_dir_all(&legacy_dir)?;
-    fs::copy(
-        plugin_db_path(data.path()),
-        legacy_dir.join("experience.db"),
-    )?;
-    fs::write(legacy_dir.join("experience.created"), b"")?;
-    fs::remove_dir_all(data.path().join("plugin-data"))?;
-
-    // Opening the plugin automatically backs up and migrates all rows into plugin-data.
-    let mut upgraded = Host::start(&data, LEGACY, true)?;
-    let found = upgraded.ok(QUERY, json!({ "query": "LEGACY-SHT40" }))?;
-    assert_eq!(found["parts"][0]["mpn"], "LEGACY-SHT40");
-    let all = upgraded.ok(QUERY, json!({}))?;
-    assert_eq!(all["preferences"][0]["statement"], "优先 0603");
-    assert!(plugin_db_path(data.path()).is_file());
-    let migrated_receipt = data
-        .path()
-        .join("plugin-data/nexteda_experience/migrated-from-legacy.json");
-    assert!(migrated_receipt.is_file());
-    let receipt: Value = serde_json::from_slice(&fs::read(&migrated_receipt)?)?;
-    assert_eq!(receipt["counts"]["parts"], 1);
-    assert_eq!(receipt["counts"]["records"], 1);
-    assert_eq!(receipt["counts"]["preferences"], 1);
-    // Out of an older host's reach: its marker is there and its library is not, so it refuses.
-    assert!(!legacy_dir.join("experience.db").exists());
-    assert!(legacy_dir.join("experience.created").exists());
-    let kept = fs::read_dir(&legacy_dir)?
-        .filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned()))
-        .filter(|name| name.starts_with("experience-pre-plugin-migration-"))
-        .count();
-    assert_eq!(kept, 1, "expected exactly one copy of the old library");
-    Ok(())
-}
-
-/// What a whole board takes is shown whole; what a person cannot be shown whole is not asked.
 #[test]
 fn experience_never_asks_about_more_than_it_shows() -> Result<()> {
     let data = tempdir()?;

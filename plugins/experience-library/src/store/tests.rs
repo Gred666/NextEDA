@@ -16,13 +16,13 @@ impl Fixture {
     }
 
     fn store(&self) -> ExperienceStore {
-        open(self.data.path(), self.project.path()).unwrap()
+        open(self.data.path(), self.project.path())
     }
 }
 
-/// As the host opens it for a call.
-fn open(data: &Path, project: &Path) -> Result<ExperienceStore> {
-    ExperienceStore::in_plugin_dir(data, &display_path(&fs::canonicalize(project)?))
+/// As for a call from the host.
+fn open(data: &Path, project: &Path) -> ExperienceStore {
+    ExperienceStore::new(data, &display_path(&fs::canonicalize(project).unwrap()))
 }
 
 fn entries(value: Value) -> Entries {
@@ -40,7 +40,7 @@ fn measured(mpn: &str) -> Value {
 fn record(store: &ExperienceStore, value: Value) -> Result<Value> {
     let entries = entries(value);
     let plan = store.plan_record(&entries)?;
-    store.commit_record(&entries, &plan.digest, &|| false)
+    store.commit_record(&entries, &plan.digest)
 }
 
 fn query(store: &ExperienceStore, text: &str) -> Value {
@@ -181,9 +181,7 @@ fn revoking_hides_a_record_and_keeps_it_and_preferences_are_really_deleted() {
     };
     let plan = store.plan_revoke(&revocation).unwrap();
     assert!(plan.message.contains("手册改版") && plan.message.contains("A1"));
-    store
-        .commit_revoke(&revocation, &plan.digest, &|| false)
-        .unwrap();
+    store.commit_revoke(&revocation, &plan.digest).unwrap();
 
     let found = all(&store);
     assert_eq!(found["parts"], json!([]));
@@ -215,9 +213,7 @@ fn a_new_problem_lists_the_records_it_may_invalidate() {
         "{}",
         plan.message
     );
-    store
-        .commit_record(&problem, &plan.digest, &|| false)
-        .unwrap();
+    store.commit_record(&problem, &plan.digest).unwrap();
     // Same part despite the spelling, and the problem comes first.
     let found = all(&store);
     assert_eq!(found["parts"].as_array().unwrap().len(), 1);
@@ -239,9 +235,7 @@ fn a_replaced_preference_is_gone_and_the_prompt_showed_both() {
     );
     let plan = store.plan_record(&change).unwrap();
     assert!(plan.message.contains("用 0402") && plan.message.contains("用 0603"));
-    store
-        .commit_record(&change, &plan.digest, &|| false)
-        .unwrap();
+    store.commit_record(&change, &plan.digest).unwrap();
     let found = all(&store)["preferences"].clone();
     assert_eq!(found.as_array().unwrap().len(), 1);
     assert_eq!(found[0]["statement"], "用 0402");
@@ -252,23 +246,16 @@ fn a_replaced_preference_is_gone_and_the_prompt_showed_both() {
 }
 
 #[test]
-fn a_write_needs_the_approved_digest_and_a_live_request() {
+fn a_write_needs_the_approved_digest() {
     let f = Fixture::new();
     let store = f.store();
     let first = entries(json!({ "parts": [measured("A1")] }));
     let plan = store.plan_record(&first).unwrap();
     let other = entries(json!({ "parts": [measured("B2")] }));
-    assert!(
-        store
-            .commit_record(&other, &plan.digest, &|| false)
-            .is_err()
-    );
-    assert!(store.commit_record(&first, &plan.digest, &|| true).is_err());
+    assert!(store.commit_record(&other, &plan.digest).is_err());
     assert_eq!(all(&store)["parts"], json!([]));
-    store
-        .commit_record(&first, &plan.digest, &|| false)
-        .unwrap();
-    let again = store.commit_record(&first, &plan.digest, &|| false);
+    store.commit_record(&first, &plan.digest).unwrap();
+    let again = store.commit_record(&first, &plan.digest);
     assert!(again.unwrap_err().to_string().contains("already recorded"));
 }
 
@@ -317,14 +304,9 @@ fn a_damaged_emptied_missing_or_newer_library_is_reported_and_left_as_it_is() {
     };
     let truncated = good[..good.len() / 2].to_vec();
     let newer = {
-        store
-            .open()
-            .unwrap()
-            .pragma_update(None, "user_version", 99)
-            .unwrap();
-        let bytes = fs::read(&db).unwrap();
-        fs::write(&db, &good).unwrap();
-        bytes
+        let mut conn = store.open().unwrap();
+        conn.pragma_update(None, "user_version", 99).unwrap();
+        conn.serialize(MAIN_DB).unwrap().to_vec()
     };
     // One bad page in an index that a plain listing never reads.
     let bad_page = {
@@ -391,7 +373,7 @@ fn a_full_disk_writes_nothing_of_the_batch() {
     )
     .unwrap();
     let error = store
-        .write_entries(&mut conn, &batch, &plan.digest, &|| false)
+        .write_entries(&mut conn, &batch, &plan.digest)
         .unwrap_err();
     assert!(format!("{error:#}").contains("full"), "{error:#}");
     drop(conn);
@@ -401,92 +383,90 @@ fn a_full_disk_writes_nothing_of_the_batch() {
 #[test]
 fn an_upgrade_backs_up_first_and_a_failing_step_changes_nothing() {
     use super::schema::Step;
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("library.db");
-    let mut conn = Connection::open(&path).unwrap();
-    let v1 = "CREATE TABLE a (x); INSERT INTO a VALUES (1);";
-    migrate(&mut conn, &[Step::Sql(v1)], dir.path()).unwrap();
-    let backups = || {
-        fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.to_string_lossy().contains("experience-v1-"))
-            .collect::<Vec<_>>()
+    use std::cell::RefCell;
+    let backups = RefCell::new(Vec::new());
+    let keep = |from: i64| -> Result<()> {
+        backups.borrow_mut().push(from);
+        Ok(())
     };
+    let mut conn = Connection::open_in_memory().unwrap();
+    let v1 = "CREATE TABLE a (x); INSERT INTO a VALUES (1);";
+    assert!(migrate(&mut conn, &[Step::Sql(v1)], keep).unwrap());
+    assert!(backups.borrow().is_empty(), "nothing to keep yet");
     let broken = [
         Step::Sql(v1),
         Step::Sql("DELETE FROM a; CREATE TABLE b (y);"),
         Step::Sql("no such statement"),
     ];
-    assert!(migrate(&mut conn, &broken, dir.path()).is_err());
+    assert!(migrate(&mut conn, &broken, keep).is_err());
     assert_eq!(user_version(&conn).unwrap(), 1);
     let count: i64 = conn
         .query_row("SELECT count(*) FROM a", [], |r| r.get(0))
         .unwrap();
     assert_eq!(count, 1);
 
-    std::thread::sleep(Duration::from_millis(5));
-    migrate(
-        &mut conn,
-        &[Step::Sql(v1), Step::Sql("ALTER TABLE a ADD COLUMN z;")],
-        dir.path(),
-    )
-    .unwrap();
+    let good = [Step::Sql(v1), Step::Sql("ALTER TABLE a ADD COLUMN z;")];
+    // What cannot be kept is not upgraded.
+    assert!(migrate(&mut conn, &good, |_| bail!("full")).is_err());
+    assert_eq!(user_version(&conn).unwrap(), 1);
+    assert!(migrate(&mut conn, &good, keep).unwrap());
+    assert!(!migrate(&mut conn, &good, keep).unwrap());
     assert_eq!(user_version(&conn).unwrap(), 2);
-    for copy in backups() {
-        let copy = Connection::open(copy).unwrap();
-        assert_eq!(user_version(&copy).unwrap(), 1);
-    }
-    assert!(!backups().is_empty());
+    assert_eq!(*backups.borrow(), [1, 1]);
+}
+
+#[test]
+fn a_library_of_the_first_version_is_kept_and_upgraded() {
+    let f = Fixture::new();
+    let store = f.store();
+    let mut first = Connection::open_in_memory().unwrap();
+    migrate(&mut first, &MIGRATIONS[..1], |_| Ok(())).unwrap();
+    first
+        .execute_batch("INSERT INTO misses (query, at_ms) VALUES ('q', 1)")
+        .unwrap();
+    let bytes = first.serialize(MAIN_DB).unwrap().to_vec();
+    fs::write(store.db_path(), &bytes).unwrap();
+    all(&store);
+    let kept: Vec<_> = fs::read_dir(f.data.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.to_string_lossy().contains("experience-v1-"))
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(fs::read(&kept[0]).unwrap(), bytes);
+    assert_ne!(fs::read(store.db_path()).unwrap(), bytes, "not upgraded");
 }
 
 #[test]
 fn someone_elses_database_is_not_taken_over() {
     let f = Fixture::new();
     let store = f.store();
-    fs::create_dir_all(store.db_path().parent().unwrap()).unwrap();
-    Connection::open(store.db_path())
-        .unwrap()
-        .execute_batch("CREATE TABLE theirs (x)")
-        .unwrap();
+    let mut theirs = Connection::open_in_memory().unwrap();
+    theirs.execute_batch("CREATE TABLE theirs (x)").unwrap();
+    let bytes = theirs.serialize(MAIN_DB).unwrap().to_vec();
+    fs::write(store.db_path(), &bytes).unwrap();
     assert!(record(&store, json!({ "parts": [measured("A1")] })).is_err());
+    assert_eq!(fs::read(store.db_path()).unwrap(), bytes);
 }
 
 #[test]
-fn hosts_creating_and_writing_at_once_lose_nothing() {
-    let f = Fixture::new();
-    std::thread::scope(|scope| {
-        for writer in 0..4 {
-            let store = f.store();
-            scope.spawn(move || {
-                for i in 0..25 {
-                    let mpn = format!("W{writer}-{i}");
-                    record(&store, json!({ "parts": [measured(&mpn)] })).unwrap();
-                }
-            });
-        }
-    });
-    let count: i64 = f
-        .store()
-        .open()
-        .unwrap()
-        .query_row("SELECT count(*) FROM records", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(count, 100);
-}
-
-#[test]
-fn an_open_library_holds_the_turn_until_it_is_dropped() {
+fn a_write_that_does_not_reach_the_disk_leaves_the_library_as_it_was() {
     let f = Fixture::new();
     let store = f.store();
-    let held = store.open().unwrap();
-    let other = fs::File::options()
-        .write(true)
-        .open(store.db_path().with_file_name("experience.lock"))
-        .unwrap();
-    assert!(other.try_lock().is_err());
-    drop(held);
-    other.try_lock().unwrap();
+    record(&store, json!({ "parts": [measured("A1")] })).unwrap();
+    let before = fs::read(store.db_path()).unwrap();
+    let part = f.data.path().join("experience.db.part");
+    // A folder in the way of the new file.
+    fs::create_dir(&part).unwrap();
+    let error = record(&store, json!({ "parts": [measured("B2")] })).unwrap_err();
+    assert!(format!("{error:#}").contains("not written"), "{error:#}");
+    assert_eq!(fs::read(store.db_path()).unwrap(), before);
+    fs::remove_dir(&part).unwrap();
+    // Half a file from a call that was killed.
+    fs::write(&part, "half").unwrap();
+    record(&store, json!({ "parts": [measured("B2")] })).unwrap();
+    assert_eq!(all(&store)["parts"].as_array().unwrap().len(), 2);
+    assert!(!part.exists());
 }
 
 #[test]
@@ -513,15 +493,7 @@ fn an_export_restores_to_the_same_library() {
 }
 
 #[test]
-fn the_library_cannot_live_inside_the_project() {
-    let f = Fixture::new();
-    let inside = f.project.path().join("data");
-    assert!(open(&inside, f.project.path()).is_err());
-    assert!(open(Path::new("relative"), f.project.path()).is_err());
-}
-
-#[test]
-fn a_revocation_needs_the_approved_digest_and_a_live_request() {
+fn a_revocation_needs_the_approved_digest() {
     let f = Fixture::new();
     let store = f.store();
     let written = record(&store, json!({ "parts": [measured("A1"), measured("B2")] })).unwrap();
@@ -538,21 +510,9 @@ fn a_revocation_needs_the_approved_digest_and_a_live_request() {
     };
     let plan = store.plan_revoke(&revoke(ids[0])).unwrap();
     // Approved for A1, asked for B2: nothing is revoked.
-    assert!(
-        store
-            .commit_revoke(&revoke(ids[1]), &plan.digest, &|| false)
-            .is_err()
-    );
-    // Cancelled after approval: nothing is revoked.
-    assert!(
-        store
-            .commit_revoke(&revoke(ids[0]), &plan.digest, &|| true)
-            .is_err()
-    );
+    assert!(store.commit_revoke(&revoke(ids[1]), &plan.digest).is_err());
     assert_eq!(all(&store)["parts"].as_array().unwrap().len(), 2);
-    store
-        .commit_revoke(&revoke(ids[0]), &plan.digest, &|| false)
-        .unwrap();
+    store.commit_revoke(&revoke(ids[0]), &plan.digest).unwrap();
     assert_eq!(all(&store)["parts"].as_array().unwrap().len(), 1);
 }
 

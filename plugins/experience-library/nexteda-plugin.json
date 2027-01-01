@@ -2,23 +2,22 @@
   "schemaVersion": 1,
   "id": "nexteda.experience",
   "name": "本机经验库",
-  "version": "0.1.0",
-  "kind": "process",
+  "description": "记住真板上验证过的器件和你说过的偏好，跨项目查；只存在本机，写入前先问你",
+  "version": "0.2.0",
+  "kind": "wasm",
   "license": "Apache-2.0",
-  "entry": "nexteda-experience",
+  "entry": "nexteda-experience.wasm",
   "files": [
     "README.md",
+    "THIRD-PARTY-NOTICES.txt",
+    "nexteda-experience.wasm",
     "page.html"
   ],
-  "contentSha256": "728447625c49b077512f76affbb7ad93e1197d6a60ef9c210c2389c74f733b93",
   "permissions": {
     "filesystem": "none",
-    "output": "none",
     "data": "plugin-data",
     "confirm": true,
-    "packs": [],
-    "network": "none",
-    "externalBinary": []
+    "network": "none"
   },
   "observationTools": [],
   "signature": {

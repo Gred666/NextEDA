@@ -11,6 +11,7 @@ use crate::credentials::site_login;
 use crate::instrument::OUTPUT_OFF;
 use crate::kept_runs::KeptRuns;
 use crate::plugin_asks::{AskCall, PluginAsks};
+use crate::plugin_folder::{Folder, FolderTurn};
 use crate::plugin_launch::{
     LaunchContext, PackMount, build_id, collect_pack_mounts, helper_program, launch_spec,
     plugin_data_dir,
@@ -128,6 +129,8 @@ struct Running {
     last_used: Mutex<Instant>,
     /// It said it keeps something between calls ([`KEEP_RUNNING_CAPABILITY`]).
     keep_running: bool,
+    /// Its own folder, when it has one.
+    folder: Arc<Folder>,
 }
 
 impl Running {
@@ -332,9 +335,7 @@ pub(crate) struct NotBegun;
 
 impl std::fmt::Display for NotBegun {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(
-            "the call was cancelled while it waited for another one on the same instrument, before anything was sent",
-        )
+        f.write_str("the call was cancelled while it waited for others, before the plugin got it")
     }
 }
 
@@ -685,6 +686,7 @@ impl ProcessPlugins {
             mounted_packs,
             tools: Arc::new(tools),
             keep_running,
+            folder: Arc::default(),
             warning: spec.warning,
             in_flight: AtomicUsize::new(0),
             last_used: Mutex::new(Instant::now()),
@@ -1011,21 +1013,16 @@ impl ProcessPlugins {
                 None => cancelled.await,
             }
         });
+        let off = action == Some(OUTPUT_OFF);
         let on_bench = match &bench {
             None => None,
-            Some(bench) if action == Some(OUTPUT_OFF) => Some(bench.clear().await),
+            Some(bench) if off => Some(bench.clear().await),
             Some(bench) => tokio::select! {
                 biased;
                 () = &mut called_off => bail!(NotBegun),
                 free = bench.free.lock() => Some(free),
             },
         };
-        let mut cancelled = std::pin::pin!(async move {
-            match changes {
-                true => std::future::pending().await,
-                false => called_off.await,
-            }
-        });
         let device = instrument.as_ref().map_or(NO_DEVICE, |i| i.device.as_str());
         let running = self.ensure_running(id, device).await?;
         check_pin(id, tool, &running, pin_path)?;
@@ -1035,7 +1032,7 @@ impl ProcessPlugins {
         let _confirm_gate = if may_ask {
             tokio::select! {
                 gate = running.confirm_gate.lock() => Some(gate),
-                () = &mut cancelled => bail!("the call was cancelled"),
+                () = &mut called_off, if !off => bail!(NotBegun),
             }
         } else {
             None
@@ -1074,6 +1071,7 @@ impl ProcessPlugins {
                 serde_json::to_value(instrument)?,
             );
         }
+        let mut folder = None;
         if plugin.manifest.permissions.data == DataScope::PluginData {
             let launch = self.launch.as_ref().with_context(|| {
                 format!("plugin {id} declares data=plugin-data, but no host launch context exists")
@@ -1084,6 +1082,13 @@ impl ProcessPlugins {
                 )
             })?;
             let dir = plugin_data_dir(root, &plugin_tool_slug(id)?)?;
+            // Switching off does not wait for what another program does there either.
+            if !off {
+                folder = tokio::select! {
+                    turn = FolderTurn::take(&running.folder, &dir) => Some(turn?),
+                    () = &mut called_off => bail!(NotBegun),
+                };
+            }
             meta.0
                 .insert(DATA_DIR_META_KEY.to_owned(), json!(display_path(&dir)));
             meta.0.insert(
@@ -1169,6 +1174,10 @@ impl ProcessPlugins {
             }
         };
         let _confirm_guard = if let Some(handler) = confirm.filter(|_| may_ask) {
+            let handler = match &folder {
+                Some(folder) => folder.free_while_asking(handler),
+                None => handler,
+            };
             *running
                 .confirm_slot
                 .lock()
@@ -1179,8 +1188,14 @@ impl ProcessPlugins {
         } else {
             None
         };
+        let cancelled = std::pin::pin!(async move {
+            match changes {
+                true => std::future::pending().await,
+                false => called_off.await,
+            }
+        });
         let answer = self
-            .exchange(id, &plugin.dir, tool, &running.0, params, cancelled)
+            .exchange(id, &plugin.dir, tool, &running.0, params, cancelled, folder)
             .await;
         drop(_confirm_guard);
         drop(_confirm_gate);
@@ -1263,6 +1278,7 @@ impl ProcessPlugins {
     }
 
     /// Send the call and wait for the answer, the timeout or the client's cancellation.
+    /// `folder` is the call's part in the plugin's own folder.
     #[allow(clippy::too_many_arguments)]
     async fn exchange(
         &self,
@@ -1272,6 +1288,7 @@ impl ProcessPlugins {
         running: &Arc<Running>,
         params: CallToolRequestParams,
         cancelled: impl Future<Output = ()>,
+        folder: Option<FolderTurn>,
     ) -> Result<CallToolResult, Unanswered> {
         let failed = |error| Unanswered {
             outcome: Outcome::Failed,
@@ -1309,7 +1326,7 @@ impl ProcessPlugins {
             running.process.shutdown().await;
         }
         let Some(outcome) = outcome else {
-            self.replace_if_deaf(id, running);
+            self.replace_if_deaf(id, running, folder);
             return Err(Unanswered {
                 outcome: Outcome::Cancelled,
                 error: anyhow!("the call was cancelled"),
@@ -1349,8 +1366,8 @@ impl ProcessPlugins {
 
     /// The plugin was told that its call is cancelled. One that does one thing at a time does not
     /// hear it and would keep the next call waiting, so it has to answer a ping. Calls that come
-    /// meanwhile wait as for a start.
-    fn replace_if_deaf(&self, id: &str, running: &Arc<Running>) {
+    /// meanwhile wait as for a start, and in other hosts for `folder`.
+    fn replace_if_deaf(&self, id: &str, running: &Arc<Running>, folder: Option<FolderTurn>) {
         let notify = Arc::new(Notify::new());
         let taken = self.lock().get_mut(id).and_then(|h| {
             let (device, process) = h.process_of(running)?;
@@ -1376,7 +1393,7 @@ impl ProcessPlugins {
                 }
             }
             running.process.shutdown().await;
-            drop(turn);
+            drop((turn, folder));
             this.boot(&id, &device, notify).await;
         });
     }

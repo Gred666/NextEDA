@@ -4,7 +4,11 @@
 //! The rules live in the database (CHECK constraints, unique indexes, triggers), so no caller can
 //! grant a level without its evidence, edit evidence afterwards or delete a part record.
 //! Every write is planned (text for the person plus a digest) and then committed against that
-//! digest; the MCP layer puts the human confirmation between the two.
+//! digest; `tools` puts the human confirmation between the two.
+//!
+//! The database is worked on in memory and its file replaced whole, by renaming: what is in the
+//! folder is always a complete library. The host lets one call at a time into the folder, but not
+//! while the person is being asked.
 
 mod entry;
 mod pack;
@@ -12,8 +16,7 @@ mod schema;
 mod search;
 mod values;
 
-use crate::migrate::migrate_legacy_if_needed;
-use crate::prompt::{ConfirmationPrompt, HeldLock, RECHECK_NOTE, display_path, escape_for_prompt};
+use crate::prompt::{ConfirmationPrompt, RECHECK_NOTE, display_path, escape_for_prompt};
 pub use entry::{
     BoardEvidence, DatasheetEvidence, Entries, MeasurementEvidence, PartEntry, PreferenceEntry,
     ProblemEvidence, Query, Revocation, Scope,
@@ -23,43 +26,21 @@ use entry::{
     validate_entries,
 };
 pub use pack::PACK_ID;
-use schema::{MIGRATIONS, backup, dump, migrate, user_version};
+use schema::{MIGRATIONS, dump, migrate, user_version};
 use search::{count_exact_hits, fuse_ranks, index, index_body, log_miss, prepare_query, unindex};
 use values::compare_conditions;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::canonical_sha256;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, MAIN_DB, OptionalExtension, Transaction, params};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
-use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The open library and this process's turn at it; fields drop in this order.
-struct Library {
-    conn: Connection,
-    _lock: HeldLock,
-}
-
-impl Deref for Library {
-    type Target = Connection;
-    fn deref(&self) -> &Connection {
-        &self.conn
-    }
-}
-
-impl DerefMut for Library {
-    fn deref_mut(&mut self) -> &mut Connection {
-        &mut self.conn
-    }
-}
-
-/// Other hosts (desktop, external agents) write the same file; wait for them instead of failing.
-const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 /// A whole board is confirmed at once, and every entry is shown to the person.
 pub const MAX_ENTRIES: usize = 100;
 pub const DEFAULT_QUERY_LIMIT: usize = 10;
@@ -87,41 +68,13 @@ pub struct ExperienceStore {
 }
 
 impl ExperienceStore {
-    /// Open the library directly inside the host-managed plugin data directory
-    /// (`<data_dir>/plugin-data/nexteda_experience/`). If no plugin database exists yet and a
-    /// legacy `<data_dir>/experience/experience.db` is present, moves it over first.
-    /// `project` is the canonical project root as the host writes it; preferences of one project
-    /// are keyed by it.
-    pub fn in_plugin_dir(plugin_dir: &Path, project: &str) -> Result<Self> {
-        ensure!(
-            plugin_dir.is_absolute(),
-            "the experience data directory must be absolute: {}",
-            plugin_dir.display()
-        );
-        if !project.is_empty() {
-            let project_path = Path::new(project);
-            if let Ok(canonical_project) = fs::canonicalize(project_path) {
-                let existing = plugin_dir
-                    .ancestors()
-                    .find(|p| p.exists())
-                    .unwrap_or(plugin_dir);
-                if let Ok(canonical) = fs::canonicalize(existing)
-                    && let Ok(rel) = plugin_dir.strip_prefix(existing)
-                {
-                    let resolved = canonical.join(rel);
-                    ensure!(
-                        !resolved.starts_with(&canonical_project),
-                        "the experience data directory {} is inside the project",
-                        plugin_dir.display()
-                    );
-                }
-            }
-        }
-        migrate_legacy_if_needed(plugin_dir)?;
-        Ok(Self {
-            dir: plugin_dir.to_path_buf(),
+    /// `dir` is the folder that the host keeps for the plugin; `project` is the canonical project
+    /// root as the host writes it, by which the preferences of one project are kept apart.
+    pub fn new(dir: &Path, project: &str) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
             project: project.to_owned(),
-        })
+        }
     }
 
     pub fn exports_dir(&self) -> PathBuf {
@@ -137,19 +90,9 @@ impl ExperienceStore {
         self.dir.join("experience.created")
     }
 
-    /// Every failure names the file and leaves it untouched: the library is never rebuilt.
-    fn open(&self) -> Result<Library> {
-        fs::create_dir_all(&self.dir).with_context(|| format!("create {}", self.dir.display()))?;
-        // SQLite's busy wait polls with growing pauses, so a host that keeps writing can starve
-        // another past any timeout. The operating system's lock queues them.
-        let lock_path = self.dir.join("experience.lock");
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock_path)
-            .and_then(|file| file.lock().map(|()| file))
-            .with_context(|| format!("lock {}", lock_path.display()))?;
+    /// A copy in memory, empty for a library that does not exist yet. Every failure names the file
+    /// and leaves it untouched: the library is never rebuilt.
+    fn open(&self) -> Result<Connection> {
         let path = self.db_path();
         let existed = self.marker_path().exists();
         ensure!(
@@ -157,10 +100,17 @@ impl ExperienceStore {
             self.missing_message("is missing")
         );
         let opened = (|| -> Result<Connection> {
-            let mut conn = Connection::open(&path)?;
-            conn.busy_timeout(BUSY_TIMEOUT)?;
+            let bytes = if path.exists() {
+                fs::read(&path)?
+            } else {
+                Vec::new()
+            };
+            let mut conn = Connection::open_in_memory()?;
+            if !bytes.is_empty() {
+                conn.deserialize_read_exact(MAIN_DB, &bytes[..], bytes.len(), false)?;
+            }
             conn.pragma_update(None, "foreign_keys", true)?;
-            // Reads every page; a few milliseconds for a library of thousands of records.
+            // Reads every page.
             let health: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
             ensure!(health == "ok", "integrity check failed: {health}");
             ensure!(
@@ -168,23 +118,38 @@ impl ExperienceStore {
                 "{}",
                 self.missing_message("was emptied")
             );
-            migrate(&mut conn, MIGRATIONS, &self.dir)?;
+            let upgraded = migrate(&mut conn, MIGRATIONS, |from| {
+                let copy = self.dir.join(format!("experience-v{from}-{}.db", now_ms()));
+                write_new(&copy, &bytes)
+                    .with_context(|| format!("back up to {} before upgrading", copy.display()))
+            })?;
+            if upgraded && !bytes.is_empty() {
+                self.save(&mut conn)?;
+            }
             Ok(conn)
         })();
-        let conn = opened.with_context(|| {
+        opened.with_context(|| {
             format!(
                 "experience library {} cannot be used and was left untouched (backups made by export are in {})",
                 path.display(),
                 self.exports_dir().display()
             )
-        })?;
-        if !existed {
+        })
+    }
+
+    /// Puts what is in memory in place of the file: all of it, or nothing.
+    fn save(&self, conn: &mut Connection) -> Result<()> {
+        fs::create_dir_all(&self.dir).with_context(|| format!("create {}", self.dir.display()))?;
+        let part = self.dir.join("experience.db.part");
+        // What a killed call left behind.
+        let _ = fs::remove_file(&part);
+        write_new(&part, &conn.serialize(MAIN_DB)?)
+            .and_then(|()| Ok(fs::rename(&part, self.db_path())?))
+            .with_context(|| format!("not written: {}", self.db_path().display()))?;
+        if !self.marker_path().exists() {
             fs::write(self.marker_path(), b"")?;
         }
-        Ok(Library {
-            conn,
-            _lock: HeldLock(lock),
-        })
+        Ok(())
     }
 
     fn missing_message(&self, what: &str) -> String {
@@ -213,11 +178,9 @@ impl ExperienceStore {
             return Ok(json!({ "parts": [], "preferences": [], "note": "the library is empty" }));
         }
         let mut conn = self.open()?;
-        let tx = conn.transaction()?;
-        let (parts, more_parts) = self.find_parts(&tx, text, limit, query.include_revoked)?;
+        let (parts, more_parts) = self.find_parts(&conn, text, limit, query.include_revoked)?;
         let (preferences, more_preferences) =
-            self.find_preferences(&tx, text, limit, query.all_projects)?;
-        tx.finish()?;
+            self.find_preferences(&conn, text, limit, query.all_projects)?;
         let mut result = json!({ "parts": parts, "preferences": preferences });
         if more_parts || more_preferences {
             result["truncated"] = json!(true);
@@ -227,6 +190,7 @@ impl ExperienceStore {
             && preferences.is_empty()
         {
             log_miss(&conn, text)?;
+            self.save(&mut conn)?;
             result["note"] = json!(
                 "nothing matched; try other wording (synonym, part number without suffix) before concluding there is no experience"
             );
@@ -472,15 +436,10 @@ impl ExperienceStore {
     }
 
     /// Write exactly the approved entries, all or nothing.
-    pub fn commit_record(
-        &self,
-        entries: &Entries,
-        approved: &str,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Value> {
+    pub fn commit_record(&self, entries: &Entries, approved: &str) -> Result<Value> {
         validate_entries(entries)?;
-        let mut library = self.open()?;
-        self.write_entries(&mut library, entries, approved, cancelled)
+        let mut conn = self.open()?;
+        self.write_entries(&mut conn, entries, approved)
     }
 
     fn write_entries(
@@ -488,14 +447,12 @@ impl ExperienceStore {
         conn: &mut Connection,
         entries: &Entries,
         approved: &str,
-        cancelled: &dyn Fn() -> bool,
     ) -> Result<Value> {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = conn.transaction()?;
         ensure!(
             self.record_prompt(&tx, entries)?.digest == approved,
             "not written: the library changed since the confirmation; call again"
         );
-        ensure!(!cancelled(), "not written: the request was cancelled");
         let now = now_ms();
         let mut records = Vec::new();
         for part in &entries.parts {
@@ -532,6 +489,7 @@ impl ExperienceStore {
             preferences.push(id);
         }
         tx.commit()?;
+        self.save(conn)?;
         Ok(json!({ "recordIds": records, "preferenceIds": preferences }))
     }
 
@@ -540,19 +498,13 @@ impl ExperienceStore {
         revoke_prompt(&conn, revocation)
     }
 
-    pub fn commit_revoke(
-        &self,
-        revocation: &Revocation,
-        approved: &str,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Value> {
+    pub fn commit_revoke(&self, revocation: &Revocation, approved: &str) -> Result<Value> {
         let mut conn = self.open()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = conn.transaction()?;
         ensure!(
             revoke_prompt(&tx, revocation)?.digest == approved,
             "not written: the library changed since the confirmation; call again"
         );
-        ensure!(!cancelled(), "not written: the request was cancelled");
         let now = now_ms();
         for id in &revocation.record_ids {
             tx.execute(
@@ -564,34 +516,28 @@ impl ExperienceStore {
             delete_preference(&tx, *id)?;
         }
         tx.commit()?;
+        self.save(&mut conn)?;
         Ok(json!({
             "revokedRecordIds": revocation.record_ids,
             "deletedPreferenceIds": revocation.preference_ids,
         }))
     }
 
-    /// A consistent database copy (`VACUUM INTO`) plus the same content as readable JSON, both
-    /// inside the library's own directory: the caller never chooses a path.
+    /// A copy of the database plus the same content as readable JSON, both inside the library's own
+    /// directory: the caller never chooses a path.
     pub fn export(&self) -> Result<Value> {
         ensure!(
             self.db_path().exists() || self.marker_path().exists(),
             "the library is empty; nothing to export"
         );
-        let conn = self.open()?;
+        let mut conn = self.open()?;
         let exports = self.exports_dir();
         fs::create_dir_all(&exports)?;
-        let stem = format!("experience-{}-{}", now_ms(), std::process::id());
+        let stem = format!("experience-{}", now_ms());
         let db = exports.join(format!("{stem}.db"));
         let json_path = exports.join(format!("{stem}.json"));
-        let written = (|| -> Result<()> {
-            backup(&conn, &db)?;
-            // Dump the copy, so both files describe the same moment.
-            let dump = dump(&Connection::open(&db)?)?;
-            let mut file = fs::File::create_new(&json_path)?;
-            file.write_all(&serde_json::to_vec_pretty(&dump)?)?;
-            file.sync_all()?;
-            Ok(())
-        })();
+        let written = write_new(&db, &conn.serialize(MAIN_DB)?)
+            .and_then(|()| write_new(&json_path, &serde_json::to_vec_pretty(&dump(&conn)?)?));
         if let Err(err) = written {
             // Half a backup must not look like one.
             let _ = fs::remove_file(&db);
@@ -603,6 +549,13 @@ impl ExperienceStore {
             "json": display_path(&json_path),
         }))
     }
+}
+
+/// A file that is not there yet, on the disk when this returns.
+fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = fs::File::create_new(path)?;
+    file.write_all(bytes)?;
+    Ok(file.sync_all()?)
 }
 
 fn find_part(conn: &Connection, part: &PartEntry) -> Result<Option<i64>> {

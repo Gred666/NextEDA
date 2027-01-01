@@ -1,5 +1,4 @@
-//! Shared small helpers for confirmation prompts, OS file locks, portable path formatting, and
-//! Layer-1 pack SHA-256 hashing inside the standalone experience library plugin.
+//! Confirmation texts, portable paths and the content hash of a pack.
 
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
@@ -15,15 +14,6 @@ pub const RECHECK_NOTE: &str = "同意后会重新核对，与上面不一致就
 pub struct ConfirmationPrompt {
     pub digest: String,
     pub message: String,
-}
-
-/// Exclusive OS file lock held for the lifetime of an open library session.
-pub(crate) struct HeldLock(pub(crate) File);
-
-impl Drop for HeldLock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
 }
 
 /// Strip Windows verbatim prefix `\\?\` and use `/` separators for portable display and keys.

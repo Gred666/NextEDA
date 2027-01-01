@@ -1,12 +1,15 @@
 //! NextEDA local experience library plugin (`nexteda.experience`, #595 / #371 / #533).
 //!
-//! Runs as a standard Layer-2 MCP process plugin with `permissions.data = "plugin-data"`,
-//! `permissions.confirm = true`, `permissions.filesystem = "none"`, and `permissions.network = "none"`.
+//! Shipped as WebAssembly (`scripts/build-plugins.mjs`). What it knows is one file in the folder
+//! that the host keeps for it.
 
-pub mod mcp;
-pub mod migrate;
+#[cfg(target_arch = "wasm32")]
+mod bare_sqlite;
 pub mod prompt;
 pub mod store;
+mod tools;
+
+pub use tools::serve_stdio;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

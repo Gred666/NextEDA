@@ -30,6 +30,7 @@ pub mod measurement;
 pub mod names;
 pub mod pkg_helper;
 mod plugin_asks;
+mod plugin_folder;
 pub mod plugin_launch;
 pub mod plugin_process;
 pub(crate) mod plugin_proxy;

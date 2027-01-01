@@ -40,16 +40,16 @@ function makeFakeSandbox() {
 
   // Fake binaries (tests run with skipHostCheck/skipSignatureCheck/skipNetProbe for pure offline speed)
   for (const name of HOST_PROGRAMS) writeFile(path.join(targetDir, `${name}.exe`), `fake-${name}`);
-  writeFile(path.join(targetDir, "nexteda-eda-jlceda.exe"), "fake-eda-exe");
   writeFile(fakeNode, "fake-node-26-binary");
   const fakeNodeSha = sha256File(fakeNode);
 
-  // Plugin 1: bare-name process plugin with extra non-manifest files (src/main.rs must be stripped!)
+  // Plugin 1: WebAssembly, with extra non-manifest files (src/main.rs must be stripped!)
   const edaDir = path.join(pluginsDir, "eda-jlceda");
   writeFile(path.join(edaDir, "templates/v1/api.json"), '{"v":1}\n');
   writeFile(path.join(edaDir, "src/main.rs"), "fn main() {}\n");
+  writeFile(path.join(edaDir, "nexteda-eda-jlceda.wasm"), "\0asm");
   writeFile(path.join(edaDir, "Cargo.toml"), '[package]\nname="x"\n');
-  const edaFiles = ["templates/v1/api.json"];
+  const edaFiles = ["nexteda-eda-jlceda.wasm", "templates/v1/api.json"];
   writeFile(
     path.join(edaDir, "nexteda-plugin.json"),
     JSON.stringify({
@@ -57,9 +57,9 @@ function makeFakeSandbox() {
       id: "nexteda.eda-jlceda",
       name: "JLCEDA Adapter",
       version: "0.1.0",
-      kind: "process",
+      kind: "wasm",
       license: "Apache-2.0",
-      entry: "nexteda-eda-jlceda",
+      entry: "nexteda-eda-jlceda.wasm",
       files: edaFiles,
       contentSha256: computePluginContentSha256(edaDir, edaFiles),
       permissions: { filesystem: "workcopy-only", output: "run-dir", network: "none" },
@@ -113,10 +113,10 @@ test("pinned runtime metadata files have valid SHA-256 and compliance fields", (
   assert.equal(NGSPICE_META.sourceArchive.filename, "ngspice-47.tar.gz");
 });
 
-test("whitelist staging strips non-manifest files, auto-discovers bare .exe, and generates THIRD-PARTY-NOTICES.txt", async () => {
+test("whitelist staging strips non-manifest files and generates THIRD-PARTY-NOTICES.txt", async () => {
   const box = makeFakeSandbox();
   try {
-    const res = await stageResources({
+    await stageResources({
       targetDir: box.targetDir,
       pluginsDir: box.pluginsDir,
       outDir: box.outDir,
@@ -128,9 +128,8 @@ test("whitelist staging strips non-manifest files, auto-discovers bare .exe, and
       skipHostCheck: true,
       thirdParty: NO_THIRD_PARTY,
     });
-    assert.deepEqual(res.bareExecutables, ["nexteda-eda-jlceda.exe"]);
     for (const name of HOST_PROGRAMS) assert.ok(fs.existsSync(path.join(box.outDir, `${name}.exe`)), name);
-    assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-eda-jlceda.exe")));
+    assert.ok(fs.existsSync(path.join(box.outDir, "plugins/eda-jlceda/nexteda-eda-jlceda.wasm")));
     assert.ok(fs.existsSync(path.join(box.outDir, "node.exe")));
     assert.ok(fs.existsSync(path.join(box.outDir, "plugins/eda-jlceda/templates/v1/api.json")));
     // Non-manifest Rust source files must NOT be staged
@@ -146,10 +145,12 @@ test("whitelist staging strips non-manifest files, auto-discovers bare .exe, and
   }
 });
 
-test("rejects missing bare-name process plugin executable", async () => {
+test("rejects a process plugin whose entry is a program", async () => {
   const box = makeFakeSandbox();
   try {
-    fs.rmSync(path.join(box.targetDir, "nexteda-eda-jlceda.exe"));
+    const file = path.join(box.pluginsDir, "review-schematic/nexteda-plugin.json");
+    const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+    writeFile(file, JSON.stringify({ ...manifest, entry: "nexteda-review" }));
     await assert.rejects(
       () =>
         stageResources({
@@ -164,7 +165,7 @@ test("rejects missing bare-name process plugin executable", async () => {
           skipHostCheck: true,
           thirdParty: NO_THIRD_PARTY,
         }),
-      /missing bare-name process plugin executable.*nexteda-eda-jlceda\.exe/,
+      /nexteda\.review-schematic entry "nexteda-review" is not a Node script/,
     );
   } finally {
     box.cleanup();
@@ -221,7 +222,6 @@ test("a signed seed cache takes the place of the built-in copy, and the staged p
       bring("nexteda.review-schematic", "0.1.0");
     };
     await bad(/package it again/, "nexteda.review-schematic", "0.0.9");
-    await bad(/cannot be seeded/, "nexteda.eda-jlceda", "0.1.0");
     await bad(/not in .*nexteda\.unknown/, "nexteda.unknown", "0.1.0");
     await bad(/does not endorse/, "nexteda.other", "0.1.0", "nexteda.review-schematic");
     fs.rmSync(path.join(seed, "packages/nexteda.review-schematic.endorsement.json"));

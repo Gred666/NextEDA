@@ -178,12 +178,7 @@ impl ExperienceStore {
     }
 
     /// Write the pack the person approved into a new folder of the library's `exports/`.
-    pub fn commit_pack(
-        &self,
-        record_ids: &[i64],
-        approved: &str,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Value> {
+    pub fn commit_pack(&self, record_ids: &[i64], approved: &str) -> Result<Value> {
         let conn = self.open()?;
         let knowledge = knowledge(&conn, record_ids)?;
         let exports = display_path(&self.exports_dir());
@@ -191,11 +186,8 @@ impl ExperienceStore {
             prompt(&knowledge, &exports)?.digest == approved,
             "not written: the library changed since the confirmation; call again"
         );
-        ensure!(!cancelled(), "not written: the request was cancelled");
         // The loader reads each folder of a plugins root, so the pack gets one of its own.
-        let parent = self
-            .exports_dir()
-            .join(format!("pack-{}-{}", now_ms(), std::process::id()));
+        let parent = self.exports_dir().join(format!("pack-{}", now_ms()));
         let root = parent.join("pack-verified-parts");
         if let Err(err) = write(&root, &knowledge) {
             let _ = fs::remove_dir_all(&parent);

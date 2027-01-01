@@ -9,7 +9,6 @@ import { buildPlugins } from "./build-plugins.mjs";
 import {
   buildDeterministicZip,
   crc32,
-  HOST_PAIRED_NATIVE_PLUGINS,
   inspectPortablePlugin,
   PORTABLE_OFFICIAL_PLUGINS,
   packageOfficialPlugins,
@@ -53,8 +52,7 @@ test("plugins/ directory accounts for every official plugin explicitly", () => {
     .filter((d) => d.isDirectory() && fs.existsSync(path.join(PLUGINS_ROOT, d.name, "nexteda-plugin.json")))
     .map((d) => d.name)
     .sort();
-  const known = [...PORTABLE_OFFICIAL_PLUGINS, ...HOST_PAIRED_NATIVE_PLUGINS].sort();
-  assert.deepEqual(actual, known);
+  assert.deepEqual(actual, [...PORTABLE_OFFICIAL_PLUGINS].sort());
 });
 
 test("every portable official plugin passes strict equal-plugin inspection", () => {

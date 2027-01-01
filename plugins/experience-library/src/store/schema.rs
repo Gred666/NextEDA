@@ -1,12 +1,8 @@
-//! Schema, forward migrations, backup and dump. Rules that must hold whoever writes live here.
+//! Schema, forward migrations and dump. Rules that must hold whoever writes live here.
 
-use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, TransactionBehavior};
+use anyhow::{Result, ensure};
+use rusqlite::Connection;
 use serde_json::{Map, Value, json};
-use std::fs;
-use std::path::Path;
-
-use super::now_ms;
 
 /// One migration step per schema version, in order; `user_version` counts how many have run.
 /// A released step is never edited: a change is a new entry.
@@ -109,23 +105,23 @@ pub(super) fn user_version(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
 }
 
-/// Forward only, all steps in one transaction. An existing library is copied aside first; one
-/// written by a newer host is refused.
-pub(super) fn migrate(conn: &mut Connection, migrations: &[Step], dir: &Path) -> Result<()> {
+/// Forward only, all steps in one transaction; whether there were any. `backup` keeps the library
+/// as it was, of the version it gets; one written by a newer version is refused.
+pub(super) fn migrate(
+    conn: &mut Connection,
+    migrations: &[Step],
+    backup: impl FnOnce(i64) -> Result<()>,
+) -> Result<bool> {
     let known = migrations.len() as i64;
-    if user_version(conn)? == known {
-        return Ok(());
-    }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    // Read again under the write lock: another host may have just migrated.
-    let from = user_version(&tx)?;
+    let from = user_version(conn)?;
     if from == known {
-        return Ok(());
+        return Ok(false);
     }
     ensure!(
         (0..known).contains(&from),
-        "schema version {from}, this NextEDA knows {known}; update NextEDA"
+        "schema version {from}, this plugin knows {known}; update it"
     );
+    let tx = conn.transaction()?;
     if from == 0 {
         let tables: i64 = tx.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
         ensure!(
@@ -133,11 +129,7 @@ pub(super) fn migrate(conn: &mut Connection, migrations: &[Step], dir: &Path) ->
             "not an experience library: it has other tables"
         );
     } else {
-        // A second connection can still read while this one holds the write lock.
-        let path = tx.path().context("library path")?.to_owned();
-        let copy = dir.join(format!("experience-v{from}-{}.db", now_ms()));
-        backup(&Connection::open(path)?, &copy)
-            .with_context(|| format!("back up to {} before upgrading", copy.display()))?;
+        backup(from)?;
     }
     for step in &migrations[from as usize..] {
         match step {
@@ -152,17 +144,7 @@ pub(super) fn migrate(conn: &mut Connection, migrations: &[Step], dir: &Path) ->
     }
     tx.pragma_update(None, "user_version", known)?;
     tx.commit()?;
-    Ok(())
-}
-
-/// `VACUUM INTO` does not sync its output, so this does.
-pub(super) fn backup(conn: &Connection, to: &Path) -> Result<()> {
-    conn.execute(
-        "VACUUM INTO ?1",
-        [to.to_str().context("non-UTF-8 data path")?],
-    )?;
-    fs::OpenOptions::new().write(true).open(to)?.sync_all()?;
-    Ok(())
+    Ok(true)
 }
 
 /// Every table as arrays of column → value objects, enough to rebuild the library.

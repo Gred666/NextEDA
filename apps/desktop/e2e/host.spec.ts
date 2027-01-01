@@ -1928,17 +1928,8 @@ test("插件页：加市场、装、更新、停用、卸载，装和加都先�
 });
 
 test("经验库插件：在自己的页面上授权、查得到；记下、导出、作废都先问，点了同意才做", async () => {
-  test.skip(
-    !existsSync(
-      join(HOST_BIN, "..", process.platform === "win32" ? "nexteda-experience.exe" : "nexteda-experience"),
-    ),
-    "没有经验库程序：先 cargo build -p nexteda-experience",
-  );
   const pluginsDir = join(userData, "plugins");
-  const plugin = join(PLUGINS, "experience-library");
-  mkdirSync(join(pluginsDir, "experience-library"), { recursive: true });
-  for (const file of ["nexteda-plugin.json", "README.md", "page.html"])
-    copyFileSync(join(plugin, file), join(pluginsDir, "experience-library", file));
+  cpSync(join(PLUGINS, "experience-library"), join(pluginsDir, "experience-library"), { recursive: true });
   const dataDir = join(userData, "data");
   mkdirSync(dataDir);
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_DATA_DIR: dataDir });

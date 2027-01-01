@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
 
 const SET: &str = "test_supply__set_output";
 const READ: &str = "test_supply__read_output";
@@ -625,6 +626,34 @@ fn without_a_card_or_a_project_log_nothing_is_sent() {
     assert!(text(&out).contains("readonly mode"), "{out}");
     assert!(client.cards.is_empty());
     assert_eq!(client.received().len(), 1, "only the switching off");
+}
+
+/// Another program of the plugin is at work in the folder they share.
+#[test]
+fn switching_off_does_not_wait_for_the_plugins_folder() {
+    let rig = rig();
+    let path = rig.plugins.join("test.supply/nexteda-plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["permissions"]["data"] = json!("plugin-data");
+    fs::write(&path, manifest.to_string()).unwrap();
+    let mut client = Client::pinned(&rig);
+    let shared = rig.dir.path().join("data/plugin-data");
+    fs::create_dir_all(&shared).unwrap();
+    let at_work = fs::File::create(shared.join("test_supply.lock")).unwrap();
+    at_work.lock().unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(4));
+        drop(at_work);
+    });
+    let started = Instant::now();
+    let off = json!({ "instrument": "psu1", "channel": "CH1", "action": "output_off" });
+    let out = client.call(SET, off);
+    assert_ne!(out["isError"], true, "{out}");
+    assert!(started.elapsed() < Duration::from_secs(3), "{out}");
+    // Anything else does.
+    let out = client.call(SET, set(3.3, 0.1));
+    assert_ne!(out["isError"], true, "{out}");
+    assert!(started.elapsed() > Duration::from_secs(3), "{out}");
 }
 
 #[test]

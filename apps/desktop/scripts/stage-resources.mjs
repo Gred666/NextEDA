@@ -7,7 +7,6 @@
 //     (verified non-empty and via `--version`)
 //   - Official Node 26 LTS `node.exe` (verified via pinned SHA-256, OpenJS Authenticode signature,
 //     and `--permission` network-denial probe)
-//   - Auto-discovered bare-name `process` plugin executables from `<target-dir>` (`nexteda-experience.exe`)
 //   - Whitelist-staged `plugins/<dir>/` (strictly `nexteda-plugin.json` + `manifest.files`, no symlinks/`..`)
 //   - Optional signed `seed-cache/` (`--seed-cache`, from `scripts/package-official-plugins.mjs`): the plugins in it
 //     are left out of `plugins/` and installed on first start like ones from a market
@@ -44,7 +43,6 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(HERE, "..", "..", "..");
 const NODE_META = JSON.parse(fs.readFileSync(path.join(HERE, "node-runtime.json"), "utf8"));
 const NGSPICE_META = JSON.parse(fs.readFileSync(path.join(HERE, "ngspice-runtime.json"), "utf8"));
-const BARE_ENTRY_RE = /^[A-Za-z0-9_-]+$/;
 const NODE_SCRIPT_EXTS = [".mjs", ".cjs", ".js"];
 const EXE_SUFFIX = process.platform === "win32" ? ".exe" : "";
 const SUBPROCESS_TIMEOUT_MS = 30_000;
@@ -513,7 +511,7 @@ export async function stageResources(opts) {
   const nodeDest = path.join(outDir, opts.nodeFilename ?? nodeMeta.filename);
   copyRegularFile(nodeSrcPath, nodeDest, { requireNonEmpty: true });
 
-  // 3. Whitelist-stage plugins/ and auto-discover bare-name process plugin executables.
+  // 3. Whitelist-stage plugins/.
   const pluginsSrcStat = fs.lstatSync(pluginsSrcRoot);
   if (pluginsSrcStat.isSymbolicLink() || !pluginsSrcStat.isDirectory()) {
     throw new Error(`plugins source dir must be a real directory: ${pluginsSrcRoot}`);
@@ -531,7 +529,6 @@ export async function stageResources(opts) {
     ? stageSeedCache(path.resolve(opts.seedCache), path.join(outDir, "seed-cache"))
     : new Map();
   const stagedPlugins = [];
-  const bareExecutables = new Set();
   const seenIds = new Set();
   const seenSlugs = new Map();
 
@@ -598,42 +595,26 @@ export async function stageResources(opts) {
       throw new Error(`plugin ${manifest.id} contentSha256 mismatch after staging`);
     }
 
-    // Validate process plugin entry & auto-discover bare-name native executables.
+    // The installer has a runtime for Node scripts; WebAssembly needs none.
     if (manifest.kind === "process") {
       if (typeof manifest.entry !== "string" || !manifest.entry.length) {
         throw new Error(`process plugin ${manifest.id} has no entry`);
       }
-      if (BARE_ENTRY_RE.test(manifest.entry)) {
-        if (isSeeded) {
-          throw new Error(`${manifest.id} runs a program beside the host and cannot be seeded`);
-        }
-        const binName = `${manifest.entry}${exeSuffix}`;
-        const binSrc = path.join(targetDir, binName);
-        if (!lstatOrNull(binSrc)) {
-          throw new Error(`missing bare-name process plugin executable for ${manifest.id}: ${binSrc}`);
-        }
-        if (bareExecutables.has(binName)) {
-          throw new Error(`duplicate bare-name process plugin executable claimed: ${binName}`);
-        }
-        copyRegularFile(binSrc, path.join(outDir, binName), { requireNonEmpty: true });
-        bareExecutables.add(binName);
-      } else {
-        if (!NODE_SCRIPT_EXTS.some((ext) => manifest.entry.endsWith(ext))) {
-          throw new Error(
-            `process plugin ${manifest.id} entry ${JSON.stringify(manifest.entry)} is neither a bare executable nor a Node script`,
-          );
-        }
-        if (!uniqueFiles.includes(manifest.entry)) {
-          throw new Error(
-            `process plugin ${manifest.id} entry ${JSON.stringify(manifest.entry)} is not listed in manifest.files`,
-          );
-        }
-        const extBins = manifest.permissions?.externalBinary;
-        if (!Array.isArray(extBins) || !extBins.includes("node")) {
-          throw new Error(
-            `process plugin ${manifest.id} runs a Node script without declaring externalBinary "node"`,
-          );
-        }
+      if (!NODE_SCRIPT_EXTS.some((ext) => manifest.entry.endsWith(ext))) {
+        throw new Error(
+          `process plugin ${manifest.id} entry ${JSON.stringify(manifest.entry)} is not a Node script`,
+        );
+      }
+      if (!uniqueFiles.includes(manifest.entry)) {
+        throw new Error(
+          `process plugin ${manifest.id} entry ${JSON.stringify(manifest.entry)} is not listed in manifest.files`,
+        );
+      }
+      const extBins = manifest.permissions?.externalBinary;
+      if (!Array.isArray(extBins) || !extBins.includes("node")) {
+        throw new Error(
+          `process plugin ${manifest.id} runs a Node script without declaring externalBinary "node"`,
+        );
       }
     }
 
@@ -700,16 +681,7 @@ export async function stageResources(opts) {
   // 6. Generate THIRD-PARTY-NOTICES.txt: our plugins, the runtimes, and the npm packages and Rust crates
   // inside the app bundle and the staged executables (fails when one of them states no license).
   const thirdParty =
-    opts.thirdParty ??
-    (opts.skipThirdParty
-      ? null
-      : collectThirdParty({
-          repoRoot,
-          bins: [
-            ...HOST_PROGRAMS,
-            ...[...bareExecutables].map((b) => b.slice(0, b.length - exeSuffix.length)),
-          ],
-        }));
+    opts.thirdParty ?? (opts.skipThirdParty ? null : collectThirdParty({ repoRoot, bins: HOST_PROGRAMS }));
   const notices = buildThirdPartyNotices({
     stagedPlugins,
     nodeMeta,
@@ -723,7 +695,6 @@ export async function stageResources(opts) {
     outDir,
     hostBinary: path.basename(hostDest),
     nodeSha256: nodeVerify.sha256,
-    bareExecutables: [...bareExecutables].sort(),
     stagedPlugins: stagedPlugins.map(({ noticeText: _n, licenseRel: _l, ...rest }) => rest),
     ngspiceFileCount: ngspiceFiles.length,
     thirdPartyCounts: thirdParty ? { npm: thirdParty.npm.length, rust: thirdParty.rust.length } : null,

@@ -29,6 +29,7 @@ export const PORTABLE_OFFICIAL_PLUGINS = Object.freeze([
   "dev-scpi",
   "dev-ut61eplus",
   "eda-jlceda",
+  "experience-library",
   "impedance-check",
   "mfg-check",
   "pack-jlceda-basics",
@@ -41,14 +42,6 @@ export const PORTABLE_OFFICIAL_PLUGINS = Object.freeze([
   "sim-ngspice",
   "supply-jlcpcb",
   "view-3d",
-]);
-
-/**
- * Official Rust bare-name executable plugins paired with the host binary directory.
- * Listed explicitly so unexpected changes in `plugins/` are caught by unit tests.
- */
-export const HOST_PAIRED_NATIVE_PLUGINS = Object.freeze([
-  "experience-library",
 ]);
 
 export const DEFAULT_RELEASE_BASE_URL =
