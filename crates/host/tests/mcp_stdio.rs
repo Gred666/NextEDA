@@ -1461,6 +1461,7 @@ fn write_probe_plugin(plugins: &Path, id: &str, files: &[&str]) -> Result<std::p
             "externalBinary": ["node"]
         },
         "reviewFirstTools": ["crash"],
+        "observationTools": ["probe", "read"],
         "signature": { "publisher": "test", "status": "unsigned" }
     });
     fs::write(

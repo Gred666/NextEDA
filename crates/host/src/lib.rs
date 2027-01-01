@@ -920,6 +920,7 @@ mod tests {
                 publisher: "official".into(),
                 status: "unsigned-local".into(),
             },
+            min_app_version: None,
             observation_tools: None,
             review_first_tools: Vec::new(),
             script_tools: Vec::new(),

@@ -13,5 +13,6 @@
     "network": "none",
     "externalBinary": ["python"]
   },
+  "observationTools": [],
   "signature": { "publisher": "me", "status": "unsigned" }
 }

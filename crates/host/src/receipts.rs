@@ -68,10 +68,9 @@ pub struct Receipt {
     pub tool: String,
     /// The tool was marked `readOnlyHint: true` in what the plugin reported.
     pub read_only: bool,
-    /// Whether the plugin's manifest names the tool as one that checks (`observationTools`);
-    /// absent when the plugin does not say, and in receipts from before #591.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub observes: Option<bool>,
+    /// Whether the plugin's manifest names the tool as one that checks (`observationTools`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub observes: bool,
     /// The tool ran code from the arguments (`scriptTools`): the check is the caller's own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub script: bool,

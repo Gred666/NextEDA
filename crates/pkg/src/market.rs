@@ -14,13 +14,14 @@ use crate::plugin_install::{Installer, Staged, is_address};
 use crate::trust::{self, Roots, TRUST_ROOTS_FILE};
 use nexteda_crypto_ed25519::Ed25519Signer;
 use nexteda_host::user_plugins::{
-    PluginProblem, Withdrawal, bad_path, inspect_installed, read_state,
+    NEWER_APP_FIX, PluginProblem, Withdrawal, bad_path, inspect_installed, newer_app_message,
+    read_state,
 };
 use nexteda_host::workspace::{display_path, write_json_atomic};
-use nexteda_plugin_sdk::PluginPermissions;
 use nexteda_plugin_sdk::endorsement::{
     MARKET_INDEX_DOMAIN, SignedEndorsement, VerifiedEndorsement,
 };
+use nexteda_plugin_sdk::{PluginPermissions, needs_newer_app};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -198,6 +199,22 @@ struct Index {
     plugins: Vec<Entry>,
     #[serde(default)]
     withdrawn: Vec<Withdrawn>,
+    /// Set by [`parse`].
+    #[serde(skip)]
+    newer: Vec<NeedsNewer>,
+}
+
+/// A listed plugin this NextEDA is too old for. Whatever else its entry says may be something this
+/// program does not know, and must not keep it from reading the others.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NeedsNewer {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub version: String,
+    pub min_app_version: String,
 }
 
 /// Versions a market takes back, for those who have them and those who might install them.
@@ -225,6 +242,9 @@ pub struct Entry {
     #[serde(default)]
     pub description: String,
     pub version: String,
+    /// What its manifest says; older programs then show it without reading the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_app_version: Option<String>,
     /// Content digest of the package, as `nexteda-host market-check` prints it.
     pub digest: String,
     pub permissions: PluginPermissions,
@@ -305,6 +325,8 @@ pub struct Market {
     pub location: String,
     root: Root,
     pub entries: Vec<Entry>,
+    /// Listed too, for a newer NextEDA.
+    pub newer: Vec<NeedsNewer>,
     sequence: u64,
     withdrawn: Vec<Withdrawn>,
     /// The file is signed by a key that may sign markets, and has not expired.
@@ -425,6 +447,7 @@ impl Market {
             location: location.to_owned(),
             root: Root::of(location),
             entries: index.plugins,
+            newer: index.newer,
             sequence: index.sequence,
             withdrawn: index.withdrawn,
             signed: judged.signed,
@@ -529,6 +552,10 @@ impl Market {
     /// mirrors are tried in turn when `source` cannot be had or is something else.
     pub fn stage(&self, installer: &Installer, id: &str) -> Result<Staged> {
         let entry = self.entries.iter().find(|e| e.id == id).ok_or_else(|| {
+            if let Some(newer) = self.newer.iter().find(|n| n.id == id) {
+                let why = newer_app_message(&newer.min_app_version);
+                return problem(&self.location, why, NEWER_APP_FIX);
+            }
             problem(
                 &self.location,
                 format!("目录里没有 {}", id.escape_debug()),
@@ -850,8 +877,16 @@ fn parse(location: &str, value: &Value) -> Result<Index> {
         }
         _ => return unknown("schemaVersion 这个程序不认识", "升级 NextEDA"),
     }
-    let index = Index::deserialize(value)
-        .map_err(|e| problem(&shown, format!("读不懂：{e}"), "照 docs/插件市场.md 改"))?;
+    let unreadable = |e| problem(&shown, format!("读不懂：{e}"), "照 docs/插件市场.md 改");
+    let mut known = value.clone();
+    let mut newer = Vec::new();
+    if let Some(listed) = known["plugins"].as_array_mut() {
+        for entry in listed.extract_if(.., |entry| needs_newer_app(entry).is_some()) {
+            newer.push(NeedsNewer::deserialize(&entry).map_err(unreadable)?);
+        }
+    }
+    let mut index = Index::deserialize(&known).map_err(unreadable)?;
+    index.newer = newer;
     if index.sequence == 0 {
         return unknown("sequence 要从 1 开始", "让目录的维护者改");
     }
@@ -859,6 +894,7 @@ fn parse(location: &str, value: &Value) -> Result<Index> {
         return unknown(why, fix);
     }
     check(&index.plugins)
+        .and_then(|()| check_newer(&index))
         .and_then(|()| check_withdrawn(&index.withdrawn))
         .map_err(|why| problem(&shown, why, "让目录的维护者改这一条"))?;
     Ok(index)
@@ -1109,6 +1145,27 @@ fn check_v3(index: &Index) -> std::result::Result<(), (&'static str, &'static st
         ));
     }
     Ok(())
+}
+
+/// As for the others, as far as people get to see them.
+fn check_newer(index: &Index) -> std::result::Result<(), String> {
+    let mut seen: BTreeSet<&str> = index.plugins.iter().map(|e| e.id.as_str()).collect();
+    for one in &index.newer {
+        let id = one.id.escape_debug();
+        let all_plain = [(&one.id, 64), (&one.name, 40), (&one.version, 32)]
+            .iter()
+            .all(|(text, max)| plain(text, *max));
+        if !all_plain || !plain(&one.description, 80) || !plain(&one.min_app_version, 32) {
+            return Err(format!("{id} 的文字太长，或含看不见的字符"));
+        }
+        if !seen.insert(&one.id) {
+            return Err(format!("{id} 列了两次"));
+        }
+    }
+    match seen.len() > MAX_LISTED {
+        true => Err(format!("超过 {MAX_LISTED} 条")),
+        false => Ok(()),
+    }
 }
 
 /// Rules that need no download.

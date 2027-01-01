@@ -13,5 +13,6 @@
     "network": "none",
     "externalBinary": ["node"]
   },
+  "observationTools": [],
   "signature": { "publisher": "me", "status": "unsigned" }
 }

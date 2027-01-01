@@ -184,6 +184,10 @@ pub struct PluginManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub version: String,
+    /// The oldest NextEDA it works with, such as `0.3.0`. An older one says so, whatever else in the
+    /// manifest it does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_app_version: Option<String>,
     pub kind: PluginKind,
     pub license: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,8 +201,8 @@ pub struct PluginManifest {
     pub signature: PluginSignature,
     /// The plugin's own tools whose answer settles whether something holds (#588): they pass or
     /// fail it, or work out or simulate a quantity. Only their runs carry a "pass"; a tool that
-    /// reads out, draws, exports or changes something shows nothing about it. Without this list the
-    /// host cannot tell them apart.
+    /// reads out, draws, exports or changes something shows nothing about it. Without this list
+    /// none of them checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation_tools: Option<Vec<String>>,
     /// The plugin's own tools that run code the caller hands over. The answer is then as good as
@@ -222,6 +226,23 @@ pub struct PluginManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub project_files: Vec<ProjectFileDecl>,
 }
+
+/// `0.3.0` as numbers to compare; what follows a `-` does not count. `None`: not such a version.
+pub fn app_version(text: &str) -> Option<[u32; 3]> {
+    let numbers = text.split('-').next()?.split('.');
+    let numbers: Vec<u32> = numbers.map(|n| n.parse().ok()).collect::<Option<_>>()?;
+    numbers.try_into().ok()
+}
+
+/// The version `value`, a plugin's manifest or its entry in a market, asks for (`minAppVersion`)
+/// when that is newer than this NextEDA. Looked at before the rest, which this one may not know.
+pub fn needs_newer_app(value: &serde_json::Value) -> Option<&str> {
+    let needed = value.get("minAppVersion")?.as_str()?;
+    (app_version(needed)? > app_version(APP_VERSION)?).then_some(needed)
+}
+
+/// The version of NextEDA this belongs to.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const MAX_VIEWS: usize = 4;
 pub const MAX_VIEW_TITLE_CHARS: usize = 12;
@@ -407,6 +428,13 @@ impl PluginManifest {
             "plugin version cannot be empty"
         );
         ensure!(
+            self.min_app_version
+                .as_deref()
+                .is_none_or(|v| app_version(v).is_some()),
+            "plugin {}: minAppVersion must look like 0.3.0",
+            self.id
+        );
+        ensure!(
             self.content_sha256.is_empty()
                 || self.content_sha256.len() == 64
                     && self
@@ -570,10 +598,10 @@ impl PluginManifest {
         Ok(())
     }
 
-    /// Whether `tool` is one of [`Self::observation_tools`]; `None` when the plugin does not say.
-    pub fn observes(&self, tool: &str) -> Option<bool> {
-        let tools = self.observation_tools.as_ref()?;
-        Some(tools.iter().any(|t| t == tool))
+    /// Whether `tool` is one of [`Self::observation_tools`].
+    pub fn observes(&self, tool: &str) -> bool {
+        let tools = self.observation_tools.iter().flatten();
+        tools.into_iter().any(|t| t == tool)
     }
 
     fn validate_project_files(&self) -> Result<()> {
@@ -889,19 +917,38 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_may_ask_for_a_newer_nexteda() {
+        let asks = |v: &str| needs_newer_app(&serde_json::json!({ "minAppVersion": v })).is_some();
+        let [major, minor, patch] = app_version(APP_VERSION).unwrap();
+        assert!(asks(&format!("{major}.{minor}.{}", patch + 1)));
+        assert!(asks(&format!("{}.0.0", major + 1)));
+        assert!(!asks(APP_VERSION) && !asks("0.0.9"));
+        assert!(needs_newer_app(&serde_json::json!({})).is_none());
+        let mut m = process_manifest();
+        for (text, good) in [
+            ("0.10.2", true),
+            ("0.3", false),
+            ("v1.0.0", false),
+            ("", false),
+        ] {
+            m.min_app_version = Some(text.to_owned());
+            assert_eq!(m.validate().is_ok(), good, "{text}");
+        }
+        assert!(app_version("0.10.0") > app_version("0.9.9"));
+        assert_eq!(app_version("1.2.3-beta.1"), Some([1, 2, 3]));
+    }
+
+    #[test]
     fn a_plugin_says_which_of_its_tools_check() {
         let mut m = process_manifest();
-        assert_eq!(m.observes("drc"), None, "it does not say");
+        assert!(!m.observes("drc"), "it does not say");
         m.observation_tools = Some(vec!["drc".into(), "ripple_2".into()]);
         m.validate().unwrap();
-        assert_eq!(
-            (m.observes("drc"), m.observes("export")),
-            (Some(true), Some(false))
-        );
+        assert!(m.observes("drc") && !m.observes("export"));
         // None of them does.
         m.observation_tools = Some(Vec::new());
         m.validate().unwrap();
-        assert_eq!(m.observes("drc"), Some(false));
+        assert!(!m.observes("drc"));
         let kept: PluginManifest =
             serde_json::from_value(serde_json::to_value(&m).unwrap()).unwrap();
         assert_eq!(kept, m);

@@ -407,3 +407,12 @@ fn the_program_knows_no_plugin_by_name() {
         wrong.join("\n  ")
     );
 }
+
+/// Plugins ask for a version of NextEDA (`minAppVersion`): the programs and the window have one.
+#[test]
+fn the_window_and_the_programs_carry_the_same_version() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let desktop = fs::read(root.join("apps/desktop/package.json")).unwrap();
+    let desktop: serde_json::Value = serde_json::from_slice(&desktop).unwrap();
+    assert_eq!(desktop["version"], nexteda_plugin_sdk::APP_VERSION);
+}
