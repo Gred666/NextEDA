@@ -3,20 +3,18 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import {
-  type AgentEvent,
-  DELEGATE_SUBAGENT_TOOL_NAME,
-  LeadEngineerAgent,
-  runSubAgent,
-} from "../src/agent.js";
+import { LeadEngineerAgent } from "../src/agent.js";
+import type { AgentEvent } from "../src/agent-events.js";
 import type { HostMcpGateway } from "../src/mcp-client.js";
 import type { ModelTransport } from "../src/models/client.js";
 import { ProviderRegistry } from "../src/models/registry.js";
 import { ModelRouter, type RouteEvent } from "../src/models/router.js";
 import type { AssistantMessage, ModelTurnInput } from "../src/models/types.js";
+import { DELEGATE_SUBAGENT_TOOL_NAME } from "../src/own-tools.js";
 import { PolicyEngine } from "../src/policy.js";
 import { AgentProfileRegistry, parseAgentProfileMarkdown } from "../src/profiles.js";
 import { JsonlSessionStore } from "../src/session.js";
+import { runSubAgent } from "../src/sub-agent.js";
 
 describe("Declarative Markdown AgentProfileRegistry (project > user > pack > builtin)", () => {
   // Starts an outside program. A cold start on a loaded Windows CI runner has taken more than 5 s.

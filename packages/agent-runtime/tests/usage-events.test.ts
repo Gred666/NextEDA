@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { type AgentEvent, LeadEngineerAgent } from "../src/agent.js";
+import { LeadEngineerAgent } from "../src/agent.js";
+import type { AgentEvent } from "../src/agent-events.js";
 import type { ModelTransport } from "../src/models/client.js";
 import type { AssistantMessage, TokenUsage } from "../src/models/types.js";
 import { PolicyEngine } from "../src/policy.js";

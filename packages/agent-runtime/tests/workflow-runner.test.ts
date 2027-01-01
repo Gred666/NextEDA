@@ -1,6 +1,6 @@
 // The order of a workflow, its checks and its limits are kept by the program (#546), whatever a model says.
 import { describe, expect, it, vi } from "vitest";
-import type { AgentEvent } from "../src/agent.js";
+import type { AgentEvent } from "../src/agent-events.js";
 import type { AssistantBlock } from "../src/models/types.js";
 import type { WorkflowFile } from "../src/workflow/discover.js";
 import { WorkflowRunner, type WorkflowRunOptions } from "../src/workflow/runner.js";

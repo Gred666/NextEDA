@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { type AgentEvent, DELEGATE_SUBAGENT_TOOL_NAME, LeadEngineerAgent } from "../src/agent.js";
+import { LeadEngineerAgent } from "../src/agent.js";
+import type { AgentEvent } from "../src/agent-events.js";
 import type { HostMcpGateway } from "../src/mcp-client.js";
 import type { ModelTransport } from "../src/models/client.js";
 import { ProviderRegistry } from "../src/models/registry.js";
@@ -13,6 +14,7 @@ import type {
   ModelTurnInput,
   ToolResultBlock,
 } from "../src/models/types.js";
+import { DELEGATE_SUBAGENT_TOOL_NAME } from "../src/own-tools.js";
 import { PolicyEngine } from "../src/policy.js";
 import { AgentProfileRegistry } from "../src/profiles.js";
 import { JsonlSessionStore } from "../src/session.js";

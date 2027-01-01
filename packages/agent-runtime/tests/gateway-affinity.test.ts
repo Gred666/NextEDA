@@ -4,10 +4,12 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { type AgentEvent, DELEGATE_SUBAGENT_TOOL_NAME, LeadEngineerAgent } from "../src/agent.js";
+import { LeadEngineerAgent } from "../src/agent.js";
+import type { AgentEvent } from "../src/agent-events.js";
 import { type ModelTransport, OfficialSdkTransport } from "../src/models/client.js";
 import { ProviderRegistry } from "../src/models/registry.js";
 import type { AssistantMessage, ModelTurnInput, NeutralMessage, TurnTarget } from "../src/models/types.js";
+import { DELEGATE_SUBAGENT_TOOL_NAME } from "../src/own-tools.js";
 import { PolicyEngine } from "../src/policy.js";
 import { AgentProfileRegistry } from "../src/profiles.js";
 

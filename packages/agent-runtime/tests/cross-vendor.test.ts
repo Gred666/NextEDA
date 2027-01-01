@@ -2,12 +2,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { type AgentEvent, DELEGATE_SUBAGENT_TOOL_NAME, LeadEngineerAgent } from "../src/agent.js";
+import { LeadEngineerAgent } from "../src/agent.js";
+import type { AgentEvent } from "../src/agent-events.js";
 import type { ModelTransport } from "../src/models/client.js";
 import { ProviderRegistry } from "../src/models/registry.js";
 import { ModelRouter, type RoutingConfig } from "../src/models/router.js";
 import type { AssistantMessage, ModelTurnInput, ToolResultBlock } from "../src/models/types.js";
 import { vendorFamily } from "../src/models/vendors.js";
+import { DELEGATE_SUBAGENT_TOOL_NAME } from "../src/own-tools.js";
 import { PolicyEngine } from "../src/policy.js";
 import { AgentProfileRegistry, parseAgentProfileMarkdown } from "../src/profiles.js";
 

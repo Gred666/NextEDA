@@ -4,17 +4,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  DELEGATE_SUBAGENT_TOOL_NAME,
-  type LeadAgentOptions,
-  LeadEngineerAgent,
-  LOCAL_EXEC_TOOL_NAME,
-} from "../src/agent.js";
+import { type LeadAgentOptions, LeadEngineerAgent } from "../src/agent.js";
 import type { HostMcpGateway } from "../src/mcp-client.js";
 import type { ModelTransport } from "../src/models/client.js";
 import { ProviderRegistry } from "../src/models/registry.js";
 import { ModelRouter } from "../src/models/router.js";
 import type { ModelTurnInput, ToolResultBlock } from "../src/models/types.js";
+import { DELEGATE_SUBAGENT_TOOL_NAME, LOCAL_EXEC_TOOL_NAME } from "../src/own-tools.js";
 import { type DecisionCardRequest, PolicyEngine } from "../src/policy.js";
 import { AgentProfileRegistry } from "../src/profiles.js";
 

@@ -3,17 +3,15 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import {
-  type AgentEvent,
-  LeadEngineerAgent,
-  LOCAL_EXEC_TOOL_NAME,
-  runIndependentReview,
-} from "../src/agent.js";
+import { LeadEngineerAgent } from "../src/agent.js";
+import type { AgentEvent } from "../src/agent-events.js";
 import { execProjectCommand, resolveContainedCwd } from "../src/exec.js";
 import type { HostMcpGateway, HostToolResult } from "../src/mcp-client.js";
 import type { ModelTransport } from "../src/models/client.js";
 import type { AssistantMessage, ModelTurnInput } from "../src/models/types.js";
+import { LOCAL_EXEC_TOOL_NAME } from "../src/own-tools.js";
 import { type DecisionCardRequest, PolicyEngine } from "../src/policy.js";
+import { runIndependentReview } from "../src/sub-agent.js";
 
 describe("PolicyEngine and local project command execution", () => {
   it("classifies all 4 mandatory side-effect categories and blocks without approval", async () => {
