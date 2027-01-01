@@ -251,3 +251,48 @@ test("我的板子：画过的按同一比例摆，点 NextEDA 随时能来，�
   await tile(page, sensor).getByRole("button").click();
   await expect(projectButton(page)).toContainText("温湿度小板");
 });
+
+test("在上一个项目里往上翻过：换到下一个项目，对话还是从最后一句看起", async () => {
+  const [one, two] = [folder("第一块"), folder("第二块")];
+  const store = new ProjectStore(folder("userData"));
+  // 信任过的项目才存对话
+  for (const dir of [two, one]) {
+    await store.open(dir);
+    await store.setTrusted(true);
+  }
+  const { page } = await launch();
+  const field = page.getByRole("textbox", { name: "给 NextEDA 的话" });
+  const log = page.getByRole("log");
+  const scroller = log.locator("..");
+  /** 离最后一句还有多远 */
+  const above = () =>
+    scroller.evaluate((el) => {
+      const { scrollTop, scrollHeight, clientHeight } = el as unknown as {
+        scrollTop: number;
+        scrollHeight: number;
+        clientHeight: number;
+      };
+      return scrollHeight - clientHeight - scrollTop;
+    });
+  const talk = async (name: string) => {
+    await expect(page.getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+    for (let i = 0; i < 8; i++) {
+      await field.fill(`${name}第 ${i} 句\n二\n三\n四\n五\n六`);
+      await field.press("Enter");
+      await expect(log).toContainText(`收到：${name}第 ${i} 句`);
+      await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+    }
+  };
+  await talk("甲");
+  await logo(page).click();
+  await tile(page, two).getByRole("button").click();
+  await expect(projectButton(page)).toContainText("第二块");
+  await talk("乙");
+  await scroller.hover();
+  await page.mouse.wheel(0, -600);
+  await expect.poll(above).toBeGreaterThan(200);
+  await logo(page).click();
+  await tile(page, one).getByRole("button").click();
+  await expect(log).toContainText("收到：甲第 7 句");
+  await expect.poll(above).toBeLessThan(2);
+});

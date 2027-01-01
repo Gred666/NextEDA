@@ -215,6 +215,8 @@ function Transcript({
   // biome-ignore lint/correctness/useExhaustiveDependencies: 内容变了就要判断是否滚到底
   useLayoutEffect(() => {
     const el = box.current;
+    // 清空了（换了项目）：上一段对话看到哪不算数，下一段从最后一句看起
+    if (state.items.length === 0) stuck.current = true;
     if (el && stuck.current) el.scrollTop = el.scrollHeight;
   }, [state.items]);
   // 决定卡在下面长出来，对话那一块变矮：原来贴着底的继续贴着
