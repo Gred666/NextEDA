@@ -473,7 +473,9 @@ mod tests {
             let dir = tempfile::tempdir()?;
             let same = compared(&mut Scan::of(HEADER), dir.path(), |args| answer(args, true))?;
             assert_eq!(same.changed_signatures, Names::new());
-            let other = compared(&mut Scan::of(HEADER), dir.path(), |args| answer(args, false))?;
+            let other = compared(&mut Scan::of(HEADER), dir.path(), |args| {
+                answer(args, false)
+            })?;
             let changed: Names = signatures.keys().cloned().collect();
             assert_eq!(other.changed_signatures, changed);
         }

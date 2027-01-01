@@ -109,6 +109,14 @@ Windows `4.1.148.7025a4ca` 实测：`SCH_SourcePin.getGeometry` 对 `C45783`（2
 
 守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `a part whose symbol has no outline still has its pins`
 
+## 器件之间太近也算违规，报在同一个角上（2027-01-01）
+
+Windows `4.1.148.7025a4ca` 实测：`checkDetailed` 会报 `otherClearance`（器件到器件 0.1 mm），量的是器件外框，不是焊盘。用例 1 原来的摆放有三对外框叠着 2 到 15 mil，2026-12-23 跑通时没报，这一版报了三条。已把 SW1、R4、C5 各挪 10 到 20 mil。
+
+- 两边的类型都只写 `Device`。U1 和 R4、U1 和 C5 这两条连位置都一样，都在 U1 外框的左上角。只按类型和位置认，修好一条又碰出另一条，会被当成还是原来那条。所以 `newViolations` 写器件名（`part U1`），比对也按是哪两个器件，挪到哪都算同一对。
+
+守它的测试：`plugins/eda-jlceda/src/layout.rs` 的 `parts_too_close_are_named_and_told_apart`
+
 ## 会话开着时别动工作副本目录
 
 #232，Windows `4.1.128.eafc08c8` 实测，用官方 4 层参考板的临时副本：

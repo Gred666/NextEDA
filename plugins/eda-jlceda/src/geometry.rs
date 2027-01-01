@@ -97,7 +97,7 @@ struct Layer {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Component {
-    id: String,
+    pub(crate) id: String,
     footprint: String,
     footprint_id: String,
     /// What the editor marks when the part is selected.

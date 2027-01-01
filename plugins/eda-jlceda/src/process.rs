@@ -151,7 +151,8 @@ pub(crate) fn read_failure(operation: AdapterOperation, error: anyhow::Error) ->
 }
 
 /// 4.1.148 opens no project without an account.
-const SIGNED_OUT: &str = "嘉立创EDA 没有登录账号，这一步做不了。请打开嘉立创EDA 登录，开着它再试一次";
+const SIGNED_OUT: &str =
+    "嘉立创EDA 没有登录账号，这一步做不了。请打开嘉立创EDA 登录，开着它再试一次";
 
 fn decode(code: Option<i32>, stdout: &str, stderr: &str) -> Result<Value> {
     let body: Value = serde_json::from_str(stdout)
