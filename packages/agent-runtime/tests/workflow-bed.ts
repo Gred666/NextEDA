@@ -2,7 +2,7 @@
 // `crates/host` does: it signs a receipt for every plugin call, binds a conclusion to the files as they are
 // when it is recorded, refuses one it can't back and says which still stand.
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach } from "vitest";
@@ -152,9 +152,13 @@ export class FakeHost implements HostMcpGateway {
   }
 
   async readResource(uri: string): Promise<string> {
-    const run = this.runs.get(uri);
+    const index = uri.slice(0, uri.lastIndexOf("/") + 1);
+    const run = this.runs.get(index);
     if (!run) throw new Error(`no such run: ${uri}`);
-    return JSON.stringify(run);
+    return uri === index ? JSON.stringify(run) : `里面是 ${uri}`;
+  }
+  async readResourceContents(uri: string) {
+    return { uri, text: await this.readResource(uri) };
   }
   async listResources() {
     return [];
@@ -297,6 +301,7 @@ export function bed({
   usage = { inputTokens: 10, outputTokens: 1 },
   host = new FakeHost(),
   projectRoot = tempDir(),
+  userDataDir = tempDir(),
   approve = async () => ({ approved: true }),
   routing = ROUTING,
   ...rest
@@ -307,7 +312,8 @@ export function bed({
   approve?: ApprovalHandler;
   routing?: RoutingConfig;
 } & Partial<WorkflowRunOptions> = {}): Bed {
-  const roles = tempDir();
+  const roles = path.join(userDataDir, "agents");
+  mkdirSync(roles, { recursive: true });
   for (const [name, settings] of Object.entries(ROLE_FILES)) {
     writeFileSync(path.join(roles, `${name}.md`), `---\ndescription: 试\n${settings}\n---\n做事。\n`);
   }
@@ -337,6 +343,7 @@ export function bed({
     briefs: (step) => turns.filter((t) => t.step === step && t.request === 1).map((t) => t.brief),
     options: {
       projectRoot,
+      userDataDir,
       target: { provider: "anthropic", model: "claude-opus-5-6" },
       transport,
       registry,

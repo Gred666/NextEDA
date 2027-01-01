@@ -377,26 +377,26 @@ export class JsonlSessionStore {
   private appendRecord(record: SessionRecord): void {
     const fileStat = this.assertSafePaths(true);
     if (!this.tailRepaired) {
-      if (fileStat && fileStat.size > 0) this.dropTornTail();
+      if (fileStat && fileStat.size > 0) dropTornTail(this.filePath);
       this.tailRepaired = true;
     }
     appendFileSync(this.filePath, `${JSON.stringify(record)}\n`, "utf8");
   }
+}
 
-  /**
-   * Make the next record start on its own line after an interrupted append: a complete last record
-   * (which load() counts) only gets its newline, a partial one is cut.
-   */
-  private dropTornTail(): void {
-    const bytes = readFileSync(this.filePath);
-    if (bytes[bytes.length - 1] === 0x0a) return;
-    const tailStart = bytes.lastIndexOf(0x0a) + 1;
-    try {
-      JSON.parse(bytes.subarray(tailStart).toString("utf8"));
-      appendFileSync(this.filePath, "\n", "utf8");
-    } catch {
-      truncateSync(this.filePath, tailStart);
-    }
+/**
+ * Make the next record of a JSONL file start on its own line after an interrupted append: a complete last
+ * record (which readers count) only gets its newline, a partial one is cut.
+ */
+export function dropTornTail(file: string): void {
+  const bytes = readFileSync(file);
+  if (bytes[bytes.length - 1] === 0x0a) return;
+  const tailStart = bytes.lastIndexOf(0x0a) + 1;
+  try {
+    JSON.parse(bytes.subarray(tailStart).toString("utf8"));
+    appendFileSync(file, "\n", "utf8");
+  } catch {
+    truncateSync(file, tailStart);
   }
 }
 

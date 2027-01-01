@@ -283,6 +283,7 @@ export {
   tokenPrice,
   type WorkflowPlan,
 } from "./workflow/preflight.js";
+export type { UnfinishedRun } from "./workflow/register.js";
 export type {
   ConfirmChoice,
   PassedCheck,

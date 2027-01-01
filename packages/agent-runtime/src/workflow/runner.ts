@@ -4,7 +4,6 @@
  * subagent with a clean context, under the same policy, guard and host confirmations as any other.
  */
 import { createHash, randomUUID } from "node:crypto";
-import path from "node:path";
 import { type AgentEvent, runSubAgent, type SubAgentRunOptions, subagentTarget } from "../agent.js";
 import type { HostMcpGateway } from "../mcp-client.js";
 import type { ProviderRegistry } from "../models/registry.js";
@@ -15,8 +14,14 @@ import { createRedactor, type Redactor, secretValues } from "../redact.js";
 import type { ReviewSubmission } from "../review.js";
 import { LinkedRunFiles, ownRunLinks } from "../run-images.js";
 import { READ_TOOL_OUTPUT_TOOL_NAME, ToolOutputGate } from "../tool-output.js";
-import { errorText, type WorkflowFile } from "./discover.js";
-import { REVIEW_CHECK, stepsBefore, WORKFLOW_MAX_REQUESTS, type WorkflowProblem } from "./format.js";
+import { errorText, findWorkflows, type WorkflowFile, workflowNamed } from "./discover.js";
+import {
+  parseWorkflow,
+  REVIEW_CHECK,
+  stepsBefore,
+  WORKFLOW_MAX_REQUESTS,
+  type WorkflowProblem,
+} from "./format.js";
 import {
   type CheckOutcome,
   changedFiles,
@@ -34,6 +39,8 @@ import {
   tokenPrice,
   type WorkflowPlan,
 } from "./preflight.js";
+import { projectKey, type UnfinishedRun, WorkflowRegister } from "./register.js";
+import { RunLog } from "./run-log.js";
 import {
   applyRecord,
   type ConfirmChoice,
@@ -68,6 +75,8 @@ export interface WorkflowRunOptions
   host?: HostMcpGateway;
   /** How many read-only steps run at once (default 4). A step that may write always runs alone. */
   maxConcurrentSubagents?: number;
+  /** The person's own data folder: what they agreed to and which runs are not over is kept there. */
+  userDataDir: string;
   /** Where a read-only session keeps what it writes: outside the project. */
   readonlyCacheDir?: string;
   onEvent?: (event: WorkflowEvent) => void;
@@ -78,8 +87,15 @@ export type WorkflowEvent = WorkflowRecord | { kind: "agent"; step: string; even
 
 export interface OpenedWorkflow {
   problems: WorkflowProblem[];
-  /** Absent when a problem is blocking. Nothing runs before `run()`. */
+  /** Absent when a problem is blocking or `approval` is there. Nothing runs before `run()`. */
   runner?: WorkflowRunner;
+  /**
+   * This came with the project and the person has not agreed to it as it is now. Show them `plan`, and once
+   * they agree pass `digest` on: it stands for exactly what they were shown.
+   */
+  approval?: { digest: string; plan: WorkflowPlan };
+  /** Of a resumed run: what is no longer as it was when the run started. It keeps to its own workflow text. */
+  changed?: { workflow: boolean; roles: string[] };
 }
 
 /** The run that may write in each project: two would change files under each other. */
@@ -104,31 +120,54 @@ export class WorkflowRunner {
     /** Where it stands now; it changes as the run goes on. */
     readonly state: WorkflowRunState,
     private readonly options: WorkflowRunOptions,
+    private readonly records: RunLog | undefined,
   ) {
-    const place = {
-      projectRoot: options.projectRoot,
-      sessionId: state.runId,
-      untrustedReadonly: options.policy.isUntrustedReadonly(),
-      ...(options.readonlyCacheDir ? { readonlyCacheDir: options.readonlyCacheDir } : {}),
-    };
+    const place = { ...placeOf(options), sessionId: state.runId };
     this.tools = new ToolOutputGate(place);
     this.results = new ToolOutputGate({ ...place, thresholdBytes: MAX_INLINE_RESULT_BYTES });
   }
 
-  /** Check a workflow with what the person filled in, and make it ready to run. */
+  /**
+   * Check a workflow with what the person filled in, and make it ready to run. `approval`: the digest they
+   * agreed to.
+   */
   static async start(
     file: WorkflowFile,
     inputs: ReadonlyMap<string, string>,
     options: WorkflowRunOptions,
+    approval?: string,
   ): Promise<OpenedWorkflow> {
     const { workflow, text } = file;
     if (!workflow || text === undefined) return { problems: file.problems };
     const { plan, problems } = await check(file, inputs, options);
     if (!plan) return { problems };
+    const redactor = redactorOf(options);
+    const shown = redactor.args(Object.fromEntries(inputs));
+    const keyed = [...inputs].filter(([name, written]) => shown[name] !== written).map(([name]) => name);
+    if (redactor.text(text) !== text) keyed.unshift("流程文件");
+    if (keyed.length > 0) {
+      // Both go into the run's records, and to the models with a placeholder in its place.
+      const message = `「${keyed.join("」「")}」里像是有密钥。删掉它，密钥只在设置里填。`;
+      return { problems: [...problems, { message, blocking: true }] };
+    }
+    const { projectRoot } = options;
+    const register = new WorkflowRegister(options.userDataDir);
+    const digest = digestOf(text, plan);
+    if (file.source === "project" && !register.isApproved(projectRoot, file.id, digest)) {
+      if (approval !== digest) return { problems, approval: { digest, plan } };
+      register.approve(projectRoot, file.id, digest);
+    }
+    const runId = randomUUID();
+    const records = RunLog.at(placeOf(options), runId);
+    if (!records) {
+      const message = "这个项目是只读打开的，又没有缓存目录，关掉应用以后这次运行接不上。";
+      problems.push({ message, blocking: false });
+    }
     const files = options.host && (await projectFiles(options.host));
     const first = {
       kind: "run_started",
-      runId: randomUUID(),
+      version: 1,
+      runId,
       id: file.id,
       text,
       inputs: Object.fromEntries(inputs),
@@ -137,16 +176,87 @@ export class WorkflowRunner {
       steps: plan.steps.map(({ step }) => step.id),
       ...(files ? { files } : {}),
     } satisfies WorkflowEntry;
-    const runner = new WorkflowRunner(workflow.name, plan, startedState(first), options);
+    const runner = new WorkflowRunner(workflow.name, plan, startedState(first), options, records);
     runner.log(first);
+    if (records) {
+      const { id, source } = file;
+      const startedAt = new Date().toISOString();
+      register.keep({ runId, project: projectRoot, id, source, startedAt, digest });
+    }
     return { problems, runner };
+  }
+
+  /**
+   * Take up a run again that the application was closed on, as its records say. What was done stays done,
+   * unless somebody changed the project since; a step that was cut off starts anew.
+   */
+  static async resume(
+    runId: string,
+    options: WorkflowRunOptions,
+    approval?: string,
+  ): Promise<OpenedWorkflow> {
+    const no = (message: string): OpenedWorkflow => ({ problems: [{ message, blocking: true }] });
+    const { projectRoot, userDataDir, policy } = options;
+    const register = new WorkflowRegister(userDataDir);
+    const known = register.unfinished(projectRoot).find((r) => r.runId === runId);
+    if (!known) return no("没有这次运行：它已经结束了，或者不是在这台电脑上从这个项目开始的。");
+    const records = RunLog.at(placeOf(options), runId);
+    let past: WorkflowRecord[];
+    try {
+      past = records?.read() ?? [];
+    } catch (error) {
+      return no(`运行记录坏了（${errorText(error)}），接不上。只能重新开始一次。`);
+    }
+    const [first, ...rest] = past;
+    if (first?.kind !== "run_started" || first.version !== 1 || first.runId !== runId) {
+      return no("运行记录不在了，或者是别的版本写的，接不上。只能重新开始一次。");
+    }
+    const file = parseWorkflow(first.text);
+    const { plan, problems } = await check(file, new Map(Object.entries(first.inputs)), options);
+    if (!plan) return { problems };
+    const digest = digestOf(first.text, plan);
+    if (digest !== known.digest) {
+      if (approval !== digest) return { problems, approval: { digest, plan } };
+      register.keep({ ...known, digest });
+    }
+    const state = startedState(first);
+    for (const record of rest) applyRecord(state, record);
+    const runner = new WorkflowRunner(file.workflow?.name ?? first.id, plan, state, options, records);
+    for (const { result } of state.steps.values()) {
+      for (const link of result?.links ?? []) {
+        runner.linked.add([{ name: link.uri, ...link }], { openImages: true, readFiles: true }, link.tool);
+      }
+    }
+    // Only here, not in the records: it may be open elsewhere, and looking at it is no going on with it.
+    for (const [step, { status }] of state.steps) {
+      if (status === "running") applyRecord(state, { kind: "step_interrupted", step });
+    }
+    if (state.status === "running") {
+      applyRecord(state, { kind: "run_paused", reason: "closed", message: "上次关掉应用时流程还在跑。" });
+    }
+    if (runner.ended) register.forget(runId);
+    const project = { root: projectRoot, trusted: !policy.isUntrustedReadonly() };
+    const now = workflowNamed(findWorkflows({ userDataDir, project }), first.id);
+    const roles = Object.entries(roleHashes(plan)).filter(([name, hash]) => first.roles[name] !== hash);
+    const changed = { workflow: now?.text !== first.text, roles: roles.map(([name]) => name) };
+    return { problems, runner, changed };
+  }
+
+  /** The runs of a project that `resume` can take up, the latest first. */
+  static unfinished(userDataDir: string, projectRoot: string): UnfinishedRun[] {
+    return new WorkflowRegister(userDataDir).unfinished(projectRoot);
+  }
+
+  /** Give up a run that can't be opened any more; one that can is ended with `cancel()`. */
+  static forget(userDataDir: string, runId: string): void {
+    new WorkflowRegister(userDataDir).forget(runId);
   }
 
   /** Go on until the workflow is done, has a question or has to stop; `state.paused` says which. */
   async run(): Promise<WorkflowRunState> {
     if (this.active) throw new Error("这个流程已经在跑了。");
     if (this.ended) return this.state;
-    const projectRoot = path.resolve(this.options.projectRoot);
+    const projectRoot = projectKey(this.options.projectRoot);
     if (this.plan.steps.some((s) => mayWrite(s))) {
       if (writers.has(projectRoot)) {
         throw new Error("这个项目里另一个会改文件的流程还在跑。等它停下，再跑这一个。");
@@ -245,7 +355,10 @@ export class WorkflowRunner {
 
   private log(entry: WorkflowEntry): void {
     const record: WorkflowRecord = { ts: new Date().toISOString(), ...entry };
+    // Written first: nobody is told of what a restart would not know.
+    this.records?.append(record);
     applyRecord(this.state, record);
+    if (this.ended) new WorkflowRegister(this.options.userDataDir).forget(this.state.runId);
     this.options.onEvent?.(record);
   }
 
@@ -552,12 +665,7 @@ export class WorkflowRunner {
   }
 
   private redactor(): Redactor {
-    const own = this.options.target.apiKey;
-    return createRedactor([
-      ...secretValues(process.env),
-      ...this.options.router.knownKeys(),
-      own?.startsWith("$") ? undefined : own,
-    ]);
+    return redactorOf(this.options);
   }
 
   private handOver(step: string, text: string): string {
@@ -635,6 +743,28 @@ export class WorkflowRunner {
 }
 
 const mayWrite = ({ role }: PlannedStep): boolean => role !== undefined && !role.readOnly;
+
+const placeOf = ({ projectRoot, policy, readonlyCacheDir }: WorkflowRunOptions) => ({
+  projectRoot,
+  untrustedReadonly: policy.isUntrustedReadonly(),
+  ...(readonlyCacheDir ? { readonlyCacheDir } : {}),
+});
+
+function redactorOf({ target, router }: WorkflowRunOptions): Redactor {
+  const own = target.apiKey;
+  return createRedactor([
+    ...secretValues(process.env),
+    ...router.knownKeys(),
+    own?.startsWith("$") ? undefined : own,
+  ]);
+}
+
+/** What the person agrees to: the workflow, and the roles in it that came with the project as well. */
+function digestOf(text: string, plan: WorkflowPlan): string {
+  const own = plan.steps.flatMap(({ role }) => (role?.source === "project" ? [role.name] : []));
+  const hashes = roleHashes(plan);
+  return sha256(JSON.stringify([text, [...new Set(own)].sort().map((name) => [name, hashes[name]])]));
+}
 
 /** By content, wherever the file lies. */
 function roleHashes(plan: WorkflowPlan): Record<string, string> {

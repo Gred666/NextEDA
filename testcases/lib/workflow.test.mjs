@@ -1,25 +1,16 @@
 // #546 across processes: the built agent runtime runs a workflow against the real host and a real plugin,
 // with a scripted model. What passes a step is what the host recorded, so its answers are what is tried here.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { hostEnv, resolveHostBinary } from './host.mjs';
-
-const repoRoot = fileURLToPath(new URL('../../', import.meta.url)).replace(/[\\/]$/, '');
-const RUNTIME = path.join(repoRoot, 'packages/agent-runtime/dist/index.js');
-const CHECK = 'nexteda_script_check__script_check';
-const BOARD = 'hardware/board.json';
-const FLOW = `name: 审板子
-description: 查板宽，复核，问用户，再交
-steps:
-  check: { role: lead, do: 查, pass: ${CHECK} }
-  review: { role: reviewer, do: 审, needs: check, redo: { step: check, times: 2 } }
-  ok: { confirm: 行吗, needs: review }
-  ship: { role: lead, do: 交, needs: ok }
-`;
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { resolveHostBinary } from './host.mjs';
+import { BOARD, CHECK, openApp, RUNTIME, repoRoot, verdict } from './workflow-app.mjs';
 
 function hostMissing() {
   try {
@@ -31,17 +22,11 @@ function hostMissing() {
 }
 const it = (name, run) => test(name, { skip: hostMissing() }, run);
 
-const text = said => [{ type: 'text', text: said }];
-const call = (name, args) => [{ type: 'tool_call', id: `c${Math.random()}`, name, arguments: args }];
-const verdict = more => call('submit_review', { subject: '板子', outcome: 'no_issues', summary: '看过', files: [BOARD], ...more });
-
-/** A project, and `open()` for the application started on it: a host process and what a run needs. */
+/** A project, and `open()` for the application started on it. */
 async function setup(t) {
-  const runtime = await import(pathToFileURL(RUNTIME).href);
-  const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'nexteda-workflow-')));
-  const project = path.join(tmp, 'project');
-  const plugins = path.join(tmp, 'plugins');
-  const userDataDir = path.join(tmp, 'data');
+  const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'nexteda-workflow-')));
+  const project = path.join(folder, 'project');
+  const plugins = path.join(folder, 'plugins');
   fs.cpSync(path.join(repoRoot, 'plugins/script-check'), path.join(plugins, 'script-check'), { recursive: true });
   fs.mkdirSync(path.join(project, 'hardware'), { recursive: true });
   const write = (name, content) => fs.writeFileSync(path.join(project, name), content);
@@ -50,60 +35,15 @@ async function setup(t) {
   const hosts = [];
   t.after(async () => {
     for (const host of hosts) await host.close();
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
 
-  const width = (file = path.join(project, BOARD)) => call(CHECK, { script: 'const w = json(files[0]).width; check("50 mm", w === 50, w)', files: [file] });
-  /** `script(turn)`: what the model says instead of doing what its step has to pass. */
-  async function open(script = () => undefined) {
-    const command = runtime.StdioMcpClient.buildHostCommand({ hostBinary: resolveHostBinary(repoRoot), projectDir: project, pluginsDir: plugins });
-    const env = { ...hostEnv(process.env), NEXTEDA_DATA_DIR: userDataDir, NEXTEDA_CACHE_DIR: path.join(tmp, 'cache') };
-    const host = await runtime.StdioMcpClient.connect({ ...command, env }, undefined, { onConfirmationRequest: async () => true });
-    hosts.push(host);
-    const ask = async (name, args = {}) => {
-      const said = await host.callTool(name, args);
-      assert.equal(said.isError, false, said.text);
-      return said.structuredContent;
-    };
-    await ask('plugins_verify_tool_pins', { pluginId: 'nexteda.script-check' });
-    const started = [];
-    const briefs = [];
-    const transport = {
-      async complete(input) {
-        const brief = input.history[0].blocks[0].text;
-        const step = /This is the step "([^"]+)"/.exec(brief)[1];
-        const request = 1 + input.history.filter(m => m.role === 'assistant').length;
-        const run = started.filter(s => s === step).length;
-        if (request === 1) briefs.push({ step, brief });
-        const own = { check: width, review: verdict }[step];
-        const blocks = (await script({ step, request, run, width })) ?? (request === 1 && own ? own() : text(`${step} 做完`));
-        return { role: 'assistant', origin: input.target.provider, usage: { inputTokens: 10, outputTokens: 1 }, blocks };
-      },
-    };
-    const registry = new runtime.ProviderRegistry();
-    const target = { provider: 'deepseek', model: 'deepseek-flash' };
-    const options = {
-      projectRoot: project,
-      userDataDir,
-      target,
-      transport,
-      registry,
-      router: new runtime.ModelRouter({ registry, transport, routing: { default: target, overrides: {} }, env: { DEEPSEEK_API_KEY: 'k' } }),
-      profiles: new runtime.AgentProfileRegistry(),
-      policy: new runtime.PolicyEngine({ approvalHandler: async () => ({ approved: true }) }),
-      host,
-      onEvent: e => e.kind === 'step_started' && started.push(e.step),
-    };
-    const begin = async () => {
-      const file = { ...runtime.parseWorkflow(FLOW), id: 'flow', source: 'user', file: 'flow.yaml', text: FLOW };
-      const { runner, problems } = await runtime.WorkflowRunner.start(file, new Map(), options);
-      assert.ok(runner, JSON.stringify(problems));
-      return runner;
-    };
-    const evidence = async () => (await ask('workspace_list_evidence')).evidence;
-    return { host, ask, options, started, briefs, begin, evidence };
-  }
-  return { runtime, project, userDataDir, write, open };
+  const open = async script => {
+    const app = await openApp(folder, script);
+    hosts.push(app.host);
+    return app;
+  };
+  return { folder, project, write, open };
 }
 
 it('lets a step through on what the host recorded of it', async t => {
@@ -201,4 +141,64 @@ it('counts a check on a work copy for that copy, and no longer once it is thrown
   write(BOARD, '{"width":50, "layers":4}');
   await runner.run();
   assert.deepEqual(app.started, ['check', 'review', 'check', 'review']);
+});
+
+const alive = pid => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The workflow in a process of its own, killed while `step` is with its model. Its host goes with it on
+ * Windows; elsewhere that one sees its input close, ends its plugins and only then gives the project back.
+ */
+async function killedIn(step, folder, t) {
+  const app = spawn(process.execPath, [fileURLToPath(new URL('./workflow-app.mjs', import.meta.url)), folder, step], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+  const gone = once(app, 'exit');
+  const said = await Promise.race([once(app.stdout, 'data'), gone.then(() => assert.fail('it ended by itself'))]);
+  const { runId, host } = JSON.parse(String(said[0]));
+  app.kill('SIGKILL');
+  await gone;
+  const since = Date.now();
+  // It waits three times up to 3 s for a plugin that does not end.
+  while (alive(host) && Date.now() - since < 10_000) await sleep(10);
+  assert.equal(alive(host), false, 'the host of a killed application stays');
+  t.diagnostic(`its host was gone after ${Date.now() - since} ms`);
+  return runId;
+}
+const taken = async (app, runId) => {
+  const { runner, problems } = await app.runtime.WorkflowRunner.resume(runId, app.options);
+  assert.ok(runner, JSON.stringify(problems));
+  return runner;
+};
+
+it('is gone on with by another process after the first was killed, and by a third', async t => {
+  const { folder, open } = await setup(t);
+  const runId = await killedIn('review', folder, t);
+  const second = await open();
+  const runner = await taken(second, runId);
+  assert.deepEqual([runner.state.paused.reason, runner.state.steps.get('review').interrupted], ['closed', true]);
+  await runner.run();
+  assert.deepEqual([second.started, runner.state.paused.reason], [['review'], 'confirm']);
+  await second.host.close();
+  const third = await open();
+  const last = await taken(third, runId);
+  assert.deepEqual(last.state, runner.state);
+  assert.equal(last.answer('ok', 1, 'approve'), undefined);
+  assert.equal((await last.run()).status, 'completed');
+  assert.deepEqual(third.started, ['ship']);
+});
+
+it('checks again what was changed after it was killed', async t => {
+  const { folder, open, write } = await setup(t);
+  const runId = await killedIn('ship', folder, t);
+  write(BOARD, '{"width":50, "layers":4}');
+  const app = await open();
+  const runner = await taken(app, runId);
+  await runner.run();
+  assert.deepEqual(app.started, ['check', 'review']);
+  assert.deepEqual([runner.state.steps.get('ok').status, runner.state.steps.get('ok').runs], ['asking', 2]);
 });
