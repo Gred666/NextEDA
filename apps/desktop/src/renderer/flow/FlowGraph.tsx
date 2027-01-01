@@ -35,12 +35,21 @@ export function FlowGraph({
   const { width, height, boxes, wires, backs } = useMemo(() => layoutFlow(JSON.parse(shape)), [shape]);
   const running = new Set(steps.filter((s) => isNow(s) && s.status === "running").map(({ id }) => id));
   const world = useRef<HTMLDivElement>(null);
-  // 边栏出来后画布变窄，点的那一步可能跑到外面去
+  const show = (id: string, where: ScrollLogicalPosition) =>
+    world.current
+      ?.querySelector(`[data-step="${CSS.escape(id)}"]`)
+      ?.scrollIntoView?.({ block: where, inline: where });
+  // 图比画布大时，打开先看得见正在做、等你的那一步；还没跑就从头看
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 只在打开时挪一次，以后滚到哪由人定
   useEffect(() => {
-    if (picked)
-      world.current
-        ?.querySelector(`[data-step="${CSS.escape(picked)}"]`)
-        ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    const now = steps.find((step) => isNow(step) && !["waiting", "done", "dropped"].includes(step.status));
+    const first = now ?? steps[0];
+    if (first && !picked) show(first.id, "center");
+  }, []);
+  // 边栏出来后画布变窄，点的那一步可能跑到外面去
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 换了点的那一步才挪
+  useEffect(() => {
+    if (picked) show(picked, "nearest");
   }, [picked]);
 
   const vias = new Set(

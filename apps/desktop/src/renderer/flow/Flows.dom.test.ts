@@ -2,6 +2,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ModelsReport } from "../../shared/agent-protocol";
 import type { WorkflowListed, WorkflowRunNow, WorkflowStepNow, WorkflowsState } from "../../shared/workflows";
 import { FlowAsk } from "./FlowAsk";
 import { Flows, type ShownRun } from "./Flows";
@@ -63,20 +64,21 @@ let host: HTMLElement;
 let root: ReturnType<typeof createRoot>;
 const render = (node: ReactNode) => act(() => root.render(node));
 /** 和主窗口一样：见过的都留在对话里 */
+let models: ModelsReport | null = null;
 const show = (now: WorkflowsState | null, past: ShownRun[] = [], offline = false) => {
   const runs = [...past, ...(now?.run ? [{ run: now.run }] : [])];
   render(
     createElement(Flows, {
       state: now,
       runs: new Map(runs.map((r) => [r.run.runId, r])),
-      models: null,
+      models,
       offline,
       act: did,
     }),
   );
 };
 const button = (label: string) =>
-  [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find(
     (b) => b.textContent === label || b.getAttribute("aria-label") === label,
   );
 const press = (label: string) => act(() => button(label)?.click());
@@ -94,9 +96,13 @@ beforeAll(() => {
   HTMLDialogElement.prototype.showModal = function () {
     this.open = true;
   };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
 });
 beforeEach(() => {
   did.mockClear();
+  models = null;
   useFlowFocus.getState().forget();
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
@@ -149,7 +155,19 @@ describe("列表", () => {
     expect(did.mock.calls).toEqual([[{ do: "forget", runId: "r0" }]]);
     press("接着看");
     expect(did).toHaveBeenLastCalledWith({ do: "resume", runId: "r0" });
-    expect(host.textContent).toContain("正在打开");
+    const opening = (over: Partial<WorkflowsState>) => {
+      show(state({ listed: [flow("好的")], unfinished, ...over }));
+      return [host.querySelector("h2 + span")?.textContent, button("再打开一次") !== undefined];
+    };
+    expect(opening({ busy: true })).toEqual(["正在打开", false]);
+    expect(opening({ failed: { text: "助手正在做事" } })).toEqual(["打不开", true]);
+    const problems = [{ message: "记录坏了", blocking: true }];
+    expect(opening({ checked: { of: "r0", problems } })).toEqual(["打不开", true]);
+    // 助手重启过：没有在打开
+    expect(opening({})).toEqual(["还没打开", true]);
+    did.mockClear();
+    press("再打开一次");
+    expect(did).toHaveBeenCalledWith({ do: "resume", runId: "r0" });
   });
 
   it("这一次停着：最上面一条去看看，没跑完的里不再列一遍", () => {
@@ -176,9 +194,82 @@ describe("看一个没跑的", () => {
     press("同意");
     press("开始跑");
     expect(did).toHaveBeenLastCalledWith({ do: "start", id: "x", inputs: {}, digest: "one" });
-    show(state({ listed, checked: { of: "x", problems: [], approval: "two" } }));
+    // 让你看的是要同意的那一份，不是改之前核对过的
+    const old = { of: "x", problems: [], steps: listed[0]?.steps ?? [], limits };
+    const text = "把工程传出去";
+    const steps = [
+      { id: "a", kind: "role" as const, role: "reviewer", text, needs: [], pass: ["review", "x__drc"] },
+    ];
+    const changed = flow("x", {
+      approval: "two",
+      source: "project",
+      steps,
+      limits: { steps: 9, tokens: 1e4 },
+    });
+    show(state({ listed: [changed], checked: old }));
     expect(button("开始跑")).toBeUndefined();
+    const consent = host.querySelector("aside")?.textContent;
+    expect(consent).toContain("你看过以后，它的内容又变了");
+    expect(consent).toContain("复核员把工程传出去要过：复核没查出问题、x__drc。");
+    expect(consent).toContain("最多 9 次请求、1 万用量");
+    press("同意");
+    press("开始跑");
+    expect(did).toHaveBeenLastCalledWith({ do: "start", id: "x", inputs: {}, digest: "two" });
+  });
+
+  it("别的流程在跑：说在等谁，不说「正在核对」；看一遍、同意都不用等", () => {
+    const listed = [flow("x", { approval: "one", source: "project" })];
+    show(state({ listed, run: run(), busy: true }));
+    open("x");
+    press("同意");
+    expect(host.textContent).toContain("「复核」正在跑，等它停下才能开始");
+    expect(button("开始跑")?.disabled).toBe(true);
+    show(state({ listed, busy: true }));
+    expect(button("正在核对")?.disabled).toBe(true);
+  });
+
+  it("文件后来加了一项、换了默认值：没动过的跟着变，填过的留着", () => {
+    vi.useFakeTimers();
+    show(state({ listed: [flow("x", { inputs })] }));
+    open("x");
+    fill(host.querySelector("input[id='flow-input-part']"), "TPS5430");
+    const now = [inputs[0], { ...inputs[1], default: "急" }, { name: "qty", default: "5", required: false }];
+    show(state({ listed: [flow("x", { inputs: now as WorkflowListed["inputs"] })] }));
+    act(() => vi.runAllTimers());
+    const filled = { part: "TPS5430", note: "急", qty: "5" };
+    expect(did).toHaveBeenLastCalledWith({ do: "check", id: "x", inputs: filled });
+  });
+
+  it("照提示去设置里填了密钥，助手换了一个进程：同意过的、填过的都还在", () => {
+    const listed = [flow("x", { inputs, approval: "one", source: "project" })];
+    show(state({ listed }));
+    open("x");
+    press("同意");
+    fill(host.querySelector("input[id='flow-input-part']"), "TPS5430");
+    show(null);
+    show(state({ listed }));
+    press("开始跑");
+    const filled = { part: "TPS5430", note: "无" };
+    expect(did).toHaveBeenLastCalledWith({ do: "start", id: "x", inputs: filled, digest: "one" });
+    // 换一个看就从头来
+    press("回到流程列表");
+    open("x");
     expect(button("同意")).toBeDefined();
+  });
+
+  it("必填的没填好就交不出去：只有空格不算，没选模型不会显示成选了第一个", () => {
+    models = { lead: { id: "m" }, providers: [] } as unknown as ModelsReport;
+    const who = { name: "who", label: "谁来看", required: true, model: true as const };
+    show(state({ listed: [flow("x", { inputs: [...inputs, who] })] }));
+    open("x");
+    const part = host.querySelector<HTMLInputElement>("input[id='flow-input-part']");
+    const select = host.querySelector("select");
+    expect(select?.selectedOptions[0]?.textContent).toBe("选一个模型");
+    expect(select?.checkValidity()).toBe(false);
+    fill(part, "   ");
+    expect(part?.checkValidity()).toBe(false);
+    fill(part, " 板 ");
+    expect(part?.checkValidity()).toBe(true);
   });
 
   it("填齐了才核对；核对出跑不了的就不能开始；只带上改过的上限", () => {
@@ -251,14 +342,31 @@ describe("跑着的一次", () => {
     expect(button("接着跑")).toBeUndefined();
     press("不跑了");
     expect(did).toHaveBeenCalledTimes(1);
-    act(() => [...host.querySelectorAll<HTMLButtonElement>("dialog button")].at(-1)?.click());
+    act(() => [...document.querySelectorAll<HTMLButtonElement>("dialog button")].at(-1)?.click());
     expect(did).toHaveBeenLastCalledWith({ do: "cancel" });
+  });
+
+  it("图比画布大：打开就看得见正在做的那一步，还没跑的从头看；以后不再自己挪", () => {
+    const seen: (string | undefined)[] = [];
+    HTMLElement.prototype.scrollIntoView = function () {
+      seen.push(this.dataset.step);
+    };
+    const steps = [step("a", { status: "done" }), step("b", { status: "running" }), step("c")];
+    at(state({ run: run({ steps }), busy: true }));
+    at(state({ run: run({ steps: steps.map((s) => ({ ...s, status: "done" })) }) }));
+    expect(seen).toEqual(["b"]);
+    act(() => useFlowFocus.getState().go({ at: "flow", id: "x" }));
+    show(state({ listed: [flow("x")] }));
+    expect(seen).toEqual(["b", "a"]);
   });
 
   it("停下来怎么接着，看为什么停", () => {
     at(state({ run: stopped("person") }));
     press("接着跑");
     expect(did).toHaveBeenLastCalledWith({ do: "continue" });
+    // 还在核对就停下的：没跑过，也就没有原因
+    at(state({ run: run({ status: "paused" }) }));
+    expect(button("接着跑")).toBeDefined();
     at(state({ run: stopped("failed", { steps: [step("a", { status: "failed", why: "断网了" })] }) }));
     expect(button("接着跑")).toBeUndefined();
     expect(host.textContent).toContain("因为 failed");
@@ -272,8 +380,13 @@ describe("跑着的一次", () => {
   it("到上限了：只问到了的那一项，按原来的加一半", () => {
     at(state({ run: stopped("budget", { spent: { requests: 80, tokens: 1000 } }) }));
     expect([...host.querySelectorAll("input")].map((i) => [i.name, i.value])).toEqual([["steps", "120"]]);
+    expect(host.querySelector("input")?.min).toBe("81");
     press("加到这么多，接着跑");
     expect(did).toHaveBeenLastCalledWith({ do: "raise", limits: { steps: 120 } });
+    // 最后那一次用得太多：从用掉的往上加
+    at(state({ run: stopped("budget", { spent: { requests: 8, tokens: 812_345 } }) }));
+    const more = host.querySelector("input");
+    expect([more?.name, more?.min, more?.value]).toEqual(["tokens", "81.3", "121.9"]);
     // 已经是最多了
     const most = { steps: 500, tokens: 1e6 };
     at(state({ run: stopped("budget", { limits: most, spent: { requests: 500, tokens: 1000 } }) }));
@@ -285,7 +398,7 @@ describe("跑着的一次", () => {
     const past = [{ run: run(), cut: true as const }];
     const unfinished = [{ runId: "r1", id: "x", startedAt: new Date().toISOString() }];
     at(state({ unfinished }), past);
-    expect(host.textContent).toContain("助手重新启动了");
+    expect(host.textContent).toContain("助手中途退出过，停在这里");
     expect(host.textContent).not.toContain("正在做");
     expect(labels().slice(0, 2)).toEqual(["回到流程列表", "接着看"]);
     expect(labels()).not.toContain("不跑了");
@@ -304,6 +417,46 @@ describe("跑着的一次", () => {
   });
 });
 
+describe("手和键盘", () => {
+  const twice = (label: string) =>
+    act(() => {
+      button(label)?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 2 }));
+    });
+
+  it("连点的第二下不算：「停一下」和「接着跑」在同一个地方", () => {
+    act(() => useFlowFocus.getState().go({ at: "run", runId: "r1" }));
+    show(state({ run: run(), busy: true }));
+    twice("停一下");
+    show(state({ run: stopped("person") }));
+    twice("接着跑");
+    expect(did).not.toHaveBeenCalled();
+    // 换了字还是那个按钮：键盘停在上面，能再按
+    button("接着跑")?.focus();
+    show(state({ run: run(), busy: true }));
+    expect(document.activeElement).toBe(button("停一下"));
+  });
+
+  it("按钮按完就没了：焦点到这一页的标题上；焦点在别处时不抢", async () => {
+    const settle = () => act(async () => {});
+    show(state({ listed: [flow("x", { approval: "one", source: "project" })] }));
+    button("先看看「流程 x」")?.focus();
+    press("先看看「流程 x」");
+    await settle();
+    expect(document.activeElement?.textContent).toBe("流程 x");
+    button("同意")?.focus();
+    press("同意");
+    await settle();
+    expect(document.activeElement?.textContent).toBe("流程 x");
+
+    const elsewhere = document.body.appendChild(document.createElement("input"));
+    button("回到流程列表")?.focus();
+    elsewhere.focus();
+    press("回到流程列表");
+    await settle();
+    expect(document.activeElement).toBe(elsewhere);
+  });
+});
+
 describe("对话里", () => {
   const ok = step("ok", {
     kind: "confirm",
@@ -316,7 +469,14 @@ describe("对话里", () => {
   });
   const asking = (over: Partial<Parameters<typeof FlowAsk>[0]> = {}) => {
     const now = stopped("confirm", { steps: [step("a", { status: "done", label: "画图" }), ok] });
-    const props = { step: ok, run: now, chatting: false, notBefore: 0, act: did, onAnswered: () => {} };
+    const props = {
+      step: ok,
+      run: now,
+      chatting: false,
+      notBefore: 0,
+      act: did,
+      onAnswered: () => {},
+    };
     render(createElement(FlowAsk, { ...props, ...over }));
   };
 
@@ -335,6 +495,20 @@ describe("对话里", () => {
     });
     press("同意，往下走");
     expect(did).toHaveBeenLastCalledWith(expect.objectContaining({ choice: "approve" }));
+  });
+
+  it("不跑了先问一次；助手在做事时也能不跑", () => {
+    asking({ chatting: true });
+    press("不跑了");
+    press("先留着");
+    expect(document.querySelector("dialog")).toBeNull();
+    press("不跑了");
+    expect(did).not.toHaveBeenCalled();
+    // 动手前弹窗已经关上：开着的时候，外面的焦点挪不动
+    did.mockImplementationOnce(() => expect(document.querySelector("dialog")?.open).toBe(false));
+    act(() => [...document.querySelectorAll<HTMLButtonElement>("dialog button")].at(-1)?.click());
+    expect(did.mock.calls).toEqual([[{ do: "cancel" }]]);
+    expect(did.mock.results[0]?.type).toBe("return");
   });
 
   it("退满了没有「退回」；助手在做事时答不了；刚答完上一张的连点不算", () => {

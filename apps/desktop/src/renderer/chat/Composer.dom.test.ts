@@ -24,20 +24,24 @@ function mount(more: ServerMessage[] = []) {
   ];
   const send = vi.fn();
   const host = document.body.appendChild(document.createElement("div"));
-  act(() =>
-    createRoot(host).render(
-      createElement(ChatPane, {
-        chat: { state: ready.reduce(chatReducer, initialChatState), send, flow } as unknown as Parameters<
-          typeof ChatPane
-        >[0]["chat"],
-        keyMissing: false,
-        model: null,
-        onOpenSettings: () => {},
-        solo: true,
-        home: null,
-      }),
-    ),
-  );
+  const root = createRoot(host);
+  let state = ready.reduce(chatReducer, initialChatState);
+  const say = (messages: ServerMessage[]) => {
+    if (messages.length > 0) state = chatReducer(state, { type: "server", messages });
+    act(() =>
+      root.render(
+        createElement(ChatPane, {
+          chat: { state, send, flow } as unknown as Parameters<typeof ChatPane>[0]["chat"],
+          keyMissing: false,
+          model: null,
+          onOpenSettings: () => {},
+          solo: true,
+          home: null,
+        }),
+      ),
+    );
+  };
+  say([]);
   const paste = (text: string) =>
     act(() => {
       const event = Object.assign(new Event("paste", { bubbles: true, cancelable: true }), {
@@ -45,19 +49,23 @@ function mount(more: ServerMessage[] = []) {
       });
       host.querySelector("textarea")?.dispatchEvent(event);
     });
+  const find = (text: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === text);
   const button = (label: string) =>
     [...host.querySelectorAll("button")].find((b) => b.getAttribute("aria-label")?.startsWith(label));
-  const type = (text: string) =>
+  const field = () => host.querySelector<HTMLTextAreaElement>("textarea[data-composer]");
+  const type = (text: string, into = field()) =>
     act(() => {
-      const field = host.querySelector("textarea");
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(field, text);
-      field?.dispatchEvent(new Event("input", { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(into, text);
+      into?.dispatchEvent(new Event("input", { bubbles: true }));
     });
-  const field = () => host.querySelector("textarea");
   return {
     send,
     flow,
+    say,
+    find,
     field,
+    /** 流程的确认卡上写意见的地方 */
+    note: () => host.querySelector<HTMLTextAreaElement>("textarea:not([data-composer])"),
     paste,
     type,
     button,
@@ -109,4 +117,45 @@ it("流程在跑：输入框锁着并说怎么解开，提交不出去，按钮�
   const open = mount([workflows(false)]);
   expect(open.field()?.readOnly).toBe(false);
   expect(open.button("停")).toBeUndefined();
+
+  // 「停」按完，同一个地方就是「发送」：连点的第二下不能把写了一半的话发出去
+  open.type("写了一半");
+  const click = (detail: number) =>
+    act(() => {
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true, detail });
+      open.button("发送")?.dispatchEvent(event);
+    });
+  click(2);
+  expect(open.send).not.toHaveBeenCalled();
+  click(1);
+  expect(open.send).toHaveBeenCalledWith("写了一半", []);
+});
+
+it("流程在问你，助手也有一件要你决定：先答助手的，流程那张写了一半的意见留着", () => {
+  const limits = { steps: 10, tokens: 1000 };
+  const ok = { id: "ok", kind: "confirm", text: "行吗", needs: [], redo: { step: "a", times: 1 } };
+  const steps = [{ ...ok, status: "asking", runs: 1, requests: 0, tokens: 0, calls: [] }];
+  const spent = { requests: 0, tokens: 0 };
+  const run = { runId: "r", name: "画完先问", status: "paused", limits, spent, rounds: [], steps };
+  const state = { listed: [], skipped: [], projectOff: false, unfinished: [], run };
+  const view = mount([{ type: "workflows", state } as unknown as ServerMessage]);
+  const note = view.note();
+  if (!note) throw new Error("没有写意见的地方");
+  view.type("线太细", note);
+  HTMLDialogElement.prototype.showModal = () => {};
+  act(() => view.find("不跑了")?.click());
+  const card = {
+    id: "d1",
+    turnId: null,
+    category: "host_confirmation",
+    action: "改图",
+    summary: "改图",
+  } as const;
+  view.say([{ type: "decision/request", ...card }]);
+  expect(view.note()?.closest("[hidden]")).not.toBeNull();
+  // 开着的弹窗不能跟着收起来：看不见，却还挡着整个窗口
+  expect(view.find("先留着")?.closest("[hidden]")).toBeNull();
+  view.say([{ type: "decision/closed", id: "d1" }]);
+  expect(view.note()?.closest("[hidden]")).toBeNull();
+  expect(view.note()?.value).toBe("线太细");
 });

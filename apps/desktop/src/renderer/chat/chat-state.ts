@@ -20,7 +20,7 @@ import type {
 } from "../../shared/agent-protocol";
 import type { Paste } from "../../shared/paste";
 import type { ShopState } from "../../shared/plugin-shop";
-import { isOver, type WorkflowRunNow, type WorkflowsState } from "../../shared/workflows";
+import { dropped, isOver, type WorkflowRunNow, type WorkflowsState } from "../../shared/workflows";
 
 export type AgentPart =
   | { type: "text"; text: string }
@@ -326,7 +326,7 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
     return { ...state, models };
   }
   if (message.type === "workflows")
-    return { ...state, workflows: message.state, items: withRun(state.items, message.state.run) };
+    return { ...state, workflows: message.state, items: withRuns(state.items, message.state) };
   if (message.type === "export") return { ...state, exportStatus: message.status };
   if (message.type === "decision/request") return onDecisionRequest(state, message);
   if (message.type === "decision/closed")
@@ -398,13 +398,19 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
   };
 }
 
-/** 这一次的流程在对话里占一条：第一次见到时加在最后，以后就地更新 */
-function withRun(items: ChatItem[], run: WorkflowRunNow | undefined): ChatItem[] {
-  if (!run) return items;
-  const item: ChatItem = { kind: "flow", id: run.runId, run };
-  return items.some((i) => i.id === item.id)
-    ? items.map((i) => (i.id === item.id ? item : i))
-    : [...items, item];
+/**
+ * 一次流程在对话里占一条：第一次见到时加在最后，以后就地更新。以前停着的那几次，没跑完的清单里没有了就是
+ * 不要了，别还写着「可以接着跑」。
+ */
+function withRuns(items: ChatItem[], { run, unfinished }: WorkflowsState): ChatItem[] {
+  const open = new Set(unfinished.map(({ runId }) => runId));
+  const kept = items.map((i): ChatItem => {
+    if (i.kind !== "flow") return i;
+    if (i.id === run?.runId) return { kind: "flow", id: i.id, run };
+    return isOver(i.run) || open.has(i.id) ? i : { kind: "flow", id: i.id, run: dropped(i.run) };
+  });
+  const seen = !run || kept.some((i) => i.id === run.runId);
+  return seen ? kept : [...kept, { kind: "flow", id: run.runId, run }];
 }
 
 type NoticeLine = Extract<AgentPart, { type: "notice" }>;

@@ -7,6 +7,10 @@
   color: var(--color-on-surface-variant);
 }
 
+.flows {
+  height: 100%;
+}
+
 /* 列表 */
 .list {
   max-width: 760px;
@@ -146,6 +150,16 @@
   color: var(--color-on-surface-variant);
 }
 
+/* 放不下时整组换到下一行，靠右，不把一个按钮单独落在左边 */
+.barDo {
+  margin-inline-start: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 12px;
+}
+
 .used {
   font-size: var(--text-sm);
   color: var(--color-on-surface-variant);
@@ -241,7 +255,7 @@
   line-height: var(--text-lg-line);
 }
 
-.side form h3:not(:first-child),
+.side form :is(h3 ~ h3, .checked:not(:empty) + h3),
 .side section {
   margin-top: 16px;
   padding-top: 16px;

@@ -36,6 +36,12 @@ export function whoDoes(step: Pick<WorkflowStepPlan, "kind" | "role" | "runsOn">
 
 const reviews = (step: Pick<WorkflowStepPlan, "pass">) => step.pass?.includes("review") ?? false;
 
+/** 怎样算过，一项一项写全；工具写全名 */
+export const passNames = ({ pass = [] }: Pick<WorkflowStepPlan, "pass">): string =>
+  pass.length === 0
+    ? ""
+    : `要过：${pass.map((check) => (check === "review" ? "复核没查出问题" : check)).join("、")}。`;
+
 /** 还没跑时：做完要怎样才算过 */
 export function passWords({ kind, pass = [] }: Pick<WorkflowStepPlan, "kind" | "pass">): string {
   if (kind === "confirm") return "停下来问你";
@@ -61,9 +67,10 @@ export function stepSaid(step: WorkflowStepNow, now?: number): Said {
       const time = step.since !== undefined && now !== undefined ? spent(now - step.since) : undefined;
       const again = step.runs > 1;
       const doing = reviews(step) ? (again ? "复核中" : "正在复核") : again ? "进行中" : "正在做";
+      // 说「次」不说「轮」：停下重做的也算一次，不占「最多几轮」
       return {
         mark: "progress",
-        text: [again ? `第 ${step.runs} 轮${doing}` : doing, time].filter(Boolean).join("，"),
+        text: [again ? `第 ${step.runs} 次${doing}` : doing, time].filter(Boolean).join("，"),
       };
     }
     case "asking":
@@ -81,6 +88,9 @@ export function stepSaid(step: WorkflowStepNow, now?: number): Said {
       return { mark: "fail", text: "没做完" };
     case "outdated":
       return { mark: "none", text: "文件改了，要重新核对" };
+    case "dropped":
+      if (step.runs === 0) return { mark: "off", text: "没有做" };
+      return { mark: "off", text: step.kind === "confirm" ? "没有决定" : "没做完" };
   }
 }
 
@@ -123,7 +133,7 @@ export function shownRun({ run, cut }: { run: WorkflowRunNow; cut?: true | undef
   const steps = run.steps.map((step) =>
     step.status === "running" ? { ...step, status: "waiting" as const, cut } : step,
   );
-  return { mark: "off", text: "助手重新启动了，停在这里", steps };
+  return { mark: "off", text: "助手中途退出过，停在这里", steps };
 }
 
 /** 停在哪一步要人管：没做完的、没通过的、核对不了的 */

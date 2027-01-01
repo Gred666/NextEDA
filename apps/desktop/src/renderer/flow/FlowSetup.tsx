@@ -1,22 +1,33 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef } from "react";
 import type { ModelsReport } from "../../shared/agent-protocol";
 import { modelLabel, PROVIDER_LABELS } from "../../shared/settings";
-import type {
-  WorkflowAction,
-  WorkflowLimitsView,
-  WorkflowListed,
-  WorkflowStepPlan,
-  WorkflowsState,
+import {
+  MAX_REQUESTS,
+  type WorkflowAction,
+  type WorkflowLimitsView,
+  type WorkflowListed,
+  type WorkflowStepPlan,
+  type WorkflowsState,
 } from "../../shared/workflows";
 import { Mark } from "../Mark";
 import styles from "./Flow.module.css";
 import { Failed, FlowBar } from "./Flows";
 import { FlowWork } from "./FlowWork";
 import { useFlowFocus } from "./focus";
-import { inTenThousands, problemWords, stepName, whoDoes, withLabels } from "./words";
+import { inTenThousands, passNames, problemWords, stepName, whoDoes, withLabels } from "./words";
 
 /** 停一会儿再核对：每打一个字都核对一遍没有用 */
 const CHECK_AFTER_MS = 400;
+
+/** 为什么要先看一遍：顶上说一句，边栏里说全 */
+const ASK = {
+  first: ["跟着项目来的，你还没看过", "这个流程跟着项目来，不是你写的。看清它要做什么，同意了才能跑。"],
+  changed: ["你看过以后又变了", "你看过以后，它的内容又变了。再看一遍，同意了才能跑。"],
+  resumed: [
+    "和你开始时看过的不一样了",
+    "要用的角色改过，或者运行记录被动过，和你开始时看过的不一样了。再看一遍，同意了才能接着跑。",
+  ],
+} as const;
 
 /** 一个还没跑的流程：左边是它要做的，右边先看过（跟着项目来的）、再填好、开始 */
 export function FlowSetup({
@@ -33,31 +44,22 @@ export function FlowSetup({
   /** 同意以后不用再填，直接接着 */
   onAgree?: () => void;
 }) {
+  const { draft, keep } = useFlowFocus();
   // 同意的是哪一份；开始时带上，文件后来又变了就会再问
-  const [agreed, setAgreed] = useState<string>();
-  const checked = state.checked?.of === flow.id ? state.checked : undefined;
-  // 列出来以后文件又变了，核对时会说要再看一遍
-  const approval = checked?.approval ?? flow.approval;
+  const { agreed } = draft;
+  const { approval } = flow;
   const unseen = approval !== undefined && approval !== agreed;
-  const steps = (checked?.steps ?? flow.steps).map((step) => ({
+  const checked = state.checked?.of === flow.id ? state.checked : undefined;
+  // 要同意的那一份，看的就是它；以前核对过的可能是改之前的内容
+  const steps = ((!unseen && checked?.steps) || flow.steps).map((step) => ({
     ...step,
     text: withLabels(step.text, flow.inputs),
   }));
   const broken = flow.problems.filter((problem) => problem.blocking);
+  const [ask, why] = ASK[onAgree ? "resumed" : agreed ? "changed" : "first"];
   return (
     <div className={styles.page}>
-      <FlowBar
-        name={flow.name}
-        said={
-          broken.length > 0
-            ? "写错了，跑不了"
-            : !unseen
-              ? "还没开始"
-              : onAgree
-                ? "和你开始时看过的不一样了"
-                : "跟着项目来的，你还没看过"
-        }
-      />
+      <FlowBar name={flow.name} said={broken.length > 0 ? "写错了，跑不了" : unseen ? ask : "还没开始"} />
       <div className={styles.notes}>
         <Failed state={state} />
       </div>
@@ -76,17 +78,9 @@ export function FlowSetup({
         ) : unseen ? (
           <Consent
             steps={steps}
-            limits={checked?.limits ?? flow.limits}
-            busy={state.busy === true}
-            why={
-              onAgree
-                ? "要用的角色改过，或者运行记录被动过，和你开始时看过的不一样了。再看一遍，同意了才能接着跑。"
-                : "这个流程跟着项目来，不是你写的。看清它要做什么，同意了才能跑。"
-            }
-            onAgree={() => {
-              setAgreed(approval);
-              onAgree?.();
-            }}
+            limits={flow.limits}
+            why={why}
+            onAgree={onAgree ?? (() => approval && keep({ agreed: approval }))}
           />
         ) : (
           <StartForm flow={flow} state={state} models={models} act={act} digest={agreed} />
@@ -103,13 +97,11 @@ const limitWords = ({ steps, tokens, cost }: WorkflowLimitsView) =>
 function Consent({
   steps,
   limits,
-  busy,
   why,
   onAgree,
 }: {
   steps: readonly WorkflowStepPlan[];
   limits: WorkflowLimitsView;
-  busy: boolean;
   why: string;
   onAgree: () => void;
 }) {
@@ -125,13 +117,14 @@ function Consent({
             {step.mayWrite && "，能改工程"}
             <small>{step.kind === "confirm" ? `停下来问你：${step.text}` : whoDoes(step)}</small>
             {step.kind === "role" && <small>{step.text}</small>}
+            {step.pass && <small>{passNames(step)}</small>}
           </li>
         ))}
       </ol>
       <p className={styles.prose}>{limitWords(limits)}改工程前照常问你。</p>
       <p className={styles.hint}>以后它的内容变了，会再让你看一遍。</p>
       <div className={styles.actions}>
-        <button type="button" className={styles.solid} disabled={busy} onClick={onAgree}>
+        <button type="button" className={styles.solid} onClick={onAgree}>
           同意
         </button>
         <button type="button" className={styles.button} onClick={() => go({ at: "list" })}>
@@ -156,8 +149,13 @@ function StartForm({
   digest: string | undefined;
 }) {
   const { id, inputs, limits } = flow;
-  const [filled, setFilled] = useState(() =>
-    Object.fromEntries(inputs.map((input) => [input.name, input.default ?? ""])),
+  // 只记改过的：文件后来加了输入、换了默认值，没动过的跟着变
+  const {
+    draft: { edits },
+    keep,
+  } = useFlowFocus();
+  const filled = Object.fromEntries(
+    inputs.map((input) => [input.name, edits[input.name] ?? input.default ?? ""]),
   );
   const ready = inputs.every((input) => !input.required || filled[input.name]?.trim());
   // 填齐了就照着核对一遍：每一步实际用哪个模型、有没有跑不了的地方。刚打开时不用等
@@ -174,6 +172,7 @@ function StartForm({
   }, [act, id, given, ready]);
 
   const problems = ready && state.checked?.of === id ? state.checked.problems : [];
+  const going = state.busy && state.run?.status === "running" ? state.run.name : undefined;
   const start = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const wanted = new FormData(e.currentTarget);
@@ -196,7 +195,7 @@ function StartForm({
             value: filled[input.name] ?? "",
             required: input.required,
             onChange: (e: { target: { value: string } }) =>
-              setFilled({ ...filled, [input.name]: e.target.value }),
+              keep({ edits: { ...edits, [input.name]: e.target.value } }),
           };
           return (
             <label key={input.name} htmlFor={props.id} className={styles.field}>
@@ -204,17 +203,20 @@ function StartForm({
               {input.model && models ? (
                 <ModelSelect {...props} usual={input.default} models={models} />
               ) : (
-                <input {...props} />
+                <input {...props} {...(input.required ? NOT_BLANK : {})} />
               )}
             </label>
           );
         })}
-        {problems.map((problem) => (
-          <p key={`${problem.step}${problem.message}`} className={styles.problem}>
-            <Mark kind={problem.blocking ? "fail" : "none"} />
-            <span>{problemWords(problem, flow.steps)}</span>
-          </p>
-        ))}
+        {/* 一直在页面里，核对出来的才念得到 */}
+        <div role="status" className={styles.checked}>
+          {problems.map((problem) => (
+            <p key={`${problem.step}${problem.message}`} className={styles.problem}>
+              <Mark kind={problem.blocking ? "fail" : "none"} />
+              <span>{problemWords(problem, flow.steps)}</span>
+            </p>
+          ))}
+        </div>
         <h3>最多花多少</h3>
         <LimitFields limits={limits} />
         <p className={styles.hint}>
@@ -222,13 +224,14 @@ function StartForm({
             "没有限费用：现在只有 OpenRouter 的模型有公开单价，别家只能限次数和用量。"}
           到了上限会停下来问你。
         </p>
+        {going && <p className={styles.hint}>「{going}」正在跑，等它停下才能开始。</p>}
         <div className={styles.actions}>
           <button
             type="submit"
             className={styles.solid}
             disabled={state.busy || problems.some((problem) => problem.blocking)}
           >
-            {state.busy ? "正在核对" : "开始跑"}
+            {state.busy && !going ? "正在核对" : "开始跑"}
           </button>
         </div>
       </form>
@@ -236,23 +239,32 @@ function StartForm({
   );
 }
 
-/** 一次最多请求这么多次，和运行时的上限一样 */
-export const MAX_REQUESTS = 500;
+/** 必填的不能只填空格 */
+const NOT_BLANK = { pattern: ".*\\S.*", title: "不能只填空格" };
 
-/** 上限的几个格子；`only` 是只要填哪几个 */
+/** 上限的几个格子；`only` 是只要填哪几个，`over` 是要比它大 */
 export function LimitFields({
   limits,
   only = ["steps", "tokens", "cost"],
+  over = { steps: 0, tokens: 0 },
 }: {
   limits: WorkflowLimitsView;
   only?: readonly (keyof WorkflowLimitsView)[];
+  over?: WorkflowLimitsView;
 }) {
   return (
     <div className={styles.limits}>
       {only.includes("steps") && (
         <label className={styles.field}>
           <span>请求次数</span>
-          <input name="steps" type="number" required min={1} max={MAX_REQUESTS} defaultValue={limits.steps} />
+          <input
+            name="steps"
+            type="number"
+            required
+            min={over.steps + 1}
+            max={MAX_REQUESTS}
+            defaultValue={limits.steps}
+          />
         </label>
       )}
       {only.includes("tokens") && (
@@ -262,7 +274,7 @@ export function LimitFields({
             name="tokens"
             type="number"
             required
-            min={0.1}
+            min={(Math.floor(over.tokens / 1000) + 1) / 10}
             step="any"
             defaultValue={inTenThousands(limits.tokens)}
           />
@@ -271,7 +283,14 @@ export function LimitFields({
       {only.includes("cost") && limits.cost !== undefined && (
         <label className={styles.field}>
           <span>费用（美元）</span>
-          <input name="cost" type="number" required min={0.01} step="any" defaultValue={limits.cost} />
+          <input
+            name="cost"
+            type="number"
+            required
+            min={(Math.round((over.cost ?? 0) * 100) + 1) / 100}
+            step="any"
+            defaultValue={limits.cost}
+          />
         </label>
       )}
     </div>
@@ -317,6 +336,8 @@ function ModelSelect({
   );
   return (
     <select value={value} {...rest}>
+      {/* 没有这一项时，还没选也会显示成选了第一个 */}
+      {value === "" && <option value="">选一个模型</option>}
       {extra.map((spec) => (
         <option key={spec} value={spec}>
           {modelLabel(spec.replace(/#.*$/, "").slice(spec.indexOf("/") + 1))}（流程里写的）

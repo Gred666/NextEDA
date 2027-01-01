@@ -29,16 +29,10 @@ export function FlowAsk({
   const title = useId();
   const back = canSendBack(step, run);
   const before = step.needs.flatMap((id) => run.steps.find((s) => s.id === id) ?? []);
-  const answer = (choice: "approve" | "redo" | "cancel") => {
+  const answer = (choice: "approve" | "redo") => {
     if (performance.now() < notBefore) return;
     onAnswered();
-    act({
-      do: "answer",
-      step: step.id,
-      asked: step.runs,
-      choice,
-      note: choice === "cancel" ? "" : note.trim(),
-    });
+    act({ do: "answer", step: step.id, asked: step.runs, choice, note: note.trim() });
   };
   return (
     <section className={chat.decision} aria-labelledby={title}>
@@ -90,7 +84,9 @@ export function FlowAsk({
         <StopAsk
           onAnswer={(stop) => {
             setStopping(false);
-            if (stop) answer("cancel");
+            if (!stop) return;
+            onAnswered();
+            act({ do: "cancel" });
           }}
         />
       )}

@@ -35,6 +35,8 @@ export interface FlowLayout {
 
 export const NODE = { width: 224, height: 96 };
 const GAP = { x: 40, y: 76 };
+/** 两层之间横着走的线排在哪几道上，离正中多远 */
+const RAILS = [0, 8, -8, 16, -16];
 /** 退回的线离最靠边的东西多远，一条一道 */
 const LANE = { first: 24, step: 16 };
 const CORNER = 9;
@@ -81,10 +83,12 @@ export function layoutFlow(steps: readonly Step[]): FlowLayout {
       .map((y) => Math.round(points.find((p) => Math.abs(p.y - y - NODE.height / 2) < 1)?.x ?? box(to).x));
   };
   const middle = (id: string) => box(id).x + NODE.width / 2;
+  const railOf = railPicker(links);
   const wires = links.map((link) => {
     const first = rows.indexOf(box(link.from).y);
     const lanes = [middle(link.from), ...through(link), middle(link.to)];
-    return { ...link, lanes, d: wirePath(lanes, rows.slice(first, first + lanes.length)) };
+    const rails = lanes.map((x, n) => railOf(link, first + n, lanes[n - 1] ?? x, x));
+    return { ...link, lanes, d: wirePath(lanes, rows.slice(first, first + lanes.length), rails) };
   });
 
   const used = [...wires.flatMap(({ lanes }) => lanes), ...[...boxes.values()].map(({ x }) => x)];
@@ -127,16 +131,35 @@ function memoBefore(steps: ReadonlyMap<string, Step>) {
   return before;
 }
 
+/**
+ * 两层之间横着走的那一段排在哪一道。几条叠着走，看起来就是上面的每一步都连着下面的每一步：真是这样才叠，
+ * 不是就错开。
+ */
+function railPicker(links: readonly { from: string; to: string }[]) {
+  const linked = new Set(links.map(({ from, to }) => JSON.stringify([from, to])));
+  const has = (from: string, to: string) => linked.has(JSON.stringify([from, to]));
+  const taken: { from: string; to: string; row: number; left: number; right: number; rail: number }[] = [];
+  return ({ from, to }: { from: string; to: string }, row: number, a: number, b: number): number => {
+    const [left, right] = [Math.min(a, b), Math.max(a, b)];
+    const beside = taken.filter((t) => t.row === row && t.left < right && left < t.right);
+    const misread = beside.filter((t) => !(has(t.from, to) && has(from, t.to)));
+    const rail = RAILS.find((y) => misread.every((t) => t.rail !== y)) ?? 0;
+    if (left < right) taken.push({ from, to, row, left, right, rail });
+    return rail;
+  };
+}
+
 /** 竖着走，到两层之间拐：够高就一个 45° 斜过去，离得远就斜、平、斜 */
-function wirePath(lanes: number[], rows: number[]): string {
+function wirePath(lanes: number[], rows: number[], rails: number[]): string {
   let d = `M${lanes[0]} ${(rows[0] ?? 0) + NODE.height}`;
   for (const [n, next] of lanes.entries()) {
     const from = lanes[n - 1];
     if (from === undefined || next === from) continue;
-    const bottom = (rows[n] ?? 0) - GAP.y / 2;
+    const rail = rails[n] ?? 0;
+    const bottom = (rows[n] ?? 0) - GAP.y / 2 + rail;
     const away = Math.abs(next - from);
     const way = Math.sign(next - from);
-    const bend = Math.min(away / 2, GAP.y / 2 - 12);
+    const bend = Math.min(away / 2, GAP.y / 2 - 12 - Math.abs(rail));
     d += `V${bottom - bend}L${from + way * bend} ${bottom}H${next - way * bend}L${next} ${bottom + bend}`;
   }
   return `${d}V${rows[lanes.length - 1] ?? 0}`;

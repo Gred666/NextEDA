@@ -45,6 +45,13 @@ const FLOWS: Record<string, Step[]> = {
   隔着一层: [step("a"), step("b", ["a"]), step("x", ["a"]), step("y", ["x"]), step("d", ["b", "y"])],
   两头开始: [step("a"), step("b"), step("c", ["a"]), step("d", ["a", "b"]), step("e", ["c", "d"])],
   互不相干: [step("a"), step("b"), step("c")],
+  交叉着等: [
+    step("s"),
+    step("a", ["s"], undefined, "confirm"),
+    step("b", ["s"]),
+    step("both", ["a", "b"]),
+    step("one", ["a"]),
+  ],
 };
 
 /** 路径上每隔一小段取一个点 */
@@ -133,6 +140,19 @@ it.each(Object.entries(FLOWS))("%s：退回的线不和别的线叠着走，也�
         ([x, y]) => x > at[0] && x < at[0] + label.length * 13 - 8 && y > at[1] + 2 && y < at[1] + 16,
       );
       expect(over).toEqual([]);
+    }
+  }
+});
+
+it.each(Object.entries(FLOWS))("%s：线只在真的都连着时才叠着走，不会看成多等了一步", (_name, steps) => {
+  const { wires } = layoutFlow(steps);
+  const linked = (from: string, to: string) => wires.some((w) => w.from === from && w.to === to);
+  for (const [n, a] of wires.entries()) {
+    const path = along(a.d);
+    for (const b of wires.slice(n + 1)) {
+      if (linked(a.from, b.to) && linked(b.from, a.to)) continue;
+      const shared = along(b.d).filter(([x, y]) => path.some(([u, v]) => Math.hypot(u - x, v - y) < 2));
+      expect(shared.length, `${a.from} ${a.to} / ${b.from} ${b.to}`).toBeLessThan(8);
     }
   }
 });

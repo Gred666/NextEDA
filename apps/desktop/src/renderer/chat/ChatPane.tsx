@@ -11,6 +11,7 @@ import { Traces } from "../home/Traces";
 import { arrowUpward, close, stop } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
+import { firstClickOnly } from "../once";
 import { useSheetFocus } from "../sheet/focus";
 import { pointingLine, pointingName, withSupplierParts } from "../sheet/pointing";
 import { Explained, Technical } from "../Technical";
@@ -92,16 +93,19 @@ export function ChatPane({
               }}
             />
           )}
-          {!asking && run && step && (
-            <FlowAsk
-              key={`${run.runId} ${step.id} ${step.runs}`}
-              step={step}
-              run={run}
-              chatting={state.activeTurnId !== null}
-              notBefore={answered.current + 600}
-              act={flow}
-              onAnswered={afterAnswer}
-            />
+          {run && step && (
+            // 先答助手的那件；这一张只是收起来，写了一半的意见留着
+            <div hidden={asking !== undefined}>
+              <FlowAsk
+                key={`${run.runId} ${step.id} ${step.runs}`}
+                step={step}
+                run={run}
+                chatting={state.activeTurnId !== null}
+                notBefore={answered.current + 600}
+                act={flow}
+                onAnswered={afterAnswer}
+              />
+            </div>
           )}
           {pending.length > 1 && (
             <p className={styles.line}>答完这件，还有 {pending.length - 1} 件等你决定。</p>
@@ -569,7 +573,7 @@ function Composer({
           }
         }}
       />
-      <div className={styles.composerRow}>
+      <div className={styles.composerRow} onClickCapture={firstClickOnly}>
         {children}
         {running ? (
           <button

@@ -11,6 +11,7 @@ import { whenText } from "../home/recent-text";
 import { arrowBack } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
+import { firstClickOnly } from "../once";
 import { Technical } from "../Technical";
 import styles from "./Flow.module.css";
 import { FlowRun } from "./FlowRun";
@@ -49,17 +50,57 @@ export function Flows({
     last.current = runId;
   }, [runId, go]);
 
-  const listed = view.at === "flow" ? state?.listed.find(({ id }) => id === view.id) : undefined;
-  const shown = view.at === "run" ? runs.get(view.runId) : undefined;
-  if (!state)
-    return <p className={styles.empty}>{offline ? "助手没在运行，流程现在看不了。" : "正在读流程…"}</p>;
-  if (listed) return <FlowSetup key={listed.id} flow={listed} state={state} models={models} act={act} />;
-  if (view.at === "run" && shown)
-    return (
-      <FlowRun key={view.runId} {...shown} state={state} act={act} onReopen={() => reopen(view.runId)} />
-    );
-  if (view.at === "resume") return <Reopening runId={view.runId} state={state} act={act} />;
-  return <List state={state} act={act} onReopen={reopen} />;
+  // 按钮按完就没了（同意、回到列表、再试一次）：焦点放到这一页的标题上，不掉到窗口开头
+  const page = useRef<HTMLDivElement>(null);
+  const focused = useRef<Element>(null);
+  useEffect(() => {
+    const el = page.current;
+    if (!el) return;
+    const changed = new MutationObserver(() => {
+      if (!focused.current || focused.current.isConnected) return;
+      focused.current = null;
+      const title = el.querySelector("h2");
+      if (!title || document.activeElement !== document.body) return;
+      title.tabIndex = -1;
+      title.focus({ preventScroll: true });
+    });
+    changed.observe(el, { childList: true, subtree: true });
+    return () => changed.disconnect();
+  }, []);
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: 只看里面的焦点、挡连点的第二下
+    <div
+      ref={page}
+      className={styles.flows}
+      onFocus={(e) => {
+        focused.current = e.target;
+      }}
+      onClickCapture={firstClickOnly}
+    >
+      {content()}
+    </div>
+  );
+
+  function content() {
+    if (!state)
+      return <p className={styles.empty}>{offline ? "助手没在运行，流程现在看不了。" : "正在读流程…"}</p>;
+    const listed = view.at === "flow" && state.listed.find(({ id }) => id === view.id);
+    if (listed) return <FlowSetup key={listed.id} flow={listed} state={state} models={models} act={act} />;
+    const shown = view.at === "run" && runs.get(view.runId);
+    if (shown)
+      return (
+        <FlowRun
+          key={shown.run.runId}
+          {...shown}
+          state={state}
+          act={act}
+          onReopen={() => reopen(shown.run.runId)}
+        />
+      );
+    if (view.at === "resume")
+      return <Reopening runId={view.runId} state={state} act={act} onAgain={() => reopen(view.runId)} />;
+    return <List state={state} act={act} onReopen={reopen} />;
+  }
 
   function reopen(wanted: string) {
     go({ at: "resume", runId: wanted });
@@ -83,7 +124,7 @@ export function FlowBar({ name, said, children }: { name: string; said: ReactNod
       </button>
       <h2>{name}</h2>
       <span className={styles.barSaid}>{said}</span>
-      {children}
+      <div className={styles.barDo}>{children}</div>
     </div>
   );
 }
@@ -174,8 +215,8 @@ function List({
         <div className={styles.none}>
           <h2>还没有流程</h2>
           <p>
-            流程把一件事分成几步：谁来做、先后怎样、过了什么检查才往下走、哪里停下来问你。写成一个文件，放进项目的
-            <code>.nexteda/workflows/</code> 里，这里就会列出来。
+            流程把一件事分成几步：谁来做、先后怎样、过了什么检查才往下走、哪里停下来问你。写成一个
+            <code>.yaml</code> 文件，放进项目的 <code>.nexteda/workflows/</code> 里，这里就会列出来。
           </p>
         </div>
       )}
@@ -246,10 +287,12 @@ function Reopening({
   runId,
   state,
   act,
+  onAgain,
 }: {
   runId: string;
   state: WorkflowsState;
   act: (action: WorkflowAction) => void;
+  onAgain: () => void;
 }) {
   const { listed, unfinished, checked, failed, busy } = state;
   const id = unfinished.find((run) => run.runId === runId)?.id ?? "";
@@ -279,7 +322,16 @@ function Reopening({
     );
   return (
     <div className={styles.page}>
-      <FlowBar name={name || "没跑完的流程"} said={answer || failed ? "打不开" : "正在打开"} />
+      <FlowBar
+        name={name || "没跑完的流程"}
+        said={busy ? "正在打开" : answer || failed ? "打不开" : "还没打开"}
+      >
+        {!busy && (
+          <button type="button" className={styles.button} onClick={onAgain}>
+            再打开一次
+          </button>
+        )}
+      </FlowBar>
       <div className={styles.notes}>
         <Failed state={state} />
         {answer?.problems.map((problem) => (

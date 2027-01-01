@@ -184,3 +184,45 @@ test("写错的流程：列表里说第几行，改好再看就能跑", async ()
   await expect(flows(page).getByRole("status")).toContainText("跑完了");
   await app.close();
 });
+
+test("连点两下只算一下；用键盘时焦点不丢；不跑了就不再问", async () => {
+  const { app, page } = await launch();
+  const focused = page.locator(":focus");
+  const status = flows(page).getByRole("status").first();
+  await box(page).fill("写了一半的话");
+  await page.getByRole("button", { name: "先看看「画完先问」" }).press("Enter");
+  await expect(focused).toHaveText("画完先问");
+  await page.getByRole("button", { name: "同意" }).press("Enter");
+  await expect(focused).toHaveText("画完先问");
+  await page.getByRole("textbox", { name: "画哪块板" }).fill("SHT40 小板");
+  slow = true;
+  await page.getByRole("textbox", { name: "画哪块板" }).press("Enter");
+  await expect(status).toContainText("正在做");
+  await expect(focused).toHaveText("画完先问");
+
+  // 「停一下」按完，同一个地方就是「接着跑」，输入框旁边的是「发送」
+  await flows(page).getByRole("button", { name: "停一下" }).dblclick({ delay: 100 });
+  await page.waitForTimeout(600);
+  await expect(status).toContainText("你停下了");
+  await press(page, "接着跑");
+  await expect(status).toContainText("正在做");
+  await page.getByRole("button", { name: "停一下流程" }).dblclick({ delay: 100 });
+  await page.waitForTimeout(600);
+  await expect(status).toContainText("你停下了");
+  await expect(box(page)).toHaveValue("写了一半的话");
+  expect(JSON.stringify(gateway.requests.map((r) => r.body))).not.toContain("写了一半的话");
+
+  slow = false;
+  await page.getByRole("button", { name: "接着跑", exact: true }).press("Enter");
+  const asking = page.getByRole("region", { name: "看一眼" });
+  await asking.getByRole("button", { name: "不跑了", exact: true }).press("Enter");
+  await page.getByRole("button", { name: "先留着" }).press("Enter");
+  await expect(focused).toHaveText("不跑了");
+  await focused.press("Enter");
+  await page.getByRole("dialog").getByRole("button", { name: "不跑了" }).press("Enter");
+  await expect(asking).toHaveCount(0);
+  await expect(status).toHaveText("不跑了");
+  await expect(talk(page).getByRole("log")).toContainText("看一眼没有决定");
+  await expect(box(page)).toBeFocused();
+  await app.close();
+});

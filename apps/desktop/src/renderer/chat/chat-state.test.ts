@@ -639,12 +639,17 @@ describe("还没用到的消息", () => {
 });
 
 describe("流程", () => {
-  const flow = (status: string, runId = "r1", busy = true): ChatAction => ({
+  const flow = (status: string, runId = "r1", busy = true, open = [runId]): ChatAction => ({
     type: "server",
     messages: [
       {
         type: "workflows",
-        state: { listed: [], run: { runId, status, steps: [] }, ...(busy ? { busy: true } : {}) },
+        state: {
+          listed: [],
+          unfinished: open.map((id) => ({ runId: id })),
+          run: { runId, status, steps: [{ id: "a", status: "asking" }] },
+          ...(busy ? { busy: true } : {}),
+        },
       } as unknown as ServerMessage,
     ],
   });
@@ -657,14 +662,18 @@ describe("流程", () => {
     const paused = run([flow("paused", "r1", false)], going);
     expect(canSend(paused)).toBe(true);
     expect(flows(paused)).toMatchObject([{ id: "r1", run: { status: "paused" } }]);
-    const again = run([flow("running", "r2")], paused);
+    const again = run([flow("running", "r2", true, ["r1", "r2"])], paused);
     expect(again.items.map((i) => i.id)).toEqual(["u-t1", "t1", "r1", "r2"]);
+    expect(flows(again)[0]).toBe(flows(paused)[0]);
+    // 在流程页的清单里不要了：对话里那一条也不说还能接着跑
+    const dropped = flows(run([flow("running", "r2")], again))[0];
+    expect(dropped?.run).toMatchObject({ status: "cancelled", steps: [{ status: "dropped" }] });
   });
 
   it("助手进程没了：没跑完的停在那里，跑完的不算；新进程接上后还在，也不说「不记得」", () => {
     const crashed = run(
       [
-        flow("completed", "r0", false),
+        flow("completed", "r0", false, []),
         flow("running"),
         { type: "worker", state: { phase: "crashed", reason: "x" } },
       ],

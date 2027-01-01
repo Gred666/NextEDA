@@ -13,6 +13,11 @@ interface FlowFocus {
   view: FlowView;
   /** 正看着哪一步 */
   step: string | null;
+  /**
+   * 正在看的那个流程填到哪了：同意的是哪一份、改过哪几项。放在这里是因为照着提示去设置里填密钥会换掉助手进程，
+   * 页面跟着重读一遍，填过的不能没了
+   */
+  draft: { agreed?: string; edits: Record<string, string> };
   /** 打开过流程页：没有图的时候，右边也要分出来 */
   opened: boolean;
   /** 每次要求翻到流程页加一 */
@@ -20,19 +25,23 @@ interface FlowFocus {
   /** 在流程页里换一样看 */
   go(view: FlowView): void;
   pick(step: string | null): void;
+  keep(draft: Partial<FlowFocus["draft"]>): void;
   /** 翻到流程页看这个 */
   open(view: FlowView, step?: string): void;
   /** 换了项目 */
   forget(): void;
 }
 
-const NOTHING = { view: { at: "list" } as const, step: null, opened: false };
+const EMPTY = { edits: {} };
+const NOTHING = { view: { at: "list" } as const, step: null, draft: EMPTY, opened: false };
 
 export const useFlowFocus = create<FlowFocus>()((set) => ({
   ...NOTHING,
   turn: 0,
-  go: (view) => set({ view, step: null }),
+  go: (view) => set({ view, step: null, draft: EMPTY }),
   pick: (step) => set({ step }),
-  open: (view, step) => set((s) => ({ view, step: step ?? null, opened: true, turn: s.turn + 1 })),
+  keep: (draft) => set((s) => ({ draft: { ...s.draft, ...draft } })),
+  open: (view, step) =>
+    set((s) => ({ view, step: step ?? null, draft: EMPTY, opened: true, turn: s.turn + 1 })),
   forget: () => set(NOTHING),
 }));

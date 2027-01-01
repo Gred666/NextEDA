@@ -9,7 +9,7 @@ import { Mark, type MarkKind } from "../Mark";
 import { Technical } from "../Technical";
 import styles from "./Flow.module.css";
 import { useNow } from "./useNow";
-import { inTenThousands, redoWords, roleName, runsOnLabel, stepName, stepSaid } from "./words";
+import { inTenThousands, passNames, redoWords, roleName, runsOnLabel, stepName, stepSaid } from "./words";
 
 const CALL_MARK: Record<WorkflowStepNow["calls"][number]["state"], MarkKind> = {
   running: "progress",
@@ -35,6 +35,7 @@ export function FlowStep({
   const now = useNow(at?.status === "running");
   const said = at && stepSaid(at, now);
   const redo = redoWords(step, steps);
+  const passes = passNames(step);
   const after = step.needs.map((id) => `「${stepName(steps.find((s) => s.id === id) ?? { id })}」`).join("");
   return (
     <aside className={styles.side} aria-label={`「${stepName(step)}」的情况`}>
@@ -65,12 +66,7 @@ export function FlowStep({
       <section>
         <h4>{step.kind === "confirm" ? "要问你的" : "交代的事"}</h4>
         <p className={styles.prose}>{step.text}</p>
-        {step.pass && (
-          <p className={styles.hint}>
-            要过：
-            {step.pass.map((check) => (check === "review" ? "复核没查出问题" : check)).join("、")}。
-          </p>
-        )}
+        {passes && <p className={styles.hint}>{passes}</p>}
         {redo && <p className={styles.hint}>{redo}</p>}
       </section>
     </aside>

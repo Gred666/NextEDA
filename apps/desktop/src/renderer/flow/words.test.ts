@@ -48,14 +48,18 @@ it("「没查出问题」「检查通过」和实心的圆只给宿主记过的�
   expect(stepSaid(step({ status: "untaken", ...review })).mark).not.toBe("pass");
 });
 
-it("一步到哪了：第几轮、做了多久、停了要重做、退回了等着", () => {
+it("一步到哪了：第几次、做了多久、停了要重做、退回了等着、不跑了", () => {
   const since = 1_000_000;
   const going = step({ status: "running", since, runs: 2, ...review });
-  expect(stepSaid(going, since + 130_000).text).toBe("第 2 轮复核中，2 分 10 秒");
-  expect(stepSaid(going).text).toBe("第 2 轮复核中");
+  expect(stepSaid(going, since + 130_000).text).toBe("第 2 次复核中，2 分 10 秒");
+  expect(stepSaid(going).text).toBe("第 2 次复核中");
   expect(stepSaid(step({ cut: true })).text).toBe("停了，接着跑时重做");
   expect(stepSaid(step({ runs: 1 })).text).toBe("退回了，等着重做");
   expect(stepSaid(step()).text).toBe("还没到");
+  const dropped = { status: "dropped" } as const;
+  expect(stepSaid(step(dropped))).toEqual({ mark: "off", text: "没有做" });
+  expect(stepSaid(step({ ...dropped, runs: 1 })).text).toBe("没做完");
+  expect(stepSaid(step({ ...dropped, runs: 1, kind: "confirm" })).text).toBe("没有决定");
 });
 
 it("这一次到哪了：说步骤的名字，没有名字用编号", () => {
