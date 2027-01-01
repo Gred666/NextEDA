@@ -139,6 +139,33 @@ it("列出来：能用的写明要填什么、有哪些步骤；写错的也在�
   expect(broken?.problems.some((p) => p.blocking && p.line !== undefined)).toBe(true);
 });
 
+it("列出来：给人看的名字、能不能改工程、哪个输入是选模型的", async () => {
+  const text = `name: 复核
+description: 换一家看
+inputs:
+  who: { label: 谁来看, default: reviewer }
+  what: { label: 看什么, default: 板 }
+steps:
+  draw: { label: 改图, role: lead, do: "画 {{what}}" }
+  look: { role: reviewer, model: "{{who}}", needs: draw, do: 看 }
+  odd: { role: nobody, do: 看 }
+`;
+  const d = desk({ files: { "data/workflows/look.yaml": text } });
+  await d.act({ do: "load" });
+  const look = d.now().listed.find(({ id }) => id === "look");
+  expect(look?.steps).toMatchObject([
+    { id: "draw", label: "改图", mayWrite: true },
+    { id: "look", mayWrite: false },
+    { id: "odd" },
+  ]);
+  expect(look?.steps[1]?.label).toBeUndefined();
+  expect(look?.steps[2]?.mayWrite).toBeUndefined();
+  expect(look?.inputs.map(({ name, model }) => [name, model])).toEqual([
+    ["who", true],
+    ["what", undefined],
+  ]);
+});
+
 it("先核对：没填的说出来；填好了写明每一步用哪个模型、能不能改工程", async () => {
   const d = desk();
   await d.act({ do: "check", id: "draw", inputs: {} });
@@ -219,6 +246,7 @@ it("停一下：在跑的那步不算数，开着的卡关掉，接着跑时重�
   expect(d.world.closed[0]).toBe("用户停下了流程");
   await d.settled();
   expect(d.now().run).toMatchObject({ status: "paused", paused: { reason: "person" } });
+  expect(d.now().run?.steps.map((s) => s.cut)).toEqual([true, undefined, undefined]);
   await d.act({ do: "continue" });
   await d.settled();
   expect(d.statuses()).toMatchObject({ draw: "done", ok: "asking" });
@@ -321,9 +349,32 @@ it("项目带来的流程：先给看，同意的是哪一份就跑哪一份", a
   expect(d.flows.busy()).toBeUndefined();
   await d.act({ ...theirs, digest: "0".repeat(64) });
   expect(d.now().run).toBeUndefined();
+  // 清单里就写着还没看过；自己写的不用同意
+  await d.act({ do: "load" });
+  expect(d.now().listed.map((w) => [w.id, w.approval])).toEqual([
+    ["theirs", approval],
+    ["draw", undefined],
+  ]);
   await d.act({ ...theirs, digest: approval ?? "" });
   await d.settled();
   expect(d.statuses().draw).toBe("done");
+  expect(d.now().listed[0]?.approval).toBeUndefined();
+});
+
+it("开始前改过上限：照改过的跑；改成不行的就不跑", async () => {
+  const d = desk();
+  await d.act({ ...start(), limits: { steps: 1 } } as WorkflowAction);
+  await d.settled();
+  await d.act({ do: "answer", step: "ok", asked: 1, choice: "approve", note: "" });
+  await d.settled();
+  expect(d.now().run).toMatchObject({ limits: { steps: 1 }, paused: { reason: "budget" } });
+  const fresh = desk();
+  await fresh.act({ ...start(), limits: { steps: 0 } } as WorkflowAction);
+  expect(fresh.now().failed?.text).toMatch(/上限要大于 0/);
+  expect(fresh.now().run).toBeUndefined();
+  // 没跑起来的不留在「没跑完的」里：剩下的是前面那一次
+  await fresh.act({ do: "load" });
+  expect(fresh.now().unfinished.map((r) => r.runId)).toEqual([d.now().run?.runId]);
 });
 
 it("没有打开项目：列得出自己的，跑不了", async () => {
@@ -418,10 +469,12 @@ it.each([
   const { go, d } = held();
   const starting = d.act({ ...start(), id: "priced" } as WorkflowAction);
   expect(d.flows.busy()).toMatch(/流程正在跑/);
+  expect(d.now().busy).toBe(true);
   await d.act({ do: stop });
   go();
   await starting;
   expect(d.flows.busy()).toBeUndefined();
+  expect(d.now().busy).toBeUndefined();
   expect(d.now().run?.status).toBe(status);
   expect(d.now().unfinished).toHaveLength(unfinished);
   expect(d.asked).toEqual([]);

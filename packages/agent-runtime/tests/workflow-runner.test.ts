@@ -852,7 +852,7 @@ describe("what a step is given", () => {
     expect(told).toMatchObject([
       {
         feedback: expect.stringContaining("read_tool_output"),
-        told: expect.stringMatching(/^- review: 复核查出了问题。\n问题 网+…$/),
+        told: expect.stringMatching(/^- review：复核查出了问题。\n问题 网+…$/),
       },
       { feedback: expect.stringMatching(/The person sent it back.*字太小/), told: "字太小" },
     ]);

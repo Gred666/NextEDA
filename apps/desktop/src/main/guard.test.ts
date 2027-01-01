@@ -147,6 +147,7 @@ describe("端口消息", () => {
       { do: "start", id: "draw", inputs: {}, digest },
       // 编号就是文件名
       { do: "start", id: "画原理图 v2", inputs: {} },
+      { do: "start", id: "draw", inputs: {}, limits: { tokens: 9 } },
       { do: "resume", runId },
       { do: "forget", runId },
       { do: "retry", step: "draw" },
@@ -165,6 +166,8 @@ describe("端口消息", () => {
       { do: "start", id: "draw", inputs: { a: 1 } },
       { do: "start", id: "draw", inputs: { a: "x".repeat(20_001) } },
       { do: "start", id: "draw", inputs: {}, digest: "x" },
+      { do: "start", id: "draw", inputs: {}, limits: {} },
+      { do: "start", id: "draw", inputs: {}, limits: { steps: "9" } },
       { do: "resume", runId: "../../x" },
       { do: "answer", step: "ok", asked: 1, choice: "yes", note: "" },
       { do: "answer", step: "ok", asked: 1.5, choice: "redo", note: "" },

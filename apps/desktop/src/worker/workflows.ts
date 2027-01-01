@@ -4,6 +4,7 @@ import {
   type FoundWorkflows,
   findWorkflows,
   type OpenedWorkflow,
+  placeholders,
   WORKFLOW_DEFAULT_LIMITS,
   type WorkflowEvent,
   type WorkflowFile,
@@ -131,7 +132,7 @@ export class Workflows {
     const found = this.files();
     this.state = {
       ...this.state,
-      listed: found.workflows.map(listed),
+      listed: found.workflows.map((file) => this.listed(file)),
       skipped: found.skipped,
       projectOff: found.projectOff,
       unfinished:
@@ -166,6 +167,7 @@ export class Workflows {
     this.wanted = action;
     this.running = "checking";
     this.called = undefined;
+    this.show();
     try {
       const onEvent = (event: WorkflowEvent) => this.onEvent(event);
       const options = { ...this.options.run, projectRoot, userDataDir, onEvent };
@@ -175,6 +177,11 @@ export class Workflows {
           : await WorkflowRunner.start(file as WorkflowFile, filled(action.inputs), options, action.digest);
       this.found(action.do === "start" ? action.id : action.runId, opened);
       if (!opened.runner) return undefined;
+      const refused = action.do === "start" && action.limits && opened.runner.raiseLimits(action.limits);
+      if (refused) {
+        opened.runner.cancel();
+        return refused;
+      }
       this.runner = opened.runner;
       this.changed = opened.changed;
       this.calls.clear();
@@ -242,7 +249,8 @@ export class Workflows {
     const { runner, state, changed } = this;
     const run = runner && { run: { ...this.now(runner), ...(changed ? { changed } : {}) } };
     // 一段一段字地抹：整个文本一起抹，带引号的密钥认不出来，数字里碰巧有一样的还会把格式弄坏
-    return JSON.parse(JSON.stringify({ ...state, ...run }), (_, part) =>
+    const busy = this.running && { busy: true };
+    return JSON.parse(JSON.stringify({ ...state, ...run, ...busy }), (_, part) =>
       typeof part === "string" ? this.options.redact(part) : part,
     );
   }
@@ -263,9 +271,10 @@ export class Workflows {
       rounds: (["checks", "person"] as const).flatMap((by) =>
         [...rounds[by]].map(([step, count]) => ({ step, by, count })),
       ),
-      steps: planned(plan).map((step) => {
+      steps: this.planned(plan).map((step) => {
         const at = state.steps.get(step.id);
         const { status = "waiting", runs = 0, error, excerpt, feedback, told = feedback, result } = at ?? {};
+        const interrupted = at?.interrupted;
         // 出错时记下的是对方的原话；别的原因本来就是写给人看的
         const { text: why, detail } = error
           ? this.options.explain(Object.assign(new Error(at?.why), error), step.runsOn)
@@ -277,6 +286,7 @@ export class Workflows {
           status,
           runs,
           ...(since ? { since } : {}),
+          ...(status === "waiting" && interrupted ? { cut: true as const } : {}),
           ...(why ? { why } : {}),
           ...(detail ? { detail } : {}),
           ...(told ? { feedback: told } : {}),
@@ -332,8 +342,57 @@ export class Workflows {
     this.state.checked = {
       of,
       problems: problems.map(problem),
-      ...(shown ? { steps: planned(shown), limits: shown.limits } : {}),
+      ...(shown ? { steps: this.planned(shown), limits: shown.limits } : {}),
       ...(approval ? { approval: approval.digest } : {}),
+    };
+  }
+
+  private listed(file: WorkflowFile): WorkflowListed {
+    const { id, source, workflow, problems } = file;
+    const { projectRoot, userDataDir, profiles } = this.options.run;
+    const approval =
+      projectRoot && userDataDir
+        ? WorkflowRunner.unapproved(file, { projectRoot, userDataDir, profiles })
+        : undefined;
+    const models = (workflow?.steps ?? []).flatMap((step) =>
+      step.kind === "role" ? placeholders(step.model ?? "") : [],
+    );
+    return {
+      id,
+      source,
+      file: file.file,
+      name: workflow?.name ?? id,
+      description: workflow?.description ?? "",
+      inputs: (workflow?.inputs ?? []).map(({ required, ...input }) => ({
+        ...input,
+        required: required ?? input.default === undefined,
+        ...(models.includes(input.name) ? { model: true as const } : {}),
+      })),
+      limits: { ...WORKFLOW_DEFAULT_LIMITS, ...workflow?.limits },
+      steps: (workflow?.steps ?? []).map((step) => this.stepPlan(step)),
+      problems: problems.map(problem),
+      ...(approval ? { approval } : {}),
+    };
+  }
+
+  private planned({ steps }: WorkflowPlan): WorkflowStepPlan[] {
+    return steps.map(({ step, runsOn }) => ({
+      ...this.stepPlan(step),
+      ...(runsOn ? { runsOn: `${runsOn.provider}/${runsOn.model}` } : {}),
+    }));
+  }
+
+  private stepPlan(step: WorkflowStep): WorkflowStepPlan {
+    const { id, label, kind, needs, redo } = step;
+    const base = { id, ...(label ? { label } : {}), kind, needs, ...(redo ? { redo } : {}) };
+    if (step.kind === "confirm") return { ...base, text: step.confirm };
+    const role = this.options.run.profiles.get(step.role);
+    return {
+      ...base,
+      text: step.do,
+      role: step.role,
+      ...(step.pass ? { pass: step.pass } : {}),
+      ...(role ? { mayWrite: !role.readOnly } : {}),
     };
   }
 }
@@ -348,34 +407,3 @@ const problem = ({ message, line, step, blocking }: WorkflowProblem): WorkflowPr
   ...(step === undefined ? {} : { step }),
   blocking,
 });
-
-function stepPlan(step: WorkflowStep): WorkflowStepPlan {
-  const { id, kind, needs, redo } = step;
-  const base = { id, kind, needs, ...(redo ? { redo } : {}) };
-  if (step.kind === "confirm") return { ...base, text: step.confirm };
-  return { ...base, text: step.do, role: step.role, ...(step.pass ? { pass: step.pass } : {}) };
-}
-
-const planned = ({ steps }: WorkflowPlan): WorkflowStepPlan[] =>
-  steps.map(({ step, role, runsOn }) => ({
-    ...stepPlan(step),
-    ...(runsOn ? { runsOn: `${runsOn.provider}/${runsOn.model}` } : {}),
-    ...(role ? { mayWrite: !role.readOnly } : {}),
-  }));
-
-function listed({ id, source, file, workflow, problems }: WorkflowFile): WorkflowListed {
-  return {
-    id,
-    source,
-    file,
-    name: workflow?.name ?? id,
-    description: workflow?.description ?? "",
-    inputs: (workflow?.inputs ?? []).map(({ required, ...input }) => ({
-      ...input,
-      required: required ?? input.default === undefined,
-    })),
-    limits: { ...WORKFLOW_DEFAULT_LIMITS, ...workflow?.limits },
-    steps: (workflow?.steps ?? []).map(stepPlan),
-    problems: problems.map(problem),
-  };
-}

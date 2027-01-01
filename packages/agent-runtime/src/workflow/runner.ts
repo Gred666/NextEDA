@@ -491,11 +491,13 @@ export class WorkflowRunner {
     const times = unpassed.flatMap(({ step }) => (step.redo?.step === to ? [step.redo.times] : []));
     const round = (this.state.rounds.checks.get(to) ?? 0) + 1;
     if (round > Math.min(...times)) return false;
-    const found = unpassed.filter(({ step }) => again.includes(step.id)).map(({ step }) => step.id);
-    const findings = (of: (was: StepState) => string | undefined) =>
-      found.map((id) => `- ${id}: ${of(this.stateOf(id))}`).join("\n");
-    const told = findings(({ why, excerpt = why }) => excerpt);
-    this.goBack(to, { by: "checks", round, feedback: findings((was) => was.why), told });
+    const found = unpassed.filter(({ step }) => again.includes(step.id)).map(({ step }) => step);
+    const feedback = found.map(({ id }) => `- ${id}: ${this.stateOf(id).why}`).join("\n");
+    const told = found.map((step) => {
+      const { why, excerpt = why } = this.stateOf(step.id);
+      return `- ${stepName(step)}：${excerpt}`;
+    });
+    this.goBack(to, { by: "checks", round, feedback, told: told.join("\n") });
     return true;
   }
 

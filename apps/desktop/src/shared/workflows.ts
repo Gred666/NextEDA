@@ -16,7 +16,14 @@ export type WorkflowAction =
   /** 照填的入参看一遍：能不能跑，每一步用哪个模型 */
   | { do: "check"; id: string; inputs: Record<string, string> }
   /** `digest`：项目带来的流程，用户看过、同意的是哪一份 */
-  | { do: "start"; id: string; inputs: Record<string, string>; digest?: string }
+  | {
+      do: "start";
+      id: string;
+      inputs: Record<string, string>;
+      /** 用户这一次改过的上限；没改就照文件 */
+      limits?: Partial<WorkflowLimitsView>;
+      digest?: string;
+    }
   /** 打开上次没跑完的；打开后停着，`continue` 才接着跑 */
   | { do: "resume"; runId: string; digest?: string }
   /** 没跑完的不要了 */
@@ -40,6 +47,8 @@ export interface WorkflowProblemView {
 /** 一步要做什么 */
 export interface WorkflowStepPlan {
   id: string;
+  /** 给人看的名字；没写就用 `id` */
+  label?: string;
   kind: "role" | "confirm";
   /** 交代的事，或者要问用户的话 */
   text: string;
@@ -48,9 +57,10 @@ export interface WorkflowStepPlan {
   role?: string;
   /** 怎样算过：`review` 或工具的全名 */
   pass?: string[];
-  /** 核对过才有：实际用的模型 `provider/model`，和能不能改工程 */
-  runsOn?: string;
+  /** 能不能改工程；角色找不到时没有 */
   mayWrite?: boolean;
+  /** 核对过才有：实际用的模型 `provider/model` */
+  runsOn?: string;
 }
 
 /** 一个流程文件，写错的也在 */
@@ -61,10 +71,13 @@ export interface WorkflowListed {
   file: string;
   name: string;
   description: string;
-  inputs: { name: string; label?: string; default?: string; required: boolean }[];
+  /** `model`：有步骤拿它当模型用 */
+  inputs: { name: string; label?: string; default?: string; required: boolean; model?: true }[];
   limits: WorkflowLimitsView;
   steps: WorkflowStepPlan[];
   problems: WorkflowProblemView[];
+  /** 项目带来的、用户还没同意过现在这一份：同意时把它带上 */
+  approval?: string;
 }
 
 /** 一步里的一次工具调用 */
@@ -81,6 +94,8 @@ export interface WorkflowStepNow extends WorkflowStepPlan {
   runs: number;
   /** 在跑的这一次从什么时候起（毫秒时间戳） */
   since?: number;
+  /** 做到一半停下的，接着跑时从头做这一步 */
+  cut?: true;
   why?: string;
   /** 出错时对方的原话，放进「技术细节」 */
   detail?: string;
@@ -130,6 +145,8 @@ export interface WorkflowsState {
     approval?: string;
   };
   run?: WorkflowRunNow;
+  /** 从点了开始（核对的那一会儿也算）到停下：这段时间助手不接话 */
+  busy?: true;
   /** 上一个动作没做成的原因 */
   failed?: Problem;
 }
@@ -141,6 +158,14 @@ const RUN_ID = /^[0-9a-f-]{36}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
 const MAX_INPUTS = 50;
 const MAX_TEXT_CHARS = 20_000;
+
+function parseLimits(value: unknown): Partial<WorkflowLimitsView> | undefined {
+  const limits = Object.entries((value ?? {}) as object).filter(([name]) =>
+    ["steps", "tokens", "cost"].includes(name),
+  );
+  const usable = limits.length > 0 && limits.every(([, n]) => typeof n === "number" && Number.isFinite(n));
+  return usable ? Object.fromEntries(limits) : undefined;
+}
 
 /** 界面传来的不可信：逐个核对，多带的字段不透传 */
 export function parseWorkflowAction(value: unknown): WorkflowAction | undefined {
@@ -163,7 +188,10 @@ export function parseWorkflowAction(value: unknown): WorkflowAction | undefined 
       if (inputs.length > MAX_INPUTS || !inputs.every((i): i is [string, string] => i.every(short)))
         return undefined;
       const filled = { id: v.id, inputs: Object.fromEntries(inputs) };
-      return v.do === "check" ? { do: v.do, ...filled } : { do: v.do, ...filled, ...digest };
+      if (v.do === "check") return { do: v.do, ...filled };
+      if (v.limits === undefined) return { do: v.do, ...filled, ...digest };
+      const limits = parseLimits(v.limits);
+      return limits && { do: v.do, ...filled, limits, ...digest };
     }
     case "resume":
       return is(v.runId, RUN_ID) ? { do: v.do, runId: v.runId, ...digest } : undefined;
@@ -179,11 +207,8 @@ export function parseWorkflowAction(value: unknown): WorkflowAction | undefined 
         : undefined;
     }
     case "raise": {
-      const more = Object.entries((v.limits ?? {}) as object).filter(([name]) =>
-        ["steps", "tokens", "cost"].includes(name),
-      );
-      const usable = more.length > 0 && more.every(([, n]) => typeof n === "number" && Number.isFinite(n));
-      return usable ? { do: v.do, limits: Object.fromEntries(more) } : undefined;
+      const limits = parseLimits(v.limits);
+      return limits && { do: v.do, limits };
     }
     default:
       return undefined;
