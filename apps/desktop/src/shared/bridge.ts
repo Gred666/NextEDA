@@ -15,6 +15,9 @@ export const APP_INFO_CHANNEL = "app:info";
 export const OPEN_EXTERNAL_CHANNEL = "app:open-external";
 export const NOTICES_CHANNEL = "app:notices";
 export const PICK_PLUGIN_CHANNEL = "app:pick-plugin";
+export const CLOSING_STAKE_CHANNEL = "window:stake";
+export const CLOSING_ASK_CHANNEL = "window:ask";
+export const CLOSING_AGREE_CHANNEL = "window:agree";
 
 /** 第三方许可声明（`resources/THIRD-PARTY-NOTICES.txt`，安装包里才有） */
 export type NoticesResult =
@@ -70,6 +73,16 @@ export interface ProjectBridge {
   exportBundle(): Promise<ExportStart>;
 }
 
+/** 关窗口、退出应用：有事在做时不直接关，先让页面问 */
+export interface ClosingBridge {
+  /** 现在关会不会丢东西；不会丢时窗口直接关，不经过页面 */
+  setStake(stake: boolean): void;
+  /** 用户要关窗口。返回值用来取消监听 */
+  onAsk(ask: () => void): () => void;
+  /** 用户同意了，真的关 */
+  agree(): void;
+}
+
 export interface NextedaBridge {
   appInfo(): Promise<AppInfo>;
   /** 用系统浏览器打开 http(s) 链接；别的协议主进程不理，返回是否真的打开了 */
@@ -81,4 +94,5 @@ export interface NextedaBridge {
   agent: AgentBridge;
   settings: SettingsBridge;
   project: ProjectBridge;
+  closing: ClosingBridge;
 }

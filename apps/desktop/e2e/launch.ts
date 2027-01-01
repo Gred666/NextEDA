@@ -19,6 +19,16 @@ export async function launchApp(
     env: env as Record<string, string>,
   });
   launched.add(app);
+  // 收尾时还有一轮在跑的，不等「停下并关掉」那个框。要测那个框的用例自己去关窗口
+  const close = app.close.bind(app);
+  app.close = async () => {
+    await app
+      .evaluate(({ BrowserWindow }) => {
+        for (const win of BrowserWindow.getAllWindows()) win.removeAllListeners("close");
+      })
+      .catch(() => {});
+    await close();
+  };
   return app;
 }
 

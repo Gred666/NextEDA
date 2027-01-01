@@ -22,6 +22,9 @@ import {
 import {
   APP_INFO_CHANNEL,
   type AppInfo,
+  CLOSING_AGREE_CHANNEL,
+  CLOSING_ASK_CHANNEL,
+  CLOSING_STAKE_CHANNEL,
   NOTICES_CHANNEL,
   type NoticesResult,
   OPEN_EXTERNAL_CHANNEL,
@@ -154,12 +157,45 @@ function createWindow(): void {
     if (OFFSCREEN) win.showInactive();
     else win.show();
   });
+  askBeforeClosing(win);
   const loading = DEV_URL ? win.loadURL(DEV_URL) : win.loadFile(PAGE_PATH);
   loading.catch((err: unknown) => {
     console.error("界面加载失败", err);
     app.exit(1);
   });
 }
+
+/** 关着会丢东西的窗口，由页面报上来 */
+const atStake = new Set<WebContents>();
+
+/** 有一轮在跑时关窗口、退出：先不关，让页面问（design/设计.md 7.1.20）。页面答不了话时照常关，不能关不掉 */
+function askBeforeClosing(win: BrowserWindow): void {
+  const contents = win.webContents;
+  const forget = () => atStake.delete(contents);
+  win.on("close", (event) => {
+    if (!atStake.has(contents)) return;
+    event.preventDefault();
+    contents.send(CLOSING_ASK_CHANNEL);
+  });
+  win.on("unresponsive", forget);
+  win.on("closed", forget);
+  contents.on("render-process-gone", forget);
+  // 重新加载：新的页面自己会报
+  contents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument) forget();
+  });
+}
+
+ipcMain.on(CLOSING_STAKE_CHANNEL, (event, stake: unknown) => {
+  if (!fromOwnPage(event.senderFrame?.url)) return;
+  if (stake === true) atStake.add(event.sender);
+  else atStake.delete(event.sender);
+});
+ipcMain.on(CLOSING_AGREE_CHANNEL, (event) => {
+  if (!fromOwnPage(event.senderFrame?.url)) return;
+  atStake.delete(event.sender);
+  BrowserWindow.fromWebContents(event.sender)?.close();
+});
 
 // 不让页面跳走、开新窗口或嵌 webview
 app.on("web-contents-created", (_event, contents) => {
@@ -373,5 +409,6 @@ app
     console.error("应用启动失败", err);
     app.exit(1);
   });
-app.on("before-quit", () => worker.stop());
+// 不用 before-quit：那时窗口还可能不让关，助手不能先停掉
+app.on("will-quit", () => worker.stop());
 app.on("window-all-closed", () => app.quit());

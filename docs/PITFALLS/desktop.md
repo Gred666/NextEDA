@@ -351,3 +351,13 @@ Worker 比页面活得久。刷新后的窗口只靠 `hello.running.replay` 摆�
 `<details>` 收着时里面看不见，但元素照样在页面上、照样占内存。一场 2000 步的对话，每步的参数和结果都先画好，页面进程占 2.4 GB、刷新要 2.4 秒；打开过才画，191 MB、0.13 秒（本机实测）。会重复很多次的折叠内容用 `chat/Fold.tsx`，里面的写成函数。
 
 守它的测试：`apps/desktop/src/renderer/chat/Steps.dom.test.ts` 的 `收着的步骤不画里面的：点开才有每一步，再点开才有参数和结果；收回去还留着`
+
+## 不让窗口关时，`before-quit` 已经发过了（2027-01-01）
+
+退出应用时 Electron 先发 `before-quit`，再逐个关窗口；窗口的 `close` 里可以 `preventDefault` 不让关，退出就取消。清理写在 `before-quit` 里，用户选了「先不关」，窗口还在，助手进程却已经停了。清理放 `will-quit`：窗口都关了才发。
+
+不让关还要留后路：靠页面弹框问的，页面崩了或没响应就没人答，窗口永远关不掉。所以只在页面自己报过「会丢东西」时才拦，`render-process-gone`、`unresponsive`、重新加载都把这个报告作废。
+
+Playwright 的 `app.close()` 就是 `app.quit()`，也会被拦住，收尾时会一直等到超时：`e2e/launch.ts` 先撤掉窗口的 `close` 监听。别改成先 `destroy()` 窗口：应用跟着就退，Playwright 等不到那次调用的回话，偶尔一直等下去。
+
+守它的测试：`apps/desktop/e2e/host.spec.ts` 的 `有一轮在跑时关窗口、退出先问：先不关，这一轮接着跑；停下并关掉，重开看得到被你停止了；没在跑就直接关`；`apps/desktop/e2e/chat-ui.spec.ts` 的 `页面崩了、没跑完的一轮还在，窗口也关得掉`；`apps/desktop/e2e/host.spec.ts` 的 `授权的卡还没答、没有一轮在跑：关窗口先问，同意了就关`

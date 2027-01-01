@@ -276,6 +276,28 @@ test("说了要做却停下：提醒一次，接着做完；重开后那一行�
   await app.close();
 });
 
+test("页面崩了、没跑完的一轮还在，窗口也关得掉", async () => {
+  const { app, page } = await launch();
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+  await box(page).fill("慢慢数");
+  await box(page).press("Enter");
+  await expect(pane(page).getByRole("log")).toContainText("字字");
+  const shut = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+  await shut();
+  await expect(page.getByRole("dialog", { name: "停下正在做的事，关掉窗口吗？" })).toBeVisible();
+  const gone = app.waitForEvent("close");
+  await app.evaluate(
+    ({ BrowserWindow }) =>
+      new Promise<void>((done) => {
+        const contents = BrowserWindow.getAllWindows()[0]?.webContents;
+        contents?.once("render-process-gone", () => done());
+        contents?.forcefullyCrashRenderer();
+      }),
+  );
+  await shut().catch(() => {});
+  await gone;
+});
+
 test("在跑的一轮遇到 Worker 崩溃：这一轮标失败并说原因", async () => {
   const { app, page } = await launch();
   await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
