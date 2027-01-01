@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { ModelRouter } from "@nexteda/agent-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { providerRegistry } from "./registry";
-import { loadRoles, userDataDir } from "./roles";
+import { loadRoles, readonlyCacheDir, userDataDir } from "./roles";
 
 let root: string;
 let project: string;
@@ -134,6 +134,13 @@ describe("loadRoles（#546）", () => {
     expect(examples.problems()).toEqual([]);
     expect(examples.get("电源审查员")).toMatchObject({ readOnly: true, model: "reviewer" });
   });
+});
+
+it("只读项目的长结果放在用户数据目录；项目包着数据目录时不存", () => {
+  const env = { NEXTEDA_DATA_DIR: join(root, "data") };
+  expect(readonlyCacheDir(env, project)).toBe(join(root, "data", "cache"));
+  for (const inside of [root, join(root, "data")]) expect(readonlyCacheDir(env, inside)).toBeUndefined();
+  expect(readonlyCacheDir({ NEXTEDA_DATA_DIR: join(project, "..data") }, project)).toBeUndefined();
 });
 
 describe("userDataDir", () => {

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ToolSpec } from "./models/types.js";
 
@@ -102,6 +102,7 @@ export class ToolOutputGate {
       this.outputsRoot = options.readonlyCacheDir
         ? inCache(options.projectRoot, options.readonlyCacheDir, "tool-outputs")
         : null;
+      if (this.outputsRoot) dropOldSessions(this.outputsRoot, this.sessionId);
     } else {
       this.outputsRoot = path.join(options.projectRoot, ".nexteda", "tool-outputs");
     }
@@ -318,6 +319,22 @@ function searchText(content: string, words: readonly string[], where: string, li
         ? `, showing ${hits.length}; add words to narrow it down`
         : "; read around one with offset";
   return [`[${where}: ${total}${note}]`, ...hits].join("\n");
+}
+
+/** A read-only session is never reopened: what is left of one is of no use once it has surely ended. */
+const KEEP_CACHED_MS = 7 * 24 * 60 * 60 * 1000;
+
+function dropOldSessions(root: string, own: string): void {
+  try {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      // Not a link, which would lead elsewhere.
+      if (!entry.isDirectory() || entry.name === own || !SESSION_ID_RE.test(entry.name)) continue;
+      const dir = path.join(root, entry.name);
+      if (Date.now() - lstatSync(dir).mtimeMs > KEEP_CACHED_MS) rmSync(dir, { recursive: true, force: true });
+    }
+  } catch {
+    // Nothing kept yet, or another window is clearing up too. It is tried again the next time.
+  }
 }
 
 /** A folder of the application's cache, for a session that must not write into the project. */

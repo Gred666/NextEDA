@@ -2327,6 +2327,30 @@ test("粘贴 534 KB 网表：输入框上收成一行、能去掉；发出去只
   await app.close();
 });
 
+test("只读项目里的长结果：存在应用的数据目录，助手读得回来，项目里一个文件都不写", async () => {
+  const notes = Array.from({ length: 2_000 }, (_, i) => (i === 900 ? "U7 的使能脚悬空" : `第 ${i} 行记录`));
+  writeFileSync(join(project, "notes.md"), notes.join("\n"));
+  const before = readdirSync(project);
+  await gateway.close();
+  gateway = await startGateway((said, done) => {
+    if (!said.includes("U7 怎么了")) return undefined;
+    if (done === 0) return { tool: "workspace_read_file", input: { path: "notes.md" } };
+    const results = JSON.stringify(gateway.requests.at(-1)?.body.messages.at(-1));
+    const id = /tool_output_spilled.*? id: (\S+?)\\n/.exec(results)?.[1];
+    if (done === 1 && id) return { tool: "read_tool_output", input: { id, query: "使能脚" } };
+    return { say: results.includes("U7 的使能脚悬空") ? "使能脚悬空了。" : "没查到。" };
+  });
+  const { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await expect(projectButton(page)).toContainText("只读");
+  await say(page, "U7 怎么了");
+  await expect(log(page)).toContainText("使能脚悬空了。");
+  expect(readdirSync(project)).toEqual(before);
+  const kept = readdirSync(join(process.env.NEXTEDA_DATA_DIR as string, "cache", "tool-outputs"));
+  expect(kept.length).toBeGreaterThan(0);
+  await app.close();
+});
+
 test("整理过历史的对话：刷新窗口和重开应用看到的和进行中一样，交接单不出现", async () => {
   // 上下文上限填得很小（4096 token），一句长话就整理一次
   writeFileSync(
