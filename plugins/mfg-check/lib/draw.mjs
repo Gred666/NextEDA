@@ -454,7 +454,10 @@ export function drawBoard(pack, { snapshot = null, maskColor = null, finish = nu
   const svg = (box, w, h, pen, body) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${box}" width="${w}mm" height="${h}mm">${pen.defs.length ? `<defs>${pen.defs.join('')}</defs>` : ''}${body}</svg>\n`;
   const round = 'stroke-linecap="round" stroke-linejoin="round"';
   const files = new Map();
-  files.set('pcb.svg', svg(view.join(' '), view[2], view[3], pcbPen, `<rect class="background" ${viewFrame} fill="${BACKGROUND}"/><g ${round}>${groups.join('')}</g><g class="parts">${marks(null)}</g>`));
+  // Dark where the board is and nowhere else, so a part that reaches over the edge can be seen to.
+  const base = new PathText(pcbPen.place);
+  for (const loop of board.loops) base.add(loop, true);
+  files.set('pcb.svg', svg(view.join(' '), view[2], view[3], pcbPen, `<path class="background" fill="${BACKGROUND}" d="${base}"/><g ${round}>${groups.join('')}</g><g class="parts">${marks(null)}</g>`));
 
   // 2. The finished bare board: laminate, copper, the holes of covered vias, the mask over them, silkscreen, open holes.
   const chosen = maskColor ?? 'green';

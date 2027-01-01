@@ -7,6 +7,8 @@ import readline from 'node:readline';
 import { format } from 'node:util';
 
 export const RUN_DIR_META_KEY = 'io.nexteda/runDir';
+/** Which files of the run are pictures of the routed board: the desktop shows them (docs/插件规范.md). */
+const BOARD_META_KEY = 'io.nexteda/board';
 const PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
 const TOP_FINDINGS = 20;
 
@@ -519,13 +521,17 @@ async function handle(msg) {
       const { name, arguments: args = {}, _meta: meta } = msg.params ?? {};
       try {
         let out;
+        let about;
         if (name === 'mfg_inspect_pack') out = handleInspect(args ?? {}, meta);
         else if (name === 'mfg_cross_check') out = handleCrossCheck(args ?? {}, meta);
         else if (name === 'mfg_pad_copper') out = handlePadCopper(args ?? {}, meta);
-        else if (name === 'mfg_draw_board') out = handleDrawBoard(args ?? {}, meta);
+        else if (name === 'mfg_draw_board') {
+          out = handleDrawBoard(args ?? {}, meta);
+          about = { [BOARD_META_KEY]: { ...out.views, maskColorChosen: out.maskColorFrom !== 'default' } };
+        }
         else if (name === 'mfg_dfm_check') out = handleDfmCheck(args ?? {}, meta);
         else return fail(-32602, `unknown tool ${JSON.stringify(name)}`);
-        return reply({ content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out });
+        return reply({ content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out, ...(about ? { _meta: about } : {}) });
       } catch (err) {
         const text =
           err instanceof ToolError
