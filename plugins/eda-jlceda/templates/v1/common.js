@@ -52,12 +52,35 @@ async function singleUnit(canvas, source, pins, symbols) {
   }
   return {symbolId:id, subPart:name, unit:1};
 }
-async function part(id, observe) {
+// A symbol of bare lines has no outline of its own, and since 4.1.148 the editor then gives no pin geometry for a part
+// drawn with it, as its remarks say. It still does for the symbol, which is turned here as `pose` in `schematic.rs` does.
+async function pinsOfSymbol(v, symbol) {
+  const drawn = await eda.lib_Symbol.getGeometry(symbol.uuid, symbol.libraryUuid, v.subPartName || undefined);
+  const turn = (x, y) => {
+    const turned = {0:[x, y], 90:[-y, x], 180:[-x, -y], 270:[y, -x]}[v.rotation];
+    check(turned, v.designator+" is turned by "+v.rotation);
+    return [v.mirror ? -turned[0] : turned[0], turned[1]];
+  };
+  const sides = {left:[-1, 0], right:[1, 0], top:[0, 1], bottom:[0, -1]}, box = drawn?.bodyBBox;
+  check(box, "no outline for the symbol of "+v.designator);
+  const [a, b] = [turn(box.minX, box.minY), turn(box.maxX, box.maxY)];
+  const bodyBBox = {minX:v.x + Math.min(a[0], b[0]), minY:v.y + Math.min(a[1], b[1]),
+    maxX:v.x + Math.max(a[0], b[0]), maxY:v.y + Math.max(a[1], b[1])};
+  return v.pins.map(({pinId, pinNumber, pinName, x, y}) => {
+    const own = drawn.pins.find(p => pinId === v.primitiveId+"-"+p.pinId);
+    check(own, "pin "+v.designator+"."+pinNumber+" is not in its symbol");
+    const [dx, dy] = turn(...sides[own.side]);
+    const side = Object.keys(sides).find(name => sides[name][0] === dx && sides[name][1] === dy);
+    return {pinId, pinNumber, pinName, x, y, side, length:own.length, direction:own.direction, bodyBBox};
+  });
+}
+async function part(id, symbol, observe) {
   const ref = {...identity,primitiveId:id};
   const v = inner(await eda.sch_SourcePrimitiveComponent.get(ref));
   // getGeometry gives the pins of every unit of the symbol, all placed as if they were on this one.
   const own = (v.pins ?? []).map(p => p.pinId);
-  const pins = inner(await eda.sch_SourcePin.getGeometry(ref)).filter(p => own.includes(p.pinId));
+  let pins = inner(await eda.sch_SourcePin.getGeometry(ref)).filter(p => own.includes(p.pinId));
+  if (!pins.length && own.length) pins = await pinsOfSymbol(v, symbol);
   check(v.primitiveId===id && Number.isFinite(v.x) && Number.isFinite(v.y) && pins.length>0
     && pins.length===own.length, "incomplete component");
   if (observe) await observe(v, pins);
@@ -114,7 +137,8 @@ async function schematic() {
   for (const v of await eda.sch_PrimitiveComponent.getAll("part")) {
     const ref = v.getState_Designator();
     check(ref, "a part has no designator");
-    const row = await part(v.getState_PrimitiveId(), async (source, pins) => {
+    const symbol = {uuid:v.getState_Symbol()?.uuid, libraryUuid:"project"};
+    const row = await part(v.getState_PrimitiveId(), symbol, async (source, pins) => {
       check(source.designator === ref, "source and canvas designators differ");
       const unit = await singleUnit(v, source, pins, symbols);
       if (unit) singleUnits[ref] = unit;

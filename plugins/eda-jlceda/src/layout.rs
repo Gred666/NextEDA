@@ -260,20 +260,6 @@ impl Board {
         &self.state["design"]
     }
 
-    /// Whether every part, shape, net, net class and rule is the same, down to the IDs. DRC
-    /// findings and ratlines follow from those and come back in any order.
-    pub(crate) fn is_same_as(&self, other: &Self) -> bool {
-        let same = |table: &str| self.state[table] == other.state[table];
-        let layout = |key: &str| self.state["layout"][key] == other.state["layout"][key];
-        same("design")
-            && same("geometry")
-            && ["classes", "trackRules", "spacingRules", "pageParts"]
-                .into_iter()
-                .all(layout)
-            && self.layout.drc.len() == other.layout.drc.len()
-            && self.layout.ratlines.len() == other.layout.ratlines.len()
-    }
-
     fn drawn(&self, keep: impl Fn(&str) -> bool) -> Result<Drawn> {
         let mut drawn = Drawn::default();
         for track in self.shapes.tracks.iter().filter(|t| keep(&t.id)) {
@@ -334,6 +320,9 @@ impl Board {
         }
         for fill in &self.shapes.fills {
             labels.insert(&fill.id, format!("fill {}", net(&fill.net)));
+        }
+        for (name, part) in &self.shapes.components {
+            labels.insert(&part.id, format!("part {name}"));
         }
         labels
     }
@@ -467,15 +456,14 @@ impl Violation {
         objects
     }
 
-    /// Whether this is the violation `old` was. Two part pads are the same pair wherever the
-    /// part went; anything else must also be at the same spot.
+    /// Whether this is the violation `old` was. Two parts or their pads are the same pair wherever
+    /// the part went; anything else must also be at the same spot.
     fn repeats(&self, objects: &[String], old: &Self, old_objects: &[String]) -> bool {
-        let pads = |names: &[String]| {
-            names.len() == 2
-                && names
-                    .iter()
-                    .all(|n| n.split(' ').next().is_some_and(|n| n.contains('.')))
+        let of_part = |name: &String| {
+            let first = name.split(' ').next().unwrap_or_default();
+            first == "part" || first.contains('.')
         };
+        let pair = objects.len() == 2 && objects.iter().all(of_part);
         let near = match (self.position, old.position) {
             (Some(a), Some(b)) => distance((a.x, a.y), (b.x, b.y)) <= SAME_SPOT_MIL,
             (None, None) => true,
@@ -485,7 +473,7 @@ impl Violation {
             && self.error == old.error
             && self.layers == old.layers
             && objects == old_objects
-            && (near || pads(objects))
+            && (near || pair)
     }
 }
 
@@ -2043,28 +2031,29 @@ mod tests {
     }
 
     #[test]
-    fn a_restored_board_must_read_the_same_down_to_the_ids() {
-        let before = board(&state());
-        assert!(before.is_same_as(&board(&state())));
-        for path in [
-            "/design/placements/R1/id",
-            "/geometry/tracks/1/id",
-            "/geometry/poured/0/pour",
-            "/layout/classes/HV/track",
-            "/layout/trackRules/HV/unit",
-            "/layout/spacingRules/base/unit",
-        ] {
-            let mut other = state();
-            *other.pointer_mut(path).unwrap() = json!("other");
-            assert!(!before.is_same_as(&board(&other)), "{path}");
-        }
-        let mut other = state();
-        other["layout"]["ratlines"] = json!([]);
-        assert!(!before.is_same_as(&board(&other)));
-        let mut other = state();
-        other["layout"]["drc"] =
-            json!([{"error":"Netlist Error", "ids":[null, null], "types":[null, null]}]);
-        assert!(!before.is_same_as(&board(&other)));
+    fn parts_too_close_are_named_and_told_apart() {
+        let close = |ids: [&str; 2], at: [f64; 2]| {
+            json!({"rule":"otherClearance", "error":"Other Spacing", "layers":[1],
+                "position":{"x":at[0],"y":at[1]}, "ids":ids, "types":["Device", "Device"],
+                "distance":0.0, "required":0.3937})
+        };
+        let with = |drc: Value| {
+            let mut state = state();
+            let part = |id: &str| json!({"id":id, "footprint":"F", "footprintId":"f", "box":null});
+            state["geometry"]["components"] =
+                json!({"U1":part("u1"), "R4":part("r4"), "C5":part("c5")});
+            state["layout"]["drc"] = drc;
+            board(&state)
+        };
+        // The editor puts every violation of U1 at the same corner of it.
+        let corner = [1254.4, 1004.7];
+        let before = with(json!([close(["u1", "r4"], corner)]));
+        let new = |drc: Value| with(drc).new_violations(&before).unwrap();
+        let found = new(json!([close(["u1", "c5"], corner)]));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["objects"], json!(["part C5", "part U1"]));
+        let moved = json!([close(["r4", "u1"], [300.0, 80.0])]);
+        assert_eq!(new(moved), Vec::<Value>::new());
     }
 
     #[test]

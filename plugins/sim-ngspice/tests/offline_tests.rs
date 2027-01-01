@@ -47,11 +47,14 @@ fn tool(
     ran: &mut dyn FnMut(&ProgramWant) -> Result<ProgramEnd, String>,
 ) -> Result<Value, Value> {
     let meta = json!({ "io.nexteda/runDir": run_dir, "io.nexteda/programs": { "call": "t" } });
-    let mut host = |method: &str, mut params: Value| {
+    let mut host = |method: &str, all: Vec<Value>| {
         assert_eq!(method, "io.nexteda/run");
-        assert_eq!(params["call"].take(), "t");
-        params.as_object_mut().unwrap().remove("call");
-        ran(&serde_json::from_value(params).unwrap()).map(|end| json!(end))
+        let run = |mut params: Value| {
+            let token = params.as_object_mut().unwrap().remove("call");
+            assert_eq!(token, Some(json!("t")));
+            ran(&serde_json::from_value(params).unwrap()).map(|end| json!(end))
+        };
+        all.into_iter().map(run).collect()
     };
     call(name, arguments, &mut Call::new(meta, &mut host))
 }

@@ -1,6 +1,7 @@
 //! `nexteda-run <scope>`: runs programs on this computer for one tool call of one plugin
 //! (`nexteda_plugin_sdk::programs`). The host starts it, passes the plugin's requests in as lines
-//! and closes its input when the call is over; whatever still runs is ended then.
+//! and closes its input when the call is over; whatever still runs is ended then, but for what a
+//! program leaves running that the manifest says does.
 //!
 //! A program is one that the plugin's manifest names and the user was shown. It runs as the user
 //! and can do what the user can: nothing here holds it back.
@@ -27,8 +28,8 @@ const MAX_RUNS_PER_CALL: u64 = 200;
 const MAX_AT_ONCE: usize = 8;
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const MAX_TIMEOUT_SECS: u64 = 600;
-/// Of each of the two outputs.
-const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+/// Of each of the two outputs. The editor of JLCEDA answers with up to 8 MiB at once.
+const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const LAST_OUTPUT: Duration = Duration::from_secs(1);
 
 fn main() -> Result<()> {
@@ -39,7 +40,8 @@ fn main() -> Result<()> {
     }
     let scope = first.context("usage: nexteda-run <scope>, in the call's run directory")?;
     let scope: ProgramScope = serde_json::from_str(&scope).context("nexteda-run <scope>")?;
-    tree::end_with_this_program()?;
+    nexteda_sandbox::keep_own_streams();
+    tree::end_with_this_program(!scope.leaves_running.is_empty())?;
     let runs = Arc::new(Runs {
         scope,
         hashes: Mutex::default(),
@@ -115,7 +117,8 @@ impl Runs {
         let ended = self.ready(&want).and_then(|(path, sha256, limit)| {
             entry.sha256 = Some(sha256);
             told(&entry);
-            run(&path, &want.args, limit)
+            let stays = self.scope.leaves_running.contains(&want.program);
+            run(&path, &want.args, limit, stays)
         });
         match &ended {
             Ok(end) => {
@@ -150,16 +153,22 @@ impl Runs {
     }
 }
 
-fn run(path: &Path, args: &[String], limit: Duration) -> Result<ProgramEnd, String> {
+/// `stays` is whether what the program starts goes on without it.
+fn run(path: &Path, args: &[String], limit: Duration, stays: bool) -> Result<ProgramEnd, String> {
     let mut command = Command::new(path);
+    if let Some(folder) = path.parent().filter(|_| stays) {
+        // What stays would keep the call's folder, and with it the project, from being moved or
+        // deleted on Windows.
+        command.current_dir(folder);
+    }
     command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let began = Instant::now();
-    let mut running =
-        Running::start(&mut command).map_err(|e| format!("起不来 {}：{e}", path.display()))?;
+    let mut running = Running::start(&mut command, stays)
+        .map_err(|e| format!("起不来 {}：{e}", path.display()))?;
     let outputs = [running.stdout(), running.stderr()].map(Output::of);
     let status = running.wait(limit);
     let duration_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);

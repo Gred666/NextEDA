@@ -96,6 +96,8 @@ impl Client {
     pub fn close(mut self) {
         drop(self.stdin);
         self.child.wait().unwrap();
+        // As a client sees it, the host has gone when nobody holds its end of the pipe either.
+        self.lines.for_each(|line| drop(line.unwrap()));
     }
 }
 

@@ -10,7 +10,7 @@ async function drawnAs(designator) {
 for (const {pins,...options} of parts) {
   const {primitiveId,designator} = inner(await eda.sch_SourcePrimitiveComponent.add({...identity,...options}));
   check(designator === options.designator,"placed "+designator+" instead of "+options.designator);
-  const placed = inner(await eda.sch_SourcePin.getGeometry({...identity,primitiveId}));
+  const {pins:placed = []} = inner(await eda.sch_SourcePrimitiveComponent.get({...identity,primitiveId}));
   check(placed.length === pins.length && pins.every(([number,x,y])=>
     placed.some(p=>p.pinNumber===number && near(p.x,x) && near(p.y,y))),"pins of "+designator+" are not where planned");
 }

@@ -4,9 +4,34 @@
 
 v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不在这里，在 [archive/v0-legacy 的同名文件](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md)。那里的命令在 main 上跑不了。
 
-启动时比对接口的口径（2026-12-25）：
+## 现在怎么工作（2026-12-30 起，#579）
 
-- 比对没做完（超时、CLI 报错）和接口变了是两回事：前者报「没比完，什么都没运行，可重试」，读到的回答按可执行文件和版本行留在插件进程里，下次接着比；后者才报 drift。时间上限：MCP 路线 120 s，逐条 CLI 路线 360 s（2026-12-25 放宽：冷启动且机器忙时 180 s 不够）。插件进程重启后从头比，没有落盘。
+插件编成 WebAssembly，和谁的插件都一样：看不到用户的文件，起不了程序，联不了网。原来是宿主旁边的一个本机程序，自己找、自己起嘉立创，直接改工作副本，改坏了自己往回放；别人的插件都做不到。
+
+- **改的是一份副本的副本。** 每次调用宿主把工作副本抄一份给插件（[插件规范](插件规范.md)）。插件改完、关掉工程重开、回读和要求的一样，才告诉宿主「这个文件夹改了」，宿主这时才放进工作副本。出了任何错，工作副本一个字节都不动，所以没有「结果不明」，也没有撤回的代码：改了参数直接再来。
+- **嘉立创由宿主起。** 清单里写着 `lceda-pro`（或 `easyeda-pro`），宿主按对所有插件一样的规则找（[用户插件](用户插件.md) 第十四节），找不到就请用户指一次位置。插件只拿到输出和退出码。嘉立创第一次用会拉起一个常驻的后台服务，清单写了 `leavesRunning`，调用结束不动它。
+- **编辑器会话**：一次调用里读的几步共用一个无头会话；改图、改后回读各开各的；调用结束全部关掉。开着的会话记在插件自己的数据文件夹里，插件中途被停掉，下一次调用先关掉遗留的。记录不是自己这个进程的，过 15 分钟才动，免得关掉正在用的；编辑器说已经不是我们开的，不动。
+- **新版客户端**：4.1.123 是核对过的一版。4.1.148 变了 6 个声明，逐个看过，不影响我们的用法（见「4.1.148 改了什么」），记在 `api.json` 的 `later` 里，新旧两种声明都认，别的变化照样停用。4.x 的新版第一次用时逐个比对用到的接口（118 次查询，一次问 8 个），结果存在数据文件夹里，同一版只比一次，插件更新带来新的核对清单（`api.json` 变了）才再比；没比完的下次接着比，不算「接口变了」。变了的只停用用到它的工具，每个打开工程的工具都用到的变了才整个拒绝。大版本变了直接拒绝，等人重新核对。
+- **`jlceda_self_test`**：客户端升级后试一遍哪些还能用。给了工作副本就连读板、DRC、导出、改图回读一起试，试的改动不留下。新版第一次只比接口，那已经占掉一次调用能起的 200 次程序里的 119 次，其余的再调一次才试。
+- **代码**：`process.rs` 起命令行、认版本；`session.rs` 会话和送脚本；`project.rs` 工程和文件清单；`drift.rs`、`capability.rs` 接口比对；`tools.rs` 工具。
+
+真机：2027-01-01 在 Windows、`4.1.148.7025a4ca`、半离线、窗口开着时整套跑过，11 项全过。平时的测试和 CI 用假的命令行（`tests/common/mock_lceda.rs`），查不出真编辑器的变化，所以换了客户端版本就再跑一遍 `node scripts/live-jlceda.mjs`，见 [VERIFICATION](VERIFICATION.md)。多页工程只画一页、macOS 和 Linux 上的真机没跑过。
+
+下面是按时间记的调研和实测，里面的 `live_mcp_*`、`outputDir`、`unknown_outcome` 是当时的名字。讲旧程序怎么起、怎么共用会话、怎么撤回的几节已删，要看翻这份文件在 2026-12-30 之前的历史。
+
+### 4.1.148 改了什么（2027-01-01，`4.1.148.7025a4ca`，半离线）
+
+用到的接口一个没删，6 个声明变了：
+
+| 接口 | 变化 | 我们怎么用 |
+| --- | --- | --- |
+| `PCB_Document.importChanges` | 去掉第二个参数 `force`，说明改成「跳过导入确认，自动全量导入」 | 仍传 `true`：旧版要它，新版不看 |
+| `PCB_PrimitiveLine.create`、`getAll`，`PCB_PrimitiveArc.getAll` | 层的类型从 `TPCB_LayersOfLine` 换成 `TPCB_LayersOfCopper` | `create` 只在铜层布线，`getAll` 不传层 |
+| `PCB_PrimitivePolyline.create`、`getAll` | 层的类型换成 `TPCB_LayersOfPolyline`，仍含第 11 层板框 | `create` 只画板框，`getAll` 不传层 |
+
+- 这 6 个新声明记在 `templates/v1/api.json` 的 `later` 里：和 4.1.123 的一样，或者和这里记的一样，都算核对过；再变成别的样子照样停用。以后核对新版，往 `later` 里加一项，不动原来的。
+- 声明没变、真机上才跑出来的有四处：刚开的会话还不知道谁登录了，工程编号跟着文件夹走，没有外框的符号不给引脚几何，器件之间太近也报违规。见 [踩坑](PITFALLS/eda.md)。
+- `SYS_Environment.getUserInfo` 是这次新用到的，声明取自 4.1.148；4.1.123 的方法清单里有它，但声明没核对过（本机没有那一版了）。
 
 ## 证据的对象指纹（#357 第 3 步，2026-12-23；已撤，#588）
 
@@ -26,23 +51,11 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
    - `eda.pcb_ManufactureData.getPdfFile(fileName?, ...)`（自 EDA `v4.1.68`，beta）：导出 PCB PDF（亦可能返回 `.zip`）。
 4. **SDK 去耦合**：将 EDA 领域类型（`PartIdentity`、`SupplierRef`、`AdapterOperation`、`AdapterFailure`、`AdapterError`）迁回 `plugins/eda-jlceda/src/types.rs`，保持 `crates/plugin-sdk` 仅承接通用插件清单、权限、签名与六级证据契约。
 
-### 关键实现
-
-- **Layer 2 标准 MCP 二进制（`nexteda-eda-jlceda`：`src/mcp.rs` + `src/main.rs`）**：提供 `jlceda_probe`、`jlceda_inspect_api_drift`、`jlceda_read_board`、`jlceda_check_design`、`jlceda_apply_changes`、`jlceda_export_manufacturing`、`jlceda_render_visuals`、`jlceda_diff_snapshots` 共 8 项工具，全部标注 `EvidenceSource::Tool` 与 `ToolAnnotations`（写入输出文件的 `jlceda_render_visuals` 与 `jlceda_export_manufacturing` 均为 `readOnlyHint: false`），校验参数白名单并串行化 CLI 调用；`jlceda_read_board` 复用单次 `observe()` 读取、`jlceda_apply_changes` 复用写后强制重开回读结果，错误统一以 `structured_error` 返回（`OutcomeUnknown` 保留 `status: "unknown_outcome"`、`doNotReplay: true` 与附带 `Observation` 摘要）。
-- **接入宿主工作副本并去除重复锁/账本**：新增 `Adapter::connect_ephemeral`（使用临时运行态目录，不再向用户项目写第二份 `adapter.lock` / `transactions.jsonl`）与 `Adapter::open_workcopy`（直接打开 Rust 宿主创建的隔离单清单 `.eprj3` 工作副本，严格拒绝相对路径、`..` 穿越、符号链接/重解析点祖先目录及多 `.eprj3` 混杂目录，不再向用户 `hardware/` 旁复制 `nexteda-*` 目录）。
-- **无破坏小版本兼容放宽（`src/process.rs` + `src/drift.rs` + `src/session.rs` + `templates/v1/target.js`）**：精确匹配 `4.1.123.e61f456f` 直接放行（`ExactMatch`）；遇到 `>= 4.1.123` 且主版本仍为 4 的新版时自动执行全量 41 项静态 `doc api` 签名比对（主版本变化，如 `5.x`，直接拒绝：签名相同不代表行为和文件格式不变，要重新审基线，2026-12-15 定）——仅当 `changed_signatures`、`unavailable` 与已审查类方法 `unlisted` 均为空时以 `CompatibleWithWarning` 放行，并在 `session.rs` 与 `target.js` 中按点边界精确核对已验证版本（拒绝 `4.1.12` 截断前缀误匹配；写后仍强制重开回读守底线），否则阻断。
-- **双层改动对照（`src/diff.rs` + `src/export.rs` + `templates/v1/render.js`）**：`compute_semantic_diff` 输出器件（料号 `supplier_part`、`supplier`、`subPart` 与原理图坐标；回读快照不含值与封装字段，换值或换封装体现为料号变化）、放置、原理图与 PCB 网络、过孔（含 `viasModified`）的确定性语义 Diff，并对 `1e-9` 浮点抖动与非对象/非字符串异常载荷做边界保护；`Adapter::render_visuals` 通过 `openDoc` 轻量切换页签导出渲染图，建目录前先校验输出路径不落入工程树且非符号链接/重解析点，核验单页 SVG/PNG/PDF 魔数与多页 ZIP 成员后原子落盘。
-
-### 验证范围与未验证边界
-
-- **已验证（离线 + 跨进程 stdio MCP + 本机只读 `doc api`）**：`cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked`（含 `diff::tests`、`process::tests`、`drift::tests`、`export::tests`、`project::tests`、`api_drift.rs` 与 `mcp_server.rs` 真实 `nexteda-eda-jlceda mcp` 子进程全链路）、`nexteda-host plugins target/plugins` 清单 SHA-256 校验、`node --test plugins/eda-jlceda/tests/single_units.cjs`（6 项模板单测），以及本机 `4.1.123.e61f456f` 实机只读 `current_api_matches_the_reviewed_surface`（41 项签名零漂移，73.35 s）。
-- **未验证**：国际版、macOS/Linux 真机；多图页原理图（`getSvgFile` / `getPngFile` 返回 ZIP）只经 mock CLI 覆盖；未来主版本 `5.x` 只验证了被拒绝（mock CLI），重新审基线的流程未做。
-
 ### 审查实测（PR #231，2026-12-15，本机已自动升级到 `4.1.128.eafc08c8`）
 
 - **新版兼容放行（真机）**：`jlceda_probe` 返回 `compatible_with_warning`：41 项已审签名零变化，新增 7 项（`SCH_SourcePrimitiveComponent.addCbbCircuitFromFile` 等），19 个顶层类型不再列出（全为 `IPCB_3DPreview*` 等未使用类型）。新版首次连接要跑完整静态比对，实测 **64.8 s**；同一 MCP 服务进程内第二次只需 **3.3 s**（复用比对结果，按 CLI 路径与 `--help` 首行作键）。常见 MCP 客户端默认 60 s 请求超时，首个调用仍可能超时，见 PR #231 审查评论。
 - **宿主式工作副本全流程（真机）**：`live_mcp_runs_every_tool_on_a_host_style_workcopy` 把临时工程复制到 `%TEMP%\…\.nexteda\workcopy\run-1\hardware\<name>\`（不在编辑器项目根下），经 `nexteda-eda-jlceda mcp` 子进程依次跑 probe、read、check、render、apply（两只 C25804 电阻 + `M0_LINK` 网络，带改前/改后渲染）、再读、diff、export：语义 Diff 为 `partsAdded`/`placementsAdded` = `R1,R2`、原理图与 PCB 网络各新增 `M0_LINK`，与再读后 `jlceda_diff_snapshots` 结果一致；改后原理图 PNG 2048×701、SVG 6.7 KB、PCB PDF 266 KB；空板 PNG 只有 20×20（`getPngFile` 按内容裁切）；制造导出 4 份文件且网表含 `R1.2 R2.1`；源工程逐字节未变。全程 507 s（含 fixture 的两次完整 API 比对）。
-- **渲染输出**：每次渲染写进 `outputDir` 下新建的 `nexteda-render-*` 目录，不覆盖已有文件，任一产物校验失败整个目录丢弃；PCB PDF 失败时返回编辑器给出的原因 `pcbPdfError`，不再吞掉。
+- **渲染输出**：任一产物校验失败，整个文件夹丢弃；PCB PDF 失败时返回编辑器给出的原因 `pcbPdfError`，不再吞掉。
 
 ## #232 解除 M0 限制与按能力域抗改版（2026-12-16）
 
@@ -62,147 +75,6 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 | 热会话复用把 294 器件板的读取从 14.3 s 降到 1.07 s | 不符（2026-12-17 复测，官方 4 层参考板 294 器件的临时副本）：同一会话里本适配器的读模板第一次 17–19 s、之后 6–8 s（脚本本身 5.8–6.4 s），不是 1.07 s；开会话加等工程树约 12–16 s。经 MCP 的 `jlceda_read_board` 原来每次 50–52 s，见下方 PR 2 实现记录。 | PR 2 按实测做，见实现记录 |
 | 选型、`SCH_Source*`、PCB 命令组等新接口的耗时与行为 | 未复测。 | PR 4 动手前逐项复测 |
 
-### 方案：拆成四个 PR
-
-1. **PR 1 · 按能力域门控 + 单进程静态探测**（本节下方「实现记录」）
-   - 范围：`plugins/eda-jlceda/src` 与测试；不改 JS 模板，不改 MCP `tools/list`（工具名、描述、参数不变，宿主钉住的摘要不变），工具输出只增字段。
-   - 能力域从模板文件推出，每域的方法集合是这些源码里 `eda.<字段>.<方法>(` 的直接调用，运行时从随二进制编译的模板源码解析，不另外手写清单：
-     `core_session`（`target.js` + `common.js`，所有打开工程的工具都要）、`project_create`（`create.js` + 编辑器环境查询）、`check_design`（`check.js`）、`schematic_write`（`edit.js`）、`export_mfg`（`export.js`）、`render_visuals`（`render.js`）。测试保证每个基线签名至少属于一个域、每个模板的直接调用都在基线里。
-   - 某域降级（`degraded`）的条件：它调用的方法签名变了、方法不再列出，或方法所在的类不在目录里。新增的方法、模板没调用的方法不再列出，不降级，报告里照列。
-   - `core_session` 降级：和现在一样拒连。其它域降级：照常连接，`compatibility` 带能力矩阵，用到该域的工具在开会话、写盘之前返回 `unsupported`（`doNotReplay:false`）并列出原因，其它工具照常用。精确匹配基线构建时全部可用，不跑比对。
-   - 静态比对先走单进程 `lceda-pro --mcp stdio`，只发 `doc.api` 查询；跳过空行，`serverInfo.version` 必须等于 `--help` 首行的构建。任何一步失败（起不来、超时、版本不符、`isError`、`ok:false`、解析不了）就整轮改回逐次起 CLI，不把两种来源的结果混在一次报告里。单次请求预算沿用 30 s；整轮预算 MCP 60 s（实现时定，见实现记录）、逐次 CLI 沿用 180 s。
-   - 验收：fmt、clippy、全量测试全绿；mock CLI 覆盖非核心域漂移只拒对应工具且不派发编辑、核心域漂移拒连、矩阵输出、MCP 路径不再起 `doc` 子进程、首行空行、版本不符或中途退出回退逐次 CLI、请求超时杀进程；每条新检查做变异对照；本机 4.1.128 实测首个 `jlceda_probe` 低于常见 MCP 客户端的 60 s 请求超时。
-2. **PR 2 · 热会话租约**：同一工作副本的只读调用复用一个无头会话，空闲超时回收、进程退出时关闭、崩溃后按文件锁识别孤儿租约再关。复用前核对会话仍在（`origin:"cli"`、会话 ID、renderId、路径一致）、没有别的窗口开着这个副本、副本文件清单哈希没变，任一不符就关掉重开。写入照旧关窗重开回读，不拿写入用的会话交付。先在官方 4 层参考板的临时副本上复测冷热读耗时再定是否值得。
-   - 实测后的调整（2026-12-17）：会话开着时宿主删工作副本，编辑器约 2 s 后在原路径写出一个自己占着的 SQLite 文件，所以**默认只在一次调用内共用会话、调用结束就关**；跨调用保留改为显式打开（`NEXTEDA_EDA_WARM_IDLE_SECS`），要等宿主在删副本前先通知插件关会话（需要宿主配合，另提）。
-3. **PR 3 · 解除 M0 限制**：多图页按 `pageName` / `pageUuid` 寻址、不指定时列出图页；`mode query` 三态，离线模式禁用要联网的能力并说明；工程身份改用 `projectId` + 副本路径；取消 3 项 / 472 字节上限，动作参数写进代码文件绕开 32 KB；工程树水合分阶段有界等待。按「单 PR 一件事」拆小：3a 只开宿主工作副本里的工程（#228 缺口 1，PR #279）；3b 参数改走代码文件、取消 3 项 / 472 字节上限（本节下方）；其余几项排在 PR 4 用得到的工具之后。
-   - 新增候选（PR 2 实测得出）：会话、`invoke` 等编辑器命令也改走常驻的官方 `--mcp stdio`（`lceda-pro.call`，路径如 `session.list`）。每次起 `lceda-pro` 子进程要 0.9–1.4 s，经 MCP 的 `session.list` 只要 0.06–0.07 s；参数走 JSON-RPC 也就没有 32 KB 命令行上限。要先逐个核对 `invoke`、`open`、`session.close` 的输入字段与错误信封。
-4. **PR 4 · 新工具**：`jlceda_search_parts`、`jlceda_apply_schematic`、`jlceda_apply_pcb`（命令组回滚）、`jlceda_read_ratlines`。每个接口先在本机复测签名与行为再进基线；改 MCP 工具面，挂 `contract`。一个工具一个 PR，按垂直切片用到的先后排：4a 选型搜索（本节下方），然后原理图、PCB 与飞线。
-
-插入一项：**运行目录接入**（`contract`，小 PR，先于 PR 2 做）。依据是主会话 2026-12-16 的决定：「运行目录接入单独提一个小的 contract PR，并且先做」。约定见 [插件规范第六节](插件规范.md#六运行目录permissionsoutput--run-dir)（#248），实现记录在本节下方。排期：milestone「v2-M1 全栈接通」12-20，「v2-M2 垂直切片 1」12-25（用户要求 12-31 前做完开发）。PR 4 是垂直切片 1 画真实原理图和 PCB 的前提；时间不够时，先做切片用得到的工具。
-
-跨平台 CLI 探测（Windows 注册表、macOS `.app`、Linux AppImage）本机只能测 Windows，排在 PR 3 之后。能力状态与 #235 的多 EDA 规范同名：本期只用 `available`、`degraded`；`unsupported`（这个版本或模式根本不提供，比如离线模式下的在线查库）随 PR 3、PR 4 引入。
-
-### 实现记录：PR 1 按能力域门控与单进程静态比对（#247）
-
-**代码**
-
-- `src/capability.rs`：6 个能力域，模板源码常量也集中在这里，调用点改用这些常量，所以比对用的源码就是实际发给编辑器的源码。`direct_calls` 提取 `eda.<字段>.<方法>` 直接调用并映射成 `CLASS.method`（`sch_Drc` → `SCH_Drc`），前面紧挨标识符或 `.` 的（`jlceda.pcb_X`、`x.eda.pcb_Y`）不算。`project_create` 除了 `create.js` 还包括 `project_roots` 的编辑器环境查询（`session.rs::ENVIRONMENT`）。`virtual_open.rs` 只在测试里编译、从不发给用户工程，不归任何域。
-- `src/drift.rs`：`ApiDrift::state_of` / `capabilities` 按域判定；`is_breaking` 改成「任一域降级」，旧调用方语义不变。报告新增 `via`（`mcp_stdio` / `cli`），改走 CLI 时另有 `mcpFallback`（完整错误链，含查询参数和官方错误码，不含本地路径）。
-- `src/doc_server.rs`：起一个 `lceda-pro --mcp stdio` 子进程，读线程把输出逐行送进通道，每次请求都有超时。只发 `lceda-pro.call` 的 `doc.api`，服务对象不交给任何调用方，所以碰不到 `invoke` 和编辑器会话。跳过空行和服务端通知；`serverInfo.version` 必须等于 `--help` 首行的构建；`isError`、`ok:false`、`path` 不是 `doc.api`、内容不是恰好一个文本项，都算失败，并保留官方错误码（如 `DOC_QUERY_FAILED`）。析构时关 stdin，等 2 s，还没退就杀掉。
-- `src/process.rs`：`core_session` 降级仍然拒连，错误里仍有 `breaking API drift`，后面接 `in core_session: <原因>`；其它域降级照常连接，`compatWarning` 日志带 `degraded`。新增 `capabilities()`（精确匹配基线时全部 `available`），以及 `require()`：返回 `AdapterError::Unsupported`，`operation` 取该域对应的操作。
-- 门控分两层，都在开会话、写日志之前：MCP 工具在 `open_workcopy` 之前检查（`jlceda_apply_changes` 带 `renderDir` 时还要求 `render_visuals`）；适配器的公开入口 `project_roots` / `create`、`check_design`、`apply`、`export`、`render_visuals` 再查一遍。检查放在 `read_failure`、`Failed` 包装的外面：anyhow 的 `downcast_ref` 取最外层的 `AdapterError`，放在里面会被改成 `failed`。
-- `src/mcp.rs`：`jlceda_probe`、`jlceda_inspect_api_drift` 的输出加 `capabilities`；其它工具的 `compatibility` 摘要在 `compatible_with_warning` 时加 `degraded` 列表（没有降级为空列表）。工具名、描述、参数 schema 都没变，宿主 `mcp-pins.json` 钉的摘要不受影响，所以不挂 `contract`。
-- 工作副本流程没变：拒绝发生在打开副本之前；能力可用时，读、核、改、导出、渲染走的是原来的代码。
-
-**取舍**
-
-- MCP 整轮预算 60 s，是本机实测 11.84 s 的 5 倍，也低于常见 MCP 客户端的 60 s 请求超时。超时或出任何错，都把 66 次查询改用逐次 CLI 全部重跑（整轮 180 s），不在 MCP 已经答过的部分上补查，一份报告只有一种来源。
-- 目录里不再列出的类型名，以及模板没有调用的方法，报告里照列，但不降级任何域。本机 4.1.128 比基线少了 19 个 `IPCB_3DPreview*` 类型名，属于这种情况。
-- 能力状态这次只有 `available` 和 `degraded`；`unsupported`（这个版本或模式根本不提供）留到 PR 3、PR 4。
-
-**测试**（`tests/fixtures/mock_lceda.rs` 是同一个 mock CLI，既按进程回答 `doc api`，也作为 `--mcp stdio` 服务回答；模式文件模拟各种故障）
-
-- `drift::tests::only_capabilities_that_call_a_drifted_method_degrade`：没人调用的方法不再列出 → 不降级；`catalog_only` → 全部降级；`importChanges` 签名变 → 只有 `schematic_write`；`getStackup` 不再列出 → 只有 `check_design`；`DMT_EditorControl` 类不在目录 → `core_session` 降级，`project_create` 不受影响。
-- `drift::tests::baseline_and_capabilities_cover_each_other`：每个域的直接调用都在基线里，每条基线签名至少被一个域用到。`capability::tests`：映射规则和每个域都有调用。`doc_server::tests::a_silent_server_times_out_and_is_killed`：100 ms 超时，总耗时低于 2.9 s（不杀进程时要等 3 s）。
-- `api_drift`：`newer_build_is_compared_over_one_mcp_server`（只起 1 个 `--mcp` 进程、0 个 `doc` 进程）；`a_misbehaving_mcp_server_falls_back_to_one_process_per_query`（起不来、版本不符、答 3 次后退出、`DOC_QUERY_FAILED` 四种，各自回退并记下原因，逐次 CLI 查询数等于基线总数）；后来在 Ubuntu CI 上间歇失败（#276，run 50042805551）：服务一起来就退出时，写 `initialize` 报 `Broken pipe` 和读到输出结束谁先发生要看调度，测试只认后一种。已从根上改：写失败、读失败、读到输出结束这三种情况，都先等子进程退出（最多 2 s），退出了就统一报「MCP doc server exited before answering <方法> (<退出状态>)」，没退出才报原来的错误。单测 `a_server_that_exits_is_reported_the_same_whichever_pipe_breaks_first` 分别固定两种顺序（先等子进程退出再写；子进程读一行再退出），再让一起来就退出的服务连起 50 次；去掉写路径或读路径的这项处理，这个测试都会失败。`drift_outside_the_core_degrades_only_that_capability`；`degraded_entry_points_refuse_before_any_editor_call`（5 个公开入口各被拒为 `Unsupported`，`operation` 正确，mock 没有收到任何进程调用）。
-- `mcp_server`：`newer_build_api_scan_runs_once_per_server_not_per_tool_call`（两次 probe 只起一次 `--mcp`）；`a_degraded_capability_refuses_its_tools_before_opening_the_project`（`probe` 的能力矩阵和原因；`apply_changes`、`check_design`、带 `renderDir` 的 `apply_changes`、`export_manufacturing`、`render_visuals` 都返回 `unsupported`、`doNotReplay:false`，mock 没有 `open`；同一构建上 `read_board` 照常可用，`compatibility.degraded` 正确）。
-
-**变异对照**（临时去掉一处检查，重新编译，跑对应测试，再改回；23 处全部被测试抓到）
-
-| 去掉的检查 | 失败的测试 |
-| --- | --- |
-| MCP 跳过首行空行 | `newer_build_is_compared_over_one_mcp_server` |
-| `serverInfo.version` 必须等于 CLI 构建 | `a_misbehaving_mcp_server_falls_back_to_one_process_per_query` |
-| `isError` / `ok` / `path` 检查 | 同上（原因里没有 `DOC_QUERY_FAILED`） |
-| 析构时杀进程 | `doc_server::tests::a_silent_server_times_out_and_is_killed` |
-| 请求超时（改成无限等待） | 同上 |
-| MCP 失败回退逐次 CLI | `a_misbehaving_mcp_server_falls_back_to_one_process_per_query` |
-| 4 类降级原因（只比了目录 / 类不在目录 / 方法不再列出 / 签名变化），逐条去掉 | `drift::tests::only_capabilities_that_call_a_drifted_method_degrade`（4 次都失败） |
-| `core_session` 降级拒连 | `drift_outside_the_core_degrades_only_that_capability` |
-| `project_create` 漏算环境查询 | `drift::tests::baseline_and_capabilities_cover_each_other` |
-| `direct_calls` 跳过 `x.eda.` 前缀 | `capability::tests::direct_calls_map_fields_to_classes_and_skip_lookalikes` |
-| MCP 层 5 处门控（改图、改图带渲染、检查、导出、渲染），逐处去掉 | `a_degraded_capability_refuses_its_tools_before_opening_the_project`（5 次都失败：适配器层仍会拒，但已经打开了副本） |
-| 适配器层 5 处门控（`check_design`、`apply`、`export`、`render_visuals`、`project_roots`），逐处去掉 | `degraded_entry_points_refuse_before_any_editor_call`（5 次都失败） |
-
-**真机**（Windows 11，`4.1.128.eafc08c8` 半离线；前两条只查 `doc api`，不打开工程；第三条只动夹具新建的临时工程）
-
-- 调试版 `nexteda-eda-jlceda mcp --cli D:/lceda-pro/lceda-pro.exe` 跑 `jlceda_probe`：第一次 15.71 s（含 MCP 比对与启动编辑器服务），同一服务进程第二次 2.92 s（复用比对结果）。`via:"mcp_stdio"`，没有回退；签名变化 0、类缺失 0，新增 7 个名字，目录少了 19 个 `IPCB_3DPreview*` 类型名；6 个域全部 `available`。改动前同一轮比对走逐次 CLI 要 65.17 s（见上文调研）。
-- 只跑 MCP 文档查询（初始化 0.68 s，一次签名查询 0.37 s）后关 stdin，服务 0.24 s 内退出码 0，没有残留进程。`jlceda_probe` 之后留下的 4 个 `lceda-pro.exe`（`--owner` 及其 GPU、网络、崩溃上报子进程）是连接检查里的 `mode query` 拉起的编辑器服务，`main` 上原来就这样；单独跑 `doctor` 不会拉起（`connected:false`）。测完 `session list` 里没有打开的会话，用官方 `lceda-pro stop` 停掉，恢复到测试前没有进程的状态。
-- `NEXTEDA_EDA_CLI=D:/lceda-pro/lceda-pro.exe cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp -- --ignored --nocapture`：夹具新建唯一命名的临时工程，复制到临时目录里的宿主式 `.nexteda/workcopy/run-1/`，经 MCP 跑全部 8 个工具（probe、读、检查、渲染、改图带前后渲染、导出等），全部通过，用时 364.90 s（PR #231 审查时 507 s，差额主要是比对改走 MCP）。各工具的 `compatibility.degraded` 都是空列表，改图语义 Diff 为新增 R1、R2 和网络 `M0_LINK`。夹具工程测后已删除，源工程字节不变，会话全部关闭。
-
-### 实现记录：运行目录接入（#232，PR #266）
-
-**调研**
-
-- rmcp 3.13 在调用 `call_tool` 之前，就把请求的 `_meta` 移进 `RequestContext.meta`（`service.rs` 里 `std::mem::swap(&mut meta, request.get_meta_mut())`）。所以要从 `context.meta` 取，`CallToolRequestParams.meta` 这时已经是空的。
-- 宿主那一侧的约定（`crates/host/src/runs.rs`，#248）：每次调用新建一个空目录，用 `/` 分隔，不带 `\\?\` 前缀；客户端自己带的同名键由宿主丢掉后重写。
-
-**做法**（`src/output.rs`，`src/mcp.rs`）
-
-- 清单 `permissions` 加 `"output": "run-dir"`。清单不在 `contentSha256` 范围内，内容哈希不变。
-- 运行目录必须是绝对路径，必须是已存在的普通目录（`symlink_metadata` 下，链接和联接点都不算目录），并且必须是空的；任何一条不满足就拒绝，什么都不写。要求是空目录，是为了防止被错指到用户目录后在里面写文件。
-- 宿主给了运行目录时：
-  - `jlceda_export_manufacturing`、`jlceda_render_visuals` 写进运行目录。
-  - `jlceda_apply_changes` 用新参数 `render: true` 请求前后渲染，分别写进 `before/`、`after/` 子目录。
-  - 调用方同时给 `outputDir` 或 `renderDir` 就拒绝，不再另写一份。参数检查在起 CLI 之前完成。
-  - 返回的路径相对运行目录，并带 `pathsRelativeToRunDir: true`。改图已经验证落盘之后，路径换算即使出错，也只在 `visuals` 里报错，不让调用方误以为没写成功而重放。
-- 没收到这个键时和以前一样：`outputDir` 必填，`renderDir` 给了才渲染，返回绝对路径。`render: true` 不带 `renderDir`，以及 `render: false` 同时带 `renderDir`，都会被拒绝。
-- 工具面的变化（所以挂 `contract`）：
-  - `jlceda_export_manufacturing`、`jlceda_render_visuals` 的 `outputDir` 不再必填，描述里写明在宿主下省略。
-  - `jlceda_apply_changes` 新增 `render`。
-- 不写文件的工具忽略这个键。`jlceda_check_design` 的结果仍内联返回，没有改成写报告文件：规范第六节没有要求，结果的体量也还没测。
-- 顺带更正 `mcp.rs` 模块注释里的「never uses `--mcp`」：#247 起只用官方 `--mcp` 查静态 `doc.api`。
-
-**测试**
-
-- `output::tests`（3 项）：
-  - 有运行目录时用它，返回的路径变成相对路径；不在运行目录下的路径会报错，包括前缀相同的兄弟目录。
-  - 不是空目录、不是目录、不存在、相对路径、不是字符串，都拒绝。
-  - 改图渲染的 7 种参数组合。
-- `mcp_server::the_host_run_dir_takes_the_place_of_caller_output_dirs`（mock CLI 新增渲染应答）：
-  - 带 `_meta` 渲染：文件只写进运行目录，返回相对路径。
-  - 运行目录用过一次后再用、与 `outputDir` 或 `renderDir` 同时给：都被拒绝，并且没有起任何 CLI 进程。
-  - 不带 `_meta` 时缺 `outputDir`、`render: true` 不带 `renderDir`：都被拒绝；独立渲染照常返回绝对路径。
-- 真机 `live_mcp_runs_every_tool_on_a_host_style_workcopy` 改为：改图（`render: true`）和导出都按宿主布局 `.nexteda/runs/eda-jlceda/<runId>/` 交运行目录；渲染工具仍用 `outputDir`，覆盖两种方式。
-
-**变异对照**：临时去掉一处检查，重新编译，跑对应测试，再改回；10 处全部被测试抓到。
-
-| 去掉的检查 | 失败的测试 |
-| --- | --- |
-| 运行目录必须为空 | `output::tests::only_a_fresh_absolute_directory_is_a_run_dir`；MCP 层另做一次，`the_host_run_dir_takes_the_place_of_caller_output_dirs` |
-| 运行目录必须是绝对路径 | `only_a_fresh_absolute_directory_is_a_run_dir` |
-| 运行目录必须是普通目录 | 同上 |
-| 同时给运行目录和 `outputDir` 时拒绝（改成调用方的目录优先） | `the_host_run_dir_takes_the_place_of_caller_output_dirs` |
-| 返回路径改成相对路径 | 同上 |
-| 相对路径换算要求 `/` 分界（改成能接受前缀相同的兄弟目录） | `the_run_dir_replaces_the_callers_directory_and_paths_become_relative` |
-| 从请求上下文取 `_meta`（改成忽略） | `the_host_run_dir_takes_the_place_of_caller_output_dirs` |
-| 独立运行时 `render: true` 必须带 `renderDir` | 同上 |
-| 渲染工具返回前换算路径 | 同上 |
-
-**真机**（Windows 11，`4.1.128.eafc08c8` 半离线）：`live_mcp_runs_every_tool_on_a_host_style_workcopy` 通过，用时 371.71 s。
-- 改图带 `render: true`：前后渲染的 SVG 落在 `<运行目录>/before|after/nexteda-render-*/` 下，返回相对路径。
-- 导出：4 个文件落在 `<运行目录>/nexteda-export-*/` 下，网表里有 `R1.2 R2.1`。
-- 夹具工程唯一命名，测后已删除；`D:\LCEDA\projects` 下原有的目录没有动。
-- 测完 `session list` 共 20 个会话，都是 CLI 自己开的，状态都是已关闭，没有用户窗口；这才用 `lceda-pro stop` 停掉这次拉起的服务。
-
-### 实现记录：只开宿主工作副本里的工程（#228 缺口 1，#232 PR 3a）
-
-#228 逐条核实（[评论](https://github.com/Gred666/NextEDA/issues/228#issuecomment-7803933389)）时发现：插件只查 `workcopyManifest` 是绝对路径、不经链接、目录里只有一个 `.eprj3`，不查它是不是宿主的工作副本；宿主转发时也不查。Agent 直接把 `hardware/<板>/<板>.eprj3` 交过来，读、检查、导出、渲染会在用户的真实工程上开会话，改图工具会直接改它。[插件规范](插件规范.md) 第四节写的是「EDA 插件仅操作宿主传入的已隔离工作副本路径」，这里是把已有约定落到代码上，工具名、描述、参数都不变（宿主钉住的 `tools/list` 摘要不变），不挂 `contract`。
-
-- **只读也不安全（本机实测，4.1.128.eafc08c8）**：官方 4 层参考板的临时副本原样（LF）无头打开、跑只读脚本、关闭，5 个文件逐字节不变；同一副本先转成 CRLF 再做一遍，`.eprj3` 被改写（2,633 B → 2,538 B，换回 LF），其它 4 个文件不变。所以只读工具也不能碰用户的工程。做法：把参考板复制到临时目录，`open --headless true --path` → `invoke` 一段只读脚本 → `session close --destroy`，比较前后每个文件的大小和 SHA-256。
-- **做法**：`validate_workcopy_manifest` 在规范化路径之后加一道布局检查 `in_host_workcopy`：清单必须在某个 `.nexteda/workcopy/<runId>/` 之下，`runId` 按宿主 `validate_run_id` 的规则（1–64 个 ASCII 字母数字、`-`、`_`），所以宿主还在复制的 `.staging-*` 也不收。名字比较不分大小写（Windows、macOS 的文件系统如此）。不合格时在起任何会话之前报错，提示向宿主要工作副本。MCP 的五个开工程的工具和库接口 `open_workcopy` 都走这里。
-- **取舍**：这是布局检查，证明不了副本确实是宿主建的；要做到这一步，得由宿主经 `_meta` 交副本根目录（像运行目录那样），属于宿主接口，交主会话定。也不查宿主的 `<runId>.meta.json`：那是宿主内部的文件格式，改名就会让插件静默失效。只读模式（运行态在应用缓存、没有工作副本）下这几个工具因此用不了，要用得由宿主给只读快照，同样交主会话定。
-- **测试**：单测 `only_paths_below_a_host_workcopy_run_are_workcopies`（合格与各种不合格的布局、超长 `runId`）；跨进程 `a_project_outside_a_host_workcopy_is_never_opened`：五个工具拿用户目录里的 CRLF 工程都报错，mock CLI 一次 `open` 都没收到，文件逐字节不变、输出目录没建；同一工程放进工作副本则照常打开（证明计数看得到 `open`）。原来直接在临时目录里放 `board_wc/` 的 mock 测试改用 `fixtures::workcopy` 按宿主布局建。
-- **变异对照**（每处改完重编译再跑对应测试，跑完改回）：
-
-| 去掉的检查 | 失败的测试 |
-| --- | --- |
-| 整道布局检查 | `a_project_outside_a_host_workcopy_is_never_opened` |
-| 上级必须叫 `workcopy` | `only_paths_below_a_host_workcopy_run_are_workcopies` |
-| 再上级必须叫 `.nexteda` | 同上 |
-| `runId` 字符规则 | 同上 |
-| `runId` 长度上限 64 | 同上 |
-
 ### 实现记录：动作参数改走代码文件，取消 M0 批量上限（#232 PR 3b）
 
 - **原因**：模板参数原来走 `invoke --args`，在命令行上。官方 `invoke --help` 写明 Windows 命令行约 32 KB 的上限在 CLI 启动前就生效，超限时起进程报 `ENAMETOOLONG`，没有 JSON 包络。另外 M0 的「每批 1–3 项、`--args` 最多 472 字节」只是 4.1.123 夹具的测量值，不是协议上限（见上文 #43 的说明）。垂直切片一张小板就有几十个放件和连线，要拆成十几批，每批都要重开回读一次。
@@ -212,8 +84,7 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
   - 用 `JSON.parse` 解析字符串字面量，而不是直接写对象字面量：`__proto__` 键实测仍是自有属性，没有污染原型；U+2028/2029、`"`、`\`、`</script>`、中文都原样读到。
   - 不传 `--args` 时 `__CLI__.args` 是 `undefined`，模板不再读它。
 - **做法**：
-  - `session::code_file` 拼出完整代码文件（参数行 + 模板），超过 1 MiB 就报错。四个模板和 `virtual_open` 改读 `__NEXTEDA_ARGS__`，`invoke` 不再传 `--args`。日志里照旧记原始参数。
-  - 改图的 `prepare` 在写 `beginEdit` 之前用同一函数核对整个编辑文件的大小。否则超限要等 CLI 拒绝，而那时已经记了 `beginEdit`，会被当成「结果未知」。
+  - `session::code_file` 拼出完整代码文件（参数行 + 模板），超过 1 MiB 就报错，不发给 CLI。模板读 `__NEXTEDA_ARGS__`，`invoke` 不再传 `--args`。
   - 每批上限改为 100 项；编辑预算改为 30 s 加每项 2 s。
 - **实测定上限**（`live_mcp_applies_a_batch_past_the_old_m0_limits`，`NEXTEDA_EDA_BATCH=3,12,24`，同一个临时工程的三份宿主式副本，每份一次 `jlceda_apply_changes`，经 MCP，不带渲染）：
 
@@ -229,84 +100,15 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
   - `invalid_and_unsupported_batches_are_rejected_before_dispatch` 改为：100 项（远超原 472 字节）一批通过；101 项和超过 1 MiB 的批在派发前返回 `Unsupported`。
   - 两个 mock CLI 遇到命令行带 `--args`、或代码文件不以参数行开头时，都返回 `INVALID_ARGS`，所以所有 mock 测试都会检查新的传参方式。
   - mock 记录编辑的 `--timeout`：一项改动是 30,000 ms（32 s 减去留给 CLI 的 2 s）。
-- **变异对照**（每处改完重编译再跑，跑完改回）：
-
-| 去掉的检查 | 失败的测试 |
-| --- | --- |
-| 参数改回命令行 `--args` | `mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown` 等 3 个 mock 跨进程测试 |
-| 代码文件 1 MiB 上限 | `the_code_file_cap_counts_utf8_bytes_of_the_whole_file`、`invalid_and_unsupported_batches_are_rejected_before_dispatch` |
-| `beginEdit` 之前的大小核对 | `invalid_and_unsupported_batches_are_rejected_before_dispatch` |
-| 每批 100 项上限 | 同上 |
-| 编辑预算随项数增长 | `mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown` |
-
 - **没做的**：这一批还是 M0 的编辑模板：放件排成一行，连线只建两端的新命名网络。多端网络、网络标签、指定坐标留给 PR 4 的 `jlceda_apply_schematic`，它会沿用这里的传参方式。
 
-### 实现记录：PR 2 会话共用与租约（#232，PR #271）
+### 编辑器会话的几个实测（2026-12-17 与 12-25，`4.1.128.eafc08c8` 半离线，294 器件的参考板）
 
-**调研与实测**（2026-12-17，Windows 11，`4.1.128.eafc08c8` 半离线；只在临时目录里复制的官方 4 层参考板上测，294 器件、74 网络，源目录 `rev3-4layer` 字节未动）
-
-- 直接用 CLI 测一个会话里的各步：`open` 1.3–3.5 s；等工程树就绪 7–16 s；`target.js` 在已就绪的会话里约 2.0 s（其中脚本 0.1 s，其余是起 `lceda-pro` 子进程）；读模板第一次 17–19 s，之后 6–8 s（脚本 5.8–6.4 s）。issue 里「1.07 s」对不上，见上方调研表。
-- 起一次 `lceda-pro` 子进程本身要 0.9–1.4 s（`--help` 0.93、`doctor` 0.87、`mode query` 0.90、`session list` 1.22–1.39 s）。同样的 `session.list`、`mode.query` 经常驻的官方 `--mcp stdio`（`lceda-pro.call`）只要 0.06–0.07 s。
-- 官方 `help` 写明：`open` 打开的文件夹工程与编辑器双向同步，磁盘改动自动重载，编辑器保存自动落盘。实测会话开着时删掉工程目录，删除本身成功，约 2 s 后原路径出现一个 389,120 B 的 SQLite 文件，`session close` 或 `session abort` 都一样，编辑器服务一直占着它（`WinError 32`）。宿主 `promote_workcopy`、`discard_workcopy` 都会删工作副本，所以会话跨调用开着是有代价的。
-- 会话开着时工程目录不能重命名，里面的文件可以；关掉会话后这个限制还会持续一阵。
-
-**取舍**
-
-- 默认只在一次调用内共用会话：`open_workcopy` 的目标探测、读、检查、导出、渲染用同一个会话，调用结束时关掉，和原来一样不留到调用之外，所以宿主在调用之间删副本不受影响。
-- 跨调用保留改为显式打开：`NEXTEDA_EDA_WARM_IDLE_SECS=<秒>`（不设或 `0` 为关）。打开后空闲超过这个时间由后台检查关掉（检查周期为它的一半，0.2–10 s），服务退出时也关。只有宿主保证删副本之前先让插件关会话时才该打开；这需要宿主配合（例如删副本前调一个释放会话的工具），本 PR 不改宿主，留给主会话定。经宿主拉起时（#273），插件进程的环境变量只有 MCP 官方 SDK 的白名单，这个变量传不进来，所以宿主下总是默认行为；单独运行 `nexteda-eda-jlceda mcp` 时才能打开。租约目录用系统临时目录，Windows 上白名单里有 `TEMP`，其他平台没有 `TMPDIR` 时落在 `/tmp`。
-- 每次复用之前核对：是同一个工作副本；副本文件清单和会话打开时一样（编辑器打开时会按自己的格式重写文件，这种会话第一次用完就换掉）；`session list` 里它仍是 `origin:"cli"`、同一 ID、renderId 和路径。任一不符就关掉重开。`ensure_closed` 只放过这一个会话，别的会话（包括用户窗口）开着这个副本照旧拒绝。没有打开工程的会话不挡，见「别处开着没有工程的会话」。
-- 改图前先关掉共用的会话，并在这次调用里停用共用：改图、写后重开回读各用一个新会话，和原来一样。调用里出错的会话不再复用，当场关掉。
-- 适配器开的每个会话（共用的、改图和回读用的、读元件库那种不开工程的）都有一个租约文件，放在系统临时目录 `nexteda-eda-jlceda/leases/<CLI 路径摘要>/` 下，先写临时名再改名，持有期间加文件锁。服务崩溃后锁自动释放；下一个服务连接时清理能加上锁的租约：编辑器仍把这个会话列为我们开的就关掉，列成别人的（如 `origin:"user"`）或读不懂的租约就留下并报出来，不动。没有租约的会话一律不碰，可能是用户自己开的。
-- 没采用：每次复用前比较空闲时间（空闲只关乎占用资源，不关乎会话里的内容，由后台检查负责）；调用结束时再查一次文件清单（打开时的清单一直保留，下次复用时一比就知道）。
-
-**代码**：`src/warm.rs`（会话共用、租约、孤儿清理）；`src/mcp.rs`（每次调用借出、交回或关闭会话，后台空闲检查，退出时关闭）；`src/project.rs`（`on_project` 按需走共用会话，`ensure_closed` 只放过自己的会话，`open_workcopy` 先清孤儿租约）；`src/actions.rs`（改图前停用共用）；`src/session.rs` 的租约结构移到 `warm.rs`。
-
-**测试**（mock CLI 现在记录会话的开、关和每次 `invoke` 所在的会话，可以模拟用户窗口、会话被外部关掉、打开时改写文件、打开成可见窗口、某个动作失败）
-
-- `by_default_a_call_shares_one_session_and_closes_it`：不设和设成 `0` 时，一次 `read_board` 只开一个会话，目标探测和读都在里面，调用结束就关，没有留下租约。
-- `read_only_calls_share_one_session_and_edits_get_their_own`：保留时，两次读和一次渲染共用一个会话；改图的顺序是旧会话里做改前读 → 关掉 → 新会话改图 → 关掉 → 又一个新会话回读 → 关掉；之后的读再开新会话；服务退出时关掉，租约清空。
-- `a_kept_session_is_replaced_when_it_may_not_show_the_workcopy`：换了工作副本（文件名和内容都相同，只有路径不同）、副本文件变了、会话被外部关掉，都换新会话；用户窗口开着同一副本时拒绝，两个窗口都不动，用户关掉后接着复用；调用失败后会话不留；打开时被编辑器改写文件的会话用完就换，第二次起稳定复用；打开成可见窗口时当场关掉并报错。
-- `an_idle_kept_session_is_closed_without_another_call`：空闲 2 s 后，不再有调用也会被关掉，租约清空。
-- `the_next_server_closes_sessions_left_by_a_dead_one_and_only_those`：杀掉服务（不走退出清理）后，下一个服务第一次读同一副本前就把遗留会话关了；活着的服务的会话不动；遗留会话被列成用户的时，会话和租约都留下。
-- 单测：`warm::tests` 3 项（租约字段核对、持有期间别人锁不上、设置的解析与拒绝非法值），`project::tests::only_the_kept_session_may_stay_open_on_the_workcopy`。
-- `by_default_a_call_shares_one_session_and_closes_it` 另测：调用结束时关不掉会话，这次调用报 `session cleanup failed`，租约留下；下一次调用先把它关掉再继续。
-
-**变异对照**：临时去掉一处检查，重新编译，跑对应测试，再改回；18 处里 17 处被测试抓到。
-
-| 去掉的检查 | 失败的测试 |
-| --- | --- |
-| `ensure_closed` 放过自己的会话 | `project::tests::only_the_kept_session_may_stay_open_on_the_workcopy` |
-| 只放过和租约完全一致的那一行（改成有租约就全放过） | 同上 |
-| 复用要求同一工作副本 | `a_kept_session_is_replaced_when_it_may_not_show_the_workcopy`、`the_next_server_closes_sessions_left_by_a_dead_one_and_only_those` |
-| 复用要求文件清单没变 | `a_kept_session_is_replaced_when_it_may_not_show_the_workcopy` |
-| 复用要求 `session list` 里仍列着它 | 同上 |
-| 改图前停用共用 | `read_only_calls_share_one_session_and_edits_get_their_own` |
-| 调用失败时关掉会话 | `a_kept_session_is_replaced_when_it_may_not_show_the_workcopy` |
-| 打开的会话必须是无头的、路径一致 | 同上 |
-| 关会话前核对它仍是我们开的 | `the_next_server_closes_sessions_left_by_a_dead_one_and_only_those` |
-| 打开工作副本前清孤儿租约 | 同上，以及 `by_default_a_call_shares_one_session_and_closes_it` |
-| 后台按空闲关会话 | `an_idle_kept_session_is_closed_without_another_call` |
-| 服务退出时关会话 | `read_only_calls_share_one_session_and_edits_get_their_own`、`the_next_server_closes_sessions_left_by_a_dead_one_and_only_those` |
-| 调用结束交回会话 | 4 个保留会话的测试 |
-| 不保留时调用结束就关 | `by_default_a_call_shares_one_session_and_closes_it` |
-| 关不掉时让调用失败 | 同上 |
-| `0` 表示不保留 | `warm::tests::idle_setting_defaults_turns_off_and_rejects_junk` |
-| 租约文件加锁 | `warm::tests::a_lease_stays_locked_until_its_owner_lets_go` |
-| 清孤儿时跳过锁不上的租约（活着的服务的） | **没抓到**：Windows 的文件锁是强制的，不检查也读不了别人锁着的租约，只会报「unreadable lease」并留下，结果一样。Linux 的文件锁是建议性的，这一处在那里才起作用；本机没法跑 Linux，未验证 |
-
-**真机**（Windows 11，`4.1.128.eafc08c8` 半离线）
-
-- 大板读取（手动，见 `docs/VERIFICATION.md`）：同一个 MCP 服务连续 3 次 `jlceda_read_board`，改动前 50.7 / 54.4 / 56.1 s；默认（一次调用共用一个会话）44.1 / 44.5 / 51.6 s；`NEXTEDA_EDA_WARM_IDLE_SECS=120` 时 44.0 / 22.2 / 23.7 s，服务退出用了 3.4 s（关会话）。三种方式读到的都是 294 器件、74 网络；跑完 `session list` 里没有打开的会话。这块板上 `jlceda_check_design` 报 `insufficient DRC position or identity`（改动前后一样），已修，见下面「整板级违规」一节。
-- `live_mcp_runs_every_tool_on_a_host_style_workcopy`（默认设置）通过，用时 309.00 s（PR #266 时 371.71 s）。夹具工程唯一命名，测后已删除，`D:\LCEDA\projects` 下其它目录前后一致；测完 `session list` 共 42 个会话，都是 CLI 开的、都已关闭，没有用户窗口，这才用 `lceda-pro stop` 停掉这次拉起的服务。
-
-### 实现记录：别处开着没有工程的会话（#446，2026-12-25）
-
-- **问题**：打开工作副本之前要确认没有别的会话开着它。会话列表里只要有一个会话没带路径，就报 `cannot identify project in another open editor session`，读板、画图、导出全部拒绝。查料、按编号读料、自检开的都是没有工程的会话，用户的编辑器停在首页也是；查料还没完时去读板，或者有一路异常退出留下一个空会话，之后每次调用都失败。真机撞到两次，一次等了 54.3 s，一次 78.4 s 才报错。
-- **真机查清的**（4.1.128.eafc08c8）：带工程打开的会话，从出现在列表里的那一刻起就有 `path`，还在加载时也有；加载完，标题里是「<工程路径去掉扩展名> | 嘉立创EDA(专业版) - V4.1.128」。没有工程的会话 `path` 是 `null`，标题只有软件名。
-- **做法**：看 `path` 和标题里有没有我们的目录。`path` 能解析成真实路径的按真实路径比，另外不分大小写、不分斜杠方向再按文字比一遍，文件已经不在了也认得出。两样都没有的会话认不出来，照旧拒绝；有标题、没有我们目录的放行。
-- **测试**：两个目录各 8 种写法都要拒绝，3 种认不出的拒绝，4 种不相干的放行。变异 13 处，首轮漏 2 处（大小写、报错里的路径），补上后全部抓到。
-- **真机**：先开一个没有工程的隐藏会话，再经真宿主读四层板（50.6 s）、导出（39.8 s），都通过，那个会话全程没被动过。
-- **未验证**：没有在用户看得见的窗口停在首页时试过（测试不上屏）。先停在首页、再手动打开工程的会话，列表会不会补上 `path` 也没测，靠标题兜底。
+- `open` 1.3–3.5 s；等工程树就绪 7–16 s；读模板第一次 17–19 s，之后 6–8 s。所以一次调用里读的几步共用一个会话。
+- 起一次 `lceda-pro` 本身要 0.9–1.4 s。同样的查询经常驻的官方 `--mcp stdio` 只要 0.06–0.07 s；插件请宿主起的程序一问一答，用不上那条路，比对接口改成一次问 8 个。
+- `open` 打开的文件夹工程和编辑器双向同步。会话开着时删掉工程目录，约 2 s 后原路径出现一个编辑器占着的 SQLite 文件，`close`、`abort` 都一样。会话开着时目录不能重命名。
+- 带工程的会话从出现在列表里起就有 `path`；没有工程的（查料、停在首页）`path` 是 `null`。
+- `open` 还没返回时进程就死了，会话号没拿到，记不下来，这种会话要手工 `session close`。
 
 ### 实现记录：选型搜索 `jlceda_search_parts`（#232 PR 4a）
 
@@ -388,7 +190,7 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 - **做法**：PCB 上有、原理图没有的器件，一个焊盘都没有才放行，并在返回里用 `printed` 列出位号；有焊盘的照旧拒绝。原理图有、PCB 没有的照旧拒绝。
 - **怎么认定没有焊盘**：要两处都这么说。画布接口 `PCB_PrimitiveComponent.getAllPinsByPrimitiveId` 对没有焊盘的器件返回 `undefined`（实测 294 个有焊盘，只有 `U6` 是 `undefined`），接口读失败也可能是这个样子，所以再看官方坐标文件里这一行的 `Pins` 是不是 `0`。
 - **坐标文件照原样**：官方文件里有 `U6` 这一行，BOM 里没有。它不用贴装，交给打样厂前要知道这一点，所以返回里列出来，工具描述也写明。
-- **测试**：`export.rs` 两项（只放行列出来的、坐标文件说有焊盘就拒绝），`export_template.cjs` 一项，跨进程 `mcp_server.rs` 的导出加了一个 `U6`。变异 14 处全部抓到。
+- **测试**：`export.rs` 两项（只放行列出来的、坐标文件说有焊盘就拒绝），`export_template.cjs` 一项，`tests/reading.rs` 的导出加了一个 `U6`。变异 14 处全部抓到。
 - **真机**（4.1.128.eafc08c8，四层板临时副本，经真宿主）：读板 50.6 s，导出 39.8 s，5 个文件齐全，`printed` 是 `["U6"]`；随后 `mfg_cross_check` 4.3 s，719 个焊盘、388 个金属化孔，0 条发现。
 - **对账跟着改**：`U6` 按位号看像有极性的芯片，原来会多出两条「方向没核实」。现在只有板上有（原理图器件清单给了、里面没有它）、坐标文件的 `Pins` 是 `0`、快照里也没有焊盘时，才不再要求核实方向；角度和坐标照样比对。同一份真机文件上，跳过的检查从 264 条变成 262 条，其余不变。反过来，原理图里有引脚、板上却一个焊盘都没有的器件（封装丢了焊盘），原来对账没有明确的报错，新增 `MFG-030`（P0）；四层板和用例 1、5 上都是 0 条。
 
@@ -481,10 +283,10 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 
 #### 做法
 
-- 传 `geometry: true`，写两个文件，回包只有路径、摘要和 `incomplete`。不传时输出和原来一样；单传 `outputDir` 会报错，不会悄悄忽略。
+- 传 `geometry: true`，写两个文件，回包只有路径、摘要和 `incomplete`。不传时输出和原来一样。
   - `board-snapshot.json` 给 `mfg_cross_check` 的 `boardSnapshot`：原来的六张表（mil），加 `layerCount`、`boardOutline`、`holes`（过孔、钻孔焊盘、画出来的圆孔、槽）、`cutouts`，每个器件多 `footprint` 和 `pads`。2026-12-24（#446）再加 `layers`（工程在用的图层和颜色）和每个器件的 `box`（编辑器选中器件时的框，毫米，含丝印、不含位号文字，读不到时是 `null`），给 `mfg_draw_board` 画图用；用例 1 的 25 个器件多花约 0.4 s，四层板 295 个约 0.7 s。
   - `pcb-geometry.json` 给 `imp_check_board` 的 `pcbGeometry`：`traces`、`planes`（铺好的铜，挖空放在 `voids`）、`vias`、`pads`、`keepouts`，毫米。
-- 文件写进宿主运行目录的新文件夹；独立运行要给 `outputDir`。它不改工程，和其它写运行目录的检查工具一样标 `readOnlyHint: true`。
+- 文件写进宿主运行目录的新文件夹。它不改工程，和其它写运行目录的检查工具一样标 `readOnlyHint: true`。
 - `incomplete` 列出文件里缺什么：`planeLayer`（负片层，接口不给铜）、`unpouredCopper`（铺铜没有重建过）、`boardOutline`（没有板框或不闭合）。依赖这几项的检查结论不能当证据。
 - 没有网络的铜写成 `N/C`，不留空，免得被阻抗检查当成地。
 - 读不懂就报错，不猜：未知图层、未知轮廓指令、贝塞尔曲线、铺好的铜跑到铺铜框外、器件焊盘和封装对不上。
@@ -525,15 +327,9 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 
 原理图画出来以后，PCB 只能改位号和属性，不能摆件、布线、铺铜。这一步让 Agent 能把用例 1 的板子画到「剩飞线」为止；自动布线另开 PR。
 
-#### 调研：写坏了怎么退回去（4.1.128.eafc08c8，半离线，无头会话，临时工程）
+#### 调研（4.1.128.eafc08c8，半离线，无头会话，临时工程）
 
-没有第三方库能改 `.eprj3`，写入走哪条路上面已经定了（官方编辑器接口）。这里只比怎么撤：
-
-| 做法 | 实测 | 结论 |
-| --- | --- | --- |
-| 官方撤销 `rollbackCommandGroup` | 返回 `true`，但网络类只撤了一半（`PWR` 还在，只剩 `+3V3`），改过的规则没回来，铺好的铜也没了 | 不用 |
-| 不存盘直接关窗 | 编辑会话开久一点（约 35 s），没调 `save` 的改动也会落盘 | 不能指望 |
-| 写前备份副本里的文件，关掉会话后逐个放回，重开回读比对 | 每个文件的 SHA-256 和写前相同，回读也相同 | 采用 |
+官方撤销 `rollbackCommandGroup` 返回 `true`，但网络类只撤了一半，改过的规则没回来，铺好的铜也没了；不存盘直接关窗，没调 `save` 的改动过约 35 s 也会落盘。两条都不能用来撤回，所以改动只在副本上做，不合格就不收（现在由宿主做）。
 
 实测到的编辑器行为，检查都是按这些定的：
 
@@ -549,10 +345,8 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 - **一次调用一组改动，全有或全无**。参数和执行顺序：`updateFromSchematic`、`layerCount`、`remove`、`netClasses`、`outline`、`parts`（坐标、旋转、换面）、`keepouts`、`tracks`、`vias`、`pours`，最后重新铺铜、存盘。单位都是 mil，Y 向上，和读板的坐标一样。
 - **写之前全部查完**（`src/layout.rs`），一次列出所有问题，工程没动过：没有的网络、器件、图层、ID，同一位置的过孔，重复列出的器件，圈不出面积的区域，放不下的圆角，网络同时属于两个网络类，占用已有规则名的网络类等。路径只收直线；收到 `"C"` 会说明这是贝塞尔曲线、会卡死编辑器，没有发给它。
 - **写后**：关掉会话，重开，读整块板，和「原来的板加上请求」逐项比：层数、器件的位置角度面、网表、板框、走线、过孔、铺铜、禁布区、网络类和它的规则。多出来的也算不一致。
-- **撤回**：写入报错、回复丢了、回读不一致，或者设了 `rollbackOnDrcRegression` 而 DRC 出了新违规，都把备份放回去，再开一次读整块板，和写前逐项相同（连图元 ID）才算撤成。
-  - 撤成了：新违规引起的返回 `rolled_back`，带每条新违规的规则、坐标、两边是谁、差多少；其它原因返回 `failed`，写明没有改动。都是 `doNotReplay:false`，改了参数可以再来。
-  - 撤没撤成说不准：返回 `unknown_outcome`、`doNotReplay:true`，这个副本不要再用。
-- **什么算新违规**：同一条规则、同一层、同两样东西、位置相差不到 20 mil，就是原来那条；两个焊盘之间的，器件搬走了也还算原来那条。没布完的连接（`No Connection`）不算违规，在 `unrouted` 里单独数。
+- **不收的**：写入报错、回复丢了、回读不一致，返回 `failed`；设了 `rollbackOnDrcRegression` 而 DRC 出了新违规，返回 `rolled_back`，带每条新违规的规则、坐标、两边是谁、差多少。工作副本都没动过。
+- **什么算新违规**：同一条规则、同一层、同两样东西、位置相差不到 20 mil，就是原来那条；两个焊盘或两个器件之间的，器件搬走了也还算原来那条。没布完的连接（`No Connection`）不算违规，在 `unrouted` 里单独数。
 - **`jlceda_read_ratlines`**：只读，返回还差多少条连接、每个网络几条，前 200 条带两端坐标和引脚（`U1.3`）。
 - 两个新能力域 `pcb_layout`、`ratlines`。`jlceda_apply_pcb` 标 `destructiveHint`，桌面端按这个标注弹「删除或覆盖文件」的决策卡（`packages/agent-runtime/src/policy.ts`）。
 
@@ -574,7 +368,7 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 
 #### 测试与变异对照
 
-- 单测 11 项（`src/layout.rs`）和放回文件 1 项（`src/project.rs`），模板测试 5 项（`tests/layout_templates.cjs`），mock 跨进程 4 项（`tests/mcp_server.rs`）。
+- 单测 11 项（`src/layout.rs`），模板测试 5 项（`tests/layout_templates.cjs`），对着假命令行跑整个工具的 3 项（`tests/editing.rs`）。
 - 变异对照 83 处。第一轮有 8 处没抓到：7 处补了断言后抓到（旁边平行的走线、别的网络的走线、过孔外径、撤回后 DRC 条数、路径里多报一次、和默认规则重名的网络类、空的铺铜）；另 1 处说明「弧线单独比」这段代码是多余的，删了。
 
 #### 没做的
@@ -618,7 +412,7 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 
 #### 做法
 
-- **两个工具**，参数相同（改图的多 `render` / `renderDir`）：
+- **两个工具**，参数相同（改图的多 `render`）：
   - `jlceda_plan_schematic` 只读：返回能不能画、全部问题、每个新器件的外框和各引脚坐标。Agent 靠它知道符号多大、引脚在哪，反复调版面不用用户逐次批准。
   - `jlceda_apply_schematic` 写入：标 `destructiveHint`，桌面端按这个标注弹「删除或覆盖文件」的决策卡（`packages/agent-runtime/src/policy.ts`）；转正卡也把它的语义 Diff 和渲染图带上（`apps/desktop/src/worker/diff-card.ts`）。
 - **参数**：`parts`（位号、立创料号、坐标、旋转、镜像）、`nets`（网络名加引脚列表，画成网络标签或电源/地/模拟地/保护地符号）、`wires`（经过引脚或坐标点的线，不在一条线上时自动加拐角）、`noConnect`、`properties`，以及 `board`、`page`。引脚写 `U1.3` 或 `U1.VDD`：先按编号找，找不到再按名称，同名引脚全部连上。
@@ -630,7 +424,7 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
   - 网络名带空格、小写字母，或以 `$` 开头。
   - 只影响美观的列成 `warnings`：符号压住器件或另一个符号、器件出了图框。
 - **写入**（`draw.js`）：放件后立刻核对位号和引脚坐标与计划一致，再画线、放符号、标不连接、改属性，最后存盘。
-- **写后**：关掉会话，重开回读（`inspect.js`）。整张网表必须等于「原有的加上请求的」，新器件的料号、坐标、旋转、镜像、不连接标记、属性要对得上，原有器件和 PCB 不能变。有一处不同就返回 `unknown_outcome`，`detail` 里逐条写明差在哪，`doNotReplay:true`。写入时丢了回复，即使回读完全一致也按 `unknown_outcome` 报，不重放。
+- **写后**：关掉会话，重开回读（`inspect.js`）。整张网表必须等于「原有的加上请求的」，新器件的料号、坐标、旋转、镜像、不连接标记、属性要对得上，原有器件和 PCB 不能变。有一处不同就返回 `failed`，逐条写明差在哪。写入时丢了回复也是 `failed`。工作副本都没动过。
 - **结果**：`semanticDiff`、前后渲染图、`warnings`，以及 `openEnds`：没接也没标不连接的引脚、只有一个引脚的网络。
 - **限额**：一次最多 100 个器件，引脚加线最多 1000 条。
 - **不更新 PCB**：从原理图导入 PCB 归 `jlceda_apply_pcb`。
@@ -784,74 +578,11 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 
 没做：放置多单元的新器件；同一个引脚号画在几个单元上（例如每个单元都画电源脚）按一个引脚算，这种符号没有真机样例，未验证。
 
-## 自检与跨平台探测（#376，2026-12-25）
+## 自检要多久（#376，2026-12-25，旧程序，Windows，4.1.128，单图页种子）
 
-```bash
-nexteda-eda-jlceda self-test [--cli <可执行文件>] [--seed <工程.eprj3>] [--fresh]
-```
+三次六项全过，中位 376 秒，那时机器忙：版本与接口比对 45 秒，读元件库约 27 秒，读板 64 秒，DRC 31 秒，导出原理图 32 秒，改图并重开回读 168 秒。现在每一项单独开会话，会慢一些，没有量过。
 
-按顺序查：客户端版本与接口比对、按料号读元件库、读板、DRC、导出原理图、改图并关闭重开回读。每项一出结果就在 stderr 打印一行，全部跑完 stdout 给一份 JSON（`pass` / `fail` / `unverified`，带秒数）；有 `fail` 时退出码 1。不依赖工程的两项在前。读板、DRC、导出共用一个编辑器会话，改图放最后、另开会话。
-
-没有 `fail` 的结果按（客户端版本、客户端可执行文件 SHA-256、适配器可执行文件 SHA-256）存一份在用户缓存目录（Windows `%LOCALAPPDATA%\nexteda-eda-jlceda\self-test.json`），同一个客户端再问直接答并带 `cached: true`，`--fresh` 重新查。带 `fail` 的不存：失败可能出在机器上（比如残留会话），下次要重查。上次没带种子、这次带了，也重查。
-
-- 后四项只在 `--seed` 工程的**临时副本**上跑，原工程不打开、不写。种子工程要是单图页的文件夹工程（在编辑器里新建一个空工程即可）。没给就记 `unverified`。
-- 不让自检自己建工程：CLI 只能建在编辑器配置的工程目录里。
-- 导出只验原理图那一路，制造文件导出没验。
-
-**实测**（Windows，4.1.128，真客户端，单图页种子，`--fresh`，debug 构建）。**机器忙时量的，空闲时应更快，未验证。** 三次六项全过，种子逐字节未变，跑完没有残留会话。
-
-| 秒 | 第 1 次 | 第 2 次 | 第 3 次 | 中位数 | 最慢 |
-|---|---|---|---|---|---|
-| 开跑时 cargo/rustc 个数、CPU | 8、10% | 10、76% | 14、58% | | |
-| 结束时 | 13、34% | 15、84% | 6、65% | | |
-| **先出结果**：第一项（版本与接口比对） | 40 | 47 | 45 | 45 | 47 |
-| **先出结果**：前两项（加读元件库） | 63 | 72 | 74 | 72 | 74 |
-| 读板 | 62 | 69 | 64 | 64 | 69 |
-| DRC | 33 | 31 | 31 | 31 | 33 |
-| 导出原理图 | 33 | 30 | 32 | 32 | 33 |
-| 改图并重开回读 | 168 | 168 | 148 | 168 | 168 |
-| **全套** | 376 | 390 | 372 | **376** | **390** |
-
-表里各项是该项自己的秒数，不含开头读版本和算哈希；量这三次时 sha2 还没开优化，那一段约 11 秒（已计入全套），现在约 2 秒。
-
-另一次负载较轻时不带种子量的，前两项 51 秒。issue 要的「约 1 分钟」：先出结果达到（第一项 45 秒上下），**全套没达到**。同一个客户端第二次问走缓存，2.0–2.4 秒。
-
-分项（同三次，临时打时间戳量的）：
-
-| 秒 | 第 1 次 | 第 2 次 | 第 3 次 |
-|---|---|---|---|
-| 接口比对（一个 MCP 进程逐条问） | 30.7 | 34.8 | 34.9 |
-| 冷启动加第一次读：开工作副本会话到读完 | 49.3 | 54.4 | 49.8 |
-| 其中读板脚本一次 | 12.9 | 17.4 | 13.1 |
-| 改图脚本 | 20.5 | 18.2 | 17.7 |
-| 改后关闭、重开到读回 | 28.8 | 26.8 | 27.0 |
-
-接口比对的代码这次没改；开发中量到过 24–26 秒，随负载浮动。此前记的约 70 秒是负载下整个第一项的耗时，当时没记走的是哪条路，不能算作这次改出来的提速。全套从 9 分 28 秒降到约 6 分 16 秒，改动是读板、DRC、导出共用会话，两次负载不同，没有同条件对照。
-
-剩下的时间：每次工具调用重新连接约 8 秒（版本、doctor、mode 各一个进程），每次 `session list` 1–3 秒，编辑器首次打开会按自己的格式重写工程文件，共用的会话第一次复用时要换掉。
-
-**探测**（`src/detect.rs`）：Windows 查 `PATH`、`ProgramFiles`、`%LOCALAPPDATA%\Programs`；macOS 查 `/Applications`、`~/Applications` 里每个 `.app` 的 `Contents/MacOS`（按可执行文件名认，大陆版的应用名是中文）和 `/usr/local/bin`、`/opt/homebrew/bin`；Linux 查 `/opt`、`/usr/lib`、`/usr/bin`、`/usr/local/bin`、`~/.local/bin`、`/opt` 与 `~/Applications` 里的 AppImage。位置依据官方技能仓库的[探测脚本](https://github.com/easyeda/easyeda-cli-skill)。**macOS、Linux 没有实机，未验证**；Linux 的 `.desktop` 文件没读；离线测试 `detect::tests`。
-
-## 每次工具调用重新连接花在哪（#363 附带项，2026-12-25）
-
-每次工具调用都重新连一遍，原来依次起四个 CLI 进程：`--help`（认版本）、`doctor`、`mode query`、再一次 `doctor`。每个进程冷启动约 2 秒，跟它做什么关系不大。找可执行文件、读工程这些本机动作可忽略；缓存哈希只在 `self-test` 里做，工具调用不算。
-
-**为什么热会话没省下这段**：`warm.rs` 复用的是编辑器会话，不是连接，每次调用仍要核对一遍。而且经宿主时调用结束就关会话（见上文，宿主删副本时会话开着，编辑器会把文件写回来）。
-
-**改法**：`--help`、`doctor`、`mode query` 三个只读进程同时起，重复的那次 `doctor` 去掉；回答照旧逐项核对（版本头、`HALF_OFFLINE`、`connected`、`versionMatch`、`bridgeVersion`）。`mode query` 会顺带拉起没在跑的本地服务，旁边那个 `doctor` 可能看得太早：它说没连上时，按原来的顺序再问一遍。这次调用里要做接口比对时，比对完也重新问。没有缓存任何核对结果。插件进程第一次遇到某个可执行文件（按路径、大小、修改时间认）时先单独问版本：低于基线或新主版本的客户端直接拒绝，不再问它别的；认过之后三个才一起起。所以每个进程的第一次连接仍是两轮。
-
-真机实测（Windows，4.1.128；一个插件进程连续调用 `probe`、`probe`、`read_board`、`read_board`，改前改后各三轮，机器忙：cargo/rustc 5–14 个，CPU 18–70%，空闲时应更快，未验证）：
-
-| 秒 | 改前 | 改后 |
-|---|---|---|
-| 连接（各 12 次）中位数（最小–最大） | 8.8（6.7–14.3） | 4.4（2.6–12.1） |
-| 第二次 `probe` 整个调用（三轮） | 7.6 / 13.3 / 8.6 | 5.1 / 4.4 / 2.9 |
-| 第一次 `read_board`（三轮） | 63.7 / 80.6 / 91.5 | 103.8 / 80.8 / 73.2 |
-| 第二次 `read_board`（三轮） | 49.6 / 62.7 / 72.9 | 63.5 / 55.7 / 53.9 |
-
-整次读板的波动比省下的几秒大，连接那一行才是这次改动的量。
-
-**没做、下一步最值得的**：读一次板还有很多次 `session list`（改前 12 次调用里 42 次，每次中位 2.4 秒）以及 `open`、`session close`，每次都是一个新进程。改走常驻的官方 `--mcp stdio`（`lceda-pro.call`）单次约 0.06 秒（2026-12-17 实测），要先逐个核对输入字段和错误信封，另开一件。
+每次调用都要认版本、问 `doctor`、问 `mode query`，每个进程约 2 秒，三个同时起；先后起要 8.8 秒，同时起 4.4 秒（中位）。`mode query` 会顺带拉起没在跑的本地服务，旁边那个 `doctor` 可能看得太早：它说没连上时再按顺序问一遍。
 
 ### 实现记录：官方 CLI 改坏大段文字（2026-12-25）
 
@@ -920,29 +651,6 @@ return Array.from({length: 4000}, (_, i) => i + "阻".repeat(17));
 - `live_long_answers_come_whole_in_pieces`：1400 万字的回答分 4 段取回，一字不差；有两段的分界正好切在转义的引号和转义的汉字中间。
 
 **测试**：`parts_read_by_number_leave_the_library_file_the_selection_check_takes`（mock：按 `0..4000000`、`4000000..末尾` 两段取回，只在最后一段删，少一个字整份拒绝）、`answer.js` 的阈值两侧（`single_units.cjs`）、`the_editor_keeps_an_answer_one_piece_cannot_carry`。变异对照 8 处（不取、从不删、每段都删、不核长度、每段少取一字、改 `PIECE`、改 `answer.js` 的阈值、存错地方），全部有测试失败。
-
-## 残留的无头会话（#363 附带项，2026-12-25）
-
-读元件库、搜料开的是不带工程的会话，原来只在本次进程的临时状态目录里记了一笔，进程一被杀就没人认得。现在和别的会话一样进共享租约目录。
-
-真机（Windows，4.1.128）：先手工开一个无租约的无头会话；起一个进程顶替宿主拉起适配器读元件库，会话开出、租约落盘后 `taskkill /T /F` 连根杀掉；再起一次适配器做 `probe`。结果：带租约的残留会话被关掉，手工开的那个还在。宿主本体没有参与这次测试。离线：`a_server_killed_without_a_project_open_is_cleaned_up_by_the_next`。
-
-**盖不住的一段**：`open` 命令还没返回（约 2–3 秒）时进程就死了，会话号还没拿到，没有租约可写；这种会话下次不会被清，要手工 `session close`。
-
-租约目录在系统临时目录（Windows 是 `%TEMP%`）。打包应用（桌面版 Claude）拉起时，`%LOCALAPPDATA%` 下新建目录会被重定向到包目录，在里面改名报跨设备（错误 17 / `EXDEV`，本机复现）；`%TEMP%` 不受影响，改名正常，所以租约不用改。
-
-## 去掉库里的第二套状态（#363，2026-12-25）
-
-删掉 `fork`、`deliver` 和状态目录模式的 `Adapter::connect`（连同它的 `adapter.lock`、`transactions.jsonl`）：工作副本和审计账本只归宿主。上文里提到它们的记录保留作当时的实测。测试改成宿主式工作副本；要看适配器跑了什么，用只给测试的 `connect_journaled`。
-
-经宿主的真机测试 `crates/host/tests/mcp_stdio.rs` 的 `live_an_edit_is_read_back_and_promoted_through_the_host`（要 `NEXTEDA_EDA_PROJECT` 指一个单图页工程）：拿工作副本、读、放一个电阻（插件关闭重开回读，`verified`）、再读、确认原工程没动、`promote_workcopy` 转正、再拿一份副本读到 `RST1`、`hardware/` 旁没有多出东西。2026-12-25 Windows 4.1.128 通过，共 311 秒（首次读板 91、改图 130、再读 40、转正后读 49）。
-
-```bash
-cargo build -p nexteda-eda-jlceda
-NEXTEDA_EDA_PROJECT=<工程目录> cargo test -p nexteda-host --test mcp_stdio live_an_edit_is_read_back -- --ignored --nocapture
-```
-
-插件自己的 `--ignored` 用例（`client`、`partial`、`round_trip`、`live_mcp_…`）改完**只编译过，没在真机跑**：它们用 `create()` 在编辑器配置的工程目录里建工程，这次不在用户的工程目录下建东西。
 
 ## 编辑器脚本能不能关起来（#358，2026-12-25 调研）
 

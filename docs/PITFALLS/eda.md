@@ -18,13 +18,12 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 | 检查执行成功，板仍有 7 条违规 | `drc-vias` 的进程退出码为 0、外层 ok 为 true、failedItems 为 0，state 为 failed，violations 有 7 条。 | 解析业务结果并保留明细。 |
 | 编辑器保存后可能把清单文件名转为小写 | #43 夹具重开后，Windows 读到小写 `.eprj3` 主名，父目录仍保留原大小写。 | 让文件系统解析目录同名的清单路径，确认与源清单相同后才复制。 |
 | 已完成落盘，别的窗口还读到旧值 | 画布保存 R2.y=20 后，独立观察窗口第一次仍读到 0，之后才读到 20。 | 检查源文件哈希和快照版本，发生变化时停止基于旧快照的写入。 |
-| 磁盘已回滚，画布保存覆盖了它 | `race-edit` 只修改 R1.x；关闭重开后，应该恢复的 R2.y 竟从 0 回到了 60。 | 先关闭自有会话，在隔离副本上恢复，重开比对引脚、网络和哈希。其他所有者仍开着的副本交还用户。 |
+| 磁盘已回滚，画布保存覆盖了它 | `race-edit` 只修改 R1.x；关闭重开后，应该恢复的 R2.y 竟从 0 回到了 60。 | 不往回放：改动只在插件自己的一份副本上做，回读对不上就不交，工作副本没动过。 |
 | 导出格式不同于按扩展名推测的结果 | 默认网表为 .enet；两份 CSV 都以 FF FE 开头，列间是制表符。 | 固定网表类型；解析 BOM 和坐标时检查编码、分隔符、单位与行内容。 |
 | 只读打开也会改写原工程清单 | 官方 4 层样例的 `prompt-badge-4layer.eprj3`，`open --headless true` 后换行从 CRLF 变 LF，`2633 B` 变 `2538 B`（来自 [#233 调研](../原理图审查规则包.md#23-实测)）。 | 只在宿主隔离副本上打开，不对用户原始工程开会话，哪怕只读。 |
 | 第三方工具直接按 UTF-8 解析 BOM 会静默跳过比对 | 上游审图引擎原来的 `decodeText` 不识别 UTF-16LE，BOM 的位号列找不到，R026 记为跳过而不是报错；仓库里的版本已打补丁。 | 读取导出文件前先按 BOM 魔数判断编码，缺列时报错而不是跳过。 |
 | 按不存在的板名 fork，会在创建副本后才发现目标无效 | 实机用例 `isolated_project` 在 `target` 动作收到 `select a unique board`。 | 确认副本窗口关闭后清理本次新建的目录。离线测试还覆盖复制中途源变动。 |
-| 批次中途报错时，先前的写入仍可能落盘 | `partial_batch_is_reconciled_and_not_replayed` 在第二次放置 R1 时失败，重开只读回第一颗 C25804，日志仅有一次编辑调用。 | 关闭自有会话后重开对账并保留副本，禁止按整批重放。 |
-| 查部分写入时重新打开副本，拿到的是另一次观察 | #202 在重复 R1 的失败用例中，`apply` 已经重开对账。 | 从错误按类型取同一 `Observation`，核对操作号；没有读数就报未知。`Neither` 只说明两张表未列此位号。内容摘要恢复也不恢复旧授权。 |
+| 批次中途报错时，先前的写入仍可能落盘 | `partial_batch_is_reconciled_and_not_replayed` 在第二次放置 R1 时失败，重开只读回第一颗 C25804，日志仅有一次编辑调用。 | 报错的那份副本整份不要，不拿它接着改。 |
 | 导出结果需要与新版读回字段一致 | #43 将立创料号统一为 `supplier_part`，迁移 #18 时，BOM 的 `Supplier Part` 列也要与这一字段比较。 | 复用已序列化的动作参数和夹具清理路径，再核对四份落盘文件。 |
 | 同一侧两次导出的网表可以一致，另一侧却多连一脚 | #148 移动原理图 R1 后，`design.asc` 只有 R2.1，PCB 仍连 R1.2、R2.1，旧逻辑仍写了 `exportVerified`。 | [同次对照两端](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#导出前的原理图和-pcb-对照148)，检查引用唯一存在。导出动作自检不代替独立的制造文件核验。 |
 | 只测少孔会漏掉钻孔数量检查失效 | 少孔还会触发逐个过孔的匹配失败。#18 用保留原孔、额外多出一个孔的 ZIP 捕捉数量检查失效。 | 对数量与坐标分别构造坏文件，断言对应的拒绝原因。 |
@@ -34,17 +33,17 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 
 守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `check.js returns board-wide violations without a position and refuses an incomplete DRC`（表里「检查执行成功，板仍有 7 条违规」）
 
-守它的测试：`plugins/eda-jlceda/src/project.rs` 的 `copy_detects_source_change_and_preserves_subdirectories`；`plugins/eda-jlceda/src/project.rs` 的 `changed_working_inventory_is_rejected`（「别的窗口还读到旧值」：源文件变了就停）
+守它的测试：`plugins/eda-jlceda/src/project.rs` 的 `a_change_under_a_read_is_noticed`；`plugins/eda-jlceda/tests/reading.rs` 的 `an_editor_that_writes_while_it_is_read_is_noticed`（「别的窗口还读到旧值」：源文件变了就停）
 
-守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_layout_edit_that_is_wrong_or_worse_is_taken_back`（「磁盘已回滚，画布保存覆盖了它」：守的是放回和回读；要先关会话这一点没有单独的测试）
+守它的测试：`plugins/eda-jlceda/tests/editing.rs` 的 `a_layout_is_kept_when_the_board_reads_as_asked_and_is_no_worse_if_that_matters`（「磁盘已回滚，画布保存覆盖了它」）
 
 守它的测试：`plugins/mfg-check/tests/parsers.test.mjs` 的 `Table parser decodes UTF-16LE TSV, UTF-8 CSV, GB18030 CSV, and PADS netlist`（「导出格式不同于按扩展名推测」）
 
-守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_project_outside_a_host_workcopy_is_never_opened`（「只读打开也会改写原工程清单」）
+守它的测试：`crates/host/tests/workcopy_stdio.rs` 的 `a_plugin_changes_the_work_copy_only_when_its_call_went_well_and_says_what`（「只读打开也会改写原工程清单」：插件拿到的是抄出来的一份）
 
 守它的测试：`plugins/review-schematic/tests/rules.test.mjs` 的 `BOM: a UTF-16LE tab-separated export is parsed instead of silently skipping the BOM check`（「按 UTF-8 解析 BOM」）
 
-守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown`（「批次中途报错」和「查部分写入时重新打开副本」）
+守它的测试：`plugins/eda-jlceda/tests/editing.rs` 的 `a_change_is_kept_once_it_is_read_back`（「批次中途报错」）
 
 守它的测试：`plugins/eda-jlceda/src/actions.rs` 的 `place_template_receives_supplier_part`；`plugins/eda-jlceda/src/export.rs` 的 `reject_incorrect_bom_quantity_and_supplier`（「导出结果需要与新版读回字段一致」）
 
@@ -66,38 +65,70 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 
 守它的测试：`plugins/eda-jlceda/src/drift.rs` 的 `distinguish_hidden_class_method_list_and_signature_changes`
 
-## 官方 MCP 查静态接口与按域拒绝
+## 查静态接口与按域拒绝
 
 #232，Windows `4.1.128.eafc08c8` 实测：
 
-- `lceda-pro --mcp stdio` 输出的第一行是 `\r\n`。逐行按 JSON 解析会在第一行就失败，表现为「Windows 管道返回空」。跳过空行后就能正常通信。
-- 回答在 `content[0].text` 里，内容是 `{"ok","path","data"}`，字段叫 `data`，不是 CLI 的 `value`。出错时 `isError:true` 和 `{"ok":false,"error":{"code":"DOC_QUERY_FAILED"}}` 同时出现。只看外层，会把失败当成空答案，当成方法不存在；要两个都查，并保留官方错误码。
-- 按域拒绝要放在 `read_failure` 和 `Failed` 包装的外面。anyhow 的 `downcast_ref` 取最外层的 `AdapterError`，放在里面，`unsupported` 会变成 `failed`。
+- 查询失败不是「没有这个方法」。按失败报，保留官方错误码，下次从没比完的地方接着比；当成空答案，会把好好的工具停掉。
 - 连接检查里的 `mode query` 会拉起常驻编辑器服务（`--owner` 和它的子进程），用完不会自己退出；单独跑 `doctor` 不会拉起。测试机要恢复原状，先用 `session list` 确认没有用户窗口，再用官方 `lceda-pro stop` 停掉。
+- 所以清单要写 `leavesRunning`。没写时宿主在调用结束时把服务一起结束：每次调用都要重新拉起，用户在这个服务上开着的窗口也可能跟着没了（窗口这一条是推断）。
 
-[实现与实测](../嘉立创CLI适配器.md#实现记录pr-1-按能力域门控与单进程静态比对247)
+守它的测试：`plugins/eda-jlceda/tests/connecting.rs` 的 `a_comparison_that_fails_is_not_called_drift_and_goes_on_from_there`（查询失败）
 
-守它的测试：`plugins/eda-jlceda/tests/api_drift.rs` 的 `newer_build_is_compared_over_one_mcp_server`；`plugins/eda-jlceda/tests/api_drift.rs` 的 `a_misbehaving_mcp_server_falls_back_to_one_process_per_query`（空行和查询失败）
+守它的测试：`plugins/eda-jlceda/tests/connecting.rs` 的 `a_changed_method_turns_off_only_what_calls_it_and_before_a_project_is_opened`（按域拒绝）
 
-守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_degraded_capability_refuses_its_tools_before_opening_the_project`（按域拒绝）
+守它的测试：`crates/run/tests/run.rs` 的 `what_a_program_is_known_to_leave_running_goes_on`；`crates/host/tests/jlceda_stdio.rs` 的 `an_edit_goes_through_the_host_into_the_work_copy_alone`（假的命令行也留一个服务）
 
-没有测试守：常驻编辑器服务不自己退出，要装着嘉立创 EDA 的机器。
+没有测试守：真的编辑器服务不自己退出，要装着嘉立创 EDA 的机器；`node scripts/live-jlceda.mjs` 最后一步会看它还在不在。
+
+## 工程编号跟着文件夹走（2027-01-01）
+
+Windows `4.1.148.7025a4ca` 实测：文件夹工程的 `projectId` 就是这个文件夹的完整路径（反斜杠）的 SHA-256，三个不同位置的副本都对得上。宿主每次调用都把工作副本抄到一个新位置，所以同一份没改过的工程，每次的 `projectId` 都不一样。
+
+- 它只能在同一次调用里用来认工程，不能拿来比两次调用，也不能算进要比对的摘要。`jlceda_read_board` 的 `digest` 原来算进去了，工程没动也会变；测试用的假命令行给的是固定编号，所以没测出来。
+- 图页、原理图、PCB 的编号写在工程文件里，换位置不变。
+
+守它的测试：`plugins/eda-jlceda/src/observation.rs` 的 `a_digest_is_of_documents_revision_build_and_content_wherever_the_folder_is`
+
+## 刚开的会话还不知道谁登录了（2027-01-01）
+
+Windows `4.1.148.7025a4ca` 半离线实测。命令行开的隐藏会话，能跑脚本以后 0.5–0.9 秒才载入登录的用户。在那之前 `getUserInfo()` 是空的 `{}`，打开工程报 `EXECUTION_ERROR`「尚未登录，请登录后再试」，和真没登录时一字不差；`lceda-pro auth status` 这时也说已登录。按编号查料、读符号不受影响。
+
+- `target.js` 打开工程前先等 `getUserInfo()` 有 `uuid`，最多 5 秒；等不到就让编辑器自己说。真没登录时，报的话由 `process.rs` 换成「请打开嘉立创EDA 登录」。
+- 手工试的时候中间多问一句 `auth status`，就正好拖过去了，每次都成功，看起来像偶发。要在出错的那一刻记下会话开了多久、`getUserInfo()` 是什么，才看得出来。
+- 关掉嘉立创的窗口以后，`auth status` 回到 `logged_out`（2027-01-01 见过一次）。跑真机测试时开着它。
+
+守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `target.js waits until the session knows who is signed in, and takes only the version it was told`；`plugins/eda-jlceda/src/process.rs` 的 `an_editor_without_an_account_says_what_to_do`
+
+## 没有外框的符号，引脚几何是空的（2027-01-01）
+
+Windows `4.1.148.7025a4ca` 实测：`SCH_SourcePin.getGeometry` 对 `C45783`（22 µF 电容）、`C2286`（LED）回 `ok`，列表却是空的，等多久都一样。接口说明里有一句「符号缺少本体包围盒时返回空列表」，这两个符号只画了线条。用例 1 在 4.1.128 上画成过，所以是新版才这样。板上只要有这种料，读板、放件、画图全都停下。
+
+- 用例 1 的 16 种料各放 8 个方向对过：`SCH_SourcePrimitiveComponent.get` 里的引脚位置和 `getGeometry` 一处不差，这两种料也有。`LIB_Symbol.getGeometry` 对这两个符号给得出外框和朝向，按器件的旋转、镜像换算后，和 `getGeometry` 给别的料的一致（只差小数尾差）。`common.js` 在空列表时这样补。
+- 不用画布的 `getPrimitivesBBox` 代替外框：它多出半条线宽，`C318884` 的还上下颠倒。
+
+守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `a part whose symbol has no outline still has its pins`
+
+## 器件之间太近也算违规，报在同一个角上（2027-01-01）
+
+Windows `4.1.148.7025a4ca` 实测：`checkDetailed` 会报 `otherClearance`（器件到器件 0.1 mm），量的是器件外框，不是焊盘。用例 1 原来的摆放有三对外框叠着 2 到 15 mil，2026-12-23 跑通时没报，这一版报了三条。已把 SW1、R4、C5 各挪 10 到 20 mil。
+
+- 两边的类型都只写 `Device`。U1 和 R4、U1 和 C5 这两条连位置都一样，都在 U1 外框的左上角。只按类型和位置认，修好一条又碰出另一条，会被当成还是原来那条。所以 `newViolations` 写器件名（`part U1`），比对也按是哪两个器件，挪到哪都算同一对。
+
+守它的测试：`plugins/eda-jlceda/src/layout.rs` 的 `parts_too_close_are_named_and_told_apart`
 
 ## 会话开着时别动工作副本目录
 
 #232，Windows `4.1.128.eafc08c8` 实测，用官方 4 层参考板的临时副本：
 
-- `open` 打开的文件夹工程和编辑器双向同步（官方 `help` 原文：磁盘改动自动重载，编辑器保存自动落盘）。会话开着时删掉工程目录，删除本身成功，约 2 s 后原目录路径上会出现一个 389,120 B 的 SQLite 文件，`close` 或 `abort` 都一样；编辑器服务一直占着它，删不掉（`WinError 32`），直到服务停掉。宿主在 `promote_workcopy`、`discard_workcopy` 时会删工作副本，所以会话不能跨调用一直开着：默认每次调用结束就关，跨调用保留要显式打开（`NEXTEDA_EDA_WARM_IDLE_SECS`），并且要宿主在删副本之前先让插件关会话。
+- `open` 打开的文件夹工程和编辑器双向同步（官方 `help` 原文：磁盘改动自动重载，编辑器保存自动落盘）。会话开着时删掉工程目录，删除本身成功，约 2 s 后原目录路径上会出现一个 389,120 B 的 SQLite 文件，`close` 或 `abort` 都一样；编辑器服务一直占着它，删不掉（`WinError 32`），直到服务停掉。插件用的副本在调用结束时就删，所以会话不能留到调用之后，每次都要关掉再回答。
 - 会话开着时，工程目录不能重命名（拒绝访问），里面的文件可以；关掉会话后这个限制还会持续一阵，换开别的工程后才解除。不要靠重命名来回收工作副本。
-- 每起一次 `lceda-pro` 子进程（`session list`、`doctor`、`invoke` 等）本身要 0.9–1.4 s；同样的 `session.list`、`mode.query` 经常驻的官方 `--mcp stdio` 只要 0.06–0.07 s。一次 `jlceda_read_board` 有十几次这样的子进程调用，大板上光这部分就十几秒。
-- 崩溃的服务留下的会话会让工作副本看起来「被占用」：在 `ensure_closed` 之前先清孤儿租约，否则下一个服务第一次读就被自己上一任的会话拦住。
-- `session list` 里没有 `path` 的会话是没开工程的（查料、自检、停在首页），不是「认不出是哪个工程」。拿它当占用，别处查一次料，这边读板、导出就全部失败。带工程的会话从出现那一刻就有 `path`。[实测](../嘉立创CLI适配器.md#实现记录别处开着没有工程的会话4462026-12-25)
+- 每起一次 `lceda-pro`（`session list`、`doctor`、`invoke` 等）本身要 0.9–1.4 s。一次 `jlceda_read_board` 有十几次，互不相干的几问要一起问。
+- 插件中途被停掉会留下会话。开会话时在数据文件夹里记下编号，下一次调用先关掉遗留的；关之前核对编辑器仍说这个会话是命令行开的、开的是同一个地方，不是就不动，可能是用户的。
 
-[实现与实测](../嘉立创CLI适配器.md#实现记录pr-2-会话共用与租约232pr-271)
+[实测](../嘉立创CLI适配器.md#编辑器会话的几个实测2026-12-17-与-12-2541128eafc08c8-半离线294-器件的参考板)
 
-守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `by_default_a_call_shares_one_session_and_closes_it`；`plugins/eda-jlceda/tests/mcp_server.rs` 的 `the_next_server_closes_sessions_left_by_a_dead_one_and_only_those`
-
-守它的测试：`plugins/eda-jlceda/src/project.rs` 的 `session_guard_covers_source_copy_and_unknown_windows`（没有 path 的会话）
+守它的测试：`plugins/eda-jlceda/tests/connecting.rs` 的 `a_call_that_reads_uses_one_session_and_an_edit_has_its_own`；`plugins/eda-jlceda/tests/connecting.rs` 的 `a_session_left_open_is_closed_by_a_later_call_if_it_is_ours`
 
 没有测试守：删目录后冒出 SQLite 文件、目录改不了名，要装着嘉立创 EDA 的机器。
 
@@ -109,9 +140,9 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 
 ## 诊断原理图和 PCB 不一致
 
-#202 在独占夹具仅把原理图 R1 改为 R3，重开后原理图图元 ID、导线、PCB 放置都没变，两份网表却指向不同的位号。只看一侧的读回不知道是哪两个脚；只看两张表也不能断言是谁改了哪一边。比较同一次受检读取的两端，另用写前基线和操作记录还原历史。缺表不是空表。不要为补解释而另开一次读取拼到旧证据里。[真机对照](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#202-位号不一致时怎么查)
+#202 在独占夹具仅把原理图 R1 改为 R3，重开后原理图图元 ID、导线、PCB 放置都没变，两份网表却指向不同的位号。只看一侧的读回不知道是哪两个脚；只看两张表也不能断言是谁改了哪一边。比较同一次受检读取的两端。缺表不是空表。不要为补解释而另开一次读取拼到旧证据里。[真机对照](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#202-位号不一致时怎么查)
 
-守它的测试：`plugins/eda-jlceda/src/observation.rs` 的 `inspect_the_two_sides_without_joining_them`；`plugins/eda-jlceda/src/observation.rs` 的 `missing_is_not_empty_and_unreadable_is_not_absent`
+守它的测试：`plugins/eda-jlceda/tests/reading.rs` 的 `snapshots_are_compared_only_when_they_are_whole`；`plugins/eda-jlceda/src/export.rs` 的 `export_checks_both_sides_of_each_connection`
 
 ## 工程符号和来源库不能混用
 
@@ -121,9 +152,9 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 
 ## CLI 失败和本地错误链
 
-#77：`EXECUTION_ERROR` 在第二次放 R1 时出现，重开已有第一颗，不能按退出码 1 判定整批未写。`invoke` 的 `REQUEST_TIMEOUT` 也只是调用方不再等。不要用 `bail!("{error:#} …")` 拼两处失败，它会丢掉原错误的类型；给原错误加 `context`，外层附 `PortError`，恢复逻辑按调用阶段判断。[验证](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#cli-错误和副作用)
+#77：`EXECUTION_ERROR` 在第二次放 R1 时出现，重开已有第一颗，不能按退出码 1 判定整批未写。`invoke` 的 `REQUEST_TIMEOUT` 也只是调用方不再等。不要用 `bail!("{error:#} …")` 拼两处失败，它会丢掉原错误的类型；给原错误加 `context`。[验证](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#cli-错误和副作用)
 
-守它的测试：`plugins/eda-jlceda/src/process.rs` 的 `reject_by_operation_not_by_exit_status_or_error_text`；`plugins/eda-jlceda/src/actions.rs` 的 `a_write_error_survives_failed_readback_and_journal`
+守它的测试：`plugins/eda-jlceda/src/process.rs` 的 `reject_by_operation_not_by_exit_status_or_error_text`
 
 ## PCB 走线与通孔
 
@@ -135,13 +166,13 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 
 #77：国内版 4.1.123 的 `virtualOpenProject` 是函数；给它有效的半离线临时工程路径仍抛 `SYS_ApiError / UNSUPPORTED`，并不返回声明里的 `NOT_IMPLEMENTED`。别拿捕获异常后的 CLI 成功信封去授予「已核」。[反例和复跑](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#虚拟打开工程的实机反例)
 
-没有测试守：要装着嘉立创 EDA 的机器（`virtual_open.rs` 里的探针默认不跑）。
+没有测试守：要装着嘉立创 EDA 的机器。
 
 ## 图元标识和连接独立核验
 
 嘉立创EDA 4.1.123 中移动原理图符号后，符号、引脚和导线的 ID 都保留，原连接却断开。写后须回读网络的引脚成员。`getState_Pads()` 返回的焊盘 ID 在不同封装下可重复，映射时同时保留所属封装 ID。[实测](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#95-编辑后的图元-id)
 
-守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_drawing_that_cannot_be_right_is_refused_or_taken_back`（写后回读核网络成员）
+守它的测试：`plugins/eda-jlceda/tests/editing.rs` 的 `a_schematic_is_planned_without_writing_and_drawn_once_with_readback`（写后回读核网络成员）
 
 ## 单元号不是子部件名称后缀
 
@@ -153,33 +184,21 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 
 #77：4.1.123 的 `doc api` 裸调只列类型。`virtualOpenProject` 搜不到，精查却说明是隐藏的 alpha；`PCB_Document.importChanges` 在 0.4.33 的类型声明比本机帮助少一个 `force`。两侧分开存，查询失败不能报成接口删除，声明更不能冒充行为实测。[复现](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/嘉立创CLI适配器.md#调研-1)
 
-通用错误会丢失写入是否已经落地的信息。写入超时、回读失败且工程可能已变时，返回 `unknown_outcome` 并带 `doNotReplay: true`，由调用方先重读，不重放（[插件规范 4.1](../插件规范.md)）。
+写入超时、回答断了，说不准写进去没有。改动只在插件自己的一份副本上，说不准就整份不要，按没改报。
 
-守它的测试：`plugins/eda-jlceda/src/process.rs` 的 `malformed_write_response_does_not_claim_a_clean_failure`；`plugins/eda-jlceda/tests/mcp_server.rs` 的 `mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown`
+守它的测试：`plugins/eda-jlceda/src/process.rs` 的 `an_answer_that_is_late_short_or_missing_is_an_error`；`plugins/eda-jlceda/tests/editing.rs` 的 `a_change_is_kept_once_it_is_read_back`
 
 ## 只读打开也可能改写工程文件
 
-#232：嘉立创无头打开文件夹工程、只跑读脚本再关闭，`.eprj3` 的换行是 CRLF 时会被改写成 LF（2,633 B → 2,538 B）；原样 LF 的副本不变。所以读、检查、导出、渲染也只能在宿主工作副本上做，插件拒绝 `.nexteda/workcopy/<runId>/` 以外的清单。别拿「只读」当理由直接打开用户 `hardware/` 里的工程，测试夹具也一样（`fixtures::workcopy`）。详见 [嘉立创CLI适配器](../嘉立创CLI适配器.md#实现记录只开宿主工作副本里的工程228-缺口-1232-pr-3a)。
+#232：嘉立创无头打开文件夹工程、只跑读脚本再关闭，`.eprj3` 的换行是 CRLF 时会被改写成 LF（2,633 B → 2,538 B）；原样 LF 的副本不变。所以读、检查、导出、渲染也只能在副本上做：宿主给插件的本来就是抄出来的一份，读完不交。别拿「只读」当理由直接打开用户 `hardware/` 里的工程，真机测试也一样。
 
-守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_project_outside_a_host_workcopy_is_never_opened`；`plugins/eda-jlceda/src/project.rs` 的 `only_paths_below_a_host_workcopy_run_are_workcopies`
+守它的测试：`crates/host/tests/workcopy_stdio.rs` 的 `a_plugin_changes_the_work_copy_only_when_its_call_went_well_and_says_what`
 
-## 子进程退出时，管道先断哪头看调度
+## 模板参数走代码文件，不走命令行
 
-#276：MCP 文档服务一起来就退出时，Linux 上写请求可能先报 `Broken pipe`，也可能写成功、读到输出结束，CI 上两种都出现过。不要按「哪根管道先断」分类原因：写失败和读到结束都先等子进程退出，再按退出状态报同一类原因（`doc_server.rs` `stopped`）。测试要把两种顺序各固定一次，不要只靠循环碰运气。
-
-守它的测试：`plugins/eda-jlceda/src/doc_server.rs` 的 `a_server_that_exits_is_reported_the_same_whichever_pipe_breaks_first`
-
-## 改图的拒绝要在 `beginEdit` 之前
-
-#232：模板参数走 `invoke --args` 会被 Windows 约 32 KB 的命令行上限挡住，起进程时报 `ENAMETOOLONG`，没有 JSON 包络。改为写进代码文件后，CLI 对代码文件还有 1 MiB 上限（`CODE_TOO_LARGE`）。这类「CLI 一定会拒」的条件必须在记 `beginEdit` 之前自己查掉：记了以后再失败，只能当「结果未知」处理，副本要人工核对。参数用 `JSON.parse` 解析字符串字面量，不要拼成对象字面量，否则 `__proto__` 键会改原型。
+#232：模板参数走 `invoke --args` 会被 Windows 约 32 KB 的命令行上限挡住，起进程时报 `ENAMETOOLONG`，没有 JSON 包络。改为写进代码文件后，CLI 对代码文件还有 1 MiB 上限（`CODE_TOO_LARGE`）。这类 CLI 一定会拒的条件自己先查掉，报清楚是哪一条。参数用 `JSON.parse` 解析字符串字面量，不要拼成对象字面量，否则 `__proto__` 键会改原型。
 
 守它的测试：`plugins/eda-jlceda/src/actions.rs` 的 `invalid_and_unsupported_batches_are_rejected_before_dispatch`；`plugins/eda-jlceda/src/actions.rs` 的 `arguments_ride_in_the_code_file_as_ascii_json_text`
-
-## 空闲会话先在编辑器里关掉、后删租约，测试要两样一起等（2026-12-17）
-
-#271 的 `an_idle_kept_session_is_closed_without_another_call` 在 #284 的 CI（Ubuntu）上挂过一次：等到假 CLI 里会话关了就立刻断言租约数为 0，而 `release_warm` 是先关会话、再删租约文件，中间有一小段两边对不上。本机连跑 30 次没碰上；在两步之间加 400 ms 停顿，原测试在同一行稳定失败。做法：循环里同时等「会话都关了」和「租约为 0」。
-
-没有测试守：说的是测试怎么写；那条测试已经改成两样一起等。
 
 ## 官方推荐的批量选型接口在 4.1.128 上坏了
 
@@ -223,7 +242,7 @@ v0（#219 之前）的 IR、适配器端口、签核快照相关条目已删：�
 
 #232 PR 4b：4.1.128 无头模式下 `SCH_Drc.check` 能跑，也查得出 `OVERLAPPIN`，但新工程的默认规则对悬空引脚、没编号的 `R?` 都报 0 条。「ERC 零错误」只能说明默认规则里没有错误。漏接要看 `jlceda_apply_schematic` 返回的 `openEnds`，或者拿回读网表和目标网表逐条比。
 
-守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_schematic_is_planned_without_writing_and_drawn_once_with_readback`（画完报 `openEnds`）
+守它的测试：`plugins/eda-jlceda/tests/editing.rs` 的 `a_schematic_is_planned_without_writing_and_drawn_once_with_readback`（画完报 `openEnds`）
 
 ## 两根线端点重合也可能不连通（2026-12-22）
 
@@ -274,9 +293,9 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 
 ## 编辑器自己的撤销会漏掉网络类和铺铜（2026-12-22）
 
-#234，`4.1.128.eafc08c8`：`rollbackCommandGroup` 返回 `true`，但新建的网络类只撤了一半、改过的规则没回来、铺好的铜没了。不调 `save` 直接关窗也不保险，会话开到约 35 s 时没存的改动已经落盘。要退回写入前的状态，只能写前备份副本里的文件、关掉会话后放回，再重开回读比对（`project.rs` 的 `save_files` / `restore_files`）。会话还开着时不能放文件，编辑器会把自己的内容再写回去。
+#234，`4.1.128.eafc08c8`：`rollbackCommandGroup` 返回 `true`，但新建的网络类只撤了一半、改过的规则没回来、铺好的铜没了。不调 `save` 直接关窗也不保险，会话开到约 35 s 时没存的改动已经落盘。所以不在原地撤：改动在一份副本上做，不合格就不交。
 
-守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `a_layout_edit_that_is_wrong_or_worse_is_taken_back`；`plugins/eda-jlceda/src/project.rs` 的 `restoring_undoes_changed_added_removed_and_swapped_entries_only`
+守它的测试：`plugins/eda-jlceda/tests/editing.rs` 的 `a_layout_is_kept_when_the_board_reads_as_asked_and_is_no_worse_if_that_matters`
 
 ## 走线会被切开、吃掉，不能按根数核对（2026-12-22）
 
@@ -334,7 +353,7 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 
 #365：`sch_PrimitiveComponent.getAll()` 和 `sch_PrimitiveWire.getAll()` 不带参数只给当前页；网表、BOM、`sch_Drc.check` 和 `getSvgFile` 是整张原理图。多页工程的 `getSvgFile` 给的是 ZIP，不是 SVG。
 
-#375：所以不能拿「这页没有器件」推出「没有网络」。在空白页上画之前读到的网络必须是整张原理图的，否则写后比对会把别页的网络都当成这次多出来的，报 `unknown_outcome`。空工程的网表文件也取得到，只有文件头。
+#375：所以不能拿「这页没有器件」推出「没有网络」。在空白页上画之前读到的网络必须是整张原理图的，否则写后比对会把别页的网络都当成这次多出来的。空工程的网表文件也取得到，只有文件头。
 
 守它的测试：`plugins/eda-jlceda/tests/single_units.cjs` 的 `a page without parts has the nets of the other pages`
 
@@ -379,7 +398,7 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 
 `4.1.128.eafc08c8` 实测：`invoke` 的回答按 JSON 文本算超过 8,388,608 字节，就报 `RESULT_TOO_LARGE`，退出码 1，一个字都不给。引号、反斜杠转义后各占 2 字节：838.8 万个 `a` 能回来，419 万个 `a` 加 220 万个 `"` 就被拒了。官方四层参考板渲染出的三个文件共 6.5 MB，base64 后 8.65 MB，原来一次取必然失败。现在 `answer.js` 把超过 400 万字的回答留在编辑器里，`session.rs` 的 `fetch_left` 每次取 400 万字，最后一段取完才删；每段核对长度，拼起来再整份查有没有被改过的字。直接调 CLI 写探测脚本时，大回答也要这样分段。
 
-守它的测试：`plugins/eda-jlceda/tests/mcp_server.rs` 的 `parts_read_by_number_leave_the_library_file_the_selection_check_takes`；`plugins/eda-jlceda/tests/single_units.cjs` 的 `answer.js gives any answer as ASCII text that reads back the same`
+守它的测试：`plugins/eda-jlceda/tests/reading.rs` 的 `parts_read_by_number_leave_the_library_file_the_selection_check_takes`；`plugins/eda-jlceda/tests/single_units.cjs` 的 `answer.js gives any answer as ASCII text that reads back the same`
 
 ## 嘉立创导出 Gerber / Excellon 做本地 DFM 预检的 5 类误报陷阱（#515，2026-12-25）
 

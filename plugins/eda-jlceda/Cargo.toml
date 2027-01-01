@@ -3,7 +3,9 @@ name = "nexteda-eda-jlceda"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license = "Apache-2.0"
 
+# Shipped as WebAssembly (`scripts/build-plugins.mjs`); built for this computer only to be tested.
 [[bin]]
 name = "nexteda-eda-jlceda"
 path = "src/main.rs"
@@ -13,12 +15,10 @@ anyhow.workspace = true
 base64 = "0.22"
 csv = "1"
 nexteda-plugin-sdk = { path = "../../crates/plugin-sdk" }
-rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tempfile.workspace = true
-tokio.workspace = true
-uuid = { version = "1", features = ["v4"] }
-wait-timeout = "0.2"
 zip = { version = "4", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile.workspace = true

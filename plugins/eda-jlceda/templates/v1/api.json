@@ -1264,57 +1264,6 @@
       },
       "params": []
     },
-    "DMT_Project.createProject": {
-      "isAsync": true,
-      "returns": {
-        "type": "string | undefined"
-      },
-      "params": [
-        {
-          "name": "projectFriendlyName",
-          "type": "string",
-          "required": true
-        },
-        {
-          "name": "projectName",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "teamUuid",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "folderUuid",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "description",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "collaborationMode",
-          "type": "EDMT_ProjectCollaborationMode",
-          "required": false,
-          "enumValues": {
-            "STRICT": 3,
-            "FREE": 1
-          }
-        },
-        {
-          "name": "fileFormat",
-          "type": "EDMT_ProjectFileFormat",
-          "required": false,
-          "enumValues": {
-            "EPRJ2": "eprj2",
-            "EPRJ3": "eprj3"
-          }
-        }
-      ]
-    },
     "DMT_Project.getAllProjectsUuid": {
       "isAsync": true,
       "returns": {
@@ -2777,47 +2726,189 @@
         }
       ]
     },
+    "SYS_Environment.getUserInfo": {
+      "isAsync": false,
+      "returns": {
+        "type": "ISYS_UserInfo"
+      },
+      "params": []
+    },
     "SYS_Environment.isHalfOfflineMode": {
       "isAsync": false,
       "returns": {
         "type": "boolean"
       },
       "params": []
-    },
-    "SYS_FileSystem.getProjectsPaths": {
-      "isAsync": true,
-      "returns": {
-        "type": "Array<string>"
-      },
-      "params": []
-    },
-    "SYS_Timer.setTimeoutTimer": {
-      "isAsync": false,
-      "returns": {
-        "type": "boolean"
-      },
-      "params": [
-        {
-          "name": "id",
-          "type": "string",
-          "required": true
-        },
-        {
-          "name": "timeout",
-          "type": "number",
-          "required": true
-        },
-        {
-          "name": "callFn",
-          "type": "(...args: any) => void",
-          "required": true
-        },
-        {
-          "name": "args",
-          "type": "any",
-          "required": true
-        }
-      ]
     }
-  }
+  },
+  "later": [
+    {
+      "client": "JLCEDA Pro 4.1.148.7025a4ca",
+      "signatures": {
+        "PCB_Document.importChanges": {
+          "isAsync": true,
+          "returns": {
+            "type": "boolean"
+          },
+          "params": [
+            {
+              "name": "uuid",
+              "type": "string",
+              "required": false
+            }
+          ]
+        },
+        "PCB_PrimitiveArc.getAll": {
+          "isAsync": true,
+          "returns": {
+            "type": "Array<IPCB_PrimitiveArc>"
+          },
+          "params": [
+            {
+              "name": "net",
+              "type": "string",
+              "required": false
+            },
+            {
+              "name": "layer",
+              "type": "TPCB_LayersOfCopper",
+              "required": false
+            },
+            {
+              "name": "primitiveLock",
+              "type": "boolean",
+              "required": false
+            }
+          ]
+        },
+        "PCB_PrimitiveLine.create": {
+          "isAsync": true,
+          "returns": {
+            "type": "IPCB_PrimitiveLine"
+          },
+          "params": [
+            {
+              "name": "net",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "layer",
+              "type": "TPCB_LayersOfCopper",
+              "required": true
+            },
+            {
+              "name": "startX",
+              "type": "number",
+              "required": true
+            },
+            {
+              "name": "startY",
+              "type": "number",
+              "required": true
+            },
+            {
+              "name": "endX",
+              "type": "number",
+              "required": true
+            },
+            {
+              "name": "endY",
+              "type": "number",
+              "required": true
+            },
+            {
+              "name": "lineWidth",
+              "type": "number",
+              "required": false
+            },
+            {
+              "name": "primitiveLock",
+              "type": "boolean",
+              "required": false
+            }
+          ]
+        },
+        "PCB_PrimitiveLine.getAll": {
+          "isAsync": true,
+          "returns": {
+            "type": "Array<IPCB_PrimitiveLine>"
+          },
+          "params": [
+            {
+              "name": "net",
+              "type": "string",
+              "required": false
+            },
+            {
+              "name": "layer",
+              "type": "TPCB_LayersOfCopper",
+              "required": false
+            },
+            {
+              "name": "primitiveLock",
+              "type": "boolean",
+              "required": false
+            }
+          ]
+        },
+        "PCB_PrimitivePolyline.create": {
+          "isAsync": true,
+          "returns": {
+            "type": "IPCB_PrimitivePolyline"
+          },
+          "params": [
+            {
+              "name": "net",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "layer",
+              "type": "TPCB_LayersOfPolyline",
+              "required": true
+            },
+            {
+              "name": "polygon",
+              "type": "IPCB_Polygon",
+              "required": true
+            },
+            {
+              "name": "lineWidth",
+              "type": "number",
+              "required": false
+            },
+            {
+              "name": "primitiveLock",
+              "type": "boolean",
+              "required": false
+            }
+          ]
+        },
+        "PCB_PrimitivePolyline.getAll": {
+          "isAsync": true,
+          "returns": {
+            "type": "Array<IPCB_PrimitivePolyline>"
+          },
+          "params": [
+            {
+              "name": "net",
+              "type": "string",
+              "required": false
+            },
+            {
+              "name": "layer",
+              "type": "TPCB_LayersOfPolyline",
+              "required": false
+            },
+            {
+              "name": "primitiveLock",
+              "type": "boolean",
+              "required": false
+            }
+          ]
+        }
+      }
+    }
+  ]
 }

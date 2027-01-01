@@ -34,15 +34,19 @@ fn main() {
                 std::thread::sleep(minute);
             }
         }
-        Some("beat") => loop {
-            let mut beats = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&args[1])
-                .unwrap();
-            beats.write_all(b".").unwrap();
-            std::thread::sleep(Duration::from_millis(20));
-        },
+        Some("beat") => {
+            let stop = std::path::Path::new(&args[1]).with_extension("stop");
+            let began = std::time::Instant::now();
+            while began.elapsed() < minute && !stop.exists() {
+                let mut beats = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&args[1])
+                    .unwrap();
+                beats.write_all(b".").unwrap();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         _ => {}
     }
 }

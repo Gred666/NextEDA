@@ -155,6 +155,10 @@ pub struct PluginPermissions {
     /// Programs on the user's computer that the host runs for it when it asks (see [`programs`]).
     #[serde(default, skip_serializing_if = "programs::Programs::is_empty")]
     pub programs: programs::Programs,
+    /// Those of `programs` that leave something running: a service of theirs, or a window the user
+    /// may be working in. It is not ended with the tool call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leaves_running: Vec<String>,
     /// Bench instruments the plugin opens: `tcp`, `hid:10c4:ea80`, `serial:COM5` …. Shown to the
     /// person and written to the audit log; a process plugin has no sandbox that enforces it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -252,6 +256,9 @@ impl PluginManifest {
     /// What is wrong with `permissions.programs`, for the plugin's author.
     pub fn programs_problem(&self) -> Option<&'static str> {
         let p = &self.permissions;
+        if !p.leaves_running.iter().all(|n| p.programs.contains_key(n)) {
+            return Some("leavesRunning 里写的是 programs 里的名字");
+        }
         if p.programs.is_empty() || p.output == OutputScope::RunDir {
             return programs::programs_problem(&p.programs);
         }
@@ -691,6 +698,15 @@ mod tests {
         for bad in [["Drc", "a"], ["drc", "drc"], ["", "a"]] {
             m.observation_tools = Some(bad.map(str::to_owned).to_vec());
             assert!(m.validate().is_err(), "{bad:?}");
+        }
+        // Only a program it may have run can leave something running.
+        let mut runs = process_manifest();
+        runs.permissions.output = OutputScope::RunDir;
+        let spice = ("ngspice".to_owned(), vec!["ngspice".to_owned()]);
+        runs.permissions.programs = [spice].into();
+        for (stays, good) in [("ngspice", true), ("sh", false)] {
+            runs.permissions.leaves_running = vec![stays.to_owned()];
+            assert_eq!(runs.validate().is_ok(), good, "{stays}");
         }
         let mut pack = process_manifest();
         pack.kind = PluginKind::Pack;

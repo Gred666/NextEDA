@@ -1902,57 +1902,11 @@ fn mcp_stdio_cancels_and_times_out_forwarded_calls() -> Result<()> {
     client.shutdown()
 }
 
-/// The real `eda-jlceda` plugin started and proxied by the host (scrubbed environment, plugin
-/// directory as working directory) reaches the installed JLCEDA CLI. Needs the official desktop
-/// CLI and `cargo build -p nexteda-eda-jlceda` first (the host starts it from its own directory).
-#[test]
-#[ignore = "requires the official JLCEDA desktop CLI and a built nexteda-eda-jlceda"]
-fn live_eda_jlceda_probe_through_the_host_proxy() -> Result<()> {
-    let host = Path::new(env!("CARGO_BIN_EXE_nexteda-host"));
-    let plugin = host.with_file_name(format!(
-        "nexteda-eda-jlceda{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    anyhow::ensure!(
-        plugin.is_file(),
-        "{} is missing: run cargo build -p nexteda-eda-jlceda first",
-        plugin.display()
-    );
-    let project = tempdir()?;
-    let mut client = McpClient::spawn(project.path(), &built_plugins::dir(), false, None, &[])?;
-    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
-    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
-    let pinned = client.call_tool(
-        "plugins_verify_tool_pins",
-        json!({ "pluginId": "nexteda.eda-jlceda" }),
-    )?;
-    assert_eq!(pinned["structuredContent"]["status"], "pinned", "{pinned}");
-    assert!(tool_names(&mut client)?.contains(&"nexteda_eda_jlceda__jlceda_probe".to_owned()));
-
-    let t0 = Instant::now();
-    let probe = client.call_tool("nexteda_eda_jlceda__jlceda_probe", json!({}))?;
-    eprintln!(
-        "jlceda_probe through the host: {:.2} s",
-        t0.elapsed().as_secs_f64()
-    );
-    assert_ne!(probe["isError"], true, "{probe}");
-    let status = probe["structuredContent"]["compatibility"]["status"].clone();
-    eprintln!(
-        "build {} compatibility {status}",
-        probe["structuredContent"]["build"]
-    );
-    assert!(
-        ["exact_match", "compatible_with_warning"].contains(&status.as_str().unwrap_or_default()),
-        "{probe}"
-    );
-    client.shutdown()
-}
-
 /// The whole route an edit takes through the host: take a workcopy, read, edit, have the plugin
 /// close and reopen it to read back, and let the host promote it. `NEXTEDA_EDA_PROJECT` names a
 /// project folder with one schematic page; a copy in a temporary project is used and removed.
 #[test]
-#[ignore = "requires the official JLCEDA desktop CLI, a built nexteda-eda-jlceda and NEXTEDA_EDA_PROJECT"]
+#[ignore = "requires the official JLCEDA desktop CLI and NEXTEDA_EDA_PROJECT"]
 fn live_an_edit_is_read_back_and_promoted_through_the_host() -> Result<()> {
     let source = std::path::PathBuf::from(
         std::env::var_os("NEXTEDA_EDA_PROJECT").context("set NEXTEDA_EDA_PROJECT")?,
@@ -2068,7 +2022,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 /// The chain an Agent runs: export from JLCEDA, then hand the links it got back to the review.
 /// `NEXTEDA_EDA_PROJECT` names a project folder (the one holding the `.eprj3`); a copy is used.
 #[test]
-#[ignore = "requires the official JLCEDA desktop CLI, a built nexteda-eda-jlceda and NEXTEDA_EDA_PROJECT"]
+#[ignore = "requires the official JLCEDA desktop CLI and NEXTEDA_EDA_PROJECT"]
 fn live_an_export_feeds_the_review_through_the_host() -> Result<()> {
     let source = std::path::PathBuf::from(
         std::env::var_os("NEXTEDA_EDA_PROJECT").context("set NEXTEDA_EDA_PROJECT")?,

@@ -141,12 +141,12 @@ fn a_program_runs_in_the_call_folder_and_says_how_it_ended() {
         (&Value::Null, &json!(3))
     );
 
-    let end = call.ask(json!({ "program": "tool", "args": ["bytes", "3000000"] }));
+    let end = call.ask(json!({ "program": "tool", "args": ["bytes", "17000000"] }));
     let end = end.unwrap();
     assert_eq!((&end["exitCode"], &end["cut"]), (&json!(0), &json!(true)));
     assert_eq!(
         end["stdout"].as_str().unwrap().chars().count(),
-        2 * 1024 * 1024
+        16 * 1024 * 1024
     );
 
     for (want, says) in [
@@ -217,6 +217,51 @@ fn whatever_a_program_started_ends_with_it() {
     assert!(began.elapsed() < Duration::from_secs(5));
     stopped(&file("call"));
     stopped(&file("too"));
+}
+
+/// A service, or a window the user works in, that the manifest says stays.
+#[test]
+fn what_a_program_is_known_to_leave_running_goes_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    put(&bin, "probe");
+    let run = tmp.path().join("run");
+    fs::create_dir(&run).unwrap();
+    let programs = json!({ "tool": ["probe"], "other": ["probe"] });
+    let scope = json!({ "programs": programs, "leavesRunning": ["tool"] });
+    let file = |name: &str| tmp.path().join(name);
+    let ask = |program: &str, mode: &str, name: &str| json!({ "program": program, "args": [mode, file(name)], "timeoutSecs": 1 });
+    let goes_on = |name: &str| {
+        let before = beats(&file(name));
+        wait_until(|| beats(&file(name)) > before);
+    };
+
+    let mut call = Call::new(&run, &scope, &[&bin]);
+    assert_eq!(
+        call.ask(ask("tool", "leave", "service")).unwrap()["exitCode"],
+        0
+    );
+    let late = call.ask(ask("tool", "keep", "late")).unwrap();
+    assert_eq!(late["timedOut"], true, "it has a time limit all the same");
+    call.ask(ask("other", "leave", "other")).unwrap();
+    // It keeps no hold of the call's folder.
+    let said = call
+        .ask(json!({ "program": "tool", "args": ["say"] }))
+        .unwrap();
+    let at = PathBuf::from(said["stderr"].as_str().unwrap().trim_end());
+    assert_eq!(at.canonicalize().unwrap(), bin.canonicalize().unwrap());
+    // One that still runs when the call ends is ended, and only it.
+    call.send(json!({ "program": "tool", "args": ["beat", file("itself")] }));
+    call.send(json!({ "program": "tool", "args": ["keep", file("its")] }));
+    wait_until(|| beats(&file("itself")) > 0 && beats(&file("its")) > 0);
+    call.over();
+    stopped(&file("itself"));
+    stopped(&file("other"));
+    for name in ["service", "late", "its"] {
+        goes_on(name);
+        fs::write(file(name).with_extension("stop"), "").unwrap();
+    }
+    fs::remove_dir(&run).unwrap();
 }
 
 #[test]

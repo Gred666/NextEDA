@@ -1,6 +1,8 @@
 //! Programs on the user's computer for plugins (#579). No plugin starts one itself. During a tool
 //! call it may ask the host to run one its manifest names, in the call's run directory. The host
-//! passes that on to `nexteda-run`, which finds the program, runs it and ends it with the call.
+//! passes that on to `nexteda-run`, which finds the program, runs it and ends it with the call,
+//! together with whatever it started; one that the manifest says leaves something running starts in
+//! its own folder, and only it is ended.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -51,6 +53,9 @@ pub fn programs_problem(programs: &Programs) -> Option<&'static str> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProgramScope {
     pub programs: Programs,
+    /// What these start goes on after the call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leaves_running: Vec<String>,
     /// Where the user said a program is. It is looked for nowhere else then.
     #[serde(default)]
     pub at: BTreeMap<String, PathBuf>,

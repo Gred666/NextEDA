@@ -86,7 +86,7 @@ impl PartQuery {
     }
 }
 
-impl Adapter {
+impl Adapter<'_> {
     /// Look parts up in the system part library, at most `limit` listed per query.
     pub fn search_parts(&mut self, queries: &[PartQuery], limit: usize) -> Result<Value> {
         self.require(&[Capability::PartSearch])?;

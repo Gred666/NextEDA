@@ -1,20 +1,18 @@
 use crate::ApiDrift;
 use crate::capability::{Capability, CapabilityState};
-use crate::drift::Answers;
+use crate::drift::Scan;
+use crate::session::Lease;
 use crate::types::{AdapterError, AdapterFailure, AdapterOperation};
 use anyhow::{Context, Result, bail, ensure};
+use nexteda_plugin_sdk::programs::{ProgramEnd, ProgramWant};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeMap;
-use std::env;
-use std::fs::File;
-use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
-use tempfile::TempDir;
-use wait_timeout::ChildExt;
+use std::time::Duration;
 
+/// What the manifest calls the editor's command line.
+const PROGRAM: &str = "lceda-pro";
 pub(crate) const NORMAL: Duration = Duration::from_secs(30);
 pub(crate) const TESTED: &str = "4.1.123.e61f456f";
 const MIN_COMPAT_SEMVER: [u32; 3] = [4, 1, 123];
@@ -32,47 +30,24 @@ pub enum CompatibilityStatus {
     },
 }
 
-/// Static API comparison of one CLI executable, keyed by its path and `--help` header.
-#[derive(Debug, Clone)]
-pub(crate) struct DriftCacheEntry {
-    key: (PathBuf, String),
-    /// Absent until a comparison of this build finishes.
-    drift: Option<ApiDrift>,
-    answers: Answers,
-}
+/// Has the host run programs, all of them at once.
+pub type Programs<'a> = dyn FnMut(&[ProgramWant]) -> Vec<Result<ProgramEnd, String>> + 'a;
 
-/// Official JLCEDA Pro CLI adapter.
-/// Runtime temp state is ephemeral: Rust `nexteda-host` is the single owner of workspace locks,
-/// `.nexteda/workcopy/` and audit logs.
-pub struct Adapter {
-    pub(crate) state: PathBuf,
-    _ephemeral_state: Option<TempDir>,
-    pub(crate) executable: PathBuf,
-    journal: Option<File>,
+/// One tool call's connection to the official JLCEDA Pro command line, which the host runs.
+pub struct Adapter<'a> {
+    programs: &'a mut Programs<'a>,
+    /// The call's own folder, for the files its answer names and the scripts the editor is given.
+    pub(crate) run_dir: PathBuf,
+    /// The plugin's own from call to call: the comparison of a newer build's API, open sessions.
+    pub(crate) data_dir: PathBuf,
     pub(crate) build: String,
     pub(crate) endpoint: String,
     compatibility: CompatibilityStatus,
-    /// A session kept open between calls (MCP server only, see `warm`).
-    pub(crate) warm: Option<crate::warm::Warm>,
-    /// Non-writing steps share one session (MCP server only, see `warm`).
-    pub(crate) reuse_sessions: bool,
-}
-
-fn discover(explicit: Option<&Path>) -> Result<PathBuf> {
-    if let Some(file) = explicit {
-        ensure!(
-            file.is_absolute() && file.is_file(),
-            "expected an absolute CLI executable path"
-        );
-        return Ok(file.canonicalize()?);
-    }
-    let mut found = crate::detect::find(env::consts::OS, |name| env::var_os(name), Path::new("/"))?;
-    ensure!(
-        found.len() == 1,
-        "found {} official CLI candidates; configure the absolute executable path",
-        found.len()
-    );
-    Ok(found.pop_first().unwrap())
+    /// This call compared the API of a new build, which takes most of the runs a call may ask for.
+    pub(crate) compared_now: bool,
+    /// The session that the call's steps share until it writes.
+    pub(crate) shared: Option<(Lease, PathBuf)>,
+    pub(crate) share_sessions: bool,
 }
 
 pub(crate) fn parse_semver(build: &str) -> Result<[u32; 3]> {
@@ -106,19 +81,6 @@ pub(crate) fn parse_semver(build: &str) -> Result<[u32; 3]> {
 pub(crate) fn editor_semver(build: &str) -> Result<String> {
     let [major, minor, patch] = parse_semver(build)?;
     Ok(format!("{major}.{minor}.{patch}"))
-}
-
-/// Match an editor runtime version against a verified CLI build string.
-/// Accepts either exact `cli_build` (e.g. `4.1.123.e61f456f`) or its exact 3-part semver
-/// (`4.1.123`), never a truncated prefix such as `4.1.12` or `4.1`.
-pub(crate) fn runtime_version_matches(cli_build: &str, editor_ver: &str) -> bool {
-    if editor_ver.is_empty() {
-        return false;
-    }
-    if editor_ver == cli_build {
-        return true;
-    }
-    editor_semver(cli_build).is_ok_and(|semver| editor_ver == semver)
 }
 
 fn version(help: &str) -> Result<&str> {
@@ -180,11 +142,7 @@ pub(crate) fn port_failure(
         }
         None => stage.to_owned(),
     };
-    AdapterFailure {
-        operation,
-        project: None,
-        message,
-    }
+    AdapterFailure { operation, message }
 }
 
 pub(crate) fn read_failure(operation: AdapterOperation, error: anyhow::Error) -> anyhow::Error {
@@ -192,15 +150,24 @@ pub(crate) fn read_failure(operation: AdapterOperation, error: anyhow::Error) ->
     error.context(AdapterError::Failed(cause))
 }
 
+/// 4.1.148 opens no project without an account.
+const SIGNED_OUT: &str =
+    "嘉立创EDA 没有登录账号，这一步做不了。请打开嘉立创EDA 登录，开着它再试一次";
+
 fn decode(code: Option<i32>, stdout: &str, stderr: &str) -> Result<Value> {
     let body: Value = serde_json::from_str(stdout)
         .with_context(|| format!("invalid CLI JSON (exit {code:?}): {stderr}"))?;
     if code != Some(0) || body["ok"] != true {
         let error = &body["error"];
+        let signed_out = (error["message"].as_str()).is_some_and(|said| said.contains("尚未登录"));
         return Err(CliRejection {
             code: token(&error["code"]).unwrap_or_else(|| "UNKNOWN".into()),
             execution_state: token(&error["cause"]["executionState"]),
-            detail: format!("CLI exit {code:?}: {error} {stderr}"),
+            detail: if signed_out {
+                SIGNED_OUT.to_owned()
+            } else {
+                format!("CLI exit {code:?}: {error} {stderr}")
+            },
         }
         .into());
     }
@@ -209,208 +176,112 @@ fn decode(code: Option<i32>, stdout: &str, stderr: &str) -> Result<Value> {
         .context("CLI success envelope missing value")
 }
 
-impl Adapter {
-    pub(crate) fn cli_header(&mut self) -> Result<String> {
-        header_of(self.raw(&["--help"], NORMAL)?)
-    }
-
-    /// Compare static method declarations, even for an unvalidated build. Never open a project.
-    pub fn inspect_api_ephemeral(executable: Option<&Path>) -> Result<crate::ApiDrift> {
-        let (mut cli, header) = Self::open_cli_ephemeral(executable)?;
-        cli.api_drift(header, false, &mut Answers::default())
-    }
-
-    /// `inspect_api`, writing every CLI call to `journal` for a test to read.
-    #[doc(hidden)]
-    pub fn inspect_api_journaled(
-        executable: Option<&Path>,
-        journal: File,
-    ) -> Result<crate::ApiDrift> {
-        let (mut cli, header) = Self::header_from(executable, Some(journal))?;
-        cli.api_drift(header, false, &mut Answers::default())
-    }
-
-    fn open_cli_ephemeral(executable: Option<&Path>) -> Result<(Self, String)> {
-        Self::header_from(executable, None)
-    }
-
-    fn header_from(executable: Option<&Path>, journal: Option<File>) -> Result<(Self, String)> {
-        let mut cli = Self::ephemeral(executable)?;
-        cli.journal = journal;
-        let header = cli.cli_header()?;
-        cli.build = version(&header)?.to_owned();
-        Ok((cli, header))
-    }
-
-    /// An adapter on scratch state that has not run anything yet.
-    fn ephemeral(executable: Option<&Path>) -> Result<Self> {
-        let executable = discover(executable)?;
-        let temp = tempfile::Builder::new()
-            .prefix("nexteda-jlceda-mcp-")
-            .tempdir()?;
-        let state = temp.path().canonicalize()?;
-        Ok(Self {
-            state,
-            _ephemeral_state: Some(temp),
-            executable,
-            journal: None,
+impl<'a> Adapter<'a> {
+    pub(crate) fn new(programs: &'a mut Programs<'a>, run_dir: &Path, data_dir: &Path) -> Self {
+        Self {
+            programs,
+            run_dir: run_dir.to_owned(),
+            data_dir: data_dir.to_owned(),
             build: String::new(),
             endpoint: String::new(),
             compatibility: CompatibilityStatus::ExactMatch {
                 build: String::new(),
             },
-            warm: None,
-            reuse_sessions: false,
-        })
-    }
-
-    /// Enough of a connection to list and close sessions: no editor probe or API comparison.
-    pub(crate) fn for_cleanup(executable: Option<&Path>) -> Result<Self> {
-        Ok(Self::open_cli_ephemeral(executable)?.0)
-    }
-
-    /// Connect for one host-managed tool call, on scratch state: the project keeps no lock or
-    /// journal of ours.
-    pub fn connect_ephemeral(executable: Option<&Path>) -> Result<Self> {
-        Self::connect_ephemeral_cached(executable, &mut None)
-    }
-
-    /// `connect_ephemeral`, writing every CLI call and adapter event to `journal` so a test can
-    /// see what ran. The plugin keeps no journal: the host owns the audit log.
-    #[doc(hidden)]
-    pub fn connect_journaled(executable: Option<&Path>, journal: File) -> Result<Self> {
-        Self::connect_with(executable, &mut None, Some(journal))
-    }
-
-    /// Like `connect_ephemeral`, but reuses the static API comparison of a newer build while the
-    /// same executable reports the same header: the full scan takes about a minute per connect.
-    pub(crate) fn connect_ephemeral_cached(
-        executable: Option<&Path>,
-        drift_cache: &mut Option<DriftCacheEntry>,
-    ) -> Result<Self> {
-        Self::connect_with(executable, drift_cache, None)
-    }
-
-    fn connect_with(
-        executable: Option<&Path>,
-        drift_cache: &mut Option<DriftCacheEntry>,
-        journal: Option<File>,
-    ) -> Result<Self> {
-        let mut cli = Self::ephemeral(executable)?;
-        cli.journal = journal;
-        // Every tool call connects. A CLI process takes about 2 s to start and these only read,
-        // so they run at once. An executable this process has not accepted yet is asked for its
-        // version alone first: a build that will be refused is asked nothing else.
-        let this = identity(&cli.executable)?;
-        let known = accepted().as_ref() == Some(&this);
-        let (header, mode, doctor) = if known {
-            let [help, mode, doctor] = cli.together([&["--help"], MODE, DOCTOR], NORMAL);
-            let header = header_of(help?)?;
-            cli.build = version(&header)?.to_owned();
-            accept_build(&cli.build)?;
-            (header, mode, doctor)
-        } else {
-            let header = cli.cli_header()?;
-            cli.build = version(&header)?.to_owned();
-            accept_build(&cli.build)?;
-            *accepted() = Some(this);
-            let [mode, doctor] = cli.together([MODE, DOCTOR], NORMAL);
-            (header, mode, doctor)
-        };
-        let asked = [mode, doctor]
-            .map(|output| output.and_then(|(code, out, err)| decode(code, &out, &err)));
-        Self::finish_connect(cli, header, drift_cache, Some(asked))
-    }
-
-    fn finish_connect(
-        mut cli: Self,
-        header: String,
-        drift_cache: &mut Option<DriftCacheEntry>,
-        // `mode query` and `doctor` answers already in hand.
-        mut asked: Option<[Result<Value>; 2]>,
-    ) -> Result<Self> {
-        if cli.build == TESTED {
-            cli.compatibility = CompatibilityStatus::ExactMatch {
-                build: cli.build.clone(),
-            };
-        } else {
-            accept_build(&cli.build)?;
-            let refusal = format!(
-                "CLI {} has breaking API drift against reviewed baseline {TESTED}",
-                cli.build
-            );
-            let key = (cli.executable.clone(), header);
-            if drift_cache.as_ref().is_none_or(|entry| entry.key != key) {
-                *drift_cache = Some(DriftCacheEntry {
-                    key: key.clone(),
-                    drift: None,
-                    answers: Answers::default(),
-                });
-            }
-            let entry = drift_cache.as_mut().context("missing drift cache")?;
-            let drift = match &entry.drift {
-                Some(drift) => drift.clone(),
-                None => {
-                    // A comparison takes long enough for the service to change under it.
-                    asked = None;
-                    let drift = cli.api_drift(key.1, false, &mut entry.answers);
-                    let drift = drift.with_context(|| {
-                        format!(
-                            "could not compare the API of CLI {} with the reviewed {TESTED}, \
-                             so nothing was run; try again, it goes on from the {} queries \
-                             already answered",
-                            cli.build,
-                            entry.answers.len()
-                        )
-                    })?;
-                    entry.drift = Some(drift.clone());
-                    drift
-                }
-            };
-            // Every project tool runs the core scripts; any other capability can be refused alone.
-            if let CapabilityState::Degraded { reasons } = drift.state_of(Capability::CoreSession) {
-                bail!("{refusal} in core_session: {}", reasons.join("; "));
-            }
-            let degraded: Vec<_> = drift
-                .capabilities()
-                .into_iter()
-                .filter(|(_, state)| *state != CapabilityState::Available)
-                .map(|(cap, _)| cap)
-                .collect();
-            cli.record(json!({
-                "event": "compatWarning",
-                "build": cli.build,
-                "baseline": TESTED,
-                "addedCount": drift.added.len(),
-                "degraded": degraded,
-            }))?;
-            cli.compatibility = CompatibilityStatus::CompatibleWithWarning {
-                build: cli.build.clone(),
-                baseline: TESTED.to_owned(),
-                drift,
-            };
+            compared_now: false,
+            shared: None,
+            share_sessions: true,
         }
-        cli.endpoint = match asked {
-            Some([mode, doctor]) => {
-                let (mode, doctor) = (mode?, doctor?);
-                // `mode query` starts a service that is not running, and a `doctor` beside it
-                // may have looked too early: then ask again, one after the other.
-                if doctor["connected"] == true {
-                    cli.endpoint_from(&mode, &doctor)?
-                } else {
-                    cli.checked_endpoint()?
-                }
-            }
-            None => cli.checked_endpoint()?,
+    }
+
+    /// Compare static method declarations, even for an unvalidated build. Never open a project.
+    pub fn inspect_api(
+        programs: &'a mut Programs<'a>,
+        run_dir: &Path,
+        data_dir: &Path,
+    ) -> Result<ApiDrift> {
+        let mut cli = Self::new(programs, run_dir, data_dir);
+        let header = cli.header()?;
+        cli.build = version(&header)?.to_owned();
+        cli.api_drift(&mut Scan::of(&header))
+    }
+
+    /// Connect for one tool call. A CLI process takes about 2 s to start and these only read, so
+    /// they run at once. A client this computer has not used yet is asked for its version alone
+    /// first: a build that will be refused is asked nothing else.
+    pub fn connect(
+        programs: &'a mut Programs<'a>,
+        run_dir: &Path,
+        data_dir: &Path,
+    ) -> Result<Self> {
+        let mut cli = Self::new(programs, run_dir, data_dir);
+        let known = data_dir.join("client.txt");
+        let (header, asked) = if known.is_file() {
+            let [help, mode, doctor] = cli.together([&["--help"], MODE, DOCTOR]);
+            let header = header_of(help)?;
+            cli.accept(&header)?;
+            (header, [mode, doctor])
+        } else {
+            let header = cli.header()?;
+            cli.accept(&header)?;
+            std::fs::write(&known, &header).context("keep which client was accepted")?;
+            (header, cli.together([MODE, DOCTOR]))
         };
+        let [mut mode, mut doctor] = asked.map(|end| end.and_then(decoded));
+        if cli.build != TESTED {
+            cli.judge(&header)?;
+        }
+        // `mode query` starts a service that is not running, and a `doctor` beside it may have
+        // looked too early: then ask again, one after the other.
+        if doctor.as_ref().is_ok_and(|d| d["connected"] != true) {
+            mode = cli.command(MODE, NORMAL);
+            doctor = cli.command(DOCTOR, NORMAL);
+        }
+        cli.endpoint = cli.endpoint_from(&mode?, &doctor?)?;
         cli.close_orphans()?;
         Ok(cli)
     }
 
-    fn checked_endpoint(&mut self) -> Result<String> {
-        let mode = self.command(MODE, NORMAL)?;
-        let doctor = self.command(DOCTOR, NORMAL)?;
-        self.endpoint_from(&mode, &doctor)
+    fn accept(&mut self, header: &str) -> Result<()> {
+        self.build = version(header)?.to_owned();
+        accept_build(&self.build)?;
+        self.compatibility = CompatibilityStatus::ExactMatch {
+            build: self.build.clone(),
+        };
+        Ok(())
+    }
+
+    /// Which capabilities a build newer than the reviewed one has.
+    fn judge(&mut self, header: &str) -> Result<()> {
+        let mut scan = Scan::kept(&self.data_dir, header);
+        let drift = match scan.drift.clone() {
+            Some(drift) => drift,
+            None => {
+                self.compared_now = true;
+                self.api_drift(&mut scan).with_context(|| {
+                    format!(
+                        "could not compare the API of CLI {} with the reviewed {TESTED}, so nothing \
+                         was run; try again, it goes on from the {} queries already answered",
+                        self.build,
+                        scan.answered()
+                    )
+                })?
+            }
+        };
+        // Every project tool runs the core scripts; any other capability can be refused alone.
+        if let CapabilityState::Degraded { reasons } = drift.state_of(Capability::CoreSession) {
+            bail!(
+                "CLI {} has breaking API drift against reviewed baseline {TESTED} in \
+                 core_session: {}",
+                self.build,
+                reasons.join("; ")
+            );
+        }
+        self.compatibility = CompatibilityStatus::CompatibleWithWarning {
+            build: self.build.clone(),
+            baseline: TESTED.to_owned(),
+            drift,
+        };
+        Ok(())
     }
 
     fn endpoint_from(&self, mode: &Value, doctor: &Value) -> Result<String> {
@@ -418,12 +289,6 @@ impl Adapter {
             mode["mode"] == "HALF_OFFLINE",
             "expected HALF_OFFLINE mode, got {mode}"
         );
-        if doctor["connected"] == true {
-            ensure!(
-                doctor["versionMatch"] == true && doctor["bridgeVersion"] == self.build,
-                "CLI/service build mismatch"
-            );
-        }
         ensure!(
             doctor["connected"] == true
                 && doctor["versionMatch"] == true
@@ -435,21 +300,6 @@ impl Adapter {
             .filter(|s| !s.is_empty())
             .context("missing endpoint")?
             .to_owned())
-    }
-
-    pub fn confirm_runtime(&mut self) -> Result<()> {
-        let (rc, help, err) = self.raw(&["--help"], NORMAL)?;
-        ensure!(rc == Some(0), "CLI help failed: {err}");
-        ensure!(
-            help.trim_start().starts_with("JLCEDA Pro ") && version(&help)? == self.build,
-            "probe requires JLCEDA Pro {}",
-            self.build
-        );
-        ensure!(
-            self.checked_endpoint()? == self.endpoint,
-            "client endpoint changed; reconnect before probing"
-        );
-        Ok(())
     }
 
     pub fn build(&self) -> &str {
@@ -475,8 +325,7 @@ impl Adapter {
         }
     }
 
-    /// Refuse before any session opens or any edit is journaled, so a refusal is never mistaken
-    /// for an edit of unknown outcome.
+    /// Refused before any session opens: that takes a while, and the refusal is known already.
     pub(crate) fn require(&self, needed: &[Capability]) -> Result<()> {
         let CompatibilityStatus::CompatibleWithWarning { drift, .. } = &self.compatibility else {
             return Ok(());
@@ -485,7 +334,6 @@ impl Adapter {
             if let CapabilityState::Degraded { reasons } = drift.state_of(cap) {
                 return Err(AdapterError::Unsupported(AdapterFailure {
                     operation: cap.operation(),
-                    project: None,
                     message: format!(
                         "{cap} is degraded on CLI {}: {}",
                         self.build,
@@ -498,99 +346,56 @@ impl Adapter {
         Ok(())
     }
 
-    /// The official CLI without a console window; arguments are added by the caller.
-    pub(crate) fn cli_command(&self) -> Command {
-        let mut command = Command::new(&self.executable);
-        hide_console(&mut command);
-        command
+    pub(crate) fn header(&mut self) -> Result<String> {
+        let [help] = self.together([&["--help"]]);
+        header_of(help)
     }
 
-    pub(crate) fn record(&mut self, event: Value) -> Result<()> {
-        if let Some(journal) = self.journal.as_mut() {
-            serde_json::to_writer(&mut *journal, &event)?;
-            journal.write_all(b"\n")?;
-            journal.sync_data()?;
-        }
-        Ok(())
-    }
-
-    fn raw(&mut self, args: &[&str], budget: Duration) -> Result<Output> {
-        let running = self.start(args)?;
-        self.finish(running, budget)
-    }
-
-    /// Run several commands at once. Every one that started is waited for, whatever the others did.
-    fn together<const N: usize>(
-        &mut self,
-        calls: [&[&str]; N],
-        budget: Duration,
-    ) -> [Result<Output>; N] {
-        calls
-            .map(|args| self.start(args))
-            .map(|running| running.and_then(|running| self.finish(running, budget)))
-    }
-
-    fn start(&mut self, args: &[&str]) -> Result<Running> {
-        self.record(json!({"event":"start","templateVersion":1,"build":self.build,"argv":args}))?;
-        let out = tempfile::tempfile()?;
-        let err = tempfile::tempfile()?;
-        let start = Instant::now();
-        let mut command = self.cli_command();
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(out.try_clone()?)
-            .stderr(err.try_clone()?);
-        let child = command.spawn().context("start official EDA CLI")?;
-        Ok(Running {
-            args: args.iter().map(|a| (*a).to_owned()).collect(),
-            child,
-            out,
-            err,
-            start,
+    /// Run several commands at once, each for at most [`NORMAL`].
+    fn together<const N: usize>(&mut self, calls: [&[&str]; N]) -> [Result<ProgramEnd>; N] {
+        let mut ends = self.run(&calls.map(|args| (args, NORMAL))).into_iter();
+        [(); N].map(|()| {
+            ends.next()
+                .unwrap_or_else(|| bail!("the host left out an answer"))
         })
     }
 
-    fn finish(&mut self, running: Running, budget: Duration) -> Result<Output> {
-        let Running {
-            args,
-            mut child,
-            mut out,
-            mut err,
-            start,
-        } = running;
-        let status = child.wait_timeout(budget.saturating_sub(start.elapsed()))?;
-        if status.is_none() {
-            // The editor can continue a timed-out invocation after the short-lived CLI exits.
-            let _ = child.kill();
-            child.wait()?;
-        }
-        out.rewind()?;
-        err.rewind()?;
-        let mut stdout = String::new();
-        let mut stderr = String::new();
-        out.read_to_string(&mut stdout)?;
-        err.read_to_string(&mut stderr)?;
-        let code = status.and_then(|s| s.code());
-        self.record(json!({"event":"finish","argv":args,"elapsedMs":start.elapsed().as_millis(),"exit":code,"stdout":stdout,"stderr":stderr,"timeout":status.is_none()}))?;
-        if status.is_none() {
-            bail!(
-                "CLI exceeded {budget:?}; operation outcome unknown; inspect isolated project before retry"
+    fn run(&mut self, calls: &[(&[&str], Duration)]) -> Vec<Result<ProgramEnd>> {
+        let want = calls.iter().map(|(args, budget)| ProgramWant {
+            program: PROGRAM.to_owned(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            timeout_secs: Some(budget.as_secs().max(1)),
+        });
+        let ends = (self.programs)(&want.collect::<Vec<_>>());
+        let ends = ends.into_iter().zip(calls);
+        ends.map(|(end, (args, budget))| {
+            let end = end.map_err(anyhow::Error::msg)?;
+            // The editor can go on with what was asked after the CLI that asked it was ended.
+            ensure!(
+                !end.timed_out,
+                "{} took longer than {budget:?}",
+                args.first().unwrap_or(&"the CLI")
             );
-        }
-        Ok((code, stdout, stderr))
+            ensure!(!end.cut, "the CLI's answer is too long");
+            Ok(end)
+        })
+        .collect()
     }
 
     pub(crate) fn command(&mut self, args: &[&str], budget: Duration) -> Result<Value> {
-        let result = self
-            .raw(args, budget)
-            .and_then(|(code, out, err)| decode(code, &out, &err));
-        if args.starts_with(&["doc", "api"]) {
-            result.map_err(|e| read_failure(AdapterOperation::Probe, e))
-        } else {
-            result
-        }
+        self.commands(&[args], budget).remove(0)
     }
+
+    /// Several at once.
+    pub(crate) fn commands(&mut self, all: &[&[&str]], budget: Duration) -> Vec<Result<Value>> {
+        let calls: Vec<_> = all.iter().map(|args| (*args, budget)).collect();
+        let ends = self.run(&calls).into_iter();
+        ends.map(|end| end.and_then(decoded)).collect()
+    }
+}
+
+fn decoded(end: ProgramEnd) -> Result<Value> {
+    decode(end.exit_code, &end.stdout, &end.stderr)
 }
 
 /// Refuse a build no comparison with the reviewed one could make usable.
@@ -612,61 +417,21 @@ fn accept_build(build: &str) -> Result<()> {
     Ok(())
 }
 
-/// Path, size and modification time of the executable whose version this process last accepted.
-type Identity = (PathBuf, u64, std::time::SystemTime);
-
-fn identity(executable: &Path) -> Result<Identity> {
-    let meta = std::fs::metadata(executable)
-        .with_context(|| format!("inspect {}", executable.display()))?;
-    Ok((executable.to_owned(), meta.len(), meta.modified()?))
-}
-
-fn accepted() -> std::sync::MutexGuard<'static, Option<Identity>> {
-    static ACCEPTED: std::sync::Mutex<Option<Identity>> = std::sync::Mutex::new(None);
-    // The value is replaced whole, so a panic elsewhere cannot leave it half written.
-    ACCEPTED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 const MODE: &[&str] = &["mode", "query"];
 const DOCTOR: &[&str] = &["doctor"];
 
-/// Exit code, stdout and stderr of one CLI process.
-type Output = (Option<i32>, String, String);
-
-struct Running {
-    args: Vec<String>,
-    child: std::process::Child,
-    out: File,
-    err: File,
-    start: Instant,
+fn header_of(end: Result<ProgramEnd>) -> Result<String> {
+    let end = end?;
+    ensure!(end.exit_code == Some(0), "CLI help failed: {}", end.stderr);
+    let header = end.stdout.trim_start().lines().next();
+    Ok(header.context("empty CLI header")?.trim().to_owned())
 }
-
-fn header_of((rc, help, err): Output) -> Result<String> {
-    ensure!(rc == Some(0), "CLI help failed: {err}");
-    Ok(help
-        .trim_start()
-        .lines()
-        .next()
-        .context("empty CLI header")?
-        .trim()
-        .to_owned())
-}
-
-#[cfg(windows)]
-fn hide_console(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-}
-
-#[cfg(not(windows))]
-fn hide_console(_: &mut Command) {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use serde_json::json;
+
     #[test]
     fn version_is_numeric_and_requires_official_header() {
         assert!(version("JLCEDA Pro 4.1.99.x").is_err());
@@ -705,40 +470,20 @@ mod tests {
     }
 
     #[test]
-    fn runtime_version_matches_enforces_exact_or_semver_boundary() {
-        assert!(runtime_version_matches("4.1.123.e61f456f", "4.1.123"));
-        assert!(runtime_version_matches(
-            "4.1.123.e61f456f",
-            "4.1.123.e61f456f"
-        ));
-        assert!(runtime_version_matches("4.1.124.compat01", "4.1.124"));
-        for bad in [
-            "",
-            "4",
-            "4.1",
-            "4.1.1",
-            "4.1.12",
-            "4.1.123.",
-            "4.1.123.e61f",
-            "4.1.123.other",
-            "4.1.124",
-            "04.1.123",
-        ] {
-            assert!(
-                !runtime_version_matches("4.1.123.e61f456f", bad),
-                "unexpected match for {bad:?}"
-            );
-        }
-    }
-    #[test]
     fn require_process_and_envelope_success() {
         assert!(decode(Some(1), r#"{"ok":true,"value":1}"#, "").is_err());
-        assert!(decode(Some(0), r#"{"ok":false,"error":{"code":"FAIL"}}"#, "").is_err());
+        assert!(decode(Some(0), r#"{"ok":false,"value":1}"#, "").is_err());
         assert!(decode(Some(0), r#"{"ok":true}"#, "").is_err());
         assert_eq!(
             decode(Some(0), r#"{"ok":true,"value":false}"#, "").unwrap(),
             false
         );
+    }
+    #[test]
+    fn an_editor_without_an_account_says_what_to_do() {
+        let body = r#"{"ok":false,"error":{"cause":{"name":"Error"},"code":"EXECUTION_ERROR","message":"尚未登录，请登录后再试"}}"#;
+        let error = decode(Some(1), body, "EXECUTION_ERROR").unwrap_err();
+        assert_eq!(format!("{error:#}"), SIGNED_OUT);
     }
     #[test]
     fn reject_by_operation_not_by_exit_status_or_error_text() {
@@ -758,74 +503,46 @@ mod tests {
                     .context("session cleanup also failed")
             };
             let read = read_failure(AdapterOperation::Probe, decode_error());
-            let edit = crate::actions::uncertain(decode_error());
-            assert!(matches!(
-                read.downcast_ref::<AdapterError>(),
-                Some(AdapterError::Failed(_))
-            ));
-            let Some(AdapterError::OutcomeUnknown(f)) = edit.downcast_ref::<AdapterError>() else {
-                panic!("{edit:#}")
+            let Some(AdapterError::Failed(f)) = read.downcast_ref::<AdapterError>() else {
+                panic!("{read:#}")
             };
-            assert_eq!(f.operation, AdapterOperation::Apply);
+            assert_eq!(f.operation, AdapterOperation::Probe);
             assert!(f.message.contains(code) && f.message.contains("UNKNOWN_OR_STILL_RUNNING"));
             assert!(!f.message.contains("private"));
-            assert!(format!("{edit:#}").contains("private local path"));
+            assert!(format!("{read:#}").contains("private local path"));
+        }
+    }
+
+    /// What the host answers to a program that prints `out`.
+    fn end(out: &str) -> ProgramEnd {
+        ProgramEnd {
+            exit_code: Some(0),
+            stdout: out.to_owned(),
+            ..Default::default()
         }
     }
 
     #[test]
-    fn malformed_write_response_does_not_claim_a_clean_failure() {
-        for (rc, text) in [
-            (Some(0), "{"),
-            (Some(0), r#"{"ok":true}"#),
-            (
-                Some(1),
-                r#"{"ok":false,"error":{"code":"private/path","cause":{"executionState":"private/path"}}}"#,
-            ),
-        ] {
-            let e = crate::actions::uncertain(decode(rc, text, "").unwrap_err());
-            assert!(
-                matches!(e.downcast_ref::<AdapterError>(), Some(AdapterError::OutcomeUnknown(f)) if !f.message.contains("private"))
-            );
-        }
-    }
-
-    #[test]
-    fn timeout_is_recorded_as_unknown() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("transactions");
-        let mut adapter = Adapter {
-            state: dir.path().into(),
-            _ephemeral_state: None,
-            executable: env::current_exe().unwrap(),
-            journal: Some(File::create(&path).unwrap()),
-            build: String::new(),
-            endpoint: String::new(),
-            compatibility: CompatibilityStatus::ExactMatch {
-                build: String::new(),
-            },
-            warm: None,
-            reuse_sessions: false,
+    fn an_answer_that_is_late_short_or_missing_is_an_error() {
+        let late = ProgramEnd {
+            timed_out: true,
+            exit_code: None,
+            ..end("")
         };
-        let result = adapter.raw(
-            &["--ignored", "--exact", "process::tests::slow_fixture"],
-            Duration::from_millis(50),
-        );
-        let error = result.unwrap_err();
-        assert!(error.to_string().contains("outcome unknown"));
-        assert!(
-            matches!(crate::actions::uncertain(error).downcast_ref::<AdapterError>(),
-            Some(AdapterError::OutcomeUnknown(f)) if f.operation == AdapterOperation::Apply)
-        );
-        assert!(
-            fs::read_to_string(path)
-                .unwrap()
-                .contains(r#""timeout":true"#)
-        );
-    }
-    #[test]
-    #[ignore = "used as a timeout subprocess"]
-    fn slow_fixture() {
-        std::thread::sleep(Duration::from_secs(3));
+        let short = ProgramEnd {
+            cut: true,
+            ..end(r#"{"ok":true,"value":1}"#)
+        };
+        for (answer, says) in [
+            (Ok(late), "longer than"),
+            (Ok(short), "too long"),
+            (Err("not on this computer".to_owned()), "not on this"),
+        ] {
+            let mut programs = |_: &[ProgramWant]| vec![answer.clone()];
+            let here = Path::new(".");
+            let mut cli = Adapter::new(&mut programs, here, here);
+            let error = cli.command(&["session", "list"], NORMAL).unwrap_err();
+            assert!(error.to_string().contains(says), "{error:#}");
+        }
     }
 }

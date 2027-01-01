@@ -3,7 +3,7 @@
   "tools": [
     {
       "name": "jlceda_apply_changes",
-      "description": "Apply validated schematic changes on a host-isolated .eprj3 workcopy via official CLI, enforce reopen readback, and return semantic diff + optional before/after visual renders. Under a NextEDA host pass render:true and the renders go into the host's run directory (paths in the result are relative to it); run standalone, pass renderDir instead.",
+      "description": "Apply validated schematic changes on a host-isolated .eprj3 workcopy via official CLI, enforce reopen readback, and return semantic diff + optional before/after visual renders. Pass render:true for before/after renders in the run directory.",
       "annotations": {
         "destructiveHint": true,
         "openWorldHint": false,
@@ -22,9 +22,6 @@
           "render": {
             "type": "boolean"
           },
-          "renderDir": {
-            "type": "string"
-          },
           "workcopyManifest": {
             "type": "string"
           }
@@ -38,7 +35,7 @@
     },
     {
       "name": "jlceda_apply_pcb",
-      "description": "Lay out the PCB of a host-isolated .eprj3 workcopy in one edit, all or nothing. Fields, applied in this order: updateFromSchematic (bring in new parts and nets; they land outside the board, so place them in the same call), layerCount, remove, netClasses (track width and clearance rules), outline (replaces the present one), parts, keepouts, tracks, vias, pours. Everything is in mil, Y up, the same axes as `placements` of jlceda_read_board and the positions of jlceda_check_design; rotation is in degrees counter-clockwise. Layers are TOP, BOTTOM, IN1, IN2 and so on. Paths are [x, y] points joined by straight lines; areas close themselves. A net must already be in the netlist. Pours are refilled at the end. status verified: the copy was closed, reopened and read back with exactly this result and nothing else changed; that is not a passed board. Then look at `newViolations` (DRC violations this edit caused, with positions), `unrouted` (connections left) and `warnings`. With rollbackOnDrcRegression:true an edit that causes any new violation is taken back: status rolled_back, `newViolations` says what to fix, and the board is as it was. status failed or unsupported: nothing was changed, correct the request and call again. status unknown_outcome: the copy may hold part of the edit; do not call again on that copy. IDs for `remove.ids` are the `id` of each track, via, pour and keepout in pcb-geometry.json (jlceda_read_board with geometry:true) and `ids` in newViolations. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
+      "description": "Lay out the PCB of a host-isolated .eprj3 workcopy in one edit, all or nothing. Fields, applied in this order: updateFromSchematic (bring in new parts and nets; they land outside the board, so place them in the same call), layerCount, remove, netClasses (track width and clearance rules), outline (replaces the present one), parts, keepouts, tracks, vias, pours. Everything is in mil, Y up, the same axes as `placements` of jlceda_read_board and the positions of jlceda_check_design; rotation is in degrees counter-clockwise. Layers are TOP, BOTTOM, IN1, IN2 and so on. Paths are [x, y] points joined by straight lines; areas close themselves. A net must already be in the netlist. Pours are refilled at the end. status verified: the copy was closed, reopened and read back with exactly this result and nothing else changed; that is not a passed board. Then look at `newViolations` (DRC violations this edit caused, with positions), `unrouted` (connections left) and `warnings`. With rollbackOnDrcRegression:true an edit that causes any new violation is not kept: status rolled_back, and `newViolations` says what to fix. Any error, of whatever status: the copy is as it was; correct the request and call again. IDs for `remove.ids` are the `id` of each track, via, pour and keepout in pcb-geometry.json (jlceda_read_board with geometry:true) and `ids` in newViolations. Pass render:true for before/after renders in the run directory.",
       "annotations": {
         "destructiveHint": true,
         "openWorldHint": false,
@@ -259,9 +256,6 @@
           "render": {
             "type": "boolean"
           },
-          "renderDir": {
-            "type": "string"
-          },
           "rollbackOnDrcRegression": {
             "type": "boolean"
           },
@@ -350,7 +344,7 @@
     },
     {
       "name": "jlceda_apply_schematic",
-      "description": "Draw on one schematic page of a host-isolated .eprj3 workcopy in one edit: place library parts by LCSC number at coordinates, put pins on nets, draw wires, mark unused pins no-connect, set part properties. Use it for any real schematic, after jlceda_search_parts for the LCSC numbers and jlceda_plan_schematic for the layout (coordinates are explained there). A pin is \"U1.3\" or \"U1.VDD\": a pin number wins over a name, and a name takes every pin with that name. `nets` gives each pin a short wire carrying the net name (as: label) or a power/ground symbol; pins with the same net name are connected wherever they are. `wires` draws visible wires through pins and [x, y] points, adding corners where needed. Net names have no spaces or lower-case letters. status verified: the copy was closed, reopened and read back with exactly the requested parts, nets, no-connects and properties, and nothing else changed. status failed or unsupported: nothing was written, correct the request and call again. status unknown_outcome: the copy may hold part of the drawing and `detail` lists the differences; do not call again on that copy. Check `openEnds` for unconnected pins and nets with a single pin, because the official check does not report them. The PCB is not updated. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
+      "description": "Draw on one schematic page of a host-isolated .eprj3 workcopy in one edit: place library parts by LCSC number at coordinates, put pins on nets, draw wires, mark unused pins no-connect, set part properties. Use it for any real schematic, after jlceda_search_parts for the LCSC numbers and jlceda_plan_schematic for the layout (coordinates are explained there). A pin is \"U1.3\" or \"U1.VDD\": a pin number wins over a name, and a name takes every pin with that name. `nets` gives each pin a short wire carrying the net name (as: label) or a power/ground symbol; pins with the same net name are connected wherever they are. `wires` draws visible wires through pins and [x, y] points, adding corners where needed. Net names have no spaces or lower-case letters. status verified: the copy was closed, reopened and read back with exactly the requested parts, nets, no-connects and properties, and nothing else changed. Any error, of whatever status: the copy is as it was; correct the request and call again. Check `openEnds` for unconnected pins and nets with a single pin, because the official check does not report them. The PCB is not updated. Pass render:true for before/after renders in the run directory.",
       "annotations": {
         "destructiveHint": true,
         "openWorldHint": false,
@@ -462,9 +456,6 @@
           "render": {
             "type": "boolean"
           },
-          "renderDir": {
-            "type": "string"
-          },
           "wires": {
             "items": {
               "additionalProperties": false,
@@ -564,7 +555,7 @@
     },
     {
       "name": "jlceda_export_3d",
-      "description": "Export a PCB 3D model (Wavefront OBJ + optional MTL) from a host-isolated .eprj3 workcopy via the official JLCEDA BETA API `PCB_ManufactureData.get3DFile` (with Component Model, Via, Silkscreen, and Wire In Signal Layer). Only `format: \"obj\"` is supported (STEP is rejected). Fails clearly when the project has no PCB, the board is empty, or the BETA API returns no usable geometry. Reports `elapsedMs`, `faceCount`, `materialCount`, and extracted `board.obj`/`board.mtl`. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+      "description": "Export a PCB 3D model (Wavefront OBJ + optional MTL) from a host-isolated .eprj3 workcopy via the official JLCEDA BETA API `PCB_ManufactureData.get3DFile` (with Component Model, Via, Silkscreen, and Wire In Signal Layer). Only `format: \"obj\"` is supported (STEP is rejected). Fails clearly when the project has no PCB, the board is empty, or the BETA API returns no usable geometry. Reports `elapsedMs`, `faceCount`, `materialCount`, and extracted `board.obj`/`board.mtl`.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -583,9 +574,6 @@
             ],
             "type": "string"
           },
-          "outputDir": {
-            "type": "string"
-          },
           "workcopyManifest": {
             "type": "string"
           }
@@ -598,7 +586,7 @@
     },
     {
       "name": "jlceda_export_manufacturing",
-      "description": "Export and verify PADS netlist (design.asc), JLCEDA netlist (board.enet, the input of schreview_run), BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. The schematic and the PCB must hold the same parts and connections. `printed` names components without a single pad that only the PCB has, such as a QR code: nothing to assemble, though the pick-and-place CSV lists them. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+      "description": "Export and verify PADS netlist (design.asc), JLCEDA netlist (board.enet, the input of schreview_run), BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. The schematic and the PCB must hold the same parts and connections. `printed` names components without a single pad that only the PCB has, such as a QR code: nothing to assemble, though the pick-and-place CSV lists them.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -609,9 +597,6 @@
         "additionalProperties": false,
         "properties": {
           "board": {
-            "type": "string"
-          },
-          "outputDir": {
             "type": "string"
           },
           "workcopyManifest": {
@@ -626,7 +611,7 @@
     },
     {
       "name": "jlceda_export_schematic",
-      "description": "Write everything the schematic review reads from a host-isolated .eprj3 workcopy into one folder: the netlist (board.enet), the BOM, the official schematic check (drc.json), pin types and no-connect marks (pins.json), what every wire, label, power symbol and port connects (wiring.json), and a drawing of each page with the place of every part (page-N.svg, geometry.json). Use it before schreview_run and pass the returned `outputDir` as its `exportDir`: without these files the review cannot see no-connect marks or names that lead nowhere, and shows no pictures. All pages are read; the PCB is not, so it need not match the schematic yet. `incomplete` lists parts that could not be matched between the pages and the netlist; the review misses their pins and place. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+      "description": "Write everything the schematic review reads from a host-isolated .eprj3 workcopy into one folder: the netlist (board.enet), the BOM, the official schematic check (drc.json), pin types and no-connect marks (pins.json), what every wire, label, power symbol and port connects (wiring.json), and a drawing of each page with the place of every part (page-N.svg, geometry.json). Use it before schreview_run and pass the returned `outputDir` as its `exportDir`: without these files the review cannot see no-connect marks or names that lead nowhere, and shows no pictures. All pages are read; the PCB is not, so it need not match the schematic yet. `incomplete` lists parts that could not be matched between the pages and the netlist; the review misses their pins and place.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -637,9 +622,6 @@
         "additionalProperties": false,
         "properties": {
           "board": {
-            "type": "string"
-          },
-          "outputDir": {
             "type": "string"
           },
           "workcopyManifest": {
@@ -841,7 +823,7 @@
     },
     {
       "name": "jlceda_read_board",
-      "description": "Read schematic and PCB inventories (parts, wires, nets, placements, vias, pcbNets) from a host-isolated .eprj3 workcopy via official CLI. Pass geometry:true before a manufacturing or impedance check: instead of the inline snapshot it then writes two files and returns their paths and a summary. `snapshot` (board-snapshot.json) goes to mfg_cross_check and mfg_draw_board as boardSnapshot: the inventories plus layerCount, layers with their colours, boardOutline, every drilled hole, and each part's footprint, box and pads. `pcbGeometry` (pcb-geometry.json) goes to imp_check_board as pcbGeometry: traces, copper as last poured with its voids, vias, pads and keepouts, in millimetres. A non-empty `incomplete` lists what the files lack, such as pours without copper, negative plane layers or an open outline; checks that rely on it are not evidence. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, geometry:true needs outputDir.",
+      "description": "Read schematic and PCB inventories (parts, wires, nets, placements, vias, pcbNets) from a host-isolated .eprj3 workcopy via official CLI. Pass geometry:true before a manufacturing or impedance check: instead of the inline snapshot it then writes two files and returns their paths and a summary. `snapshot` (board-snapshot.json) goes to mfg_cross_check and mfg_draw_board as boardSnapshot: the inventories plus layerCount, layers with their colours, boardOutline, every drilled hole, and each part's footprint, box and pads. `pcbGeometry` (pcb-geometry.json) goes to imp_check_board as pcbGeometry: traces, copper as last poured with its voids, vias, pads and keepouts, in millimetres. A non-empty `incomplete` lists what the files lack, such as pours without copper, negative plane layers or an open outline; checks that rely on it are not evidence.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -857,9 +839,6 @@
           "geometry": {
             "type": "boolean"
           },
-          "outputDir": {
-            "type": "string"
-          },
           "workcopyManifest": {
             "type": "string"
           }
@@ -872,7 +851,7 @@
     },
     {
       "name": "jlceda_read_parts",
-      "description": "Read parts from the JLCEDA system library by LCSC number, without opening any project: manufacturer, part number, package, value (resistance, capacitance) when the library gives one, datasheet link and every symbol pin. Writes library.json, which datasheet_check_selection takes as libraryPath: pass that file (under a host, its nexteda://run/ link from the result), never retype these values. Under a NextEDA host the file goes into the host's run directory (omit outputDir); run standalone, outputDir is required. A part the library does not have is reported with `error` and is left out of the file.",
+      "description": "Read parts from the JLCEDA system library by LCSC number, without opening any project: manufacturer, part number, package, value (resistance, capacitance) when the library gives one, datasheet link and every symbol pin. Writes library.json, which datasheet_check_selection takes as libraryPath: pass that file (its nexteda://run/ link from the result), never retype these values. A part the library does not have is reported with `error` and is left out of the file.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": true,
@@ -889,9 +868,6 @@
             "maxItems": 20,
             "minItems": 1,
             "type": "array"
-          },
-          "outputDir": {
-            "type": "string"
           }
         },
         "required": [
@@ -930,7 +906,7 @@
     },
     {
       "name": "jlceda_render_visuals",
-      "description": "Export rendered schematic SVG/PNG and optional PCB PDF from a host-isolated .eprj3 workcopy for Decision Card visual diff. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+      "description": "Export rendered schematic SVG/PNG and optional PCB PDF from a host-isolated .eprj3 workcopy for Decision Card visual diff.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -941,9 +917,6 @@
         "additionalProperties": false,
         "properties": {
           "board": {
-            "type": "string"
-          },
-          "outputDir": {
             "type": "string"
           },
           "workcopyManifest": {
@@ -1006,6 +979,25 @@
         "required": [
           "queries"
         ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "jlceda_self_test",
+      "description": "After an upgrade of the JLCEDA client: say which capabilities still work, by using them. Without a project it checks the client's API and the part library; with workcopyManifest also reading, DRC, export and an edit read back after a reopen. Nothing it does is kept in the work copy. Takes a minute or two. The first time with a new build it only compares the API: call it again for the rest.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "试一遍嘉立创的各项功能"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "workcopyManifest": {
+            "type": "string"
+          }
+        },
         "type": "object"
       }
     }

@@ -168,6 +168,9 @@ impl Inputs {
                 let whole = project.join(".nexteda").join("workcopy").join(&id);
                 fs::create_dir(&copy)?;
                 self.copy_into(&whole, &copy)?;
+                // The answer may name any file of it, such as those that a check read.
+                let named = (display_path(&copy), display_path(&whole));
+                self.renames.push(named);
                 self.workcopy = Some(id);
             }
             Some(first) => ensure!(*first == id, "一次调用只能改一份工作副本：{first} 和 {id}"),

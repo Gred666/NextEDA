@@ -5,7 +5,6 @@
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
 use std::process::{Command, Stdio};
 
 mod built_plugins;
@@ -16,43 +15,11 @@ use client::Client;
 const ID: &str = "nexteda.supply-jlcpcb";
 const TOOL: &str = "nexteda_supply_jlcpcb__stock_check";
 
-/// The plugin alone in a folder.
-fn plugins_dir(root: &Path) -> std::path::PathBuf {
-    let source = built_plugins::dir().join("supply-jlcpcb");
-    let target = root.join("plugins/supply-jlcpcb");
-    fs::create_dir_all(&target).unwrap();
-    for file in fs::read_dir(source).unwrap() {
-        let file = file.unwrap();
-        fs::copy(file.path(), target.join(file.file_name())).unwrap();
-    }
-    root.join("plugins")
-}
-
-/// The host starts its helpers from its own directory. `cargo test -p nexteda-host` alone does not
-/// build them there, and older builds would test the wrong programs. `--workspace`, not `-p`: with
-/// one package alone its dependencies get other features than in the `cargo test` around this, and
-/// are all built a second time (40 to 76 s per plugin on CI).
-fn build_the_helpers() {
-    let mut cargo = Command::new(env!("CARGO"));
-    cargo
-        .args(["build", "--locked", "--workspace"])
-        .args(["--bin", "nexteda-cred", "--bin", "nexteda-pkg"])
-        .args(["--bin", "nexteda-wasm"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"));
-    if !cfg!(debug_assertions) {
-        cargo.arg("--release");
-    }
-    assert!(
-        cargo.status().unwrap().success(),
-        "cannot build the helpers"
-    );
-}
-
 #[test]
 fn the_stock_plugin_asks_through_the_host_and_never_without_a_key() {
-    build_the_helpers();
+    built_plugins::helpers();
     let dir = tempfile::tempdir().unwrap();
-    let plugins = plugins_dir(dir.path());
+    let plugins = built_plugins::alone("supply-jlcpcb", dir.path());
     let (project, data) = (dir.path().join("project"), dir.path().join("data"));
     fs::create_dir_all(&project).unwrap();
 

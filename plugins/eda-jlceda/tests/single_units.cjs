@@ -55,6 +55,33 @@ test('one project lookup per symbol per read, independent of pin order', async (
   assert.equal(data.calls.length, 3);
 });
 
+test('a part whose symbol has no outline still has its pins', async () => {
+  // C2286 as 4.1.148 answers: the part lists its pins, their geometry is an empty list, the symbol has it all.
+  const {data, editor} = fixture();
+  const box = (minX, minY, maxX, maxY) => ({minX, minY, maxX, maxY});
+  editor.sch_SourcePin.getGeometry = async () => ({ok:true, value:[]});
+  editor.lib_Symbol.getGeometry = async (...args) => { data.calls.push(args); return {uuid:'s', bodyBBox:box(-15, -8, 5, 17), pins:[
+    {pinId:'e1', pinNumber:'1', pinName:'A', x:20, y:0, side:'right', length:15, direction:'Undefined'},
+    {pinId:'e2', pinNumber:'2', pinName:'B', x:-20, y:0, side:'left', length:15, direction:'Undefined'}]}; };
+  for (const [rotation, mirror, first, side, body] of [
+    [0, false, [120, 200], 'right', box(85, 192, 105, 217)], [90, false, [100, 220], 'top', box(83, 185, 108, 205)],
+    [270, false, [100, 180], 'bottom', box(92, 195, 117, 215)], [180, true, [120, 200], 'right', box(85, 183, 105, 208)],
+    // Turned first and mirrored then; the other way round it would be upside down.
+    [90, true, [100, 220], 'top', box(92, 185, 117, 205)],
+  ]) {
+    editor.sch_SourcePrimitiveComponent.get = async ({primitiveId:id}) => ({ok:true, value:{primitiveId:id, designator:id,
+      subPartName:name, x:100, y:200, rotation, mirror, properties:{}, pins:[
+        {pinId:id+'-e1', pinNumber:'1', pinName:'A', x:first[0], y:first[1]},
+        {pinId:id+'-e2', pinNumber:'2', pinName:'B', x:200 - first[0], y:400 - first[1]}]}});
+    const {parts, singleUnits} = await read(editor, {target:{projectId:'p',page:'sheet'}});
+    assert.deepEqual(parts.R1.pins[0], {pinId:'R1-e1', pinNumber:'1', pinName:'A', x:first[0], y:first[1],
+      side, length:15, direction:'Undefined', bodyBBox:body}, rotation+' '+mirror);
+    assert.equal(singleUnits.R1.unit, 1);
+  }
+  editor.lib_Symbol.getGeometry = async () => ({uuid:'s', pins});
+  await assert.rejects(read(editor, {target:{projectId:'p',page:'sheet'}}), /no outline for the symbol of R1/);
+});
+
 test('do not infer unit 1 from a suffix or an incomplete or conflicting record', async () => {
   for (const patch of [
     {names:[]}, {names:undefined}, {names:['other.1']}, {names:[name,'resistor.2']},
@@ -209,16 +236,18 @@ test('a project library exception is not an empty result or an invitation to que
   await assert.rejects(run(), /project worker unavailable/);
 });
 
-test('target.js accepts drift-compatible expectedVersion and rejects mismatched or truncated versions', async () => {
+test('target.js waits until the session knows who is signed in, and takes only the version it was told', async t => {
   const targetFn = new AsyncFunction('eda', '__NEXTEDA_ARGS__', readFileSync(join(__dirname,
     '../templates/v1/target.js'), 'utf8'));
-  const makeEditor = (ver) => ({
+  // A new session does not know at first who is signed in, and opens no project before it does.
+  const makeEditor = (ver, unknownFor = 0, asked = 0) => ({
     sys_Environment: {
       getEditorCurrentVersion: () => ver,
       isHalfOfflineMode: () => true,
+      getUserInfo: () => ++asked > unknownFor ? {uuid: 'user-1'} : {},
     },
     dmt_Project: {
-      waitForReady: async () => true,
+      waitForReady: async () => { if (asked <= unknownFor) throw Error('not signed in'); return true; },
       getCurrentProjectInfo: async () => ({ uuid: 'proj-1', friendlyName: 'Board' }),
     },
     dmt_Schematic: {
@@ -235,6 +264,16 @@ test('target.js accepts drift-compatible expectedVersion and rejects mismatched 
   const ok = await targetFn(makeEditor('4.1.124'),
     { name: 'board', board: 'Board1', expectedVersion: '4.1.124', expectedBuild: '4.1.124.compat01' });
   assert.equal(ok.projectId, 'proj-1');
+  const late = await targetFn(makeEditor('4.1.124', 2),
+    { name: 'board', board: 'Board1', expectedVersion: '4.1.124', expectedBuild: '4.1.124.compat01' });
+  assert.deepEqual(late, ok);
+  // With nobody signed in, the editor says so after 5 s.
+  const waits = [];
+  const clock = t.mock.method(globalThis, 'setTimeout', (go, ms) => { waits.push(ms); setImmediate(go); });
+  await assert.rejects(targetFn(makeEditor('4.1.124', Infinity),
+    { name: 'board', board: 'Board1', expectedVersion: '4.1.124', expectedBuild: '4.1.124.compat01' }), /not signed in/);
+  clock.mock.restore();
+  assert.equal(waits.reduce((sum, ms) => sum + ms, 0), 5000);
 
   await assert.rejects(
     targetFn(makeEditor('4.1.12'),

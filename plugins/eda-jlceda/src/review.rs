@@ -3,9 +3,9 @@
 //! `nexteda.review-schematic` takes the folder as `exportDir`. The PCB is not read, so the board
 //! may still disagree with the schematic, and neither may the schematic be free of mistakes:
 //! finding those is the review's work. What cannot be matched up is listed, not refused.
-use crate::actions::{action_args, script};
+use crate::actions::{action_args, failed, script};
 use crate::capability::REVIEW_JS;
-use crate::process::{NORMAL, port_failure};
+use crate::process::NORMAL;
 use crate::project::PageChoice;
 use crate::types::{AdapterError, AdapterFailure, AdapterOperation};
 use crate::{Adapter, Project};
@@ -14,9 +14,7 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io::{Cursor, Read};
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// One page of 294 parts took 3.6 s on 4.1.128.
@@ -88,7 +86,6 @@ impl Symbol {
 
 /// The folder written and what a caller needs to know about it.
 pub(crate) struct ReviewFiles {
-    pub(crate) dir: PathBuf,
     pub(crate) files: Vec<String>,
     pub(crate) pages: Value,
     pub(crate) check_findings: usize,
@@ -312,23 +309,14 @@ fn wiring(pages: &[(PageRef, Page)]) -> Value {
     json!({"schemaVersion":1,"pages":rows})
 }
 
-impl Adapter {
-    pub(crate) fn export_for_review(
-        &mut self,
-        project: &Project,
-        parent: &Path,
-    ) -> Result<ReviewFiles> {
-        self.run_review_export(project, parent).map_err(|e| {
-            if e.is::<AdapterError>() {
-                return e;
-            }
-            let cause = port_failure(AdapterOperation::Export, &e, "schematic export failed");
-            e.context(AdapterError::Failed(cause))
-        })
+impl Adapter<'_> {
+    /// Into the folder `review`.
+    pub(crate) fn export_for_review(&mut self, project: &Project) -> Result<ReviewFiles> {
+        self.run_review_export(project)
+            .map_err(|e| failed(AdapterOperation::Export, e))
     }
 
-    fn run_review_export(&mut self, project: &Project, parent: &Path) -> Result<ReviewFiles> {
-        let parent = project.prepare_output_dir(parent)?;
+    fn run_review_export(&mut self, project: &Project) -> Result<ReviewFiles> {
         let code = script(REVIEW_JS);
         let args = action_args(&project.target, &[])?;
         let (head, pages) = self.on_project(
@@ -358,11 +346,10 @@ impl Adapter {
                 Ok((head, pages))
             },
         )?;
-        project.check(self, true)?;
+        project.check()?;
         if head.unnumbered > 0 {
             return Err(AdapterError::Unsupported(AdapterFailure {
                 operation: AdapterOperation::Export,
-                project: None,
                 message: format!(
                     "{} parts have no number (such as \"R?\") or no unique ID yet; the editor would number them and save the project while it writes the netlist. Number the parts in JLCEDA and save, then export again",
                     head.unnumbered
@@ -377,12 +364,10 @@ impl Adapter {
         let svgs = drawings(decode(&head.drawings, "the drawings")?, pages.len())?;
         let incomplete = unmatched(&enet, &pages)?;
 
-        let dir = tempfile::Builder::new()
-            .prefix("nexteda-review-")
-            .tempdir_in(parent)?;
+        let folder = self.folder("review")?;
         let mut files = Vec::new();
         let mut write = |name: String, data: &[u8]| -> Result<()> {
-            fs::write(dir.path().join(&name), data)?;
+            folder.write(&name, data)?;
             files.push(name);
             Ok(())
         };
@@ -402,9 +387,6 @@ impl Adapter {
         for (n, svg) in svgs.iter().enumerate() {
             write(drawing(n), svg.as_bytes())?;
         }
-        self.record(
-            json!({"event":"exportForReview","path":dir.path(),"manifest":project.manifest}),
-        )?;
         Ok(ReviewFiles {
             files,
             pages: pages
@@ -418,7 +400,6 @@ impl Adapter {
                 .collect(),
             check_findings: head.drc.len(),
             incomplete,
-            dir: dir.keep(),
         })
     }
 }

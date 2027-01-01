@@ -5,6 +5,11 @@ if (typeof args.expectedVersion !== "string" || !args.expectedVersion ||
     !eda.sys_Environment.isHalfOfflineMode()) {
   throw Error("editor build or mode changed");
 }
+// A new session learns who is signed in 0.5-0.9 s after it can run scripts (seen on 4.1.148). Until then the editor
+// opens no project: it answers as if nobody were signed in. If nobody is, it is left to say so.
+for (let tries = 0; tries < 20 && !eda.sys_Environment.getUserInfo()?.uuid; tries++) {
+  await new Promise(resolve => setTimeout(resolve, 250));
+}
 if (!await eda.dmt_Project.waitForReady(undefined,4000)) {
   let id = args.projectId;
   if (!id) {

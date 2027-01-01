@@ -10,3 +10,20 @@ pub mod fs_util;
 #[cfg(windows)]
 pub mod guard;
 pub mod sandbox;
+
+/// Keeps this program's own three streams from what it starts, which gets those it is given. On
+/// Windows a program is also handed, unseen, whatever its parent was given; one that stays, like
+/// an editor's service, would hold the pipes to our caller open, who then waits for it to end.
+pub fn keep_own_streams() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        for stream in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: plain Win32 calls. A stream that this program does not have is refused.
+            unsafe { SetHandleInformation(GetStdHandle(stream), HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
+}
