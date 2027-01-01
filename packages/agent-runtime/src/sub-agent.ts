@@ -218,13 +218,13 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
   // read them no longer looks for itself.
   const requirements =
     options.projectRoot && options.policy && !options.policy.isUntrustedReadonly()
-      ? loadPinnedContract(options.projectRoot, { files: ["project.md"] }).text
+      ? loadPinnedContract(options.projectRoot, { files: ["project.md"] }, redactor.text).text
       : "";
   const systemPrompt = buildSystemPrompt(
     options.profile,
     "",
     undefined,
-    redactor.text(requirements),
+    requirements,
     "",
     subDisclosure.directoryPrompt,
   );
