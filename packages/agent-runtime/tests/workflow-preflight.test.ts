@@ -140,7 +140,7 @@ describe("what stops a workflow before it starts", () => {
     ],
     输入给的模型没有密钥: [
       example("schematic-cross-review"),
-      /^第 19 行 步骤「review_a」：「deepseek」还没有密钥/,
+      /^第 21 行 步骤「review_a」：「deepseek」还没有密钥/,
       { inputs: { reviewer_a: "deepseek/deepseek-flash" } },
     ],
     输入没填: [

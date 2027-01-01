@@ -7,26 +7,31 @@ limits:
   tokens: 300000
 steps:
   select_parts:
+    label: 选定器件
     role: lead
     do: >
       首次运行：按 project.md 硬条件选定关键器件，归档锁定手册，在 {{selection_dir}} 写出选型 JSON。
       退回重做时：针对五关未通过项换料或补齐手册引文与引脚核对，更新选型 JSON。
   read_library:
+    label: 读元件库
     role: selection-checker
     needs: select_parts
     pass: nexteda_eda_jlceda__jlceda_read_parts
     do: 读取 {{selection_dir}} 中的全部立创料号，调用 jlceda_read_parts 产出 library.json 运行链接。
   check_supply:
+    label: 查库存
     role: selection-checker
     needs: select_parts
     do: 对 {{selection_dir}} 中的立创料号调用 stock_check 查询库存与价格（缺密钥时如实说明，产出可用运行链接）。
   check_five_gates:
+    label: 过五关
     role: selection-checker
     needs: [select_parts, read_library, check_supply]
     pass: nexteda_datasheet_extract__datasheet_check_selection
     redo: { step: select_parts, times: 2 }
     do: 用上游 library.json、supply.json 运行链接和手册缓存调用 datasheet_check_selection 逐颗过五关并记证据。
   confirm_selection:
+    label: 锁定选型？
     confirm: 请查看五关结果与未验证项（如缺库存密钥或正文热阻项），确认锁定选型还是退回换料？
     needs: check_five_gates
     redo: { step: select_parts, times: 2 }

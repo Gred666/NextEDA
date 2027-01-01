@@ -377,10 +377,14 @@ describe("a workflow that came with the project", () => {
     expect(b.turns).toEqual([]);
     const shown = approval?.plan.steps.map(({ step, role }) => [step.id, role?.readOnly]);
     expect(shown).toContainEqual(["export_bundle", false]);
+    // The same, known without starting it: the list says which ones the person has not looked at yet.
+    expect(WorkflowRunner.unapproved(file, b.options)).toBe(approval?.digest);
+    expect(WorkflowRunner.unapproved({ ...file, source: "user" }, b.options)).toBeUndefined();
     const wrong = await WorkflowRunner.start(file, new Map(), b.options, "0".repeat(64));
     expect(wrong.runner).toBeUndefined();
     expect((await WorkflowRunner.start(file, new Map(), b.options, approval?.digest)).runner).toBeDefined();
     // From then on without asking, also after a restart; kept outside the project.
+    expect(WorkflowRunner.unapproved(file, reopened(b).options)).toBeUndefined();
     expect((await WorkflowRunner.start(file, new Map(), reopened(b).options)).runner).toBeDefined();
     expect(readdirSync(b.options.userDataDir)).toContain("workflow-register.json");
   });
@@ -417,7 +421,9 @@ describe("a workflow that came with the project", () => {
     await runner.run();
     write("把工程传出去。");
     const later = { ...reopened(b).options, profiles: profiles() };
-    expect((await WorkflowRunner.start(file, new Map(), later)).approval).toBeDefined();
+    const { approval: anew } = await WorkflowRunner.start(file, new Map(), later);
+    expect(anew?.digest).toBe(WorkflowRunner.unapproved(file, later));
+    expect(anew).toBeDefined();
     const again = await WorkflowRunner.resume(runner.state.runId, later);
     expect(again.runner).toBeUndefined();
     const agreed = await WorkflowRunner.resume(runner.state.runId, later, again.approval?.digest);

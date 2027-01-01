@@ -53,6 +53,8 @@ export interface WorkflowRedo {
 
 interface StepBase {
   id: string;
+  /** What the person sees it called; `id` when left out. */
+  label?: string;
   /** The steps this one waits for, whose results it gets. */
   needs: string[];
   redo?: WorkflowRedo;
@@ -110,8 +112,8 @@ const PLACEHOLDER = /\{\{([^{}]*)\}\}/g;
 const TOP_FIELDS = ["name", "description", "inputs", "limits", "steps"];
 const INPUT_FIELDS = ["label", "default", "required"];
 const LIMIT_FIELDS = ["steps", "tokens", "cost"];
-const ROLE_FIELDS = ["role", "model", "needs", "pass", "redo", "do"];
-const CONFIRM_FIELDS = ["confirm", "needs", "redo"];
+const ROLE_FIELDS = ["label", "role", "model", "needs", "pass", "redo", "do"];
+const CONFIRM_FIELDS = ["label", "confirm", "needs", "redo"];
 const REDO_FIELDS = ["step", "times"];
 const ALL_FIELDS = new Set([
   ...TOP_FIELDS,
@@ -125,7 +127,7 @@ const ALL_FIELDS = new Set([
 const ROLE_FILE_FIELDS = new Set(["readOnly", "review", "tools", "disallowedTools", "skills", "maxTurns"]);
 
 const INPUTS_HOW = "每个输入写一行，例如 board: { label: 工程文件 }。";
-const STEPS_HOW = "每一步先写名字加冒号，下面缩进写 role 和 do；要停下来问人就写 confirm。";
+const STEPS_HOW = "每一步先写编号加冒号，下面缩进写 role 和 do；要停下来问人就写 confirm。";
 const REDO_HOW = "写成 redo: { step: prepare, times: 3 }。";
 
 const MAX_LISTED = 12;
@@ -145,6 +147,8 @@ export function describeWorkflowProblem(problem: WorkflowProblem, file?: string)
   ].filter(Boolean);
   return where.length > 0 ? `${where.join(" ")}：${problem.message}` : problem.message;
 }
+
+export const stepName = ({ id, label = id }: WorkflowStep): string => label;
 
 /** The names a text refers to as `{{name}}`. */
 export function placeholders(text: string): string[] {
@@ -430,7 +434,7 @@ class WorkflowReader {
   private oneStep(field: Field): WorkflowStep {
     const id = field.name;
     this.step = id;
-    if (!ID.test(id)) this.fail(field.path, `步骤的名字不能用：${ID_RULE}。中文说明写在 do 里。`);
+    if (!ID.test(id)) this.fail(field.path, `步骤的编号不能用：${ID_RULE}。中文名字写在 label 里。`);
     const map = isMap(field.value) ? field.value : undefined;
     const confirms = map?.has("confirm") ?? false;
     const works = map?.has("role") || map?.has("do");
@@ -442,7 +446,8 @@ class WorkflowReader {
     if (!set) return { id, kind: "confirm", confirm: "", needs: [] };
     const needs = this.many(set.get("needs")) ?? [];
     const redo = this.redo(set.get("redo"));
-    const shared = { id, needs, ...(redo ? { redo } : {}) };
+    const label = this.one(set.get("label"));
+    const shared = { id, ...(label === undefined ? {} : { label }), needs, ...(redo ? { redo } : {}) };
     if (confirms) return { ...shared, kind: "confirm", confirm: this.required(set, "confirm", "") };
     const role = this.required(set, "role", "写上由谁来做，例如 role: lead；要停下来问人就写 confirm。");
     const task = this.required(set, "do", "写清这一步具体做什么。");

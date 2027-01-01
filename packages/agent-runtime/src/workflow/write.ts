@@ -66,8 +66,8 @@ function stepGroup(step: WorkflowStep): Group {
   const pass = step.kind === "role" && step.pass?.length ? step.pass : undefined;
   const redo = step.redo && group({ step: step.redo.step, times: step.redo.times });
   return step.kind === "confirm"
-    ? group({ confirm: step.confirm, needs, redo })
-    : group({ role: step.role, model: step.model, needs, pass, redo, do: step.do });
+    ? group({ label: step.label, confirm: step.confirm, needs, redo })
+    : group({ label: step.label, role: step.role, model: step.model, needs, pass, redo, do: step.do });
 }
 
 function group(settings: Record<string, Value | undefined>): Group {

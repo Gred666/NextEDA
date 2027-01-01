@@ -265,6 +265,7 @@ export {
   fillInputs,
   type ParsedWorkflow,
   parseWorkflow,
+  placeholders,
   REVIEW_CHECK,
   stepsBefore,
   WORKFLOW_DEFAULT_LIMITS,

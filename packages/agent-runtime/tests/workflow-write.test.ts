@@ -169,6 +169,17 @@ describe("saving a workflow", () => {
           ["needs: check\n", "needs: audit\n"],
         ),
     ],
+    "what people see a step called, without touching its id": [
+      (_, step) => {
+        step("check").label = "查纹波: 细看";
+        step("sign").label = "冻结？";
+      },
+      () =>
+        edited(
+          ["  check:\n", '  check:\n    label: "查纹波: 细看"\n'],
+          ["  sign:\n", "  sign:\n    label: 冻结？\n"],
+        ),
+    ],
     "a step that goes, and leaves the headings between steps": [
       (w, step) => {
         w.steps.splice(1, 1);

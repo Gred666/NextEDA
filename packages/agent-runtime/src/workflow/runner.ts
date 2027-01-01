@@ -19,6 +19,7 @@ import { errorText, findWorkflows, type WorkflowFile, workflowNamed } from "./di
 import {
   parseWorkflow,
   REVIEW_CHECK,
+  stepName,
   stepsBefore,
   WORKFLOW_MAX_REQUESTS,
   type WorkflowProblem,
@@ -154,6 +155,23 @@ export class WorkflowRunner {
   }
 
   /**
+   * The digest a person has to agree to before this can start: it came with the project, and they have not yet,
+   * or something in it changed since. Undefined when nothing is to be agreed to, or it can't run anyway.
+   */
+  static unapproved(
+    file: WorkflowFile,
+    {
+      projectRoot,
+      userDataDir,
+      profiles,
+    }: Pick<WorkflowRunOptions, "projectRoot" | "userDataDir" | "profiles">,
+  ): string | undefined {
+    if (file.source !== "project" || !file.workflow) return undefined;
+    const digest = digestOf(file, profiles);
+    return new WorkflowRegister(userDataDir).isApproved(projectRoot, file.id, digest) ? undefined : digest;
+  }
+
+  /**
    * Check a workflow with what the person filled in, and make it ready to run. `approval`: the digest they
    * agreed to.
    */
@@ -168,8 +186,8 @@ export class WorkflowRunner {
     if (!plan || !workflow || text === undefined) return { problems };
     const { projectRoot } = options;
     const register = new WorkflowRegister(options.userDataDir);
-    const digest = digestOf(text, plan);
-    if (file.source === "project" && !register.isApproved(projectRoot, file.id, digest)) {
+    const digest = digestOf(file, options.profiles);
+    if (WorkflowRunner.unapproved(file, options)) {
       if (approval !== digest) return { problems, approval: { digest, plan } };
       register.approve(projectRoot, file.id, digest);
     }
@@ -230,7 +248,7 @@ export class WorkflowRunner {
     const file = parseWorkflow(first.text);
     const { plan, problems, listing } = await check(file, new Map(Object.entries(first.inputs)), options);
     if (!plan) return { problems };
-    const digest = digestOf(first.text, plan);
+    const digest = digestOf({ ...file, text: first.text }, options.profiles);
     if (digest !== known.digest) {
       if (approval !== digest) return { problems, approval: { digest, plan } };
       register.keep({ ...known, digest });
@@ -438,11 +456,12 @@ export class WorkflowRunner {
       if (stuck) {
         if (stuck === unpassed[0] && this.redo(unpassed)) continue;
         const { id, redo } = stuck.step;
+        const name = stepName(stuck.step);
         const { why, error, excerpt = why } = this.stateOf(id);
-        if (failed.length > 0) return pause("failed", `「${id}」没有做完${error ? "。" : `：${why}`}`);
-        if (untaken.length > 0) return pause("host", `「${id}」做完了，但不能算通过。${why}`);
+        if (failed.length > 0) return pause("failed", `「${name}」没有做完${error ? "。" : `：${why}`}`);
+        if (untaken.length > 0) return pause("host", `「${name}」做完了，但不能算通过。${why}`);
         const rounds = redo ? `，已经退回过 ${this.state.rounds.checks.get(redo.step) ?? 0} 次` : "";
-        return pause("not_passed", `「${id}」没有通过${rounds}：${excerpt}`);
+        return pause("not_passed", `「${name}」没有通过${rounds}：${excerpt}`);
       }
       for (const { step } of ready) this.log({ kind: "asked", step: step.id });
       if (having("asking").length > 0) return pause("confirm", "等你确认。");
@@ -797,20 +816,23 @@ function redactorOf({ target, router }: Pick<WorkflowRunOptions, "target" | "rou
 }
 
 /** What the person agrees to: the workflow, and the roles in it that came with the project as well. */
-function digestOf(text: string, plan: WorkflowPlan): string {
-  const own = plan.steps.flatMap(({ role }) => (role?.source === "project" ? [role.name] : []));
-  const hashes = roleHashes(plan);
-  return sha256(JSON.stringify([text, [...new Set(own)].sort().map((name) => [name, hashes[name]])]));
+function digestOf(
+  { text, workflow }: Pick<WorkflowFile, "text" | "workflow">,
+  profiles: AgentProfileRegistry,
+): string {
+  const roles = (workflow?.steps ?? []).flatMap((step) => {
+    const role = step.kind === "role" ? profiles.get(step.role) : undefined;
+    return role?.source === "project" ? [role] : [];
+  });
+  const hashes = new Map(roles.map((role) => [role.name, hashOf(role)]));
+  return sha256(JSON.stringify([text, [...hashes].sort(([a], [b]) => (a < b ? -1 : 1))]));
 }
 
 /** By content, wherever the file lies. */
-function roleHashes(plan: WorkflowPlan): Record<string, string> {
-  return Object.fromEntries(
-    plan.steps.flatMap(({ role }) =>
-      role ? [[role.name, sha256(JSON.stringify({ ...role, file: undefined }))]] : [],
-    ),
-  );
-}
+const hashOf = (role: AgentProfile): string => sha256(JSON.stringify({ ...role, file: undefined }));
+
+const roleHashes = (plan: WorkflowPlan): Record<string, string> =>
+  Object.fromEntries(plan.steps.flatMap(({ role }) => (role ? [[role.name, hashOf(role)]] : [])));
 
 /** A check, with the prices it went by. */
 interface CheckedRun extends CheckedWorkflow {

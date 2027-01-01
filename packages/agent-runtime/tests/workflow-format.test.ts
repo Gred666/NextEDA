@@ -63,14 +63,19 @@ describe("the three workflows of docs/编排流程.md", () => {
     });
     expect(workflow?.steps[1]).toMatchObject({
       kind: "role",
+      label: "复核 A",
       role: "reviewer",
       model: "{{reviewer_a}}",
       needs: ["prepare"],
       pass: ["review"],
       redo: { step: "prepare", times: 3 },
     });
-    expect(workflow?.steps[3]).toMatchObject({ kind: "confirm", needs: ["review_a", "review_b"] });
-    expect(lines.get("steps.review_a.redo")).toBe(22);
+    expect(workflow?.steps[3]).toMatchObject({
+      kind: "confirm",
+      label: "冻结原理图？",
+      needs: ["review_a", "review_b"],
+    });
+    expect(lines.get("steps.review_a.redo")).toBe(24);
   });
 });
 
@@ -93,9 +98,9 @@ describe("a workflow file with a mistake", () => {
     没写做什么: [steps("a:", "  role: lead"), /^第 4 行 步骤「a」：没有写 do。/],
     做什么是空的: [steps("a:", "  role: lead", "  do:"), /^第 6 行 步骤「a」：do 后面是空的/],
     又干活又问人: [steps("a: { role: lead, do: x, confirm: 好吗 }"), /一步只能做一件事.*拆成两步/],
-    步骤名有中文: [
+    步骤编号有中文: [
       steps("画图: { role: lead, do: x }"),
-      /^第 4 行 步骤「画图」：步骤的名字不能用：只能用英文/,
+      /^第 4 行 步骤「画图」：步骤的编号不能用：只能用英文.*中文名字写在 label 里/,
     ],
     等一个没有的步骤: [
       steps("a: { role: lead, do: x }", "b: { role: lead, do: x, needs: c }"),
@@ -153,6 +158,8 @@ describe("a workflow file with a mistake", () => {
       /\{\{a\}\} 是一个步骤，这里不能引用步骤的结果。写进 needs/,
     ],
     括号没成对: [steps("a: { role: lead, do: '看 {{board}' }"), /\{\{ 和 \}\} 没有成对/],
+    步骤名用输入: [steps("a: { label: '画 {{x}}', role: lead, do: x }"), /label 里不能用 \{\{ \}\}/],
+    步骤名是空的: [steps("a: { label: , confirm: 好吗 }"), /^第 4 行 步骤「a」：label 后面是空的/],
     角色名用输入: [steps('a: { role: "{{who}}", do: x }'), /role 里不能用 \{\{ \}\}，要直接写出来/],
     中文冒号: [`name：试\ndescription: 试\n`, /^第 1 行：「name」后面是中文冒号「：」。换成英文冒号/],
     冒号后没空格: [`name:试\ndescription: 试\n`, /^第 1 行：「name:」后面要空一格/],

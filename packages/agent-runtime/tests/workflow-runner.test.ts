@@ -350,7 +350,7 @@ describe("a check the host does not take, though nothing is wrong with it", () =
     await runner.run();
     expect(runner.state.paused).toMatchObject({
       reason: "host",
-      message: expect.stringContaining("「review_a」"),
+      message: expect.stringMatching(/^「复核 A」做完了，但不能算通过。/),
     });
     b.host.baton = "host_controlled";
     runner.retry("review_a");
@@ -688,7 +688,7 @@ describe("a step that does not get through", () => {
       },
     });
     const runner = await open(
-      steps(["a: { role: looker, do: 看 }", "b: { role: looker, do: 看 }"]),
+      steps(["a: { role: looker, do: 看 }", "b: { label: 乙, role: looker, do: 看 }"]),
       b.options,
     );
     await runner.run();
@@ -701,7 +701,7 @@ describe("a step that does not get through", () => {
     // A provider's own words are not for the person, and nothing the step could put right.
     runner.retry("a");
     await runner.run();
-    expect(runner.state.paused?.message).toBe("「b」没有做完。");
+    expect(runner.state.paused?.message).toBe("「乙」没有做完。");
     runner.retry("b");
     expect(runner.state.steps.get("b")).toEqual({ status: "waiting", runs: 1 });
   });
