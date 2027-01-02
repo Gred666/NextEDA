@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ChatState, initialChatState } from "../chat/chat-state";
-import { chatStatus, whenText } from "./recent-text";
+import { chatStatus, statusText, whenText } from "./recent-text";
 
 type Agent = Extract<ChatState["items"][number], { kind: "agent" }>;
 const agent = (status: Agent["status"], parts: Agent["parts"] = []): Agent => ({
@@ -15,6 +15,14 @@ const state = (items: ChatState["items"], activeTurnId: string | null = null): C
   ...initialChatState,
   items,
   activeTurnId,
+});
+
+describe("statusText", () => {
+  it("正在做的不写成「上次没做完」；没聊过的看记下的", () => {
+    expect(statusText("answered", "working")).toBe("正在做");
+    expect(statusText("working", null)).toBe("上次没做完");
+    expect(statusText("working", "answered")).toBe("聊过，没有等你的事");
+  });
 });
 
 describe("chatStatus", () => {

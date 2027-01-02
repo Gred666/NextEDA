@@ -4,13 +4,29 @@ import type { ReactNode } from "react";
 import { BrandMark } from "./BrandMark";
 import styles from "./TitleBar.module.css";
 
-export function TitleBar({ children }: { children?: ReactNode }) {
+export function TitleBar({
+  home,
+  onHome,
+  children,
+}: {
+  /** 现在就在首页 */
+  home: boolean;
+  onHome: () => void;
+  children?: ReactNode;
+}) {
   return (
     <header className={styles.bar}>
-      <span className={styles.brand}>
+      <button
+        type="button"
+        className={styles.brand}
+        aria-label="NextEDA 首页"
+        aria-current={home ? "page" : undefined}
+        title="我的板子"
+        onClick={onHome}
+      >
         <BrandMark size={20} />
         <span className={styles.wordmark}>NextEDA</span>
-      </span>
+      </button>
       {children}
     </header>
   );

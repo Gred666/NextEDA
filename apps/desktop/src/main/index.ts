@@ -35,6 +35,7 @@ import {
   type ExportStart,
   type FileOpenResult,
   type OpenRecentResult,
+  PROJECT_BOARD_CHANNEL,
   PROJECT_CLOSE_CHANNEL,
   PROJECT_EXPORT_CHANNEL,
   PROJECT_FILE_OPEN_CHANNEL,
@@ -342,6 +343,9 @@ ipcMain.handle(PROJECT_FORGET_CHANNEL, (event, dir: unknown) =>
     if ((await store.forget(dir)).closed) await applyProject(await store.get());
     return store.recent();
   })(event),
+);
+ipcMain.handle(PROJECT_BOARD_CHANNEL, (event, dir: unknown) =>
+  projectHandler((store) => store.boardLook(dir))(event),
 );
 ipcMain.handle(PROJECT_NOTE_CHANNEL, (event, dir: unknown, status: unknown) =>
   projectHandler((store) => store.note(dir, status))(event),

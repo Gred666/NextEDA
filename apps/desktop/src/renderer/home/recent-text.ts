@@ -1,8 +1,8 @@
-// 首页「最近的项目」用到的纯函数：状态怎么从对话里看出来、状态和时间怎么写。
+// 首页每块板子下面那行字用到的纯函数：状态怎么从对话里看出来、状态和时间怎么写。
 import type { RecentStatus } from "../../shared/project";
 import type { ChatState } from "../chat/chat-state";
 
-export const STATUS_TEXT: Record<RecentStatus, string> = {
+const STATUS_TEXT: Record<RecentStatus, string> = {
   new: "还没聊过",
   working: "上次没做完",
   waiting: "停在等你决定",
@@ -10,6 +10,11 @@ export const STATUS_TEXT: Record<RecentStatus, string> = {
   failed: "上次出错了",
   stopped: "上次停下了",
 };
+
+/** 打开着的项目看这会儿的对话，别的看上次记下的：正在做的不能写成「上次没做完」 */
+export function statusText(saved: RecentStatus, live: RecentStatus | null): string {
+  return live === "working" ? "正在做" : STATUS_TEXT[live ?? saved];
+}
 
 /** 现在这段对话处于什么状态；还没聊过返回 null（不覆盖记着的状态） */
 export function chatStatus(state: ChatState): RecentStatus | null {

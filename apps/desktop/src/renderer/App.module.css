@@ -100,6 +100,15 @@
   padding: 0 8px 8px 0;
 }
 
+/* 图那一块：去首页时只是藏起来，看到哪都留着 */
+.beside {
+  display: contents;
+}
+
+.beside[hidden] {
+  display: none;
+}
+
 .crash {
   padding: 12px;
   color: var(--color-fail);

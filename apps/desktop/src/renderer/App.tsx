@@ -9,18 +9,20 @@ import { useAgentChat } from "./chat/useAgentChat";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Guide } from "./guide/Guide";
 import { type GuideActionId, guideSteps } from "./guide/steps";
-import { Recent } from "./home/Recent";
+import { Boards } from "./home/Boards";
+import homeStyles from "./home/Home.module.css";
 import { chatStatus } from "./home/recent-text";
 import { useRecentProjects } from "./home/useRecentProjects";
-import { settings as settingsGlyph } from "./icon/glyphs";
+import { folderOpen, settings as settingsGlyph } from "./icon/glyphs";
 import { Icon } from "./icon/Icon";
 import { Mark } from "./Mark";
-import { ProjectDialogs, ProjectNotices } from "./project/ProjectDialogs";
+import { baseName, ProjectDialogs, ProjectNotices } from "./project/ProjectDialogs";
 import { ProjectButton, ProjectMenu, showPlugins } from "./project/ProjectMenu";
 import { RoleProblems } from "./project/RoleProblems";
 import { useProject } from "./project/useProject";
 import { useProjectActions } from "./project/useProjectActions";
 import { SettingsDialog } from "./settings/SettingsDialog";
+import { useSheetFocus } from "./sheet/focus";
 import { type Leaving, useStopGate } from "./shell/StopGate";
 import { TitleBar } from "./shell/TitleBar";
 import { Shop } from "./shop/Shop";
@@ -39,6 +41,8 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shopOpen, setShopOpen] = useState(false);
   const closeShop = useCallback(() => setShopOpen(false), []);
+  /** 点「NextEDA」去了首页，对话和图还在后面 */
+  const [visiting, setVisiting] = useState(false);
   const [wantedPage, setWantedPage] = useState<{ uri: string } | null>(null);
   const [settingsView, setSettingsView] = useState<SettingsView | null>(null);
   const [pluginsDismissed, setPluginsDismissed] = useState(
@@ -57,9 +61,19 @@ export function App() {
     if (lastDir.current !== undefined && lastDir.current !== dir) {
       forgetProject(lastDir.current !== null);
       setWantedPage(null);
+      setVisiting(false);
     }
     lastDir.current = dir;
   }, [dir, forgetProject]);
+
+  // 在首页上点了位号（决定卡里的）：是要看图
+  useEffect(
+    () =>
+      useSheetFocus.subscribe((now, before) => {
+        if (now.turn !== before.turn) setVisiting(false);
+      }),
+    [],
+  );
 
   // 会换掉助手进程的动作都经这里：有一轮在跑就先问
   const gate = useStopGate(chat, project);
@@ -103,9 +117,11 @@ export function App() {
     (chat.state.board?.snapshot?.evidence.length ?? 0) > 0 ||
     (chat.state.board?.snapshot?.logProblems.length ?? 0) > 0;
 
-  // 还没聊过、也没有图：首页
-  const home = chat.state.items.length === 0 && !hasStage;
-  const recents = useRecentProjects(projectState.project, chatStatus(chat.state), home);
+  // 还没聊过、也没有图，或者自己点过去的：首页
+  const empty = chat.state.items.length === 0 && !hasStage;
+  const home = empty || visiting;
+  const status = chatStatus(chat.state);
+  const recents = useRecentProjects(projectState.project, status, home);
   const openProject = () => change("switch", () => window.nexteda.project.open());
   const openRecent = (dir: string) =>
     change("switch", async () => {
@@ -125,11 +141,17 @@ export function App() {
   const asking = chat.state.shop?.asking ?? null;
   return (
     <div className={styles.shell}>
-      <TitleBar>
+      <TitleBar
+        home={home && !shopOpen}
+        onHome={() => {
+          setShopOpen(false);
+          setVisiting(!empty);
+        }}
+      >
         {project.dir !== null ? (
           <ProjectButton dir={project.dir} trusted={project.trusted} />
         ) : (
-          // 首页上「最近的项目」旁边已经有同名按钮
+          // 首页的输入框里已经有同名按钮
           !home && (
             <button type="button" className={styles.open} onClick={openProject}>
               打开项目文件夹
@@ -165,7 +187,10 @@ export function App() {
           host={host}
           board={chat.state.board}
           onAuthorize={chat.authorizePlugin}
-          onOpenPage={(uri) => setWantedPage({ uri })}
+          onOpenPage={(uri) => {
+            setWantedPage({ uri });
+            setVisiting(false);
+          }}
         />
       )}
 
@@ -185,10 +210,13 @@ export function App() {
         />
       )}
       {/* 插件页开着时只是藏起来：写了一半的话、图看到哪都留着 */}
-      <main className={`${styles.workspace} ${hasStage ? styles.split : styles.solo}`} hidden={shopOpen}>
+      <main
+        className={`${styles.workspace} ${hasStage && !home ? styles.split : styles.solo}`}
+        hidden={shopOpen}
+      >
         <ChatPane
           chat={chat}
-          solo={!hasStage}
+          solo={!hasStage || home}
           keyMissing={keyMissing}
           model={lead?.model ?? null}
           onOpenSettings={() => setSettingsOpen(true)}
@@ -202,37 +230,56 @@ export function App() {
           home={
             home
               ? {
-                  below: (
-                    <Recent
+                  title: recents.recent.length > 0 ? "接着做，还是开一块新的？" : "想做什么，直接说",
+                  placeholder: homePlaceholder(project.dir, recents.recent.length > 0),
+                  tools: (
+                    <span className={homeStyles.tools}>
+                      <button type="button" className={homeStyles.tool} onClick={openProject}>
+                        <Icon glyph={folderOpen} size={16} decorative />
+                        打开项目文件夹
+                      </button>
+                      {!empty && (
+                        <button type="button" className={homeStyles.tool} onClick={() => setVisiting(false)}>
+                          回到对话
+                        </button>
+                      )}
+                    </span>
+                  ),
+                  below: recents.recent.length > 0 && (
+                    <Boards
                       projects={recents.recent}
                       current={project.dir}
-                      onPick={openProject}
+                      live={status}
                       onOpen={openRecent}
+                      onBack={empty ? undefined : () => setVisiting(false)}
                       onForget={forget}
                     />
                   ),
+                  onLeave: () => setVisiting(false),
                 }
               : null
           }
         />
         {hasStage && (
-          <ErrorBoundary>
-            <Stage
-              figure={chat.state.figure}
-              board={chat.state.board}
-              parts={chat.state.parts}
-              drawing={chat.state.drawing}
-              onRedo={free ? () => chat.send(REDO) : undefined}
-              onDraw={free && project.dir !== null ? () => chat.send(DRAW) : undefined}
-              offline={chat.state.worker.phase !== "ready"}
-              hasProject={project.dir !== null}
-              actions={actions}
-              shown={chat.state.shown}
-              pageLink={chat.pageLink}
-              wanted={wantedPage}
-              onAuthorize={chat.authorizePlugin}
-            />
-          </ErrorBoundary>
+          <div className={styles.beside} hidden={home}>
+            <ErrorBoundary>
+              <Stage
+                figure={chat.state.figure}
+                board={chat.state.board}
+                parts={chat.state.parts}
+                drawing={chat.state.drawing}
+                onRedo={free ? () => chat.send(REDO) : undefined}
+                onDraw={free && project.dir !== null ? () => chat.send(DRAW) : undefined}
+                offline={chat.state.worker.phase !== "ready"}
+                hasProject={project.dir !== null}
+                actions={actions}
+                shown={chat.state.shown}
+                pageLink={chat.pageLink}
+                wanted={wantedPage}
+                onAuthorize={chat.authorizePlugin}
+              />
+            </ErrorBoundary>
+          </div>
         )}
       </main>
 
@@ -249,6 +296,12 @@ export function App() {
       {gate.dialog}
     </div>
   );
+}
+
+/** 话会说给谁听：开着项目就写它的名字 */
+function homePlaceholder(dir: string | null, some: boolean): string {
+  if (dir !== null) return `说说「${baseName(dir)}」接下来要做什么，或者点别的一块接着做`;
+  return some ? "说说要做的板子，或者点下面一块接着做" : "比如：做一块 USB-C 供电的温湿度小板，尺寸越小越好";
 }
 
 /** 顶栏的项目连接状态。连上了、还没开项目时界面本身看得出来，只给读屏；出了事才写出来 */

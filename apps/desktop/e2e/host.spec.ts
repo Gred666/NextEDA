@@ -476,12 +476,12 @@ test("检查页：用户手改了证据绑定的文件，核对后标黄失效",
   const field = again.page.getByRole("textbox", { name: "给 NextEDA 的话" });
   await field.fill("话打到一半");
   await again.page
-    .getByRole("region", { name: "最近的项目" })
+    .getByRole("region", { name: "我的板子" })
     .getByRole("listitem")
     .getByRole("button")
     .click();
   await expect(stage(again.page)).toBeVisible();
-  await expect(again.page.getByRole("heading", { name: "想做一块什么板子？" })).toHaveCount(0);
+  await expect(again.page.getByRole("heading", { name: "接着做，还是开一块新的？" })).toHaveCount(0);
   await expect(field).toHaveValue("话打到一半");
   await again.app.close();
 });
@@ -1461,6 +1461,22 @@ test("图纸画布：大图分段准备，期间写「正在准备图纸」，�
   await app.close();
 });
 
+test("等你决定时去了首页：卡上自己带着改前改后的图，点位号就回到图那边", async () => {
+  const after = realSheet();
+  const { app, page, sheet } = await figurePending({ before: withoutParts(after, ["R7"]), after });
+  const card = pane(page).getByRole("region", { name: /写进你的工程/ });
+  await expect(card.locator("img")).toHaveCount(0);
+  // 右边的图藏起来了，不能让人看不到图就点同意
+  await page.getByRole("button", { name: "NextEDA 首页" }).click();
+  await expect(card.getByRole("img", { name: "改后的原理图渲染图" })).toBeVisible();
+  await shot(page, "decision-on-home");
+  await card.getByRole("button", { name: "U1", exact: true }).first().click();
+  await expect(page.getByRole("region", { name: "我的板子" })).toHaveCount(0);
+  await expect(card.locator("img")).toHaveCount(0);
+  await expect(sheet).toBeVisible();
+  await app.close();
+});
+
 test("决定卡：没有图的改动只写话，改完以后的状态单独一句", async () => {
   const { pluginsDir, hostBin } = fakeEda(userData);
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
@@ -1637,6 +1653,22 @@ test("PCB 页和外观页：用例 1 的真实生产文件画出来，图层能�
   await expect(back.locator("svg [data-ref]")).toHaveCount(25, { timeout: 30_000 });
   await expect(back).toContainText("画完以后工程又改过", { timeout: 30_000 });
   await shot(again.page, "pcb-reopened");
+
+  // 点「NextEDA」到首页：摆着刚才这块；回来时图放大到哪还在哪
+  const width = async () => Math.round((await back.locator('[data-ref="U1"]').boundingBox())?.width ?? 0);
+  const fitted = await width();
+  await button(again.page, "放大").click();
+  await expect.poll(width).toBeGreaterThan(fitted * 1.38);
+  const banner = again.page.getByRole("banner");
+  await banner.getByRole("button", { name: "NextEDA 首页" }).click();
+  const boards = again.page.getByRole("region", { name: "我的板子" });
+  await expect(boards.locator("img")).toBeVisible();
+  await expect(boards).toContainText("10 mm");
+  await expect(back).toBeHidden();
+  await shot(again.page, "home-from-board");
+  await boards.getByRole("listitem").getByRole("button").click();
+  await expect(back).toBeVisible();
+  await expect.poll(width).toBeGreaterThan(fitted * 1.38);
   await again.app.close();
 });
 
@@ -1835,7 +1867,7 @@ test("第一次打开：没填密钥、没开项目，各有一句话和能点�
   await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("还不能回答：没填密钥");
   await expect(guide(page)).toContainText("还没有 Anthropic（Claude） 的密钥");
   await expect(guide(page)).toContainText("还没有打开项目，助手读不到你的工程文件");
-  // 首页的「最近的项目」旁边已经有打开按钮，指引里不放第二个
+  // 首页的输入框里已经有打开按钮，指引里不放第二个
   await expect(guide(page).getByRole("button", { name: "选项目文件夹" })).toHaveCount(0);
   await shot(page, "guide-first-run");
 

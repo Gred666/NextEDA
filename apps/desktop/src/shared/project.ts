@@ -17,8 +17,9 @@ export const PROJECT_RECENT_CHANNEL = "project:recent";
 export const PROJECT_OPEN_RECENT_CHANNEL = "project:open-recent";
 export const PROJECT_FORGET_CHANNEL = "project:forget";
 export const PROJECT_NOTE_CHANNEL = "project:note";
+export const PROJECT_BOARD_CHANNEL = "project:board";
 
-/** 首页「最近的项目」里最多记几个 */
+/** 首页最多摆几个项目 */
 export const RECENT_LIMIT = 8;
 
 /** 离开时的状态。只记这几个枚举值，不把对话里的字写进设置文件 */

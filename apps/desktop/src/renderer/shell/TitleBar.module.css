@@ -30,7 +30,19 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  height: 28px;
+  margin-inline-start: -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
   color: var(--color-on-surface);
+  cursor: pointer;
+}
+
+.brand:hover {
+  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
 }
 
 .wordmark {

@@ -64,6 +64,8 @@ export interface ProjectBridge {
   openRecent(dir: string): Promise<OpenRecentResult>;
   /** 从列表里移除，并撤掉对它的信任；返回移除后的列表 */
   forget(dir: string): Promise<RecentProject[]>;
+  /** 首页上摆的样子：上次画的板子正面，SVG 原文，不可信。没画过是 null */
+  boardLook(dir: string): Promise<string | null>;
   /** 记下这个项目现在的状态（只改列表里已有的条目） */
   noteStatus(dir: string, status: RecentStatus): Promise<void>;
   /** 项目里的工程文件，哪些算由插件的清单说（只读列出） */

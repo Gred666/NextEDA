@@ -65,6 +65,7 @@ test("安全默认、最小预加载桥、CSP 挡外网、没有图时只有居�
   expect(surface).toEqual({
     bridge: ["appInfo", "openExternal", "notices", "pickPlugin", "settings", "project", "closing", "agent"],
     project: [
+      "boardLook",
       "close",
       "exportBundle",
       "files",
