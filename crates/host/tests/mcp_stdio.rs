@@ -2950,18 +2950,22 @@ fn pages_with_a_key(
 #[cfg(unix)]
 #[test]
 fn mcp_stdio_an_uninstall_that_deletes_a_key_asks_first() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
     McpClient::ensure_pkg_built();
     let (bin, beside, scratch) = (tempdir()?, tempdir()?, tempdir()?);
     let host = Path::new(env!("CARGO_BIN_EXE_nexteda-host"));
-    for program in ["nexteda-host", "nexteda-pkg"] {
-        fs::copy(host.with_file_name(program), bin.path().join(program))?;
-    }
-    let helper = bin.path().join("nexteda-cred");
+    let helper = scratch.path().join("nexteda-cred");
     let script = "#!/bin/sh\ncd \"$NEXTEDA_DATA_DIR\"\n\
         case $1 in has) test -e key && echo true || echo false;; remove) rm -f key;; esac\n";
     fs::write(&helper, script)?;
-    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))?;
+    // Another process writes them. Written here, a test that starts a program in that moment hands it the open
+    // file, and Linux then refuses to run it: "Text file busy".
+    let copied = Command::new("install")
+        .args(["-m", "755"])
+        .args(["nexteda-host", "nexteda-pkg"].map(|program| host.with_file_name(program)))
+        .arg(&helper)
+        .arg(bin.path())
+        .status()?;
+    assert!(copied.success(), "install: {copied}");
     let data = scratch.path().join("data");
     let mut cmd = Command::new(bin.path().join("nexteda-host"));
     cmd.args(["plugin-manager", "--plugins"])
