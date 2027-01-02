@@ -409,10 +409,16 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 - `SCH_SourcePrimitiveComponent.update` 改坐标移动器件时，连着的导线留在原地不跟着走，引脚全部脱网。
 - 2027-01-02 `4.1.148.7025a4ca` 实测网络端口（`netport`，`SCH_PrimitiveComponent.createNetPort`）：画布 `getState_ComponentType()` 为 `"netport"`，`getState_Net()` 与 `getState_Name()` 均返回端口网络名；删除 `netport` 必须走 `SCH_SourcePrimitiveComponent.remove`，调 `removeNetFlag` 会报 `PRIMITIVE_TYPE_MISMATCH`（`目标图元不是网络符号`）。
 - 因此不用 `removePinWires` 和 `withWires`：在规划器（`plugins/eda-jlceda/src/schematic/removal.rs`）里逐段算要剪的支路和悬空符号，按图元 ID 删除（`netflag` 用 `removeNetFlag`，其余含 `netport` 用 `remove`），再把剩余线段重画回去，并在结果里列出遗留的单脚网络、未接引脚和悬空线；没有网名的线不能悄悄拆成两半，名字只写在符号上且含小写字母的网络同样在规划时拒绝。
-- 符号直接压在引脚上时，连着它们的是编辑器补的那根零长度的线：引脚上的线一删，符号还在原处，看着连、其实断了。所以引脚脚上的线全没了就要补标签，不能因为符号还压着就当它还连着（由上面「两根线端点重合」一节的实测推出，删线这一步没在真机上单独跑过）。
-- 不是器件的图元不都是电源、地、端口：`short_symbol`（短接符）和 `block_symbol`（模块）有好几个脚，线删了也不能把它们当悬空符号删掉。
+- 符号直接压在引脚上时，靠线才连着：2027-01-02 `4.1.148.7025a4ca` 实测，地符号压在 `R1.2` 上、`R1.2` 到 `R2.1` 有一根线，线一删，符号还在原处，网表里 `GND` 整个没了。所以引脚上的线全没了就要补标签，不能因为符号还压着就当它还连着。
+- 不是器件的图元不都是电源、地、端口：`short_symbol`（短接符）和 `block_symbol`（模块）有好几个脚，线删了也不能把它们当悬空符号删掉。同一天实测，短接符有 `1`、`2` 两个脚，两边的线在网表里是同一个网。
 
 守它的测试：`plugins/eda-jlceda/src/schematic/tests.rs` 的 `disconnecting_one_pin_from_a_t_junction_keeps_the_other_two_joined`；`plugins/eda-jlceda/src/schematic/tests.rs` 的 `pins_joined_only_by_an_unnamed_wire_are_not_parted_unasked`；`plugins/eda-jlceda/src/schematic/tests.rs` 的 `a_symbol_on_a_pin_that_stays_goes_with_the_wire_and_a_label_takes_its_place`；`plugins/eda-jlceda/src/schematic/tests.rs` 的 `a_wire_to_a_symbol_that_joins_more_is_not_cut`；`plugins/eda-jlceda/src/schematic/tests.rs` 的 `whatever_is_cut_the_other_pins_keep_their_nets`；`plugins/eda-jlceda/tests/schematic_templates.cjs` 的 `draw deletes wires, netflags, other symbols and parts before adding anything`
+
+## 没有唯一 ID 的器件，一读板就会改文件（2027-01-02）
+
+Windows `4.1.148.7025a4ca` 实测：`SCH_PrimitiveComponent.create` 放的器件，`Unique ID` 是空的。`getNetlistFile` 导出网表时编辑器给它补一个（`gge12`），并存进图页文件。这时 `jlceda_read_board` 报 `working project changed`，不交结果。用脚本造测试工程时，放完就用 `setState_UniqueId` 写上；`SCH_SourcePrimitiveComponent.add` 放的自带。人在界面里放的器件会不会也空着，没有测。
+
+没有测试守：要装着嘉立创 EDA 的机器；`plugins/eda-jlceda/tests/live.rs` 的 `pins_keep_their_nets_when_a_page_drawn_by_hand_is_cut` 造工程时写上了唯一 ID。
 
 ## 嘉立创导出 Gerber / Excellon 做本地 DFM 预检的 5 类误报陷阱（#515，2026-12-25）
 

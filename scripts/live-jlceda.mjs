@@ -160,6 +160,13 @@ if (ready) {
   step("查料", () => test(plugin, "parts_are_found_in_the_library"));
   step("每个工具在小板上走一遍", () => test(plugin, "every_tool_works_on_a_small_board", blank));
   step("一次改很多项", () => test(plugin, "many_changes_go_in_one_edit", blank));
+  step("删器件、断引脚", () => test(plugin, "removing_and_disconnecting_work_on_all_wire_shapes", blank));
+  step("手画的图上删器件、断引脚", () =>
+    test(plugin, "pins_keep_their_nets_when_a_page_drawn_by_hand_is_cut", blank),
+  );
+  step("用例 5：两个 CC 脚共用的电阻原地改对", () =>
+    test(plugin, "testcase_5_shared_cc_resistor_is_fixed_in_place", blank),
+  );
   fs.mkdirSync(project);
   step("画出用例 1、摆件布线、故意短路要退回", () =>
     test(plugin, "testcase_1_is_drawn_and_laid_out", { ...blank, NEXTEDA_KEEP: project }),

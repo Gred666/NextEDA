@@ -509,12 +509,14 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 
 #### 真机实测（2027-01-02，Windows，嘉立创 EDA 专业版 `4.1.148.7025a4ca`，半离线，真实 WASM 插件 `NEXTEDA_TEST_WASM`）
 
-下面两条跑的是审查前的 `ba040785`。审查改了规划器，改后没有再跑真机；在离线模拟的同形状图页上，这两条用例的绘图脚本改前改后逐字节相同。符号直接压在脚上、多单元器件、`short_symbol`、`block_symbol`、新线接到旧线中间，这几种形状的删改没在真机上跑过。
+下面前两条先由作者在 `ba040785` 上跑过（用时是那次的），审查改完规划器后又在 `c06702f8` 上各跑一遍，都通过（两条共 865 s）；第三条是审查时加的。模块（`block_symbol`）没在真机上试过：`lib_Cbb.search` 一个复用模块都没找到，要先在库里建一个才放得出来。
 
 仅在临时新建的空白工程副本（`NEXTEDA_EDA_SEED`）上顺序运行（`--test-threads=1`），测试前后均确认用户窗口不受影响、无残留 CLI 会话，原空白工程逐字节不变：
 
 - `removing_and_disconnecting_work_on_all_wire_shapes`：**通过**（238.8 s）：8 颗电阻覆盖 3 脚直连线 `BUS_A`（删 `R3` 局部截断重画保 `R1.2`/`R2.2`）、T 形接点 `T_NET`（断 `R6.1` 保 `R4.2`/`R5.1`）、电源符号 `+3V3`（断 `R4.1` 删悬空 `netflag` 保 `R1.1`）与端口符号 `PORT_A`（断 `R7.1` 经 `SCH_SourcePrimitiveComponent.remove` 删悬空 `netport` 保 `R8.1`）；规划 `removes.parts=["R3"]`、`removes.symbols=3`，执行回读 `verified`（`jlceda_plan_schematic` 23.2 s、`jlceda_apply_schematic` 49.6 s）。
 - `testcase_5_shared_cc_resistor_is_fixed_in_place`：**通过**（307.9 s）：在用例 1 临时副本上注入用例 5 共用 CC 电阻故障（省略 `R2`，将 `J1.CC2`、`D1.D2-` 并入 `CC1`，150.9 s），导出后 `review-schematic`（`--mode standard`）准确报出 `R061`；单次 `jlceda_apply_schematic` 原地断开 `J1.CC2`/`D1.D2-`、补放 `R2` 并连回 `CC2`/`GND` 返回 `verified`（66.0 s）；回读网表与 `testcases/01-mcu-sht40-board/schematic.json` 完全一致，其余 24 颗器件坐标与料号丝毫未动；重跑 `review-schematic`（`--mode standard`）后 `R061`、`R048` 均归零。
+- `pins_keep_their_nets_when_a_page_drawn_by_hand_is_cut`：**通过**（377.0 s）：用画布接口造一张手画的图，再一次断 `R2.1`、删 `R4` 和双单元运放 `U1`、画一根新线接到旧线中间。地符号直接压在 `R1.2` 上，线剪掉后补了 `GND` 标签、符号删掉；`R4.1` 顶着 `R3.2`，删掉 `R4` 后 `R3.2` 还在 `TOUCH`；`U1` 两半一起删掉；新线和旧线并成一个图元，没被误报；断 `R8.2` 时因线另一头是短接符而拒绝。其余网络不变，返回 `verified`（87.6 s）。
+- 对照：同一张图上只删 `R1.2` 到 `R2.1` 的线，地符号留在原处，导出的网表里 `GND` 整个没了。原来的规划器以为 `R1.2` 还连着，就不会补标签。
 
 #### 未做
 
