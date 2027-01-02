@@ -233,6 +233,8 @@ export class JsonlSessionStore {
     let asWritten = 0;
     const transcript: TranscriptEntry[] = [];
     let folds = 0;
+    const userBlocks = (last: NeutralMessage | undefined) =>
+      last?.role === "user" ? hide(last).blocks.filter((b) => !isHandoffNote(b)) : [];
     let totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
     const fileStat = this.assertSafePaths(false);
     if (!fileStat) {
@@ -280,8 +282,8 @@ export class JsonlSessionStore {
           early = [];
         }
         const prev = history[history.length - 1];
-        if (message.role === "user" && !hasToolResult(message) && isToolResultOnlyUser(prev)) {
-          // Re-attach continuation user blocks persisted after a mid-tool abort onto the trailing tool_result turn.
+        if (message.role === "user" && !hasToolResult(message) && prev?.role === "user") {
+          // Said after a step's results, while the turn ran or after it stopped: one message with them.
           history[history.length - 1] = {
             role: "user",
             blocks: [...prev.blocks, ...message.blocks],
@@ -291,17 +293,17 @@ export class JsonlSessionStore {
         }
       } else if (rec.kind === "compaction") {
         early = [];
-        // A fold that a new message sets off writes that message here and nowhere else, after the results
-        // of a stopped turn if there are any. Other snapshots (a fold between steps, a repair on load) end
-        // with no text of the user's.
+        // A fold that a new message sets off writes that message here and nowhere else. Before it, in the same
+        // message, is what a turn that stopped or still runs had already: tool results and what the user said
+        // meanwhile, each with a record of its own. Other snapshots (a repair on load) say nothing new.
         const fold = foldNumber(rec.history);
         if (fold > folds) {
-          const last = rec.history.at(-1);
-          if (last?.role === "user") {
-            // Not its tool results: what came back has its own record, and a repair's are for the model alone.
-            const blocks = last.blocks.filter((b) => b.type === "text" && !isHandoffNote(b));
-            addToTranscript(transcript, hide({ role: "user", blocks }));
-          }
+          const known = userBlocks(history.at(-1));
+          const blocks = userBlocks(rec.history.at(-1)).filter((block, i) => {
+            const old = known[i];
+            return block.type === "text" && !(old?.type === "text" && old.text === block.text);
+          });
+          addToTranscript(transcript, { role: "user", blocks });
         }
         if (fold > folds) transcript.push({ role: "fold" });
         folds = Math.max(folds, fold);
@@ -553,15 +555,4 @@ function validateSessionRecord(value: unknown, lineNumber: number): SessionRecor
 
 function hasToolResult(msg: NeutralMessage | undefined): boolean {
   return msg !== undefined && msg.role === "user" && msg.blocks.some((b) => b.type === "tool_result");
-}
-
-function isToolResultOnlyUser(
-  msg: NeutralMessage | undefined,
-): msg is Extract<NeutralMessage, { role: "user" }> {
-  return (
-    msg !== undefined &&
-    msg.role === "user" &&
-    msg.blocks.length > 0 &&
-    msg.blocks.every((b) => b.type === "tool_result")
-  );
 }

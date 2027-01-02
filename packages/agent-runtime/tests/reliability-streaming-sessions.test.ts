@@ -492,9 +492,12 @@ describe("Doom-Loop circuit breaker, JSONL session persistence, compaction, and 
     expect(compacted.afterTokens).toBeLessThan(compacted.beforeTokens);
     expect(compacted.history[0]?.role).toBe("user");
 
-    // Persist 500 turns and verify fast reload + exact count.
+    // Persist 500 messages, the two sides taking turns, and verify fast reload + exact count.
     for (let i = 0; i < 500; i++) {
-      store.appendMessage({ role: "user", blocks: [{ type: "text", text: `Msg ${i}` }] });
+      const blocks = [{ type: "text" as const, text: `Msg ${i}` }];
+      store.appendMessage(
+        i % 2 === 0 ? { role: "user", blocks } : { role: "assistant", origin: "anthropic", blocks },
+      );
     }
     store.appendUsage("anthropic", "claude-sonnet-4-6", { inputTokens: 1000, outputTokens: 250 });
 

@@ -133,6 +133,29 @@ describe("the conversation read back from a session file", () => {
     ]);
   });
 
+  it("takes from a snapshot only what has no record of its own", () => {
+    const results = { role: "user", blocks: [result("c1")] };
+    const stopped = [message(user("读网表")), message(calling("c1")), message(results)];
+    const heard = saved(
+      ...stopped,
+      message(user("改用 0603")),
+      snapshot(user(note(1)), calling("c1"), {
+        role: "user",
+        blocks: [result("c1"), text("改用 0603"), text("继续")],
+      }),
+      message(answer("好")),
+    );
+    const rest = [you("继续"), fold, it_("好")];
+    expect(heard.load().transcript).toEqual([you("读网表"), step("c1", "NET1"), you("改用 0603"), ...rest]);
+    // Closed between a message and its reply, by a version that kept the next one apart.
+    const apart = saved(
+      message(user("第一句")),
+      snapshot(user(note(1)), answer("一"), user("继续")),
+      message(answer("好")),
+    );
+    expect(apart.load().transcript).toEqual([you("第一句"), ...rest]);
+  });
+
   it("adds nothing but the line for a fold between two steps", () => {
     const store = saved(
       message(user("读网表")),

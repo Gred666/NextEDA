@@ -206,6 +206,19 @@ export interface RunTurnOptions {
   onDelta?: (delta: StreamDelta) => void;
   /** What the user pasted besides typing `userText`. Long ones go to a file the model can search. */
   pastes?: readonly string[];
+  /**
+   * What the user said since it was last asked; it joins the conversation before the next request, and a turn
+   * about to end goes on for it. What is not asked for when the turn ends is still the caller's: nothing is
+   * taken and then dropped.
+   */
+  heard?: () => readonly UserSaid[];
+}
+
+/** One message of the user's. */
+export interface UserSaid {
+  text: string;
+  images?: readonly ImageBlock[];
+  pastes?: readonly string[];
 }
 
 export class LeadEngineerAgent {
@@ -533,27 +546,34 @@ export class LeadEngineerAgent {
 
     const rollbackLen = this.history.length;
     const rollbackSaid = this.transcript.length;
-    const pastes = (options.pastes ?? []).map((text) => this.redactor().text(text));
     const gate = allAllowedMap.has(READ_TOOL_OUTPUT_TOOL_NAME) ? this.toolOutput : undefined;
-    const userBlocks: UserBlock[] = [
+    const blocksOf = ({ text, images = [], pastes = [] }: UserSaid): UserBlock[] => [
       ...images,
-      ...(userText || pastes.length === 0
-        ? [{ type: "text" as const, text: this.redactor().text(userText) }]
+      ...(text || (images.length === 0 && pastes.length === 0)
+        ? [{ type: "text" as const, text: this.redactor().text(text) }]
         : []),
-      ...pasteBlocks(pastes, gate && ((text) => gate.save("paste", text))),
+      ...pasteBlocks(
+        pastes.map((paste) => this.redactor().text(paste)),
+        gate && ((paste) => gate.save("paste", paste)),
+      ),
+    ];
+    const userBlocks: UserBlock[] = [
+      ...blocksOf({ text: userText, images, ...(options.pastes ? { pastes: options.pastes } : {}) }),
       ...(news ? [{ type: "text" as const, text: news }] : []),
     ];
-    // If a prior turn aborted after pushing tool_result blocks, attach new user input to that trailing
-    // user turn so providers requiring strict user/assistant alternation (e.g. Anthropic) stay valid.
-    const trailing = this.history[this.history.length - 1];
-    const appendedToTrailingToolResult =
-      trailing?.role === "user" && trailing.blocks.every((b) => b.type === "tool_result");
-    const trailingPrevLen = trailing?.blocks.length ?? 0;
-    if (appendedToTrailingToolResult && trailing) {
-      trailing.blocks.push(...userBlocks);
-    } else {
-      this.history.push({ role: "user", blocks: userBlocks });
-    }
+    // A turn that stopped before its next reply ends with the user's side: tool results, and what was said
+    // meanwhile. New input joins that message, for providers that want the two sides to take turns.
+    const last = this.history.at(-1);
+    const trailing = last?.role === "user" ? last.blocks : undefined;
+    const trailingLen = trailing?.length ?? 0;
+    if (trailing) trailing.push(...userBlocks);
+    else this.history.push({ role: "user", blocks: userBlocks });
+    /** The first request failed: what they said is not in the conversation, as if they had not sent it. */
+    const takeBack = () => {
+      if (trailing) trailing.length = trailingLen;
+      else this.history.length = rollbackLen;
+      this.transcript.length = rollbackSaid;
+    };
     // Now, not when it is written: a window that reloads before the first reply still shows it.
     addToTranscript(this.transcript, { role: "user", blocks: userBlocks });
 
@@ -567,24 +587,44 @@ export class LeadEngineerAgent {
 
     let lastFailSig: string | null = null;
     let consecutiveFailRepeats = 0;
-    // The user turn the next reply answers. Only the newly added user blocks; if appended onto a trailing
-    // tool_result turn, those tool_result blocks were already persisted and JsonlSessionStore.load()
-    // re-merges them.
+    // The user turn the next reply answers. Only what is new: what came before it in the same message was
+    // saved already, and JsonlSessionStore.load() joins them again.
     let unsaved: NeutralMessage | undefined = { role: "user", blocks: [...userBlocks] };
     // `note` joins the history with the reply to it, so a request that fails leaves nothing of it.
     let nudge: { after: AssistantMessage; note: NeutralMessage; answered: boolean } | undefined;
     let overflowRetried = false;
+    /**
+     * Puts what the user said meanwhile into the conversation, when step `next` is there to answer it. Saved
+     * at once, unlike the message that started the turn: the caller handed it over, so no one else has it.
+     */
+    const listen = (next: number): boolean => {
+      if (signal?.aborted || next >= this.maxStepsPerTurn) return false;
+      const said = (options.heard?.() ?? []).map((one) => ({ role: "user" as const, blocks: blocksOf(one) }));
+      if (said.length === 0) return false;
+      for (const message of said) {
+        const last = this.history.at(-1);
+        if (last?.role === "user") last.blocks.push(...message.blocks);
+        else this.history.push({ role: "user", blocks: [...message.blocks] });
+        addToTranscript(this.transcript, message);
+      }
+      for (const message of said) this.persistMessage(message);
+      // A reminder that waits for its reply is out of date: they have said what they want.
+      if (nudge) nudge.answered = true;
+      // They may have changed what made it fail.
+      lastFailSig = null;
+      consecutiveFailRepeats = 0;
+      this.onEvent?.({ type: "user_heard", role: this.profile.name, messages: said.length });
+      return true;
+    };
 
     for (let step = 0; step < this.maxStepsPerTurn; step++) {
       if (signal?.aborted) {
-        if (step === 0) {
-          this.rollbackUserInput(appendedToTrailingToolResult, trailing, trailingPrevLen, rollbackLen);
-          this.transcript.length = rollbackSaid;
-        }
+        if (step === 0) takeBack();
         this.onEvent?.({ type: "turn_aborted", role: this.profile.name, step });
         throw makeAbortError(signal.reason);
       }
 
+      if (step > 0) listen(step);
       const tools = disclosure.activeTools();
       this.fixed = { system, tools };
 
@@ -698,10 +738,7 @@ export class LeadEngineerAgent {
           step--;
           continue;
         }
-        if (step === 0) {
-          this.rollbackUserInput(appendedToTrailingToolResult, trailing, trailingPrevLen, rollbackLen);
-          this.transcript.length = rollbackSaid;
-        }
+        if (step === 0) takeBack();
         if (asked && !signal?.aborted) {
           // The reply the user already read stands; the ledger and the event say why it stops there.
           const cut = turnEndingOf(err, signal);
@@ -823,6 +860,7 @@ export class LeadEngineerAgent {
 
       const text = extractText(assistant);
       if (toolCalls.length === 0) {
+        if (listen(step + 1)) continue;
         if (!nudge && shouldNudge(assistant, this.maxStepsPerTurn - 1 - step, signal)) {
           nudge = { after: assistant, note: nudgeMessage(), answered: false };
           this.onEvent?.({ type: "unfinished_nudge", role: this.profile.name });
@@ -886,7 +924,7 @@ export class LeadEngineerAgent {
           lastFailSig = stepFailSig;
           consecutiveFailRepeats = 1;
         }
-        if (consecutiveFailRepeats >= this.doomLoopThreshold) {
+        if (consecutiveFailRepeats >= this.doomLoopThreshold && !listen(step + 1)) {
           const firstFailed = toolResults.find((r) => r.is_error);
           const toolName = firstFailed?.name ?? toolCalls[0]?.name ?? "unknown";
           const lastErrText = firstFailed
@@ -959,19 +997,6 @@ export class LeadEngineerAgent {
       usage: reply.usage,
     });
     this.persistUsage(actualProvider, actualModel, reply.usage);
-  }
-
-  private rollbackUserInput(
-    appendedToTrailingToolResult: boolean,
-    trailing: NeutralMessage | undefined,
-    trailingPrevLen: number,
-    rollbackLen: number,
-  ): void {
-    if (appendedToTrailingToolResult && trailing) {
-      trailing.blocks.length = trailingPrevLen;
-    } else {
-      this.history.length = rollbackLen;
-    }
   }
 
   private persistMessage(message: NeutralMessage): void {
