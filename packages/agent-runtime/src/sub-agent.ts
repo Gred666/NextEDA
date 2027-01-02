@@ -2,7 +2,7 @@
 
 import type { AgentEvent, ToolEventCall } from "./agent-events.js";
 import { type CompactionOptions, compactHistory, estimateContextTokens } from "./compaction.js";
-import { continueCutReply } from "./continue-reply.js";
+import { continueCutReply, INTERRUPTED_NOTE } from "./continue-reply.js";
 import type { CommandGuard } from "./exec.js";
 import {
   addStepLimitNote,
@@ -60,7 +60,7 @@ import {
 import { READ_TOOL_OUTPUT_SPEC, READ_TOOL_OUTPUT_TOOL_NAME, type ToolOutputGate } from "./tool-output.js";
 import { type InScript, runToolScript, TOOL_SCRIPT_SPEC, type ToolScriptLimits } from "./tool-script.js";
 import { announceCall, buildStepFailureSignature, dispatchToolCall, errorToolResult } from "./tool-step.js";
-import { afterWork } from "./work-clock.js";
+import { afterWork, OutOfTimeError } from "./work-clock.js";
 
 /**
  * What a subagent's requests go out with. `base` is the lead's target: its key, address and headers stay
@@ -148,7 +148,7 @@ export interface UnfinishedRun {
  * How long a run may work before it has to write its report; time a card is open is left out. Sources:
  * docs/Agent运行时.md「子助手有时间上限」.
  */
-export const SUBAGENT_TIME_LIMITS: WaitLimits = { hostedMs: 30 * 60_000, localMs: 3 * 3_600_000 };
+const SUBAGENT_TIME_LIMITS: WaitLimits = { hostedMs: 30 * 60_000, localMs: 3 * 3_600_000 };
 /** The report gets this share of the limit on top, and this many requests: handing in a review takes one. */
 const REPORT_SHARE = 0.1;
 const REPORT_REQUESTS = 2;
@@ -206,8 +206,10 @@ interface RunClock {
   stop(): void;
 }
 
-function startClock({ target, profile, policy, waitedMs, onEvent }: SubAgentRunOptions): RunClock {
-  const limitMs = SUBAGENT_TIME_LIMITS[isLocalEndpoint(target.baseUrl) ? "localMs" : "hostedMs"];
+function startClock(options: SubAgentRunOptions): RunClock {
+  const { target, router, profile, policy, waitedMs, onEvent } = options;
+  const local = isLocalEndpoint(target.baseUrl ?? router?.baseUrlOf(target.provider));
+  const limitMs = SUBAGENT_TIME_LIMITS[local ? "localMs" : "hostedMs"];
   const minutes = limitMs / 60_000;
   const late = new AbortController();
   const over = new AbortController();
@@ -215,7 +217,7 @@ function startClock({ target, profile, policy, waitedMs, onEvent }: SubAgentRunO
     const timer = setTimeout(() => over.abort(), limitMs * REPORT_SHARE);
     stop = () => clearTimeout(timer);
     onEvent?.({ type: "time_limit_reached", role: profile.name, ms: limitMs });
-    late.abort(new Error(`Its time was up (${minutes} minutes).`));
+    late.abort(new OutOfTimeError(`Its time was up (${minutes} minutes).`));
   });
   return { minutes, late: late.signal, over: over.signal, stop: () => stop() };
 }
@@ -322,14 +324,19 @@ async function work(options: SubAgentRunOptions, depth: number, clock: RunClock)
     };
   };
 
-  const outOfTime = {
-    cause: `it ran out of time (limit ${clock.minutes} minutes)`,
-    why: `它做了 ${clock.minutes} 分钟还没做完。`,
-  };
+  /** The call its time ran out on, when that may have changed something. */
+  let cutCall: string | undefined;
+  const leftBehind = () =>
+    cutCall ? `; "${cutCall}" was stopped part way, so look at what it left before doing it again` : "";
+  const outOfTime = () => ({
+    cause: `it ran out of time (limit ${clock.minutes} minutes)${leftBehind()}`,
+    why: `它做了 ${clock.minutes} 分钟还没做完。${cutCall ? `「${cutCall}」做到一半被停下，改了多少不清楚。` : ""}`,
+  });
   const either = (own: AbortSignal) => (options.signal ? AbortSignal.any([options.signal, own]) : own);
   const requestSignal = either(clock.over);
   const toolSignal = either(clock.late);
-  /** Requests since it was told that its time is up. */
+  let toldTimeUp = false;
+  /** Requests answered since it was told. */
   let reportRequests = 0;
 
   for (let step = 0; step < maxTurns; step++) {
@@ -339,8 +346,23 @@ async function work(options: SubAgentRunOptions, depth: number, clock: RunClock)
     }
 
     if (clock.late.aborted) {
-      if (clock.over.aborted || reportRequests === REPORT_REQUESTS) return handBack(outOfTime);
-      if (reportRequests++ === 0) history.at(-1)?.blocks.push({ type: "text", text: TIME_UP_NOTE });
+      if (clock.over.aborted || reportRequests === REPORT_REQUESTS) return handBack(outOfTime());
+      if (!toldTimeUp) {
+        toldTimeUp = true;
+        const note = [
+          TIME_UP_NOTE,
+          ...(cutCall
+            ? [
+                `"${cutCall}" was stopped part way: what it had changed by then is not known, so say that too.`,
+              ]
+            : []),
+          ...(allowedToolMap.has(SUBMIT_REVIEW_TOOL_NAME)
+            ? ['The outcome of a review you did not finish is "incomplete".']
+            : []),
+        ].join(" ");
+        history.at(-1)?.blocks.push({ type: "text", text: note });
+      }
+      reportRequests++;
     }
 
     const offered = subDisclosure.activeTools();
@@ -417,7 +439,7 @@ async function work(options: SubAgentRunOptions, depth: number, clock: RunClock)
       });
     /** What a request that brought no reply means for the run. */
     const requestFailed = (err: unknown): SubAgentReply => {
-      if (clock.over.aborted && !options.signal?.aborted) return handBack(outOfTime);
+      if (clock.over.aborted && !options.signal?.aborted) return handBack(outOfTime());
       if (options.signal?.aborted || isAbortError(err)) {
         options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
         throw err;
@@ -427,7 +449,7 @@ async function work(options: SubAgentRunOptions, depth: number, clock: RunClock)
       const { status } = err as { status?: unknown };
       const message = redactor.text(err instanceof Error ? err.message : String(err));
       return handBack({
-        cause: `its request to the model failed (${message})`,
+        cause: `its request to the model failed (${message})${leftBehind()}`,
         why: message,
         error: typeof status === "number" ? { status } : {},
       });
@@ -453,6 +475,7 @@ async function work(options: SubAgentRunOptions, depth: number, clock: RunClock)
             );
       if (routed && lowered !== undefined) {
         overflowRetried = true;
+        if (toldTimeUp) reportRequests--;
         options.onEvent?.({
           type: "context_window_lowered",
           role: options.profile.name,
@@ -492,7 +515,7 @@ async function work(options: SubAgentRunOptions, depth: number, clock: RunClock)
     step += continued.requests;
     if (continued.error !== undefined) {
       const sofar = extractText(continued.reply);
-      if (sofar.trim()) said.push(sofar);
+      if (sofar.trim() && sofar !== INTERRUPTED_NOTE) said.push(sofar);
       return requestFailed(continued.error);
     }
     reply = continued.reply;
@@ -640,6 +663,10 @@ async function work(options: SubAgentRunOptions, depth: number, clock: RunClock)
         const message = err instanceof Error ? err.message : String(err);
         rawResults.push(errorToolResult(call, `Tool execution error: ${message}`));
       }
+      const changes = allowedToolMap.get(call.name)?.annotations?.readOnlyHint !== true;
+      if (clock.late.aborted && !options.profile.readOnly && changes && rawResults.at(-1)?.is_error) {
+        cutCall = call.name;
+      }
     }
     const toolResults = redactor.message({ role: "user", blocks: rawResults }).blocks;
     if (step >= maxTurns - 2 && !clock.late.aborted) {
@@ -653,7 +680,7 @@ async function work(options: SubAgentRunOptions, depth: number, clock: RunClock)
     }
 
     // Tools that were not run any more did not fail.
-    const stepFailSig = clock.late.aborted ? null : buildStepFailureSignature(toolCalls, toolResults);
+    const stepFailSig = reportOnly() ? null : buildStepFailureSignature(toolCalls, toolResults);
     if (stepFailSig !== null) {
       consecutiveFailRepeats = stepFailSig === lastFailSig ? consecutiveFailRepeats + 1 : 1;
       lastFailSig = stepFailSig;
@@ -687,7 +714,7 @@ async function work(options: SubAgentRunOptions, depth: number, clock: RunClock)
   }
 
   // Still calling tools on its last step: hand back what it said on the way, marked as partial.
-  if (clock.late.aborted) return handBack(outOfTime);
+  if (clock.late.aborted) return handBack(outOfTime());
   options.onEvent?.({ type: "step_limit_reached", role: options.profile.name, steps: maxTurns });
   return handBack(
     { cause: `it ran out of steps (limit ${maxTurns})`, why: `它做了 ${maxTurns} 步还没做完。` },

@@ -255,3 +255,9 @@ OpenAI SDK 遇到 `[DONE]` 或连接提前断开都只是让迭代结束，分�
 Windows 上，Electron 45 自带的 Node（v24.23.0，`ELECTRON_RUN_AS_NODE=1` 实测）跑 `rmSync(dir, { recursive: true, force: true })`，里面有 junction 时会把它指向的文件夹里的文件一起删掉；`dir` 本身就是 junction 时也一样。开发机上的 Node 24.10.0 只删链接，所以单测看不出来。桌面端要清理目录，只删自己放的普通文件，再删空文件夹，不递归。
 
 守它的测试：`packages/agent-runtime/tests/tool-output.test.ts` 的 `removes only the files it puts there, and one folder it cannot remove does not keep the rest`
+
+## 模型的地址多半不在 `target` 上（2027-01-02）
+
+Ollama 和自定义端点的地址记在厂商登记表里，`TurnTarget.baseUrl` 只有主程另外指定时才有，委派给别家时还会特意去掉。只看 `target.baseUrl` 判断「是不是本机模型」，实际使用中几乎总是「不是」，子助手的 3 小时就成了 30 分钟；测试里直接写上地址，看不出来。做法：`target.baseUrl ?? router.baseUrlOf(provider)`，和发请求时取地址的顺序一样。
+
+守它的测试：`packages/agent-runtime/tests/helper-limits.test.ts` 的 `knows a model on this computer by its provider's settings too, where the address is as a rule`

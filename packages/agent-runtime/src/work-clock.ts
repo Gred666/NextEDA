@@ -1,3 +1,6 @@
+/** Why work is stopped whose time is up; any other reason to stop it is the person's. */
+export class OutOfTimeError extends Error {}
+
 /** A card that is open stops the clock, so the time left may not shrink between two looks at it. */
 const LOOK_AGAIN_MS = 250;
 

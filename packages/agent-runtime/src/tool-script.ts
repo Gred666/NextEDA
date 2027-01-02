@@ -5,7 +5,7 @@ import { Worker } from "node:worker_threads";
 import type { ToolCallBlock, ToolResultBlock, ToolSpec } from "./models/types.js";
 import { SEARCH_TOOLS_TOOL_NAME } from "./tool-disclosure.js";
 import { READ_TOOL_OUTPUT_TOOL_NAME } from "./tool-output.js";
-import { afterWork } from "./work-clock.js";
+import { afterWork, OutOfTimeError } from "./work-clock.js";
 
 /** The result of a call that the turn was stopped before. */
 export const NOT_STARTED = "Cancelled by user (AbortSignal).";
@@ -197,16 +197,24 @@ export async function runToolScript(options: ToolScriptOptions): Promise<{ text:
       resolve();
     };
   });
+  const cutCalls = () => {
+    for (const record of records) if (record.state === "running") record.state = "unknown";
+    stop.abort();
+  };
   const cancel = (why: string) => {
     if (ended) return;
     failure ??= why;
-    for (const record of records) if (record.state === "running") record.state = "unknown";
     queue.length = 0;
-    stop.abort();
+    cutCalls();
     finish();
   };
 
-  const onStop = () => cancel("Stopped by the user.");
+  const onStop = () => {
+    const why: unknown = options.signal?.reason;
+    cancel(why instanceof OutOfTimeError ? why.message : "Stopped by the user.");
+    // A script that failed by itself has ended, but what it left running is waited for.
+    cutCalls();
+  };
   options.signal?.addEventListener("abort", onStop, { once: true });
   const stopClock = afterWork(limits.totalMs, options.waitedMs, () => {
     withdrawn.abort();

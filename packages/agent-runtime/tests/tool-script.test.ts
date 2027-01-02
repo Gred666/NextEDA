@@ -674,6 +674,29 @@ return parts.filter((p) => p.vmax < 1.5 * p.rail).map((p) => p.ref)`;
     expect(events.filter((e) => e.type === "tool_ended")).toHaveLength(3);
   });
 
+  it("stops at once when the person stops, also what a script that failed left running", async () => {
+    const controller = new AbortController();
+    let stoppedAt = 0;
+    const { text, state } = await lead(
+      "tools.call('write', { path: 'w', ms: 8000 }); throw new Error('gave up')",
+      {
+        signal: controller.signal,
+        onEvent: (e) => {
+          if (e.type !== "tool_called" || e.name !== "write") return;
+          // By then the script is over, and only its call is waited for.
+          setTimeout(() => {
+            stoppedAt = performance.now();
+            controller.abort();
+          }, 500);
+        },
+      },
+    );
+    expect(performance.now() - stoppedAt).toBeLessThan(2_000);
+    expect(text).toContain("gave up");
+    expect(text).toContain('(result unknown); check before repeating them:\n- write {"path":"w","ms":8000}');
+    expect(state.log).not.toContain("-write w");
+  });
+
   it("carries the review reminder to the model", async () => {
     const host = fakeHost().host;
     host.listTools = async () => [spec("workspace_export_bundle")];
