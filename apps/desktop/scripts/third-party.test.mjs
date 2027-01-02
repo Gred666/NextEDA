@@ -318,10 +318,11 @@ test("this repository: the crates of every executable the installer stages have 
     "rustls",
     "hyper",
     "wasmi",
+    "wasmtime",
   ])
     assert.ok(!hostOnly.some((c) => c.name === excluded), `${excluded} must not be linked into nexteda-host`);
   assert.ok(crates.length > 50, `${crates.length} crates`);
-  for (const name of ["rmcp", "tokio", "serde_json"])
+  for (const name of ["rmcp", "tokio", "serde_json", "wasmtime"])
     assert.ok(
       crates.some((c) => c.name === name),
       `${name} missing`,

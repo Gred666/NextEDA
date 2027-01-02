@@ -311,3 +311,19 @@ Windows 上 node 起的子进程跟着它一起结束，锁当场就放。Linux 
 做法：要在测试里放一个可以运行的文件，让另一个进程去写（`install -m 755`），自己的进程从不打开它来写；等它退出再运行。重试只会把它藏起来。
 
 守它的测试：`crates/host/tests/mcp_stdio.rs` 的 `mcp_stdio_an_uninstall_that_deletes_a_key_asks_first`
+
+## `dev` 模式下未优化的 Cranelift 会把 WASM 插件冷编译拖过 10 秒握手上限（2027-01-03，#620）
+
+把 `nexteda-wasm` 升级到 `wasmtime 48.0.12`（Cranelift JIT）后，单独跑小样例 `crates/wasm/tests/run.rs` 只要 2.86 秒，但在并行跑 `experience_stdio`（9 个测试同时拉起 2.57 MB 的 `nexteda-experience.wasm`）时 9/9 全部失败：`plugin nexteda.experience did not complete the MCP handshake within 10s`。原因是 `dev` 构建下 `cranelift-codegen`、`regalloc2` 等 JIT 编译器未开优化，并行编译真实大模块慢了约 10 倍，且开启 `parallel-compilation` 必不可少（单线程冷编译 8.57 MB `nexteda-datasheet.wasm` 在 release 下都要 7.57 秒，开启后降至 690 ms）。
+
+做法：在根 `Cargo.toml` 给 `cranelift-*`、`regalloc2`、`wasmtime-internal-cranelift`、`wasmtime-environ`、`wasmparser` 配 `[profile.dev.package.*] opt-level = 3`，并在 `nexteda-wasm` 中强制开启 `parallel_compilation(true)`。实测调整后 `experience_stdio` 9/9 在 29.78 s 全过、`quotes_stdio`（8.57 MB `nexteda-datasheet.wasm`）2/2 在 4.89 s 全过、`nexteda-host plugins target/plugins` 18/18 在 4.61 s 全过。
+
+守它的测试：`crates/host/tests/experience_stdio.rs` 的 `experience_survives_several_hosts_creating_and_writing_at_once`；`crates/host/tests/quotes_stdio.rs` 的 `a_datasheet_pass_quotes_what_the_page_says`
+
+## `wasmtime 48` 关掉 `gc` Cargo 特性仍默认开着 `GC`/`FUNCTION_REFERENCES`，且 `fd_write` 报错前漏扣 fuel 会放大 CPU 300×（2027-01-03，#620）
+
+独立审查 `nexteda-wasm` 升级到 `wasmtime 48.0.12` 时查出两处真问题：一是 `Config::features()` 先并入 `WasmFeatures::WASM3` 再只关 `GC_TYPES`/`EXCEPTIONS`，即便 `Cargo.toml` 没开 `gc` 特性，`(rec (type ...))` 和 `call_ref` 仍能通过校验并执行，还把 `wasmparser` 踢出 `FAST_VALIDATION_FEATURES` 快路径；二是 `wasi.rs::transfer()` 原先在 `charge()` 之前调用 `iovs()` + `range(moved)`，恶意模块循环调用 `fd_write(1, 0, 1024, -1)` 每次让宿主分配并扫描 1024 条 iovec 后报 `EFAULT` 返回、完全跳过 `CALL_FUEL`，500 万 fuel 就烧掉 6.99 s（319× CPU 放大），且 `total as u32` 在多段重叠 iovec 总长超 4 GiB 时会静默截断。
+
+做法：`Config` 显式调用 `wasm_gc(false)` 与 `wasm_features(WasmFeatures::FUNCTION_REFERENCES, false)`；`transfer()` 先按 `CALL_FUEL + count.min(MAX_IOVS) * 16` 扣 fuel、再先查 `moved` 与整段 iovec 表界、只解析一次 `iovs` 并对总字节数做 `u32::try_from` 检查（超限直接返回 `EINVAL`）。
+
+守它的测试：`crates/wasm/tests/run.rs` 的 `simd128_executes_and_disallowed_proposals_are_refused`；`crates/wasm/tests/run.rs` 的 `a_hostile_module_gets_errors_and_no_more`

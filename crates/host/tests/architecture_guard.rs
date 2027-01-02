@@ -110,6 +110,7 @@ const FORBIDDEN_USE_PREFIXES: &[&str] = &[
     "keyring_core",
     "rpassword",
     "wasmi",
+    "wasmtime",
     "rusqlite",
     "zip",
     "rten",

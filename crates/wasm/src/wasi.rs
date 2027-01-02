@@ -12,8 +12,7 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use wasmi::errors::HostError;
-use wasmi::{AsContextMut, Caller, Error, Linker, StoreLimits, StoreLimitsBuilder, TrapCode};
+use wasmtime::{AsContextMut, Caller, Error, Linker, StoreLimits, StoreLimitsBuilder, Trap};
 
 const CALL_FUEL: u64 = 1_000;
 const MAX_IOVS: u32 = 1024;
@@ -81,7 +80,6 @@ impl fmt::Display for ProcExit {
     }
 }
 impl std::error::Error for ProcExit {}
-impl HostError for ProcExit {}
 
 struct Folder {
     path: PathBuf,
@@ -325,10 +323,10 @@ fn iovs(memory: &[u8], at: u32, count: u32) -> Answer<Vec<std::ops::Range<usize>
     if count > MAX_IOVS {
         return errno(EINVAL);
     }
+    range(memory, at, count * 8)?;
     let entry = |i: u32| {
-        let at = at.checked_add(i * 8).ok_or(Fail::Errno(EFAULT))?;
-        let len = at.checked_add(4).ok_or(Fail::Errno(EFAULT))?;
-        range(memory, get_u32(memory, at)?, get_u32(memory, len)?)
+        let at = at + i * 8;
+        range(memory, get_u32(memory, at)?, get_u32(memory, at + 4)?)
     };
     (0..count).map(entry).collect()
 }
@@ -342,7 +340,7 @@ fn charge(caller: &mut Call<'_>, units: u64) -> Answer {
     spent.map_err(Fail::Trap)?;
     after
         .map(|_| ())
-        .ok_or_else(|| Fail::Trap(TrapCode::OutOfFuel.into()))
+        .ok_or_else(|| Fail::Trap(Trap::OutOfFuel.into()))
 }
 
 /// Runs `body` on the module's memory and what it has open, and turns its end into a WASI answer.
@@ -380,21 +378,31 @@ fn transfer(
     writing: bool,
 ) -> Result<i32, Error> {
     let mut run = || {
-        let wanted = with(&mut caller, |memory, _| {
-            let buffers = iovs(memory, at, count)?;
+        // Charge the call and per-iovec parsing cost up front so failing EFAULT/EINVAL loops
+        // cannot allocate and scan 1024 iovecs per call without paying proportional fuel.
+        charge(&mut caller, CALL_FUEL + u64::from(count.min(MAX_IOVS)) * 16)?;
+        let (buffers, wanted) = with(&mut caller, |memory, _| {
             range(memory, moved, 4)?;
-            Ok(buffers.iter().map(|b| b.len() as u64).sum::<u64>())
+            let buffers = iovs(memory, at, count)?;
+            let wanted: u64 = buffers.iter().map(|b| b.len() as u64).sum();
+            // WASI `nread`/`nwritten` is `u32`; reject total lengths that would truncate.
+            if u32::try_from(wanted).is_err() {
+                return errno(EINVAL);
+            }
+            Ok((buffers, wanted))
         })?;
         // Before the work: what is not paid for is not done. A read is paid by what it brought.
-        charge(&mut caller, CALL_FUEL + if writing { wanted } else { 0 })?;
+        if writing && wanted > 0 {
+            charge(&mut caller, wanted)?;
+        }
         let (total, messages) = with(&mut caller, |memory, state| {
-            let buffers = iovs(memory, at, count)?;
             let mut messages = 0;
             let total = match writing {
                 true => write(state, fd, memory, &buffers, offset)?,
                 false => read(state, fd, memory, &buffers, offset, &mut messages)?,
             };
-            put(memory, moved, &(total as u32).to_le_bytes())?;
+            let moved_bytes = u32::try_from(total).map_err(|_| Fail::Errno(EINVAL))?;
+            put(memory, moved, &moved_bytes.to_le_bytes())?;
             Ok((total, messages))
         })?;
         if messages > 0 {
@@ -402,7 +410,10 @@ fn transfer(
             let fuel = caller.data().fuel.saturating_mul(messages);
             return caller.set_fuel(fuel).map_err(Fail::Trap);
         }
-        charge(&mut caller, if writing { 0 } else { total as u64 })
+        if !writing && total > 0 {
+            charge(&mut caller, total as u64)?;
+        }
+        Ok(())
     };
     finish(run())
 }
@@ -646,7 +657,9 @@ pub fn link(linker: &mut Linker<State>) -> Anyhow<()> {
     const WASI: &str = "wasi_snapshot_preview1";
     macro_rules! wasi {
         ($name:literal, $call:expr) => {
-            linker.func_wrap(WASI, $name, $call)?
+            linker
+                .func_wrap(WASI, $name, $call)
+                .map_err(|err| anyhow::anyhow!("{err:#}"))?
         };
     }
 
@@ -690,10 +703,10 @@ pub fn link(linker: &mut Linker<State>) -> Anyhow<()> {
         simple(c, |m, s| poll(m, s, from, to, count, done))
     });
     wasi!("proc_exit", |_: Call<'_>, code: u32| -> Result<(), Error> {
-        Err(Error::host(ProcExit(code)))
+        Err(Error::new(ProcExit(code)))
     });
     wasi!("proc_raise", |_: Call<'_>, _: i32| -> Result<i32, Error> {
-        Err(Error::host(ProcExit(134)))
+        Err(Error::new(ProcExit(134)))
     });
 
     wasi!("fd_read", |c: Call<'_>,
@@ -754,9 +767,11 @@ pub fn link(linker: &mut Linker<State>) -> Anyhow<()> {
         })
     });
     for name in ["fd_sync", "fd_datasync"] {
-        linker.func_wrap(WASI, name, |c: Call<'_>, fd: i32| {
-            simple(c, |_, s| Ok(s.file(fd)?.sync_all()?))
-        })?;
+        linker
+            .func_wrap(WASI, name, |c: Call<'_>, fd: i32| {
+                simple(c, |_, s| Ok(s.file(fd)?.sync_all()?))
+            })
+            .map_err(|err| anyhow::anyhow!("{err:#}"))?;
     }
     wasi!("fd_fdstat_get", |c: Call<'_>, fd: i32, to: u32| simple(
         c,

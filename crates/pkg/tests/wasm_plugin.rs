@@ -15,7 +15,7 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Everything beside `nexteda-pkg`: the host and the interpreter it starts.
+/// Everything beside `nexteda-pkg`: the host and the WASM runtime it starts.
 fn programs() -> &'static Path {
     let mut cargo = Command::new(env!("CARGO"));
     cargo.args(["build", "--locked", "--workspace"]);
