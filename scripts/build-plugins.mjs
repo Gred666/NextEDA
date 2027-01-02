@@ -87,6 +87,7 @@ function compile(repoRoot, crates) {
     `--remap-path-prefix=${cargoHome}=cargo`,
     `--remap-path-prefix=${repoRoot}=nexteda`,
     "-Cstrip=symbols",
+    "-Ctarget-feature=+simd128",
   ];
   // The C code of SQLite, in the experience library, needs clang. Its own headers stand in for an SDK.
   const libc = path.join(repoRoot, "plugins/experience-library/libc").replaceAll("\\", "/");

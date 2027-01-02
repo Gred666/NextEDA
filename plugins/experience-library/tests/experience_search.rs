@@ -1,7 +1,10 @@
 //! Search quality, normalization, condition warnings, v1->v2 migration, and 10k perf tests
 //! for the local experience library (#533).
 
-use nexteda_experience::{Entries, ExperienceStore, MAX_ENTRIES, PartEntry, Query};
+use nexteda_experience::{
+    BackfillBudget, Entries, ExperienceStore, MAX_ENTRIES, PartEntry, Query, RtenEmbedder,
+    SemanticInput, TextEmbedder,
+};
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -913,11 +916,11 @@ fn v1_library_upgrades_cleanly_to_v2_and_recovers_from_interrupted_upgrade() {
     let ver: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(ver, 2, "upgraded library must be at schema v2");
+    assert_eq!(ver, 3, "upgraded library must be at schema v3");
     assert_eq!(
         snapshot_tables(&conn),
         before,
-        "all rows must be identical before and after v1 -> v2 upgrade"
+        "all rows must be identical before and after v1 -> v3 upgrade"
     );
 
     let backups: Vec<_> = fs::read_dir(&exp_dir)
@@ -1104,4 +1107,181 @@ fn benchmark_10k_records_rebuild_and_query() {
         "MEDIAN (10,000 records, 3 runs): rebuild = {:.1} ms, avg query = {:.2} ms",
         rebuild_ms[1], query_ms[1]
     );
+}
+
+#[test]
+#[ignore = "requires NEXTEDA_E5_MODEL_PACK pointing to the pruned multilingual-e5-small pack directory"]
+fn experience_search_rten_semantic_benchmark() {
+    let pack_dir = std::env::var("NEXTEDA_E5_MODEL_PACK")
+        .expect("set NEXTEDA_E5_MODEL_PACK to a built nexteda.pack-experience-e5-small directory");
+    let t_load = Instant::now();
+    let embedder =
+        RtenEmbedder::load_from_pack_dir(std::path::Path::new(&pack_dir)).expect("load e5 pack");
+    let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "Loaded RtenEmbedder from {pack_dir} in {load_ms:.1} ms (dim={}, sha={})",
+        embedder.identity().dim,
+        &embedder.identity().sha256[..12]
+    );
+
+    let (_data, _project, store, id_map) = load_fixture_store();
+    let raw = fs::read_to_string(fixture_dir().join("queries.jsonl")).unwrap();
+    let queries: Vec<FixtureQuery> = raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+
+    // Warm backfill all 120 fixture records once
+    let t_bf = Instant::now();
+    let warm = store
+        .query_with_semantic(
+            &Query {
+                query: Some("去耦电容".into()),
+                limit: Some(10),
+                ..Query::default()
+            },
+            SemanticInput::Ready {
+                embedder: &embedder,
+                budget: BackfillBudget::unlimited(),
+            },
+        )
+        .unwrap();
+    let bf_ms = t_bf.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(warm["semantic"]["status"], "used");
+    assert_eq!(warm["semantic"]["covered"], 120);
+    println!("Backfilled 120 fixture records in {bf_ms:.1} ms");
+
+    let eval_semantic = |use_first: bool| -> (HashMap<String, Stats>, Stats, Vec<f64>, usize) {
+        let mut by_kind: HashMap<String, Stats> = HashMap::new();
+        let mut total = Stats::default();
+        let mut q_ms = Vec::new();
+        let mut none_all_marked_semantic = 0usize;
+        let mut none_total = 0usize;
+
+        for q in &queries {
+            let text = if use_first { &q.first } else { &q.q };
+            let tq = Instant::now();
+            let res = store
+                .query_with_semantic(
+                    &Query {
+                        query: Some(text.into()),
+                        limit: Some(10),
+                        ..Query::default()
+                    },
+                    SemanticInput::Ready {
+                        embedder: &embedder,
+                        budget: BackfillBudget::query_default(),
+                    },
+                )
+                .unwrap();
+            q_ms.push(tq.elapsed().as_secs_f64() * 1000.0);
+            let parts = res["parts"].as_array().unwrap();
+            if q.kind == "none" {
+                none_total += 1;
+                if parts
+                    .iter()
+                    .filter(|p| p["matchKind"] == "semantic")
+                    .count()
+                    <= 3
+                {
+                    none_all_marked_semantic += 1;
+                }
+                continue;
+            }
+            let relevant: HashSet<i64> = q.relevant.iter().map(|id| id_map[id]).collect();
+            let rank = parts.iter().position(|part| {
+                part["records"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| relevant.contains(&r["id"].as_i64().unwrap()))
+            });
+            let entry = by_kind.entry(q.kind.clone()).or_default();
+            entry.total += 1;
+            total.total += 1;
+            if let Some(pos) = rank {
+                let r = pos + 1;
+                let rr = 1.0 / r as f64;
+                entry.mrr_sum += rr;
+                total.mrr_sum += rr;
+                if r == 1 {
+                    entry.top1 += 1;
+                    total.top1 += 1;
+                }
+                if r <= 3 {
+                    entry.top3 += 1;
+                    total.top3 += 1;
+                }
+                if r <= 10 {
+                    entry.top10 += 1;
+                    total.top10 += 1;
+                }
+            }
+        }
+        assert_eq!(none_all_marked_semantic, none_total);
+        (by_kind, total, q_ms, none_total)
+    };
+
+    for (label, use_first) in [
+        ("HYBRID first (model-rewritten)", true),
+        ("HYBRID q (user original)", false),
+    ] {
+        let (by_kind, total, mut q_ms, none_total) = eval_semantic(use_first);
+        q_ms.sort_by(f64::total_cmp);
+        let p50 = q_ms[q_ms.len() / 2];
+        let p95 = q_ms[(q_ms.len() * 95) / 100];
+        println!("\n=== {label} (p50={p50:.1} ms, p95={p95:.1} ms, none={none_total}) ===");
+        for kind in ["id", "value", "term", "plain", "english"] {
+            let s = by_kind.get(kind).copied().unwrap_or_default();
+            println!(
+                "  {kind:8}: top1={:2}/{}  top3={:2}/{}  top10={:2}/{}  MRR={:.4}",
+                s.top1,
+                s.total,
+                s.top3,
+                s.total,
+                s.top10,
+                s.total,
+                if s.total > 0 {
+                    s.mrr_sum / s.total as f64
+                } else {
+                    0.0
+                }
+            );
+        }
+        let mrr = total.mrr_sum / total.total as f64;
+        println!(
+            "  {:8}: top1={:3}/{} top3={:3}/{} top10={:3}/{} MRR={:.4}",
+            "TOTAL",
+            total.top1,
+            total.total,
+            total.top3,
+            total.total,
+            total.top10,
+            total.total,
+            mrr
+        );
+        if use_first {
+            assert_eq!(by_kind["id"].top1, 20, "id must stay 20/20");
+            assert!(
+                by_kind["value"].top1 >= 27,
+                "value must not regress: {}",
+                by_kind["value"].top1
+            );
+            assert!(
+                total.top1 >= 110,
+                "hybrid first top1 expected >= 110/130, got {}",
+                total.top1
+            );
+            assert!(
+                mrr > 0.8705,
+                "hybrid MRR ({mrr:.4}) must improve over FTS5+value baseline (0.8705)"
+            );
+        } else {
+            assert!(
+                mrr > 0.8032,
+                "hybrid original-q MRR ({mrr:.4}) must improve over baseline (0.8032)"
+            );
+        }
+    }
 }

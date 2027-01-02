@@ -647,3 +647,295 @@ fn fuse_ranks_prioritizes_exact_hits_and_supports_vector_seam() {
     let fused = fuse_ranks(&[10, 20], &HashMap::from([(20, 1)]), Some(&[99, 10]));
     assert_eq!(fused, vec![10, 20, 99]);
 }
+
+struct AxisEmbedder {
+    identity: crate::embed::ModelIdentity,
+    fail_all: bool,
+    fail_passages: bool,
+}
+
+impl AxisEmbedder {
+    fn new(sha: &str, dim: usize) -> Self {
+        Self {
+            identity: crate::embed::ModelIdentity {
+                sha256: sha.to_owned(),
+                dim,
+            },
+            fail_all: false,
+            fail_passages: false,
+        }
+    }
+
+    fn vector_for(&self, text: &str) -> Vec<f32> {
+        let mut v = vec![0.0f32; self.identity.dim];
+        // Map colloquial/cross-lingual concepts to orthogonal unit axes.
+        let lower = text.to_ascii_lowercase();
+        let idx = if lower.contains("squeal") || text.contains("啸叫") || text.contains("吱吱")
+        {
+            0
+        } else if lower.contains("buck") || text.contains("降压") || text.contains("稳压") {
+            1
+        } else if lower.contains("green") || text.contains("绿油") || text.contains("阻焊") {
+            2
+        } else {
+            3 % self.identity.dim
+        };
+        v[idx] = 1.0;
+        v
+    }
+}
+
+impl crate::embed::TextEmbedder for AxisEmbedder {
+    fn identity(&self) -> &crate::embed::ModelIdentity {
+        &self.identity
+    }
+
+    fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        if self.fail_all {
+            bail!("injected query embed error");
+        }
+        Ok(self.vector_for(text))
+    }
+
+    fn embed_passage(&self, text: &str) -> Result<Vec<f32>> {
+        if self.fail_all || self.fail_passages {
+            bail!("injected passage embed error");
+        }
+        Ok(self.vector_for(text))
+    }
+}
+
+#[test]
+fn semantic_retrieval_backfills_caps_isolates_models_and_degrades_cleanly() {
+    let f = Fixture::new();
+    let store = f.store();
+
+    let mut parts_json = vec![
+        json!({
+            "manufacturer": "Murata", "mpn": "GRM21BR71C106KE15L", "package": "0805",
+            "conditions": "12V 输入轻载 MLCC 啸叫问题",
+            "problem": { "symptom": "板子轻载啸叫", "cause": "X7R 压电效应" }
+        }),
+        json!({
+            "manufacturer": "TI", "mpn": "TPS54331DR", "package": "SOIC-8",
+            "conditions": "12V 转 3.3V 降压电源",
+            "board": { "version": "V1", "samples": "3" }
+        }),
+    ];
+    // Add 4 more unrelated parts on axis 3 to verify MEANING_ONLY = 3 cap on zero-FTS queries.
+    for i in 0..4 {
+        parts_json.push(json!({
+            "manufacturer": "Vendor", "mpn": format!("MISC-{i}"), "package": "0603",
+            "conditions": format!("通用电阻测试项 {i}"),
+            "board": { "version": "V1", "samples": "1" }
+        }));
+    }
+    let written = record(
+        &store,
+        json!({
+            "parts": parts_json,
+            "preferences": [
+                { "statement": "阻焊优先用绿油", "quote": "绿色油墨好查线", "date": "2027-01-01", "scope": "all" }
+            ]
+        }),
+    )
+    .unwrap();
+    let squeal_rec_id = written["recordIds"][0].as_i64().unwrap();
+
+    // 1. Without model pack: exact FTS5 behavior (0 matches for English query), unavailable status.
+    let absent = store
+        .query_with_semantic(
+            &Query {
+                query: Some("board squealing".into()),
+                ..Query::default()
+            },
+            SemanticInput::Absent,
+        )
+        .unwrap();
+    assert_eq!(absent["parts"], json!([]));
+    assert_eq!(absent["semantic"]["status"], "unavailable");
+
+    // 2. Failed model pack: identical FTS5 results as Absent, reports failed status honestly.
+    let failed = store
+        .query_with_semantic(
+            &Query {
+                query: Some("TPS54331".into()),
+                ..Query::default()
+            },
+            SemanticInput::Failed("corrupt shard"),
+        )
+        .unwrap();
+    let baseline_tps = query(&store, "TPS54331");
+    assert_eq!(failed["parts"], baseline_tps["parts"]);
+    assert_eq!(failed["semantic"]["status"], "failed");
+    assert_eq!(failed["semantic"]["reason"], "corrupt shard");
+
+    // 3. Bounded incremental backfill: 2 items first -> partial, then unlimited -> used.
+    let model_a = AxisEmbedder::new(&"a".repeat(64), 4);
+    let partial = store
+        .query_with_semantic(
+            &Query {
+                query: Some("board squealing".into()),
+                ..Query::default()
+            },
+            SemanticInput::Ready {
+                embedder: &model_a,
+                budget: BackfillBudget {
+                    max_items: 2,
+                    max_duration: std::time::Duration::from_secs(10),
+                },
+            },
+        )
+        .unwrap();
+    assert_eq!(partial["semantic"]["status"], "partial");
+    assert_eq!(partial["semantic"]["covered"], 2);
+    assert_eq!(partial["semantic"]["total"], 7);
+
+    let full = store
+        .query_with_semantic(
+            &Query {
+                query: Some("board squealing".into()),
+                ..Query::default()
+            },
+            SemanticInput::Ready {
+                embedder: &model_a,
+                budget: BackfillBudget::unlimited(),
+            },
+        )
+        .unwrap();
+    assert_eq!(full["semantic"]["status"], "used");
+    assert_eq!(full["semantic"]["covered"], 7);
+    assert_eq!(full["semantic"]["total"], 7);
+    let parts = full["parts"].as_array().unwrap();
+    assert!(
+        parts.len() <= 3,
+        "semantic-only recall must be capped at 3, got {}",
+        parts.len()
+    );
+    assert_eq!(parts[0]["mpn"], "GRM21BR71C106KE15L");
+    assert_eq!(parts[0]["matchKind"], "semantic");
+    assert!(
+        parts[0]["semanticNote"]
+            .as_str()
+            .unwrap()
+            .contains("人工核对")
+    );
+
+    // Preference semantic recall (English asking Chinese preference)
+    let pref_hit = store
+        .query_with_semantic(
+            &Query {
+                query: Some("green soldermask".into()),
+                ..Query::default()
+            },
+            SemanticInput::Ready {
+                embedder: &model_a,
+                budget: BackfillBudget::unlimited(),
+            },
+        )
+        .unwrap();
+    assert_eq!(pref_hit["preferences"][0]["statement"], "阻焊优先用绿油");
+    assert_eq!(pref_hit["preferences"][0]["matchKind"], "semantic");
+
+    // Export JSON must not include binary embeddings table
+    let exported = store.export().unwrap();
+    let dump_json: Value =
+        serde_json::from_slice(&fs::read(exported["json"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(dump_json.get("embeddings").is_none());
+
+    // 4. Switching model (different sha256 & dim) must NEVER compare old vectors against new query!
+    let model_b = AxisEmbedder::new(&"b".repeat(64), 8);
+    let switched_zero_budget = store
+        .query_with_semantic(
+            &Query {
+                query: Some("board squealing".into()),
+                ..Query::default()
+            },
+            SemanticInput::Ready {
+                embedder: &model_b,
+                budget: BackfillBudget {
+                    max_items: 0,
+                    max_duration: std::time::Duration::from_secs(1),
+                },
+            },
+        )
+        .unwrap();
+    assert_eq!(switched_zero_budget["semantic"]["covered"], 0);
+    assert_eq!(switched_zero_budget["parts"], json!([]));
+
+    // Backfill under model_b works cleanly and replaces old vectors
+    let switched_ready = store
+        .query_with_semantic(
+            &Query {
+                query: Some("board squealing".into()),
+                ..Query::default()
+            },
+            SemanticInput::Ready {
+                embedder: &model_b,
+                budget: BackfillBudget::unlimited(),
+            },
+        )
+        .unwrap();
+    assert_eq!(switched_ready["semantic"]["status"], "used");
+    assert_eq!(switched_ready["semantic"]["covered"], 7);
+    assert_eq!(switched_ready["parts"][0]["mpn"], "GRM21BR71C106KE15L");
+
+    // 5. Revoking a record removes its embedding and excludes it from semantic recall.
+    let rev = Revocation {
+        record_ids: vec![squeal_rec_id],
+        preference_ids: vec![],
+        reason: Some("已换型".into()),
+    };
+    let rev_plan = store.plan_revoke(&rev).unwrap();
+    store.commit_revoke(&rev, &rev_plan.digest).unwrap();
+    let emb_left: i64 = store
+        .open()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM embeddings WHERE kind = 'record' AND ref_id = ?1",
+            [squeal_rec_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(emb_left, 0);
+
+    // 6. Write-time embedding failure must never roll back an approved write.
+    let mut failing = AxisEmbedder::new(&"b".repeat(64), 8);
+    failing.fail_passages = true;
+    let new_entry = entries(json!({ "parts": [measured("SAFE-WRITE-1")] }));
+    let write_plan = store.plan_record(&new_entry).unwrap();
+    let committed = store
+        .commit_record_with_embedder(
+            &new_entry,
+            &write_plan.digest,
+            Some(&failing),
+            BackfillBudget::write_default(),
+        )
+        .unwrap();
+    assert_eq!(committed["recordIds"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        query(&store, "SAFE-WRITE-1")["parts"][0]["mpn"],
+        "SAFE-WRITE-1"
+    );
+}
+
+#[test]
+fn a_v2_library_is_backed_up_and_upgraded_to_v3() {
+    let f = Fixture::new();
+    let store = f.store();
+    let mut v2 = Connection::open_in_memory().unwrap();
+    migrate(&mut v2, &MIGRATIONS[..2], |_| Ok(())).unwrap();
+    let bytes = v2.serialize(MAIN_DB).unwrap().to_vec();
+    fs::write(store.db_path(), &bytes).unwrap();
+    fs::write(store.marker_path(), b"").unwrap();
+
+    all(&store);
+    let conn = store.open().unwrap();
+    assert_eq!(user_version(&conn).unwrap(), 3);
+    let backups: Vec<_> = fs::read_dir(f.data.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.to_string_lossy().contains("experience-v2-"))
+        .collect();
+    assert_eq!(backups.len(), 1);
+}

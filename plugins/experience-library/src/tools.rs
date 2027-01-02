@@ -1,7 +1,8 @@
 //! The two tools: `experience_query` reads, `experience_write` changes what the person approves.
 
+use crate::embed::{CachedEmbedder, MODEL_PACK_ID, PackCache, TextEmbedder};
 use crate::prompt::{ConfirmationPrompt, display_path, escape_for_prompt};
-use crate::store::{Entries, ExperienceStore, Query, Revocation};
+use crate::store::{BackfillBudget, Entries, ExperienceStore, Query, Revocation, SemanticInput};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::canonical_sha256;
 use nexteda_plugin_sdk::server::{Call, serve};
@@ -11,18 +12,29 @@ const QUERY_TOOL: &str = "experience_query";
 const WRITE_TOOL: &str = "experience_write";
 
 pub fn serve_stdio() -> Result<()> {
+    serve_with_io(std::io::stdin().lock(), std::io::stdout().lock())
+}
+
+fn serve_with_io(input: impl std::io::BufRead, out: impl std::io::Write) -> Result<()> {
+    let mut pack_cache = PackCache::default();
     serve(
         ("nexteda-experience", crate::VERSION),
         &catalog(),
         |tool, arguments, call| {
-            answer(tool, arguments, call).map_err(|e| json!({ "error": format!("{e:#}") }))
+            answer(tool, arguments, call, &mut pack_cache)
+                .map_err(|e| json!({ "error": format!("{e:#}") }))
         },
-        std::io::stdin().lock(),
-        std::io::stdout().lock(),
+        input,
+        out,
     )
 }
 
-fn answer(tool: &str, arguments: Value, call: &mut Call) -> Result<Value> {
+fn answer(
+    tool: &str,
+    arguments: Value,
+    call: &mut Call,
+    pack_cache: &mut PackCache,
+) -> Result<Value> {
     // A call without any has none of them.
     let arguments = match arguments {
         Value::Null => json!({}),
@@ -30,11 +42,29 @@ fn answer(tool: &str, arguments: Value, call: &mut Call) -> Result<Value> {
     };
     let project = call.project().unwrap_or_default();
     let store = ExperienceStore::new(call.data_dir().context("no folder from the host")?, project);
+    let model_pack = call.pack(MODEL_PACK_ID);
     match tool {
         QUERY_TOOL => {
             let query: Query =
                 serde_json::from_value(arguments).context("invalid experience_query args")?;
-            store.query(&query)
+            let has_text = query
+                .query
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|q| !q.is_empty());
+            let semantic = if has_text {
+                match pack_cache.resolve(model_pack.as_ref()) {
+                    CachedEmbedder::Absent => SemanticInput::Absent,
+                    CachedEmbedder::Ready(embedder) => SemanticInput::Ready {
+                        embedder,
+                        budget: BackfillBudget::query_default(),
+                    },
+                    CachedEmbedder::Failed(reason) => SemanticInput::Failed(reason),
+                }
+            } else {
+                SemanticInput::Absent
+            };
+            store.query_with_semantic(&query, semantic)
         }
         WRITE_TOOL => {
             let change = Change::parse(arguments)?;
@@ -44,7 +74,15 @@ fn answer(tool: &str, arguments: Value, call: &mut Call) -> Result<Value> {
                 approved.map_err(|why| anyhow!("not written: {why}"))?,
                 "not written: the user did not approve the change"
             );
-            change.commit(&store, &prompt.digest)
+            let embedder = if matches!(change, Change::Record(_)) {
+                match pack_cache.resolve(model_pack.as_ref()) {
+                    CachedEmbedder::Ready(e) => Some(e as &dyn TextEmbedder),
+                    CachedEmbedder::Absent | CachedEmbedder::Failed(_) => None,
+                }
+            } else {
+                None
+            };
+            change.commit(&store, &prompt.digest, embedder)
         }
         other => bail!("unknown tool {other:?}"),
     }
@@ -208,12 +246,145 @@ impl Change {
         }
     }
 
-    fn commit(&self, store: &ExperienceStore, digest: &str) -> Result<Value> {
+    fn commit(
+        &self,
+        store: &ExperienceStore,
+        digest: &str,
+        embedder: Option<&dyn TextEmbedder>,
+    ) -> Result<Value> {
         match self {
-            Self::Record(entries) => store.commit_record(entries, digest),
+            Self::Record(entries) => store.commit_record_with_embedder(
+                entries,
+                digest,
+                embedder,
+                BackfillBudget::write_default(),
+            ),
             Self::Revoke(revocation) => store.commit_revoke(revocation, digest),
             Self::Pack(pack) => store.commit_pack(&pack.record_ids, digest),
             Self::Export => store.export(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::embed::MODEL_MANIFEST_FILE;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn stdio_loop_handles_missing_corrupted_and_uninstalled_model_pack_gracefully() {
+        let data = tempdir().unwrap();
+        let pack_dir = tempdir().unwrap();
+        let project = tempdir().unwrap();
+
+        // Populate one record via store directly.
+        let store = ExperienceStore::new(data.path(), &project.path().to_string_lossy());
+        let entries: Entries = serde_json::from_value(json!({
+            "parts": [{
+                "manufacturer": "TI", "mpn": "TPS54331DR", "package": "SOIC-8",
+                "conditions": "12V 转 3.3V 降压电源",
+                "board": { "version": "V1", "samples": "3" }
+            }]
+        }))
+        .unwrap();
+        let plan = store.plan_record(&entries).unwrap();
+        store.commit_record(&entries, &plan.digest).unwrap();
+
+        // Create a corrupted model pack (shard SHA-256 mismatch).
+        fs::write(pack_dir.path().join("model.onnx.part00"), b"corrupt-bytes").unwrap();
+        fs::write(pack_dir.path().join("tokenizer.json"), b"{}").unwrap();
+        fs::write(
+            pack_dir.path().join(MODEL_MANIFEST_FILE),
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "modelId": "multilingual-e5-small-zh-en-int8",
+                "dim": 384,
+                "pooling": "mean",
+                "normalize": true,
+                "queryPrefix": "query: ",
+                "passagePrefix": "passage: ",
+                "maxTokens": 512,
+                "onnxSha256": "a".repeat(64),
+                "parts": ["model.onnx.part00"],
+                "tokenizer": "tokenizer.json"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let data_str = data.path().to_string_lossy().replace('\\', "/");
+        let proj_str = project.path().to_string_lossy().replace('\\', "/");
+        let pack_str = pack_dir.path().to_string_lossy().replace('\\', "/");
+
+        let reqs = [
+            // 1. No pack mounted -> unavailable + exact FTS5 match
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": QUERY_TOOL,
+                    "arguments": { "query": "TPS54331" },
+                    "_meta": { "io.nexteda/dataDir": data_str, "io.nexteda/projectRoot": proj_str, "io.nexteda/packs": {} }
+                }
+            }),
+            // 2. Corrupted pack mounted -> failed + exact FTS5 fallback
+            json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {
+                    "name": QUERY_TOOL,
+                    "arguments": { "query": "TPS54331" },
+                    "_meta": {
+                        "io.nexteda/dataDir": data_str,
+                        "io.nexteda/projectRoot": proj_str,
+                        "io.nexteda/packs": {
+                            MODEL_PACK_ID: {
+                                "dir": pack_str,
+                                "version": "0.1.0",
+                                "contentSha256": "b".repeat(64)
+                            }
+                        }
+                    }
+                }
+            }),
+            // 3. Pack uninstalled -> cache evicted, back to unavailable + exact FTS5 match
+            json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {
+                    "name": QUERY_TOOL,
+                    "arguments": { "query": "TPS54331" },
+                    "_meta": { "io.nexteda/dataDir": data_str, "io.nexteda/projectRoot": proj_str, "io.nexteda/packs": {} }
+                }
+            }),
+        ];
+
+        let input: String = reqs.iter().map(|r| format!("{r}\n")).collect();
+        let mut out = Vec::new();
+        serve_with_io(input.as_bytes(), &mut out).unwrap();
+
+        let replies: Vec<Value> = std::str::from_utf8(&out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 3);
+
+        let sc1 = &replies[0]["result"]["structuredContent"];
+        let sc2 = &replies[1]["result"]["structuredContent"];
+        let sc3 = &replies[2]["result"]["structuredContent"];
+
+        assert_eq!(sc1["semantic"]["status"], "unavailable");
+        assert_eq!(sc2["semantic"]["status"], "failed");
+        assert!(
+            sc2["semantic"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("sha256 mismatch"),
+            "{sc2}"
+        );
+        assert_eq!(sc3["semantic"]["status"], "unavailable");
+        assert_eq!(sc1["parts"], sc2["parts"]);
+        assert_eq!(sc1["parts"], sc3["parts"]);
+        assert_eq!(sc1["parts"][0]["mpn"], "TPS54331DR");
     }
 }

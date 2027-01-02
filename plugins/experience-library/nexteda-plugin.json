@@ -17,7 +17,10 @@
     "filesystem": "none",
     "data": "plugin-data",
     "confirm": true,
-    "network": "none"
+    "network": "none",
+    "packs": [
+      "nexteda.pack-experience-e5-small"
+    ]
   },
   "observationTools": [],
   "signature": {
