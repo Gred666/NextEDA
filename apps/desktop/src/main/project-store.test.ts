@@ -3,7 +3,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { keepBoard } from "./kept-board";
+import { keepBoard, keepSheet } from "./kept-pictures";
 import { ProjectStore } from "./project-store";
 
 let dir: string;
@@ -112,10 +112,9 @@ describe("最近的项目", () => {
     expect((await names(store))[0]).toBe(folder("p8"));
   });
 
-  it("存着的板子图跟着列表走：移除或挤出去就删，别的留着；同一个目录的写法不同也是同一份", async () => {
+  it("存着的图跟着列表走：移除或挤出去就删，别的留着；同一个目录的写法不同也是同一份", async () => {
     const store = make();
-    const draw = (name: string) => {
-      const file = store.boardFile(folder(name));
+    const draw = (name: string, file = store.boardFile(folder(name))) => {
       mkdirSync(join(file, ".."), { recursive: true });
       writeFileSync(file, "{}");
       return file;
@@ -123,13 +122,14 @@ describe("最近的项目", () => {
     await store.open(folder("a"));
     await store.open(folder("b"));
     const [a, b] = [draw("a"), draw("b")];
+    const sheet = draw("a", store.sheetFile(folder("a")));
     expect(a).not.toBe(b);
     expect(store.boardFile(`${folder("a")}/`)).toBe(a);
     // 写到一半应用没了
     const half = [`${a}.tmp`, `${b}.tmp`];
     for (const file of half) writeFileSync(file, "{");
     await store.forget(folder("a"));
-    expect([a, b, ...half].map((file) => existsSync(file))).toEqual([false, true, false, true]);
+    expect([a, sheet, b, ...half].map((file) => existsSync(file))).toEqual([false, false, true, false, true]);
     for (let i = 0; i < 8; i++) await store.open(folder(`p${i}`));
     expect(existsSync(b)).toBe(false);
   });
@@ -147,27 +147,39 @@ describe("最近的项目", () => {
     expect(existsSync(stuck)).toBe(false);
   });
 
-  it("首页要的板子样子：只认记过的目录；先给正面；没画过、坏文件是 null", async () => {
+  it("首页要的样子：只认记过的目录；先给板子的正面，没有板子给原理图；没画过、坏文件是 null", async () => {
     const store = make();
     await store.open(folder("a"));
     const file = store.boardFile(folder("a"));
-    const look = () => store.boardLook(folder("a"));
+    const look = () => store.look(folder("a"));
     const draw = (drawing: object) =>
       keepBoard(file, { drawing: { maskColorChosen: false, ...drawing }, sources: new Map() });
     expect(await look()).toBeNull();
     draw({ pcb: "<svg>pcb</svg>", top: "<svg>top</svg>" });
-    expect(await look()).toBe("<svg>top</svg>");
+    expect(await look()).toEqual({ board: "<svg>top</svg>" });
     draw({ pcb: "<svg>pcb</svg>" });
-    expect(await look()).toBe("<svg>pcb</svg>");
+    const image = { name: "nexteda://run/x/1/after.svg", mime: "image/svg+xml" as const, data: "PHN2Zy8+" };
+    const sheet = store.sheetFile(folder("a"));
+    keepSheet(sheet, { sheet: { image }, sources: new Map() });
+    expect(await look()).toEqual({ board: "<svg>pcb</svg>" });
     writeFileSync(file, '{"drawing":');
+    expect(await look()).toEqual({ sheet: image });
+    writeFileSync(sheet, JSON.stringify({ sheet: { image: { ...image, mime: "text/html" } }, sources: {} }));
+    expect(await look()).toBeNull();
+    writeFileSync(sheet, JSON.stringify({ sheet: { image: { ...image, data: "" } }, sources: {} }));
+    expect(await look()).toBeNull();
+    writeFileSync(
+      sheet,
+      JSON.stringify({ sheet: { image: { ...image, data: "not base64!" } }, sources: {} }),
+    );
     expect(await look()).toBeNull();
     // 有图，可是不在列表里
     keepBoard(store.boardFile(folder("b")), {
       drawing: { top: "<svg/>", maskColorChosen: false },
       sources: new Map(),
     });
-    expect(await store.boardLook(folder("b"))).toBeNull();
-    expect(await store.boardLook(7)).toBeNull();
+    expect(await store.look(folder("b"))).toBeNull();
+    expect(await store.look(7)).toBeNull();
   });
 
   it("状态：只改记过的目录、只收枚举值、没变不改时间", async () => {

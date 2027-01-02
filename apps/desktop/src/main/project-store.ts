@@ -5,13 +5,14 @@ import { readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises
 import { join, resolve } from "node:path";
 import {
   type OpenRecentResult,
+  type ProjectLook,
   type ProjectView,
   RECENT_LIMIT,
   RECENT_STATUSES,
   type RecentProject,
   type RecentStatus,
 } from "../shared/project";
-import { parseBoard } from "./kept-board";
+import { parseBoard, parseSheet } from "./kept-pictures";
 
 interface ProjectFile {
   dir?: string;
@@ -37,6 +38,10 @@ const isDirectory = (dir: string) =>
 
 /** 信任记录的键。目录存进来时已经 resolve 过（去掉末尾斜杠）；Windows 的路径不分大小写，盘符、目录名的大小写写法不同算同一个 */
 const key = (dir: string) => (process.platform === "win32" ? dir.toLowerCase() : dir);
+
+/** 存着的图：画好的板子、写进工程的原理图 */
+const PICTURE_KINDS = ["boards", "sheets"] as const;
+type PictureKind = (typeof PICTURE_KINDS)[number];
 
 /** 存着的图按目录起名 */
 const pictureName = (dir: string) =>
@@ -76,26 +81,42 @@ export class ProjectStore {
     return view;
   }
 
-  /** 这个项目画好的板子存在哪（`kept-board.ts` 读写）。跟着最近的项目走：不在列表里了就删 */
+  /** 这个项目画好的板子存在哪（`kept-pictures.ts` 读写）。跟着最近的项目走：不在列表里了就删 */
   boardFile(dir: string): string {
-    return join(this.dir, "boards", `${pictureName(dir)}.json`);
+    return this.pictureFile("boards", dir);
   }
 
-  /** 首页上摆的样子：上次画的正面。没画过是 null；和 `openRecent` 一样只认记过的目录 */
-  async boardLook(dir: unknown): Promise<string | null> {
+  /** 同上，上次写进工程的原理图 */
+  sheetFile(dir: string): string {
+    return this.pictureFile("sheets", dir);
+  }
+
+  private pictureFile(kind: PictureKind, dir: string): string {
+    return join(this.dir, kind, `${pictureName(dir)}.json`);
+  }
+
+  /** 首页上摆的样子：上次画的板子，没有就摆原理图。都没有是 null；和 `openRecent` 一样只认记过的目录 */
+  async look(dir: unknown): Promise<ProjectLook | null> {
     const known = typeof dir === "string" ? this.find(await this.load(), dir) : undefined;
-    const text = known && (await readFile(this.boardFile(known.dir), "utf8").catch(() => undefined));
-    const drawing = text ? parseBoard(text)?.drawing : undefined;
-    return drawing?.top ?? drawing?.pcb ?? drawing?.bottom ?? null;
+    if (!known) return null;
+    const read = (file: string) => readFile(file, "utf8").catch(() => "");
+    const drawing = parseBoard(await read(this.boardFile(known.dir)))?.drawing;
+    const board = drawing?.top ?? drawing?.pcb ?? drawing?.bottom;
+    if (board) return { board };
+    const sheet = parseSheet(await read(this.sheetFile(known.dir)))?.sheet.image;
+    return sheet ? { sheet } : null;
   }
 
   /** 不在列表里的项目，留下的图都删，写到一半的也算。一时删不掉（正被占用）的下次再删，不耽误打开项目 */
   private async tidyPictures({ recent = [] }: ProjectFile): Promise<void> {
     const listed = recent.map(({ dir }) => pictureName(dir));
-    const folder = join(this.dir, "boards");
-    const names = await readdir(folder).catch(() => []);
-    const stray = names.filter((name) => !listed.some((known) => name.startsWith(known)));
-    await Promise.allSettled(stray.map((name) => rm(join(folder, name))));
+    const tidy = async (kind: PictureKind) => {
+      const folder = join(this.dir, kind);
+      const names = await readdir(folder).catch(() => []);
+      const stray = names.filter((name) => !listed.some((known) => name.startsWith(known)));
+      await Promise.allSettled(stray.map((name) => rm(join(folder, name))));
+    };
+    await Promise.all(PICTURE_KINDS.map(tidy));
   }
 
   async recent(): Promise<RecentProject[]> {
@@ -113,7 +134,7 @@ export class ProjectStore {
     return { ok: true, view: await this.open(known.dir) };
   }
 
-  /** 从列表里移除，存着的板子图一起删。信任一起撤掉：同一个路径以后放了别的东西，不能沿用以前的信任。返回值说明当前项目是不是被关了 */
+  /** 从列表里移除，存着的图一起删。信任一起撤掉：同一个路径以后放了别的东西，不能沿用以前的信任。返回值说明当前项目是不是被关了 */
   async forget(dir: unknown): Promise<{ closed: boolean }> {
     const file = await this.load();
     const known = typeof dir === "string" ? this.find(file, dir) : undefined;

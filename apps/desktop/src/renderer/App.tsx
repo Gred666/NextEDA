@@ -5,6 +5,7 @@ import type { SettingsView } from "../shared/settings";
 import styles from "./App.module.css";
 import { type HostView, hostLabel, hostView } from "./board/labels";
 import { ChatPane } from "./chat/ChatPane";
+import { shownFigure } from "./chat/chat-state";
 import { useAgentChat } from "./chat/useAgentChat";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Guide } from "./guide/Guide";
@@ -107,9 +108,10 @@ export function App() {
   };
   // 界面上的按钮能替用户发一句话：助手空着、有密钥
   const free = chat.state.worker.phase === "ready" && chat.state.activeTurnId === null && !keyMissing;
+  const figure = shownFigure(chat.state);
   // 有图、有检查结论或开着插件的页面才分出右边；都没有时只有居中的对话
   const hasStage =
-    chat.state.figure !== null ||
+    figure !== null ||
     chat.state.shown.latest !== null ||
     wantedPage !== null ||
     chat.state.parts !== null ||
@@ -264,7 +266,7 @@ export function App() {
           <div className={styles.beside} hidden={home}>
             <ErrorBoundary>
               <Stage
-                figure={chat.state.figure}
+                figure={figure}
                 board={chat.state.board}
                 parts={chat.state.parts}
                 drawing={chat.state.drawing}

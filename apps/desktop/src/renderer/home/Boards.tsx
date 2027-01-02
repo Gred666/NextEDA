@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useState } from "react";
 import type { RecentProject, RecentStatus } from "../../shared/project";
+import { imageSrc } from "../chat/DecisionCard";
 import { Mark } from "../Mark";
 import { baseName } from "../project/ProjectDialogs";
 import styles from "./Home.module.css";
@@ -7,12 +8,12 @@ import { statusText, whenText } from "./recent-text";
 import { drawnAt, ROOM, rulerOf, type Size, sharedScale, sizeOf } from "./scale";
 
 /** 还没读到是 undefined，没画过是 null */
-type Look = { src: string; size: Size | null } | null | undefined;
+type Look = { src: string; size: Size | null; paper?: true } | null | undefined;
 
 /** 还没有图时那个虚线框 */
 const BLANK: Size = { width: 248, height: 136 };
 
-/** 我的板子：画过的按同一比例摆出做好的样子，没画过的是虚线框（design/设计.md 14.9） */
+/** 我的板子：画过的按同一比例摆出做好的样子，只有原理图的摆图纸，没画过的是虚线框（design/设计.md 14.9） */
 export function Boards({
   projects,
   current,
@@ -33,7 +34,10 @@ export function Boards({
 }) {
   const looks = useLooks(projects);
   const now = Date.now();
-  const sizes = projects.flatMap(({ dir }) => looks.get(dir)?.size ?? (looks.get(dir) ? [null] : []));
+  const sizes = projects.flatMap(({ dir }) => {
+    const look = looks.get(dir);
+    return look && !look.paper ? [look.size] : [];
+  });
   const shared = sharedScale(sizes);
   return (
     <section className={styles.boards} aria-label="我的板子">
@@ -116,7 +120,7 @@ function Thing({ look, at, gone }: { look: Look; at: Size; gone: boolean }) {
     // 图是插件给的，放在 <img> 里：不跑脚本、不去外面取东西
     return (
       <img
-        className={`${styles.thing} ${styles.board} ${faded}`}
+        className={`${styles.thing} ${look.paper ? styles.paper : styles.board} ${faded}`}
         src={look.src}
         alt=""
         draggable={false}
@@ -138,15 +142,20 @@ function Thing({ look, at, gone }: { look: Look; at: Size; gone: boolean }) {
 /** 上一回读到的：从对话回到首页时先照它摆，不先空一下再排开 */
 let lastRead: ReadonlyMap<string, Look> = new Map();
 
-/** 每个项目上次画的板子。列表重读一次就重取一次：刚画的要看得到。取齐了一起摆，免得比例来回变 */
+/** 每个项目上次画的图。列表重读一次就重取一次：刚画的要看得到。取齐了一起摆，免得比例来回变 */
 function useLooks(projects: RecentProject[]): ReadonlyMap<string, Look> {
   const [looks, setLooks] = useState(lastRead);
   useEffect(() => {
     let current = true;
     const look = async ({ dir }: RecentProject): Promise<[string, Look]> => {
-      const svg = await window.nexteda.project.boardLook(dir).catch(() => null);
-      if (!svg) return [dir, null];
-      return [dir, { src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`, size: sizeOf(svg) }];
+      const found = await window.nexteda.project.look(dir).catch(() => null);
+      if (!found) return [dir, null];
+      if ("sheet" in found) {
+        const src = imageSrc(found.sheet);
+        return [dir, src ? { src, size: null, paper: true } : null];
+      }
+      const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(found.board)}`;
+      return [dir, { src, size: sizeOf(found.board) }];
     };
     void Promise.all(projects.map(look)).then((all) => {
       if (!current) return;

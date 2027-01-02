@@ -2,6 +2,7 @@
 // 换进程（换项目）就从头记。
 import type { HostMcpGateway, HostToolResult } from "@nexteda/agent-runtime";
 import type { PartFact, ServerMessage } from "../shared/agent-protocol";
+import { watched } from "./watched";
 
 const PARTS_KEY = "io.nexteda/parts";
 const CHANGED_KEY = "io.nexteda/filesChanged";
@@ -149,40 +150,33 @@ export class PartsFeed {
 
   wrap<T extends HostMcpGateway>(host: T): T {
     this.host = host;
-    return new Proxy(host, {
-      get: (target, prop) => {
-        const value = Reflect.get(target, prop, target) as unknown;
-        if (prop !== "callTool")
-          return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
-        return async (...args: Parameters<HostMcpGateway["callTool"]>) => {
-          const promotes = args[0] === PROMOTE_TOOL;
-          if (promotes) this.promoting++;
-          const asked = words(args[1]);
-          // 插件直接读工程的文件：读一次要半分钟，这中间存的盘也算改过，所以先记下读之前的样子。
-          // 工程大的时候这一下不便宜，没点名文件的不取；读副本的也不用，原件改没改过问宿主
-          const direct = args[0].includes("__") && asked.some((word) => isPath(word) && !inCopy(word));
-          const files = direct ? this.files() : undefined;
-          try {
-            const result = await target.callTool(...args);
-            this.observe(result, { asked, files });
-            // 写进工程或者扔掉以后，读过的那份就没有了，后来同名的是另一份
-            const ends = promotes || args[0] === DISCARD_TOOL;
-            if (ends && !result.isError && this.copy && args[1]?.runId === this.copy) {
-              this.copy = undefined;
-              // 写进去的就是读过的，不算又改过
-              if (promotes) this.remember(this.files());
-            }
-            return result;
-          } finally {
-            if (promotes) {
-              this.promoting--;
-              // 等用户点同意的时候没比：没写成的话，这段时间里改的还算
-              void this.recheck();
-              void this.recheckCopy();
-            }
-          }
-        };
-      },
+    return watched(host, async (next, name, given, ...rest) => {
+      const promotes = name === PROMOTE_TOOL;
+      if (promotes) this.promoting++;
+      const asked = words(given);
+      // 插件直接读工程的文件：读一次要半分钟，这中间存的盘也算改过，所以先记下读之前的样子。
+      // 工程大的时候这一下不便宜，没点名文件的不取；读副本的也不用，原件改没改过问宿主
+      const direct = name.includes("__") && asked.some((word) => isPath(word) && !inCopy(word));
+      const files = direct ? this.files() : undefined;
+      try {
+        const result = await next(name, given, ...rest);
+        this.observe(result, { asked, files });
+        // 写进工程或者扔掉以后，读过的那份就没有了，后来同名的是另一份
+        const ends = promotes || name === DISCARD_TOOL;
+        if (ends && !result.isError && this.copy && given?.runId === this.copy) {
+          this.copy = undefined;
+          // 写进去的就是读过的，不算又改过
+          if (promotes) this.remember(this.files());
+        }
+        return result;
+      } finally {
+        if (promotes) {
+          this.promoting--;
+          // 等用户点同意的时候没比：没写成的话，这段时间里改的还算
+          void this.recheck();
+          void this.recheckCopy();
+        }
+      }
     });
   }
 

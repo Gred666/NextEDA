@@ -17,6 +17,7 @@ import type {
   TurnSignal,
   UnfinishedTurn,
   WorkerState,
+  WrittenSheet,
 } from "../../shared/agent-protocol";
 import type { Paste } from "../../shared/paste";
 import type { ShopState } from "../../shared/plugin-shop";
@@ -79,6 +80,10 @@ export interface Figure {
   outdated?: true;
   /** 退出时还在问的那一张：写没写进去要看工程 */
   interrupted?: true;
+  /** 这次打开以后没改过，摆的是上次写进工程的 */
+  kept?: true;
+  /** 写进工程以后，工程又改过 */
+  edited?: true;
 }
 
 export interface ChatState {
@@ -100,6 +105,8 @@ export interface ChatState {
   parts: { list: Record<string, PartFact>; edited?: true; stale?: true } | null;
   /** 助手最近一次画的板子。进程崩溃后留着，顶上那句话说明可能不是最新 */
   drawing: BoardDrawing | null;
+  /** 上次写进工程的原理图，关掉应用再打开也还在 */
+  sheet: WrittenSheet | null;
   /** 助手做出来的、插件页面画得了的结果，按页面；`latest` 是最近一个 */
   shown: { pages: Record<string, PageResult>; latest: string | null };
   /** 授权插件没成功的原因；再点一次授权就清掉 */
@@ -150,6 +157,7 @@ export const initialChatState: ChatState = {
   board: null,
   parts: null,
   drawing: null,
+  sheet: null,
   shown: NOTHING_SHOWN,
   authorizeError: null,
   shop: null,
@@ -179,7 +187,15 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...state, authorizeError: null };
     case "forget-project": {
       if (!action.chat)
-        return { ...state, board: null, parts: null, drawing: null, shown: NOTHING_SHOWN, figure: null };
+        return {
+          ...state,
+          board: null,
+          parts: null,
+          drawing: null,
+          sheet: null,
+          shown: NOTHING_SHOWN,
+          figure: null,
+        };
       return {
         ...state,
         items: [],
@@ -188,6 +204,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         board: null,
         parts: null,
         drawing: null,
+        sheet: null,
         shown: NOTHING_SHOWN,
         figure: null,
       };
@@ -200,6 +217,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...state, items, figure: nextFigure(items, settle(state.figure, action.id, next, true)) };
     }
   }
+}
+
+/** 原理图那页摆哪一张：这次问过你的在先；没有，就摆上次写进工程的 */
+export function shownFigure({ figure, sheet }: Pick<ChatState, "figure" | "sheet">): Figure | null {
+  const edited = sheet?.edited ? { edited: true as const } : {};
+  if (!figure) return sheet && { id: "kept", after: sheet.image, state: "approved", kept: true, ...edited };
+  const written = figure.state === "approved" && figure.after?.name === sheet?.image.name;
+  return written ? { ...figure, ...edited } : figure;
 }
 
 /** 界面上写的助手状态：进程就绪了但 `hello` 还没到，仍算正在启动 */
@@ -239,6 +264,7 @@ function onWorker(before: ChatState, worker: WorkerState): ChatState {
       board: keep ? state.board : null,
       parts: keep ? state.parts : null,
       drawing: keep ? state.drawing : null,
+      sheet: keep ? state.sheet : null,
       shown: keep ? state.shown : NOTHING_SHOWN,
       figure: keep ? state.figure : null,
       authorizeError: null,
@@ -272,6 +298,7 @@ function onWorker(before: ChatState, worker: WorkerState): ChatState {
     board: worker.phase === "crashed" && state.board ? { ...state.board, stale: true } : null,
     parts: worker.phase === "crashed" && state.parts ? { ...state.parts, stale: true } : null,
     drawing: worker.phase === "crashed" ? state.drawing : null,
+    sheet: worker.phase === "crashed" ? state.sheet : null,
     shown: worker.phase === "crashed" ? state.shown : NOTHING_SHOWN,
     authorizeError: null,
     // 进程崩了：右边的图留着，标明可能不是最新。别的换进程可能换了项目：旧图不能留着当这个项目的
@@ -293,6 +320,13 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
   if (message.type === "parts")
     return { ...state, parts: { list: message.parts, ...(message.edited ? { edited: true } : {}) } };
   if (message.type === "drawing") return { ...state, drawing: message.drawing };
+  if (message.type === "sheet") {
+    // 只是「旧没旧」变了：图还用原来那份，不重画，镜头也不动；换了地址（新一次写入）不能沿用旧地址
+    const prev = state.sheet?.image;
+    const next = message.sheet.image;
+    const same = prev && prev.name === next.name && prev.mime === next.mime && prev.data === next.data;
+    return { ...state, sheet: same ? { ...message.sheet, image: prev } : message.sheet };
+  }
   if (message.type === "page/show")
     return {
       ...state,

@@ -1,4 +1,6 @@
 // 打开的项目文件夹和对它的信任。信任是用户逐个项目做的决定：只读时助手不开本机命令、不写项目目录。
+import type { DiffImage } from "./agent-protocol";
+
 export interface ProjectView {
   /** 绝对路径；没打开项目是 null */
   dir: string | null;
@@ -17,7 +19,7 @@ export const PROJECT_RECENT_CHANNEL = "project:recent";
 export const PROJECT_OPEN_RECENT_CHANNEL = "project:open-recent";
 export const PROJECT_FORGET_CHANNEL = "project:forget";
 export const PROJECT_NOTE_CHANNEL = "project:note";
-export const PROJECT_BOARD_CHANNEL = "project:board";
+export const PROJECT_LOOK_CHANNEL = "project:look";
 
 /** 首页最多摆几个项目 */
 export const RECENT_LIMIT = 8;
@@ -34,6 +36,13 @@ export interface RecentProject {
   /** 目录已经不在原处 */
   missing: boolean;
 }
+
+/** 一个项目在首页上的样子。图是插件画的，不可信 */
+export type ProjectLook =
+  /** 板子，SVG 原文 */
+  | { board: string }
+  /** 还没画过板子：上次写进工程的原理图 */
+  | { sheet: DiffImage };
 
 export type OpenRecentResult = { ok: true; view: ProjectView } | { ok: false; reason: string };
 

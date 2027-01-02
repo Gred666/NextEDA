@@ -1,8 +1,10 @@
 // PCB 页和外观页的图：画板子的工具在结果里说哪几个文件是图（`_meta["io.nexteda/board"]`，docs/插件规范.md），
 // 哪个插件给的都行。图是从导出的生产文件画的，旧没旧要顺着回执找到最早那几个工程文件再比。
 import type { HostMcpGateway, HostToolResult } from "@nexteda/agent-runtime";
-import { keepBoard, recallBoard, recordSource, type Sources, VIEWS } from "../main/kept-board";
+import { keepBoard, recallBoard, recordSource, type Sources, VIEWS } from "../main/kept-pictures";
 import type { BoardDrawing, ServerMessage } from "../shared/agent-protocol";
+import { Fresh } from "./fresh";
+import { watched } from "./watched";
 
 const BOARD_KEY = "io.nexteda/board";
 const RUN_URI = /^nexteda:\/\/run\/[^/]+\/[^/]+\/$/;
@@ -18,43 +20,36 @@ const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null 
 const records = (v: unknown): Json[] => (Array.isArray(v) ? v.filter(isObject) : []);
 
 export class DrawingFeed {
-  private last: BoardDrawing | undefined;
-  /** 现在这张图是从哪几个工程文件来的。查不到就没得比，不说旧 */
-  private sources: Promise<Sources> | undefined;
+  private readonly fresh: Fresh<BoardDrawing>;
   private observeSeq = 0;
-  private checkSeq = 0;
 
   constructor(
     private readonly host: HostMcpGateway,
-    private readonly publish: (message: DrawingMessage) => void,
+    publish: (message: DrawingMessage) => void,
     /** 存在哪：下次打开项目还看得到上次画的板子 */
     private readonly file?: string,
   ) {
+    this.fresh = new Fresh(host, (drawing) => publish({ type: "drawing", drawing }));
     const kept = file && recallBoard(file);
-    if (!kept) return;
-    this.last = kept.drawing;
-    this.sources = Promise.resolve(kept.sources);
-    void this.recheck();
+    if (kept) this.fresh.restore(kept.drawing, kept.sources);
   }
 
   /** 新接上的窗口要先看到的 */
   latest(): DrawingMessage | undefined {
-    return this.last && { type: "drawing", drawing: this.last };
+    const drawing = this.fresh.latest();
+    return drawing && { type: "drawing", drawing };
+  }
+
+  recheck(): Promise<void> {
+    return this.fresh.recheck();
   }
 
   /** 助手自己的调用经过这里 */
   wrap<T extends HostMcpGateway>(host: T): T {
-    return new Proxy(host, {
-      get: (target, prop) => {
-        const value = Reflect.get(target, prop, target) as unknown;
-        if (prop !== "callTool")
-          return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
-        return async (...args: Parameters<HostMcpGateway["callTool"]>) => {
-          const result = await target.callTool(...args);
-          void this.observe(result);
-          return result;
-        };
-      },
+    return watched(host, async (next, ...args) => {
+      const result = await next(...args);
+      void this.observe(result);
+      return result;
     });
   }
 
@@ -74,29 +69,8 @@ export class DrawingFeed {
     });
     // 等的时候又画了一张新的，或者这次一张都没读出来：不动现有的图和来源指纹
     if (seq !== this.observeSeq || VIEWS.every((view) => !drawing[view])) return;
-    this.sources = sources;
-    this.last = drawing;
-    this.publish({ type: "drawing", drawing });
-    await this.recheck();
-    const from = await sources;
-    if (this.file && this.sources === sources) keepBoard(this.file, { drawing, sources: from });
-  }
-
-  /** 工程状态变了就比一次：画的时候用的那几个文件，和工程里现在的还一样吗 */
-  async recheck(): Promise<void> {
-    const { last, sources } = this;
-    if (!last || !sources) return;
-    const seq = ++this.checkSeq;
-    const was = await sources;
-    if (was.size === 0 || this.last !== last || seq !== this.checkSeq) return;
-    const said = await this.host.callTool("workspace_fingerprints", {}).catch(() => undefined);
-    const now = said?.isError ? undefined : said?.structuredContent?.files;
-    if (!isObject(now) || this.last !== last || seq !== this.checkSeq) return;
-    const edited = [...was].some(([path, prints]) => [...prints].some((print) => now[path] !== print));
-    if (edited === (last.edited ?? false)) return;
-    const { edited: _, ...drawing } = last;
-    this.last = edited ? { ...drawing, edited } : drawing;
-    this.publish({ type: "drawing", drawing: this.last });
+    if ((await this.fresh.show(drawing, sources)) && this.file)
+      keepBoard(this.file, { drawing, sources: await sources });
   }
 
   private async read(run: string, name: unknown): Promise<string | undefined> {

@@ -205,6 +205,7 @@ export function SheetCanvas({
   evidence,
   active,
   toggled,
+  kept = false,
   listed = false,
   caveat,
 }: {
@@ -213,6 +214,8 @@ export function SheetCanvas({
   side: Side;
   /** 还在等用户决定：没有别的要看时，改动处原样、其余变淡 */
   pending: boolean;
+  /** 工程里现成的图，不分改前改后 */
+  kept?: boolean | undefined;
   evidence: BoardEvidence[];
   /** 原理图页正开着。没开着时只是被别的页盖住：不给整棵图树加 `inert` 或改可见性（大图上一次样式重算上百毫秒） */
   active: boolean;
@@ -248,6 +251,7 @@ export function SheetCanvas({
   const sheet = sheets[side];
   const canvas = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
+  const nameOf = (s: Side) => (kept ? "原理图" : `原理图（${s === "before" ? "改前" : "改后"}）`);
   const layers = useRef<Record<Side, HTMLDivElement | null>>({ before: null, after: null });
   const geometry = useRef<Partial<Record<Side, Geometry>>>({});
   const [measured, setMeasured] = useState(0);
@@ -451,7 +455,7 @@ export function SheetCanvas({
       <div
         className={styles.viewport}
         role="group"
-        aria-label={`原理图（${side === "before" ? "改前" : "改后"}）。方向键移动，加号减号缩放，0 回到器件区`}
+        aria-label={`${nameOf(side)}。方向键移动，加号减号缩放，0 回到器件区`}
         tabIndex={active ? 0 : -1}
         onKeyDown={onKeyDown}
       >
@@ -471,12 +475,7 @@ export function SheetCanvas({
                 data-shown={s === side || undefined}
               >
                 {!each.svg && each.src && (
-                  <img
-                    className={styles.flat}
-                    src={each.src}
-                    alt={`原理图（${s === "before" ? "改前" : "改后"}）`}
-                    draggable={false}
-                  />
+                  <img className={styles.flat} src={each.src} alt={nameOf(s)} draggable={false} />
                 )}
               </div>
             );

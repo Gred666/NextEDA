@@ -35,13 +35,13 @@ import {
   type ExportStart,
   type FileOpenResult,
   type OpenRecentResult,
-  PROJECT_BOARD_CHANNEL,
   PROJECT_CLOSE_CHANNEL,
   PROJECT_EXPORT_CHANNEL,
   PROJECT_FILE_OPEN_CHANNEL,
   PROJECT_FILES_CHANNEL,
   PROJECT_FORGET_CHANNEL,
   PROJECT_GET_CHANNEL,
+  PROJECT_LOOK_CHANNEL,
   PROJECT_NOTE_CHANNEL,
   PROJECT_OPEN_CHANNEL,
   PROJECT_OPEN_RECENT_CHANNEL,
@@ -119,10 +119,13 @@ const worker = new WorkerSupervisor({
         readOnlyDirs: app.isPackaged ? [dirname(process.resourcesPath)] : [],
       },
     );
-    const boardFile = config.projectDir && projectStore?.boardFile(config.projectDir);
+    const { projectDir } = config;
+    const pictures = projectDir
+      ? { boardFile: projectStore?.boardFile(projectDir), sheetFile: projectStore?.sheetFile(projectDir) }
+      : {};
     return utilityProcess.fork(WORKER_PATH, [], {
       serviceName: "NextEDA Agent Worker",
-      env: { ...env, [WORKER_CONFIG_ENV]: JSON.stringify({ ...config, boardFile }) } as Record<
+      env: { ...env, [WORKER_CONFIG_ENV]: JSON.stringify({ ...config, ...pictures }) } as Record<
         string,
         string
       >,
@@ -344,8 +347,8 @@ ipcMain.handle(PROJECT_FORGET_CHANNEL, (event, dir: unknown) =>
     return store.recent();
   })(event),
 );
-ipcMain.handle(PROJECT_BOARD_CHANNEL, (event, dir: unknown) =>
-  projectHandler((store) => store.boardLook(dir))(event),
+ipcMain.handle(PROJECT_LOOK_CHANNEL, (event, dir: unknown) =>
+  projectHandler((store) => store.look(dir))(event),
 );
 ipcMain.handle(PROJECT_NOTE_CHANNEL, (event, dir: unknown, status: unknown) =>
   projectHandler((store) => store.note(dir, status))(event),
