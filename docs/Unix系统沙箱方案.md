@@ -1,6 +1,6 @@
 # Linux 与 macOS 系统级沙箱调研与方案（#616）
 
-> 状态：**方案待用户确认**（仅调研与设计，未改动沙箱代码）。涉及 #616（Linux / macOS 进程插件 OS 沙箱）、#588/#617（保护 `<data_dir>/evidence-ed25519.key` 与 `.nexteda/dag/`）及 [命令护栏](命令护栏.md) 的跨平台缺口。
+> 状态：**方案已确认（2027-01-02，用户原话：「2.A、A、允许」）**，按阶段 1 → 2 → 3 推进实现。涉及 #616（Linux / macOS 进程插件 OS 沙箱）、#588/#617（保护 `<data_dir>/evidence-ed25519.key` 与 `.nexteda/dag/`）及 [命令护栏](命令护栏.md) 的跨平台缺口。
 
 ## 1. 现状核对（对照 `origin/main` `a4dcd734`，2027-01-02）
 
@@ -102,15 +102,15 @@
 | **阶段 3：Linux / macOS 命令护栏（`guard-exec`）** | 把 `docs/命令护栏.md` 扩到 macOS（Seatbelt）与 Linux（Landlock 祖先排除或可选 `bwrap` + `PR_SET_DUMPABLE(0)`），在对应平台实测后再调整 `policy.ts` 的询问策略 | 1. 助手命令读 `<data_dir>/evidence-ed25519.key`、改 `.nexteda/dag/` 与 `.nexteda/workflow-runs/`、读宿主进程内存均被拒绝。<br>2. 常用开发命令（`git`、`python`、`node`、读写普通工程文件与 workcopy）正常通过。 |
 | **阶段 4（可选，独立 issue）** | 评估将 `bringup`、`impedance-check` 迁 Rust WASM | 不阻塞阶段 1–3；若立项需与现行 Node 版本输出逐项对照。 |
 
-## 5. 请用户确认的 3 个决定
+## 5. 用户已确认的 3 项决定（2027-01-02）
 
-在开始写阶段 1 代码前，请确认以下三项：
+用户 2027-01-02 原话：「2.A、A、允许」，三项均已定案：
 
-1. **系统不支持沙箱时怎么办（#616 必答）**：
-   - **选项 A（推荐，与 Windows AppContainer 策略一致）**：硬拒绝启动。旧 Linux 内核（< 5.13 或未开 Landlock）或 `sandbox-exec` 不可用时，进程插件拒绝启动并给出清晰原因与系统要求；仅在显式设置开发环境变量（如 `NEXTEDA_ALLOW_UNCONTAINED_PLUGINS=1`）时放行并在 `plugins_list` 中告警。
-   - **选项 B**：Python 插件仍硬拒绝，但 Node 25+ 插件在无 Landlock 的旧 Linux 内核上降级为「仅 `--permission` + 告警放行」。
-2. **Linux 依赖选型**：
-   - **选项 A（推荐）**：在 `crates/sandbox` 的 `[target.'cfg(target_os = "linux")'.dependencies]` 引入 `landlock`（MIT/Apache-2.0）与 `seccompiler`（Apache-2.0/BSD-3-Clause），降低手写多架构 BPF 与 ABI 兼容的出错面；动手前先实测传递依赖数（`crates/host` 依赖 `nexteda-sandbox`，`architecture_guard.rs` 当前实测 111 / 上限 115，若超上限需评估独立子程序或精简依赖）。
-   - **选项 B**：零新增 crate，直接用 `crates/sandbox` 已有依赖 `libc` 手写 Landlock 与 x86_64/aarch64 seccomp-bpf 封装（不触碰依赖上限，但需人工维护系统调用号与架构 BPF 细节）。
-3. **CI 覆盖策略**：
-   - 阶段 2 是否允许在 `ci-core.yml` 增加一个轻量的 `macos-latest` 沙箱专项 job（仅编译并运行 `nexteda-sandbox` 与沙箱相关集成测试，不跑全量测试，控制 Actions 分钟数消耗）？
+1. **系统不支持沙箱时怎么办（#616 必答）→ 定案：选项 A（硬拒绝启动）**：
+   - 旧 Linux 内核（< 5.13 或未开 Landlock）或 `sandbox-exec` 不可用时，进程插件拒绝启动并给出清晰原因与系统要求（与 Windows AppContainer 策略一致）；仅在显式设置开发环境变量（如 `NEXTEDA_ALLOW_UNCONTAINED_PLUGINS=1`）时放行并在 `plugins_list` 中告警。
+   - ~~选项 B~~（不采用）：Node 25+ 在无 Landlock 的旧 Linux 内核上降级为仅 `--permission` + 告警放行。
+2. **Linux 依赖选型 → 定案：选项 A（引入 `landlock` + `seccompiler`）**：
+   - 在 `crates/sandbox` 的 `[target.'cfg(target_os = "linux")'.dependencies]` 引入 `landlock`（MIT/Apache-2.0）与 `seccompiler`（Apache-2.0/BSD-3-Clause），降低手写多架构 BPF 与 ABI 兼容的出错面；动手前先实测传递依赖数（`crates/host` 依赖 `nexteda-sandbox`，`architecture_guard.rs` 当前实测 111 / 上限 115，若超上限需评估独立子程序或精简依赖）。
+   - ~~选项 B~~（备选，仅在传递依赖突破上限且无法拆离时再评估）：零新增 crate，直接用已有 `libc` 手写封装。
+3. **CI 覆盖策略 → 定案：允许**：
+   - 阶段 2 在 `ci-core.yml` 增加一个轻量的 `macos-latest` 沙箱专项 job（仅编译并运行 `nexteda-sandbox` 与沙箱相关集成测试，不跑全量测试，控制 Actions 分钟数消耗）。
