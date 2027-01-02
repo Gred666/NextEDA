@@ -22,6 +22,10 @@ import {
 import {
   APP_INFO_CHANNEL,
   type AppInfo,
+  CLOSING_AGREE_CHANNEL,
+  CLOSING_ASK_CHANNEL,
+  CLOSING_HEARD_CHANNEL,
+  CLOSING_STAKE_CHANNEL,
   NOTICES_CHANNEL,
   type NoticesResult,
   OPEN_EXTERNAL_CHANNEL,
@@ -154,12 +158,68 @@ function createWindow(): void {
     if (OFFSCREEN) win.showInactive();
     else win.show();
   });
+  askBeforeClosing(win);
   const loading = DEV_URL ? win.loadURL(DEV_URL) : win.loadFile(PAGE_PATH);
   loading.catch((err: unknown) => {
     console.error("界面加载失败", err);
     app.exit(1);
   });
 }
+
+/** 关着会丢东西的窗口，由页面报上来 */
+const atStake = new Set<WebContents>();
+/** 问了、页面还没回一声的窗口 */
+const unheard = new Map<WebContents, NodeJS.Timeout>();
+/** 等页面回一声最多这么久。正常马上就回；放宽到 5 秒，页面只是忙了一下时不会没问就关 */
+const HEARD_WAIT_MS = 5000;
+
+function heard(contents: WebContents): void {
+  clearTimeout(unheard.get(contents));
+  unheard.delete(contents);
+}
+
+function closeNow(contents: WebContents): void {
+  atStake.delete(contents);
+  BrowserWindow.fromWebContents(contents)?.close();
+}
+
+/** 有一轮在跑时关窗口、退出：先不关，让页面问（design/设计.md 7.1.20）。页面答不了话时照常关，不能关不掉 */
+function askBeforeClosing(win: BrowserWindow): void {
+  const contents = win.webContents;
+  const forget = () => {
+    atStake.delete(contents);
+    heard(contents);
+  };
+  win.on("close", (event) => {
+    if (!atStake.has(contents)) return;
+    event.preventDefault();
+    // 框画在窗口里：从任务栏关一个最小化或被挡住的窗口，要先露出来
+    if (win.isMinimized()) win.restore();
+    if (!OFFSCREEN) win.focus();
+    contents.send(CLOSING_ASK_CHANNEL);
+    // 每次都重新确认页面还在；连着点不重新计时
+    if (!unheard.has(contents))
+      unheard.set(
+        contents,
+        setTimeout(() => closeNow(contents), HEARD_WAIT_MS),
+      );
+  });
+  win.on("closed", forget);
+  contents.on("render-process-gone", forget);
+}
+
+ipcMain.on(CLOSING_STAKE_CHANNEL, (event, stake: unknown) => {
+  if (!fromOwnPage(event.senderFrame?.url)) return;
+  if (stake === true) atStake.add(event.sender);
+  else atStake.delete(event.sender);
+});
+ipcMain.on(CLOSING_AGREE_CHANNEL, (event) => {
+  if (!fromOwnPage(event.senderFrame?.url)) return;
+  closeNow(event.sender);
+});
+ipcMain.on(CLOSING_HEARD_CHANNEL, (event) => {
+  if (fromOwnPage(event.senderFrame?.url)) heard(event.sender);
+});
 
 // 不让页面跳走、开新窗口或嵌 webview
 app.on("web-contents-created", (_event, contents) => {
@@ -373,5 +433,6 @@ app
     console.error("应用启动失败", err);
     app.exit(1);
   });
-app.on("before-quit", () => worker.stop());
+// 不用 before-quit：那时窗口还可能不让关，助手不能先停掉
+app.on("will-quit", () => worker.stop());
 app.on("window-all-closed", () => app.quit());

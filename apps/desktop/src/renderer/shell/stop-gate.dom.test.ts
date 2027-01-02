@@ -76,12 +76,31 @@ describe("问的话", () => {
     expect(body(running, trusted, "switch")).not.toContain("继续");
   });
   it("没保存的对话说清会丢，不说「继续」", () => {
-    for (const leaving of ["switch", "close", "trust", "settings"] as const) {
+    for (const leaving of ["switch", "close", "trust", "settings", "quit"] as const) {
       expect(body(stepped, readonly, leaving)).toContain("这段对话没有保存，停下后就丢了");
       expect(body(stepped, readonly, leaving)).not.toContain("继续");
     }
   });
 });
+
+// 主进程那一头：要关窗口时叫 `close`
+const closing = {
+  stake: undefined as boolean | undefined,
+  close: () => {},
+  agree: vi.fn(),
+};
+const bridge = {
+  setStake: (stake: boolean) => {
+    closing.stake = stake;
+  },
+  onAsk: (ask: () => void) => {
+    closing.close = ask;
+    return () => {
+      closing.close = () => {};
+    };
+  },
+  agree: closing.agree,
+};
 
 let gate: ReturnType<typeof useStopGate>;
 function Harness({ state, cancel }: { state: ChatState; cancel: () => void }) {
@@ -101,7 +120,11 @@ describe("停下再做", () => {
       this.dispatchEvent(new Event("close"));
     };
   });
-  beforeEach(() => vi.useFakeTimers());
+  beforeEach(() => {
+    vi.useFakeTimers();
+    closing.agree.mockReset();
+    Object.assign(window, { nexteda: { closing: bridge } });
+  });
   afterEach(() => {
     vi.useRealTimers();
     document.body.textContent = "";
@@ -124,8 +147,10 @@ describe("停下再做", () => {
         [...host.querySelectorAll("button")].find((b) => b.textContent === label)?.click();
       });
     };
-    return { host, show, ask, press, cancel, answered };
+    const unmount = () => act(() => root.unmount());
+    return { host, show, ask, press, unmount, cancel, answered };
   }
+  const askedToClose = () => act(async () => void closing.close());
   const tick = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
 
   it("没有一轮在跑：马上做，不弹框", async () => {
@@ -153,6 +178,36 @@ describe("停下再做", () => {
     await tick(0);
     expect(g.answered).toHaveBeenCalledWith(true);
     expect(g.host.querySelector("dialog")).toBeNull();
+  });
+  it("关窗口：有东西会丢才报上去；先不关就不关，停下来了才关", async () => {
+    const g = mount(ready);
+    expect(closing.stake).toBe(false);
+    g.show(running);
+    expect(closing.stake).toBe(true);
+    await askedToClose();
+    expect(g.host.querySelector("h2")?.textContent).toBe("停下正在做的事，关掉窗口吗？");
+    // 又点了一次关闭：还是这一个框
+    await askedToClose();
+    expect(g.host.querySelectorAll("dialog")).toHaveLength(1);
+    await g.press("先不关");
+    expect(g.cancel).not.toHaveBeenCalled();
+
+    await askedToClose();
+    await g.press("停下并关掉");
+    expect(closing.agree).not.toHaveBeenCalled();
+    g.show(ended);
+    await tick(0);
+    expect(closing.agree).toHaveBeenCalledOnce();
+    expect(closing.stake).toBe(false);
+    // 主进程来问的路上这一轮做完了：不弹框，直接关
+    await askedToClose();
+    expect(closing.agree).toHaveBeenCalledTimes(2);
+  });
+  it("整个界面出错被卸掉：没人能答了，不再拦着窗口", () => {
+    const g = mount(running);
+    expect(closing.stake).toBe(true);
+    g.unmount();
+    expect(closing.stake).toBe(false);
   });
   it("停不下来：等几秒后照做", async () => {
     const g = mount(running);
@@ -198,6 +253,26 @@ describe("停下再做", () => {
     await g.press("先不换");
     expect(g.answered).toHaveBeenCalledOnce();
     expect(g.answered).toHaveBeenCalledWith(false);
+  });
+  it("卡一摆出来，「会丢」就已经报上去了：没有能不问就关掉的空档", async () => {
+    vi.useRealTimers();
+    // 不经 act：它会把画完以后才做的事也一起做完，看不出先后
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    env.IS_REACT_ACT_ENVIRONMENT = false;
+    closing.stake = false;
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      const whenSeen = new Promise<boolean | undefined>((resolve) => {
+        new MutationObserver(() => resolve(closing.stake)).observe(host, { childList: true });
+      });
+      const gateOf = createElement(Harness, { state: askingAlone, cancel: vi.fn() });
+      root.render(createElement("div", null, "一张卡", gateOf));
+      expect(await whenSeen).toBe(true);
+    } finally {
+      root.unmount();
+      env.IS_REACT_ACT_ENVIRONMENT = true;
+    }
   });
   it("连续两次同步提交确认，只发一次停止，且停止期间按 Esc 被拦住", async () => {
     const g = mount(running);

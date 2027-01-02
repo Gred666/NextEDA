@@ -2036,6 +2036,28 @@ test("项目菜单里授权插件：没授权的插件有「授权」入口，�
   await app.close();
 });
 
+test("授权的卡还没答、没有一轮在跑：关窗口先问，同意了就关", async () => {
+  const { pluginsDir, hostBin } = fakeEda(userData);
+  const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  await openProjectMenu(page);
+  await plugins(page).getByRole("button", { name: "授权" }).click();
+  await expect(asks(page)).toHaveCount(1);
+
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+  const ask = page.getByRole("dialog", { name: "停下正在做的事，关掉窗口吗？" });
+  await expect(ask).toContainText("有一件事还在等你决定，停下的话它就作废了。");
+  // 点了之后卡还在，页面仍会报「会丢」：不能再问一遍
+  const gone = app.waitForEvent("close");
+  // 一点窗口就没了，点击这个动作自己等不到回话；关没关掉看下一行
+  await ask
+    .getByRole("button", { name: "停下并关掉" })
+    .click()
+    .catch(() => {});
+  await gone;
+});
+
 /** 一个市场文件夹，里面有一个插件；再调一次就是上架新版本 */
 function listInMarket(market: string, version: string, sequence: number, manifest = {}) {
   writePlugin(
@@ -2679,6 +2701,44 @@ test("有一轮在跑时换项目先问：先不换，这一轮照常做完；�
     await rm(other, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+test("有一轮在跑时关窗口、退出先问：先不关，这一轮接着跑；停下并关掉，重开看得到被你停止了；没在跑就直接关", async () => {
+  const { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  await say(page, "你好");
+  await expect(log(page)).toContainText("收到：你好。");
+  await expect(stopButton(page)).toHaveCount(0);
+
+  await say(page, "慢慢数");
+  await expect(log(page)).toContainText("字字");
+  const ask = page.getByRole("dialog", { name: "停下正在做的事，关掉窗口吗？" });
+  // 和点右上角的叉一样走窗口的 close
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+  await expect(ask.getByRole("button", { name: "先不关" })).toBeFocused();
+  await shot(page, "stop-quit");
+  await page.keyboard.press("Escape");
+  // 收掉了才算：刚按下的那一瞬间再关，问的还是上一个框
+  await expect(page.locator("dialog")).toHaveCount(0);
+  // 退出应用（macOS 的 Cmd+Q）：一样先问，助手没有先被停掉
+  await app.evaluate(({ app: a }) => a.quit());
+  await ask.getByRole("button", { name: "先不关" }).click();
+  await expect(page.locator("dialog")).toHaveCount(0);
+  await expect(stopButton(page)).toHaveCount(1);
+  expect(gateway.aborted()).toBe(0);
+
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+  const gone = app.waitForEvent("close");
+  await ask.getByRole("button", { name: "停下并关掉" }).click();
+  await gone;
+  expect(gateway.aborted()).toBe(1);
+
+  const again = await launch();
+  await expect(log(again.page)).toContainText("上一轮被你停止了。");
+  const closed = again.app.waitForEvent("close");
+  await again.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+  await closed;
+});
+
 test("有一轮在跑时保存设置先问：先不改，填的还在、这一轮接着跑；停下并保存才换进程", async () => {
   const { app, page } = await launch();
   await say(page, "慢慢数");

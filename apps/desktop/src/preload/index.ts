@@ -9,6 +9,10 @@ import {
 } from "../shared/agent-protocol";
 import {
   APP_INFO_CHANNEL,
+  CLOSING_AGREE_CHANNEL,
+  CLOSING_ASK_CHANNEL,
+  CLOSING_HEARD_CHANNEL,
+  CLOSING_STAKE_CHANNEL,
   type NextedaBridge,
   NOTICES_CHANNEL,
   OPEN_EXTERNAL_CHANNEL,
@@ -55,6 +59,21 @@ const bridge: NextedaBridge = {
     files: () => ipcRenderer.invoke(PROJECT_FILES_CHANNEL),
     openFile: (file) => ipcRenderer.invoke(PROJECT_FILE_OPEN_CHANNEL, file),
     exportBundle: () => ipcRenderer.invoke(PROJECT_EXPORT_CHANNEL),
+  },
+  closing: {
+    setStake: (stake) => ipcRenderer.send(CLOSING_STAKE_CHANNEL, stake),
+    onAsk(ask) {
+      const handler = () => {
+        // 先回一声：主进程等不到就当页面答不了话，照常关
+        ipcRenderer.send(CLOSING_HEARD_CHANNEL);
+        ask();
+      };
+      ipcRenderer.on(CLOSING_ASK_CHANNEL, handler);
+      return () => {
+        ipcRenderer.off(CLOSING_ASK_CHANNEL, handler);
+      };
+    },
+    agree: () => ipcRenderer.send(CLOSING_AGREE_CHANNEL),
   },
   agent: {
     connect: () => ipcRenderer.send(AGENT_CONNECT_CHANNEL),

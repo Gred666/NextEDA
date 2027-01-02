@@ -1,14 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ProjectView } from "../../shared/project";
 import type { ChatState } from "../chat/chat-state";
 import { Mark } from "../Mark";
 import styles from "../project/Project.module.css";
 
-// 换项目、改信任、保存设置都要换掉助手进程，在跑的一轮会跟着没了。这些动作都先过这里（design/设计.md 7.1.20）
+// 换项目、改信任、保存设置都要换掉助手进程，关窗口也会停掉它，在跑的一轮会跟着没了。这些动作都先过这里（design/设计.md 7.1.20）
 
-export type Leaving = "switch" | "close" | "trust" | "readonly" | "settings";
+export type Leaving = "switch" | "close" | "trust" | "readonly" | "settings" | "quit";
 
-/** 现在换掉助手进程会丢什么 */
+/** 现在停掉助手进程会丢什么 */
 export interface Stake {
   /** 有一轮在跑；不在跑时是有一张不属于任何一轮的卡在等回答 */
   turn: boolean;
@@ -42,6 +42,7 @@ const WORDS: Record<Leaving, { title: string; keep: string; go: string }> = {
   trust: { title: "信任这个项目", keep: "先不信任", go: "停下并信任" },
   readonly: { title: "改为只读", keep: "先不改", go: "停下并改为只读" },
   settings: { title: "保存设置", keep: "先不改", go: "停下并保存" },
+  quit: { title: "关掉窗口", keep: "先不关", go: "停下并关掉" },
 };
 
 /** 只有对话里真留得下的，才说「继续」接得上 */
@@ -97,6 +98,21 @@ export function useStopGate(chat: { state: ChatState; cancel: () => void }, proj
       setAsked({ leaving, answer });
     });
   };
+
+  // 关窗口：主进程只在这里报了「会丢」时才来问。画面更新的同一刻就报：等画完再报，中间关窗口会不问就关
+  const latest = useRef(ask);
+  latest.current = ask;
+  const losing = stake !== null;
+  useLayoutEffect(() => window.nexteda.closing.setStake(losing), [losing]);
+  useEffect(() => {
+    const { onAsk, agree, setStake } = window.nexteda.closing;
+    const off = onAsk(async () => (await latest.current("quit")) && agree());
+    return () => {
+      off();
+      // 整个界面出错时这里也会卸掉：没人能答了，别再拦着
+      setStake(false);
+    };
+  }, []);
 
   const dialog = asked && last.current && (
     <StopDialog

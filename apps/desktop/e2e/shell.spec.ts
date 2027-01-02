@@ -59,10 +59,11 @@ test("安全默认、最小预加载桥、CSP 挡外网、没有图时只有居�
     settings: Object.keys(
       (globalThis as unknown as { nexteda: { settings: object } }).nexteda.settings,
     ).sort(),
+    closing: Object.keys((globalThis as unknown as { nexteda: { closing: object } }).nexteda.closing).sort(),
     require: typeof (globalThis as { require?: unknown }).require,
   }));
   expect(surface).toEqual({
-    bridge: ["appInfo", "openExternal", "notices", "pickPlugin", "settings", "project", "agent"],
+    bridge: ["appInfo", "openExternal", "notices", "pickPlugin", "settings", "project", "closing", "agent"],
     project: [
       "close",
       "exportBundle",
@@ -76,6 +77,7 @@ test("安全默认、最小预加载桥、CSP 挡外网、没有图时只有居�
       "recent",
       "setTrusted",
     ],
+    closing: ["agree", "onAsk", "setStake"],
     settings: ["get", "save"],
     agent: ["connect", "onState", "restart"],
     require: "undefined",
