@@ -303,3 +303,11 @@ Windows 上 node 起的子进程跟着它一起结束，锁当场就放。Linux 
 做法：杀掉应用再开同一个项目的测试，先等旧宿主的进程自己没了，限 10 秒，超了算失败，不要盲目重试。宿主拿锁时现在不等，撞上了重新打开项目就好。
 
 守它的测试：`testcases/lib/workflow.test.mjs` 的 `the host of a killed application stays`
+
+## Linux 上刚写好的程序，马上运行会说「Text file busy」（2027-01-02）
+
+一个测试把宿主和 `nexteda-pkg` 复制到临时文件夹再运行。同一个测试进程里的测试是并排跑的：别的测试正好在复制的那一刻启动子进程，子进程会带着那个还开着、能写的文件一起走，直到它自己 `exec`。这段时间里 Linux 不让运行这个文件（`os error 26`），宿主退出，客户端只看到空的一行。CI 上偶尔碰到一次，2027-01-02 的 Ubuntu 上就是这样，前后都没改过它。Windows 没有这条规矩，本机测不出来。
+
+做法：要在测试里放一个可以运行的文件，让另一个进程去写（`install -m 755`），自己的进程从不打开它来写；等它退出再运行。重试只会把它藏起来。
+
+守它的测试：`crates/host/tests/mcp_stdio.rs` 的 `mcp_stdio_an_uninstall_that_deletes_a_key_asks_first`
