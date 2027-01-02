@@ -9,6 +9,7 @@ use crate::embed::{ModelIdentity, TextEmbedder, sha256_hex};
 use crate::store::now_ms;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -63,17 +64,16 @@ pub enum SemanticInput<'a> {
     Failed(&'a str),
 }
 
-pub(super) struct RecordEntry {
-    pub(super) record_id: i64,
-    pub(super) part_id: i64,
-    pub(super) text: String,
-    pub(super) text_sha256: String,
+struct RecordEntry {
+    record_id: i64,
+    text: String,
+    text_sha256: String,
 }
 
-pub(super) struct PreferenceEntry {
-    pub(super) id: i64,
-    pub(super) text: String,
-    pub(super) text_sha256: String,
+struct PreferenceEntry {
+    id: i64,
+    text: String,
+    text_sha256: String,
 }
 
 pub(super) struct RecallOutput {
@@ -101,51 +101,46 @@ pub(super) fn encode_vec(vec: &[f32]) -> Vec<u8> {
     out
 }
 
-pub(super) fn decode_vec(blob: &[u8], expected_dim: usize) -> Option<Vec<f32>> {
-    if blob.len() != expected_dim.checked_mul(4)? {
+/// Zero-allocation dot product directly over little-endian `f32` bytes stored in SQLite,
+/// rejecting truncated blobs and any non-finite component (`NaN`/`Inf`).
+///
+/// Precondition: every element of `query_vec` is finite (enforced by [`embed_query_checked`]).
+/// Under IEEE-754 arithmetic, any `NaN` or `±Inf` in `blob` produces `NaN` or `±Inf` when
+/// multiplied by any finite `q` (including `0.0 * ±Inf = NaN`), and adding finite numbers or
+/// opposite infinities can never restore finiteness, so checking `sum.is_finite()` at the end is
+/// mathematically equivalent to per-element checks while allowing SIMD vectorization.
+fn dot_le_f32(query_vec: &[f32], blob: &[u8]) -> Option<f32> {
+    if blob.len() != query_vec.len().checked_mul(4)? {
         return None;
     }
-    let mut out = Vec::with_capacity(expected_dim);
-    for chunk in blob.chunks_exact(4) {
+    let mut sum = 0.0f32;
+    for (&q, chunk) in query_vec.iter().zip(blob.chunks_exact(4)) {
         let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        if !v.is_finite() {
-            return None;
-        }
-        out.push(v);
+        sum += q * v;
     }
-    Some(out)
+    sum.is_finite().then_some(sum)
 }
 
-fn live_record_entries(conn: &Connection) -> Result<Vec<RecordEntry>> {
-    let mut stmt = conn.prepare(
-        "SELECT r.id, r.part_id, concat_ws(' ', p.manufacturer, p.mpn, p.package, r.conditions,
-           r.symptom, r.cause, r.measurement, nullif(r.voltage, '—'), nullif(r.load, '—'),
-           nullif(r.temperature, '—'))
-         FROM records r JOIN parts p ON p.id = r.part_id
-         WHERE r.revoked_at_ms IS NULL
-         ORDER BY r.id DESC",
-    )?;
-    let rows = stmt
-        .query_map([], |row| {
-            let record_id: i64 = row.get(0)?;
-            let part_id: i64 = row.get(1)?;
-            let text: String = row.get(2)?;
-            let text_sha256 = sha256_hex(text.as_bytes());
-            Ok(RecordEntry {
-                record_id,
-                part_id,
-                text,
-                text_sha256,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(rows)
+/// Zero-allocation comparison between `Sha256::digest(bytes)` and a 64-char lowercase hex string.
+fn sha256_matches_hex(bytes: &[u8], expected_hex: &str) -> bool {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    if expected_hex.len() != 64 {
+        return false;
+    }
+    let digest = Sha256::digest(bytes);
+    let hex = expected_hex.as_bytes();
+    for (i, &b) in digest.iter().enumerate() {
+        if hex[i * 2] != HEX[(b >> 4) as usize] || hex[i * 2 + 1] != HEX[(b & 0x0f) as usize] {
+            return false;
+        }
+    }
+    true
 }
 
 fn record_entries_by_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<RecordEntry>> {
     let mut out = Vec::with_capacity(ids.len());
     let mut stmt = conn.prepare(
-        "SELECT r.id, r.part_id, concat_ws(' ', p.manufacturer, p.mpn, p.package, r.conditions,
+        "SELECT r.id, concat_ws(' ', p.manufacturer, p.mpn, p.package, r.conditions,
            r.symptom, r.cause, r.measurement, nullif(r.voltage, '—'), nullif(r.load, '—'),
            nullif(r.temperature, '—'))
          FROM records r JOIN parts p ON p.id = r.part_id
@@ -154,43 +149,14 @@ fn record_entries_by_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<RecordEnt
     for &id in ids {
         let mut rows = stmt.query([id])?;
         if let Some(row) = rows.next()? {
-            let text: String = row.get(2)?;
+            let text: String = row.get(1)?;
             let text_sha256 = sha256_hex(text.as_bytes());
             out.push(RecordEntry {
                 record_id: row.get(0)?,
-                part_id: row.get(1)?,
                 text,
                 text_sha256,
             });
         }
-    }
-    Ok(out)
-}
-
-fn visible_preference_entries(
-    conn: &Connection,
-    project: &str,
-    all_projects: bool,
-) -> Result<Vec<PreferenceEntry>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, concat_ws(' ', statement, quote), project
-         FROM preferences
-         ORDER BY id DESC",
-    )?;
-    let mut out = Vec::new();
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let proj: Option<String> = row.get(2)?;
-        if !all_projects && proj.as_deref().is_some_and(|p| p != project) {
-            continue;
-        }
-        let text: String = row.get(1)?;
-        let text_sha256 = sha256_hex(text.as_bytes());
-        out.push(PreferenceEntry {
-            id: row.get(0)?,
-            text,
-            text_sha256,
-        });
     }
     Ok(out)
 }
@@ -214,34 +180,23 @@ fn preference_entries_by_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<Prefe
     Ok(out)
 }
 
-/// Load only vectors that match `(kind, model_sha256, dim)` and decode cleanly as finite `f32`s.
-fn load_cached_vectors(
-    conn: &Connection,
-    kind: &str,
-    identity: &ModelIdentity,
-) -> Result<HashMap<i64, (String, Vec<f32>)>> {
-    let expected_bytes = (identity.dim * 4) as i64;
-    let mut stmt = conn.prepare(
-        "SELECT ref_id, text_sha256, vec
-         FROM embeddings
-         WHERE kind = ?1 AND model_sha256 = ?2 AND dim = ?3 AND length(vec) = ?4",
+/// Fast O(log N) check on `embeddings_model_idx` for vectors from any previous model; only when
+/// stale rows exist does it execute a `DELETE` so steady-state queries pay near-zero overhead.
+fn purge_stale_model_embeddings(conn: &Connection, identity: &ModelIdentity) -> Result<bool> {
+    let has_other_model: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM embeddings WHERE model_sha256 < ?1 LIMIT 1)
+             OR EXISTS(SELECT 1 FROM embeddings WHERE model_sha256 > ?1 LIMIT 1)",
+        [&identity.sha256],
+        |r| r.get(0),
     )?;
-    let mut map = HashMap::new();
-    let mut rows = stmt.query(params![
-        kind,
-        identity.sha256,
-        identity.dim as i64,
-        expected_bytes
-    ])?;
-    while let Some(row) = rows.next()? {
-        let ref_id: i64 = row.get(0)?;
-        let text_sha256: String = row.get(1)?;
-        let blob: Vec<u8> = row.get(2)?;
-        if let Some(vec) = decode_vec(&blob, identity.dim) {
-            map.insert(ref_id, (text_sha256, vec));
-        }
+    if !has_other_model {
+        return Ok(false);
     }
-    Ok(map)
+    let deleted = conn.execute(
+        "DELETE FROM embeddings WHERE model_sha256 <> ?1 OR dim <> ?2",
+        params![identity.sha256, identity.dim as i64],
+    )?;
+    Ok(deleted > 0)
 }
 
 /// Embed newly inserted records/preferences within `budget` right after a write commits.
@@ -297,7 +252,7 @@ pub(super) fn embed_new_entries(
     Ok(true)
 }
 
-/// Perform bounded incremental backfill and semantic cosine recall for a text query.
+/// Perform bounded incremental backfill and streaming single-pass cosine recall for a text query.
 pub(super) fn recall(
     conn: &mut Connection,
     embedder: &dyn TextEmbedder,
@@ -307,77 +262,206 @@ pub(super) fn recall(
     budget: BackfillBudget,
 ) -> Result<RecallOutput> {
     let identity = embedder.identity();
-    let records = live_record_entries(conn)?;
-    let prefs = visible_preference_entries(conn, project, all_projects)?;
+    let expected_bytes = (identity.dim * 4) as i64;
 
-    let mut rec_vecs = load_cached_vectors(conn, "record", identity)?;
-    let mut pref_vecs = load_cached_vectors(conn, "preference", identity)?;
-
-    let started = Instant::now();
-    let mut pending: Vec<(&str, i64, String, Vec<u8>)> = Vec::new();
-
-    // Backfill missing or stale vectors within budget (newest entries first).
-    if budget.max_items > 0 {
-        for rec in &records {
-            if rec_vecs
-                .get(&rec.record_id)
-                .is_some_and(|(sha, _)| *sha == rec.text_sha256)
-            {
-                continue;
-            }
-            if pending.len() >= budget.max_items
-                || (!pending.is_empty() && started.elapsed() >= budget.max_duration)
-            {
-                break;
-            }
-            let vec = embed_passage_checked(embedder, &rec.text, identity.dim)?;
-            let blob = encode_vec(&vec);
-            rec_vecs.insert(rec.record_id, (rec.text_sha256.clone(), vec));
-            pending.push(("record", rec.record_id, rec.text_sha256.clone(), blob));
-        }
-        for pref in &prefs {
-            if pref_vecs
-                .get(&pref.id)
-                .is_some_and(|(sha, _)| *sha == pref.text_sha256)
-            {
-                continue;
-            }
-            if pending.len() >= budget.max_items
-                || (!pending.is_empty() && started.elapsed() >= budget.max_duration)
-            {
-                break;
-            }
-            let vec = embed_passage_checked(embedder, &pref.text, identity.dim)?;
-            let blob = encode_vec(&vec);
-            pref_vecs.insert(pref.id, (pref.text_sha256.clone(), vec));
-            pending.push(("preference", pref.id, pref.text_sha256.clone(), blob));
-        }
+    let live_records: i64 = conn.query_row(
+        "SELECT count(*) FROM records WHERE revoked_at_ms IS NULL",
+        [],
+        |r| r.get(0),
+    )?;
+    let visible_prefs: i64 = if all_projects {
+        conn.query_row("SELECT count(*) FROM preferences", [], |r| r.get(0))?
+    } else {
+        conn.query_row(
+            "SELECT count(*) FROM preferences WHERE project IS NULL OR project = ?1",
+            [project],
+            |r| r.get(0),
+        )?
+    };
+    let total = (live_records + visible_prefs) as usize;
+    if total == 0 {
+        let purged = if budget.max_items > 0 {
+            purge_stale_model_embeddings(conn, identity)?
+        } else {
+            false
+        };
+        return Ok(RecallOutput {
+            near_parts: Vec::new(),
+            near_preferences: Vec::new(),
+            covered: 0,
+            total: 0,
+            wrote_embeddings: purged,
+            model_sha256: identity.sha256.clone(),
+        });
     }
 
-    let wrote_embeddings = if pending.is_empty() {
-        false
-    } else {
-        upsert_embeddings(conn, identity, &pending)?;
-        true
-    };
-
+    // Embed the query FIRST so a failing query embedder never wastes passage inference or mutates
+    // the database.
     let query_vec = embed_query_checked(embedder, query_text, identity.dim)?;
 
-    // Score each part by its highest-similarity live record (matching `docs/经验库.md`).
+    let purged_stale = if budget.max_items > 0 {
+        purge_stale_model_embeddings(conn, identity)?
+    } else {
+        false
+    };
+
+    // Single-pass streaming scan over live records with zero-copy blob scoring; only records
+    // actually missing a valid cached vector (up to `budget.max_items`) allocate text for backfill.
     let mut best_parts: HashMap<i64, f32> = HashMap::new();
     let mut covered_records = 0usize;
-    for rec in &records {
-        let Some((sha, vec)) = rec_vecs.get(&rec.record_id) else {
-            continue;
-        };
-        if *sha != rec.text_sha256 {
-            continue;
+    let mut records_to_backfill: Vec<(i64, i64, String)> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT r.id, r.part_id, e.text_sha256, e.vec,
+               concat_ws(' ', p.manufacturer, p.mpn, p.package, r.conditions,
+                 r.symptom, r.cause, r.measurement, nullif(r.voltage, '—'),
+                 nullif(r.load, '—'), nullif(r.temperature, '—'))
+             FROM records r
+             JOIN parts p ON p.id = r.part_id
+             LEFT JOIN embeddings e
+               ON e.kind = 'record' AND e.ref_id = r.id
+              AND e.model_sha256 = ?1 AND e.dim = ?2 AND length(e.vec) = ?3
+             WHERE r.revoked_at_ms IS NULL
+             ORDER BY r.id DESC",
+        )?;
+        let mut rows = stmt.query(params![
+            identity.sha256,
+            identity.dim as i64,
+            expected_bytes
+        ])?;
+        while let Some(row) = rows.next()? {
+            let record_id: i64 = row.get(0)?;
+            let part_id: i64 = row.get(1)?;
+            let text = row.get_ref(4)?.as_str()?;
+            let sim = match (
+                row.get_ref(2)?.as_str_or_null()?,
+                row.get_ref(3)?.as_blob_or_null()?,
+            ) {
+                (Some(cached_sha), Some(blob))
+                    if sha256_matches_hex(text.as_bytes(), cached_sha) =>
+                {
+                    dot_le_f32(&query_vec, blob)
+                }
+                _ => None,
+            };
+            if let Some(sim) = sim {
+                covered_records += 1;
+                let slot = best_parts.entry(part_id).or_insert(sim);
+                *slot = slot.max(sim);
+            } else if records_to_backfill.len() < budget.max_items {
+                records_to_backfill.push((record_id, part_id, text.to_owned()));
+            }
         }
-        covered_records += 1;
-        let sim = dot(&query_vec, vec);
-        let slot = best_parts.entry(rec.part_id).or_insert(sim);
-        *slot = slot.max(sim);
     }
+
+    let pref_backfill_cap = budget.max_items.saturating_sub(records_to_backfill.len());
+    let mut ranked_prefs: Vec<(i64, f32)> = Vec::new();
+    let mut covered_prefs = 0usize;
+    let mut prefs_to_backfill: Vec<(i64, String)> = Vec::new();
+    {
+        let mut stmt = if all_projects {
+            conn.prepare(
+                "SELECT p.id, e.text_sha256, e.vec, concat_ws(' ', p.statement, p.quote)
+                 FROM preferences p
+                 LEFT JOIN embeddings e
+                   ON e.kind = 'preference' AND e.ref_id = p.id
+                  AND e.model_sha256 = ?1 AND e.dim = ?2 AND length(e.vec) = ?3
+                 ORDER BY p.id DESC",
+            )?
+        } else {
+            conn.prepare(
+                "SELECT p.id, e.text_sha256, e.vec, concat_ws(' ', p.statement, p.quote)
+                 FROM preferences p
+                 LEFT JOIN embeddings e
+                   ON e.kind = 'preference' AND e.ref_id = p.id
+                  AND e.model_sha256 = ?1 AND e.dim = ?2 AND length(e.vec) = ?3
+                 WHERE p.project IS NULL OR p.project = ?4
+                 ORDER BY p.id DESC",
+            )?
+        };
+        let mut rows = if all_projects {
+            stmt.query(params![
+                identity.sha256,
+                identity.dim as i64,
+                expected_bytes
+            ])?
+        } else {
+            stmt.query(params![
+                identity.sha256,
+                identity.dim as i64,
+                expected_bytes,
+                project
+            ])?
+        };
+        while let Some(row) = rows.next()? {
+            let pref_id: i64 = row.get(0)?;
+            let text = row.get_ref(3)?.as_str()?;
+            let sim = match (
+                row.get_ref(1)?.as_str_or_null()?,
+                row.get_ref(2)?.as_blob_or_null()?,
+            ) {
+                (Some(cached_sha), Some(blob))
+                    if sha256_matches_hex(text.as_bytes(), cached_sha) =>
+                {
+                    dot_le_f32(&query_vec, blob)
+                }
+                _ => None,
+            };
+            if let Some(sim) = sim {
+                covered_prefs += 1;
+                ranked_prefs.push((pref_id, sim));
+            } else if prefs_to_backfill.len() < pref_backfill_cap {
+                prefs_to_backfill.push((pref_id, text.to_owned()));
+            }
+        }
+    }
+
+    // Backfill only the bounded missing items (newest records first, then preferences).
+    let started = Instant::now();
+    let mut pending: Vec<(&str, i64, String, Vec<u8>)> = Vec::new();
+    for (record_id, part_id, text) in &records_to_backfill {
+        if pending.len() >= budget.max_items
+            || (!pending.is_empty() && started.elapsed() >= budget.max_duration)
+        {
+            break;
+        }
+        let vec = embed_passage_checked(embedder, text, identity.dim)?;
+        let sim = dot(&query_vec, &vec);
+        covered_records += 1;
+        let slot = best_parts.entry(*part_id).or_insert(sim);
+        *slot = slot.max(sim);
+        pending.push((
+            "record",
+            *record_id,
+            sha256_hex(text.as_bytes()),
+            encode_vec(&vec),
+        ));
+    }
+    for (pref_id, text) in &prefs_to_backfill {
+        if pending.len() >= budget.max_items
+            || (!pending.is_empty() && started.elapsed() >= budget.max_duration)
+        {
+            break;
+        }
+        let vec = embed_passage_checked(embedder, text, identity.dim)?;
+        let sim = dot(&query_vec, &vec);
+        covered_prefs += 1;
+        ranked_prefs.push((*pref_id, sim));
+        pending.push((
+            "preference",
+            *pref_id,
+            sha256_hex(text.as_bytes()),
+            encode_vec(&vec),
+        ));
+    }
+
+    let wrote_embeddings = if !pending.is_empty() {
+        upsert_embeddings(conn, identity, &pending)?;
+        true
+    } else {
+        purged_stale
+    };
+
     let mut ranked_parts: Vec<(i64, f32)> = best_parts.into_iter().collect();
     ranked_parts.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
     let near_parts = ranked_parts
@@ -386,18 +470,6 @@ pub(super) fn recall(
         .map(|(id, _)| id)
         .collect();
 
-    let mut ranked_prefs: Vec<(i64, f32)> = Vec::new();
-    let mut covered_prefs = 0usize;
-    for pref in &prefs {
-        let Some((sha, vec)) = pref_vecs.get(&pref.id) else {
-            continue;
-        };
-        if *sha != pref.text_sha256 {
-            continue;
-        }
-        covered_prefs += 1;
-        ranked_prefs.push((pref.id, dot(&query_vec, vec)));
-    }
     ranked_prefs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
     let near_preferences = ranked_prefs
         .into_iter()
@@ -409,7 +481,7 @@ pub(super) fn recall(
         near_parts,
         near_preferences,
         covered: covered_records + covered_prefs,
-        total: records.len() + prefs.len(),
+        total,
         wrote_embeddings,
         model_sha256: identity.sha256.clone(),
     })

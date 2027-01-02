@@ -939,3 +939,444 @@ fn a_v2_library_is_backed_up_and_upgraded_to_v3() {
         .collect();
     assert_eq!(backups.len(), 1);
 }
+
+#[test]
+fn query_with_semantic_succeeds_even_when_cache_save_fails() {
+    let f = Fixture::new();
+    let store = f.store();
+    record(
+        &store,
+        json!({
+            "parts": [{
+                "manufacturer": "Murata", "mpn": "GRM21BR71C106KE15L", "package": "0805",
+                "conditions": "12V 输入轻载 MLCC 啸叫问题",
+                "problem": { "symptom": "板子轻载啸叫", "cause": "X7R 压电效应" }
+            }]
+        }),
+    )
+    .unwrap();
+
+    // Block `self.save()` by placing a directory at `experience.db.part`.
+    let part_blocker = f.data.path().join("experience.db.part");
+    fs::create_dir(&part_blocker).unwrap();
+
+    let model = AxisEmbedder::new(&"a".repeat(64), 4);
+    let res = store
+        .query_with_semantic(
+            &Query {
+                query: Some("board squealing".into()),
+                ..Query::default()
+            },
+            SemanticInput::Ready {
+                embedder: &model,
+                budget: BackfillBudget::unlimited(),
+            },
+        )
+        .expect("read-only query must not fail when cache/miss persistence cannot write");
+    assert_eq!(res["parts"][0]["mpn"], "GRM21BR71C106KE15L");
+    assert_eq!(res["semantic"]["status"], "used");
+
+    // Plain FTS5 miss query must also succeed even when `misses` cannot be saved.
+    let miss_res = store
+        .query(&Query {
+            query: Some("完全没有的词".into()),
+            ..Query::default()
+        })
+        .expect("read-only miss query must not fail when save cannot write");
+    assert_eq!(miss_res["parts"], json!([]));
+
+    fs::remove_dir(&part_blocker).unwrap();
+}
+
+#[test]
+fn revoked_parts_and_other_project_preferences_do_not_corrupt_fts_rank_or_misses() {
+    let f = Fixture::new();
+    let store = f.store();
+
+    // Create 65 parts matching "LM358", revoke the first 64 so only the 65th is live, plus 1
+    // unrelated semantic-only part. Without SQL visibility filtering, the 64 dead rows push the
+    // live exact hit down to rank 65 (1/125 = 0.0080 < 0.5/61 = 0.0082), letting the semantic-only
+    // part overtake it at limit=1 and falsely logging a miss!
+    let mut parts_json = Vec::new();
+    for i in 0..65 {
+        parts_json.push(json!({
+            "manufacturer": "TI",
+            "mpn": format!("LM358-{i:02}"),
+            "package": "SOIC-8",
+            "conditions": format!("LM358 通用运放测试 {i}"),
+            "board": { "version": "V1", "samples": "1" }
+        }));
+    }
+    // Add 31 unrelated live parts matching the semantic axis ("啸叫") so `LM358-00` is outside
+    // `NEAREST = 30` (just like in any real 100+ part library) and relies purely on FTS rank!
+    for i in 0..31 {
+        parts_json.push(json!({
+            "manufacturer": "Murata",
+            "mpn": format!("UNRELATED-CAP-{i:02}"),
+            "package": "0805",
+            "conditions": format!("板子轻载啸叫测试件 {i}"),
+            "board": { "version": "V1", "samples": "1" }
+        }));
+    }
+    let written = record(&store, json!({ "parts": parts_json })).unwrap();
+    let rec_ids: Vec<i64> = written["recordIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect();
+    let revoke = Revocation {
+        // Revoke the 64 newest parts (highest `ref` -> earliest in `ORDER BY bm25, ref DESC`),
+        // leaving only the oldest live part `LM358-00` at FTS rank 65!
+        record_ids: rec_ids[1..65].to_vec(),
+        preference_ids: vec![],
+        reason: Some("批量淘汰".into()),
+    };
+    let rev_plan = store.plan_revoke(&revoke).unwrap();
+    store.commit_revoke(&revoke, &rev_plan.digest).unwrap();
+
+    let model = AxisEmbedder::new(&"a".repeat(64), 4);
+    // Use Chinese keyword ("运放") without MPN exact-hit bonus so FTS rank alone competes against
+    // the semantic-only candidate ("squeal" -> "啸叫" on UNRELATED-CAP).
+    let out = store
+        .query_with_semantic(
+            &Query {
+                query: Some("运放 squeal".into()),
+                limit: Some(1),
+                ..Query::default()
+            },
+            SemanticInput::Ready {
+                embedder: &model,
+                budget: BackfillBudget::unlimited(),
+            },
+        )
+        .unwrap();
+    assert_eq!(out["parts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        out["parts"][0]["mpn"], "LM358-00",
+        "live exact FTS5 match must outrank semantic-only match despite 64 revoked siblings: {out}"
+    );
+    assert!(out["parts"][0].get("matchKind").is_none());
+    let miss_count: i64 = store
+        .open()
+        .unwrap()
+        .query_row("SELECT count(*) FROM misses", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(miss_count, 0, "exact word match must not be logged as miss");
+
+    // Same bug for preferences: insert current-project preference FIRST (lowest id + slightly
+    // longer body so BM25 + ref DESC ranks the 65 other-project preferences ahead of it), plus
+    // 31 semantic-axis preferences so the current-project preference sits outside `NEAREST = 30`.
+    let mut our_prefs = vec![json!({
+        "statement": "本项目阻焊颜色工艺规范补充说明",
+        "quote": "本项目使用哑光黑油墨阻焊层设计",
+        "date": "2027-01-01",
+        "scope": "project"
+    })];
+    for i in 0..31 {
+        our_prefs.push(json!({
+            "statement": format!("开关电源降压芯片留余量 {i}"),
+            "quote": format!("降压留两倍余量 {i}"),
+            "date": "2027-01-01",
+            "scope": "all"
+        }));
+    }
+    record(&store, json!({ "preferences": our_prefs })).unwrap();
+    let other_proj = tempdir().unwrap();
+    let other_store = open(f.data.path(), other_proj.path());
+    let other_prefs: Vec<Value> = (0..65)
+        .map(|i| {
+            json!({
+                "statement": format!("阻焊规范 {i}"),
+                "quote": format!("阻焊 {i}"),
+                "date": "2027-01-01",
+                "scope": "project"
+            })
+        })
+        .collect();
+    record(&other_store, json!({ "preferences": other_prefs })).unwrap();
+
+    let pref_out = store
+        .query_with_semantic(
+            &Query {
+                query: Some("阻焊 buck".into()),
+                limit: Some(1),
+                all_projects: false,
+                ..Query::default()
+            },
+            SemanticInput::Ready {
+                embedder: &model,
+                budget: BackfillBudget::unlimited(),
+            },
+        )
+        .unwrap();
+    assert_eq!(pref_out["preferences"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        pref_out["preferences"][0]["statement"], "本项目阻焊颜色工艺规范补充说明",
+        "current-project exact preference match must outrank semantic-only preference: {pref_out}"
+    );
+    let miss_count_after: i64 = store
+        .open()
+        .unwrap()
+        .query_row("SELECT count(*) FROM misses", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(miss_count_after, 0);
+}
+
+struct CountingEmbedder {
+    inner: AxisEmbedder,
+    fail_query_only: bool,
+    query_calls: std::cell::Cell<usize>,
+    passage_calls: std::cell::Cell<usize>,
+}
+
+impl CountingEmbedder {
+    fn new(sha: &str, dim: usize, fail_query_only: bool) -> Self {
+        Self {
+            inner: AxisEmbedder::new(sha, dim),
+            fail_query_only,
+            query_calls: std::cell::Cell::new(0),
+            passage_calls: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl crate::embed::TextEmbedder for CountingEmbedder {
+    fn identity(&self) -> &crate::embed::ModelIdentity {
+        self.inner.identity()
+    }
+
+    fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        self.query_calls.set(self.query_calls.get() + 1);
+        if self.fail_query_only {
+            bail!("injected query-only error");
+        }
+        self.inner.embed_query(text)
+    }
+
+    fn embed_passage(&self, text: &str) -> Result<Vec<f32>> {
+        self.passage_calls.set(self.passage_calls.get() + 1);
+        self.inner.embed_passage(text)
+    }
+}
+
+#[test]
+fn switching_models_purges_stale_embeddings_and_failed_query_embed_does_not_dirty_db() {
+    let f = Fixture::new();
+    let store = f.store();
+    let parts_json: Vec<Value> = (0..5).map(|i| measured(&format!("PART-{i}"))).collect();
+    record(
+        &store,
+        json!({
+            "parts": parts_json,
+            "preferences": [
+                { "statement": "优先绿油", "quote": "绿色油墨", "date": "2027-01-01", "scope": "all" }
+            ]
+        }),
+    )
+    .unwrap();
+
+    // Fill all 6 embeddings under model_a.
+    let sha_a = "a".repeat(64);
+    let model_a = AxisEmbedder::new(&sha_a, 4);
+    store
+        .query_with_semantic(
+            &Query {
+                query: Some("board squealing".into()),
+                ..Query::default()
+            },
+            SemanticInput::Ready {
+                embedder: &model_a,
+                budget: BackfillBudget::unlimited(),
+            },
+        )
+        .unwrap();
+
+    // Switch to model_b with partial budget=2: old model_a rows must be purged immediately!
+    let sha_b = "b".repeat(64);
+    let model_b = AxisEmbedder::new(&sha_b, 8);
+    let partial = store
+        .query_with_semantic(
+            &Query {
+                query: Some("board squealing".into()),
+                ..Query::default()
+            },
+            SemanticInput::Ready {
+                embedder: &model_b,
+                budget: BackfillBudget {
+                    max_items: 2,
+                    max_duration: std::time::Duration::from_secs(10),
+                },
+            },
+        )
+        .unwrap();
+    assert_eq!(partial["semantic"]["status"], "partial");
+    assert_eq!(partial["semantic"]["covered"], 2);
+    let conn = store.open().unwrap();
+    let stale_a: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM embeddings WHERE model_sha256 = ?1",
+            [&sha_a],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let active_b: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM embeddings WHERE model_sha256 = ?1",
+            [&sha_b],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stale_a, 0,
+        "stale embeddings from model_a must be purged on model switch"
+    );
+    assert_eq!(active_b, 2);
+
+    // If embed_query fails under model_c, recall must NOT run embed_passage or mutate embeddings.
+    let sha_c = "c".repeat(64);
+    let fail_q = CountingEmbedder::new(&sha_c, 8, true);
+    let failed = store
+        .query_with_semantic(
+            &Query {
+                query: Some("completely-missing-term".into()),
+                ..Query::default()
+            },
+            SemanticInput::Ready {
+                embedder: &fail_q,
+                budget: BackfillBudget::unlimited(),
+            },
+        )
+        .unwrap();
+    assert_eq!(failed["semantic"]["status"], "failed");
+    assert_eq!(
+        fail_q.passage_calls.get(),
+        0,
+        "embed_passage must not run when embed_query fails"
+    );
+    let written_c: i64 = store
+        .open()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM embeddings WHERE model_sha256 = ?1",
+            [&sha_c],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        written_c, 0,
+        "failed query embed must not write model_c rows"
+    );
+}
+
+#[test]
+fn query_with_only_revoked_records_skips_embedder() {
+    let f = Fixture::new();
+    let store = f.store();
+    let written = record(&store, json!({ "parts": [measured("REV-ONLY")] })).unwrap();
+    let rec_id = written["recordIds"][0].as_i64().unwrap();
+    let rev = Revocation {
+        record_ids: vec![rec_id],
+        preference_ids: vec![],
+        reason: Some("作废".into()),
+    };
+    let plan = store.plan_revoke(&rev).unwrap();
+    store.commit_revoke(&rev, &plan.digest).unwrap();
+
+    let counter = CountingEmbedder::new(&"d".repeat(64), 4, false);
+    let res = store
+        .query_with_semantic(
+            &Query {
+                query: Some("REV-ONLY".into()),
+                ..Query::default()
+            },
+            SemanticInput::Ready {
+                embedder: &counter,
+                budget: BackfillBudget::unlimited(),
+            },
+        )
+        .unwrap();
+    assert_eq!(res["semantic"]["status"], "used");
+    assert_eq!(res["semantic"]["covered"], 0);
+    assert_eq!(res["semantic"]["total"], 0);
+    assert_eq!(
+        counter.query_calls.get(),
+        0,
+        "should skip embed_query when there are zero live records and zero visible preferences"
+    );
+}
+
+#[test]
+fn commit_record_with_lazy_embedder_persists_before_resolving_embedder() {
+    let f = Fixture::new();
+    let store = f.store();
+    let entry = entries(json!({ "parts": [measured("PERSIST-FIRST-1")] }));
+    let plan = store.plan_record(&entry).unwrap();
+
+    let mut saw_committed_on_disk = false;
+    let model = AxisEmbedder::new(&"e".repeat(64), 4);
+    store
+        .commit_record_with_lazy_embedder(
+            &entry,
+            &plan.digest,
+            || {
+                // Independently open the database from disk: the record MUST already be committed
+                // before any model loading or embedding runs!
+                let on_disk = query(&store, "PERSIST-FIRST-1");
+                saw_committed_on_disk = on_disk["parts"][0]["mpn"] == "PERSIST-FIRST-1";
+                Some(&model as &dyn TextEmbedder)
+            },
+            BackfillBudget::write_default(),
+        )
+        .unwrap();
+    assert!(
+        saw_committed_on_disk,
+        "record must be durably written to disk before resolve_embedder runs"
+    );
+
+    // Also verify cached corrupt non-finite vectors in DB (NaN, +Inf, +Inf/-Inf cancellation,
+    // and 0.0 * Inf) are rejected and re-embedded cleanly instead of polluting similarity scores.
+    let conn = store.open().unwrap();
+    let sha = model.identity().sha256.clone();
+    drop(conn);
+    for bad_vec in [
+        vec![f32::NAN, 0.0, 0.0, 0.0],
+        vec![f32::INFINITY, 0.0, 0.0, 0.0],
+        vec![f32::INFINITY, f32::NEG_INFINITY, 0.0, 0.0],
+        vec![0.0, f32::INFINITY, 0.0, 0.0],
+    ] {
+        let mut blob = Vec::with_capacity(16);
+        for v in bad_vec {
+            blob.extend_from_slice(&v.to_le_bytes());
+        }
+        let mut conn = store.open().unwrap();
+        conn.execute(
+            "UPDATE embeddings SET vec = ?1 WHERE kind = 'record' AND ref_id = 1",
+            [&blob],
+        )
+        .unwrap();
+        store.save(&mut conn).unwrap();
+
+        // With zero backfill budget, the corrupt vector must be ignored (covered == 0).
+        let zero = store
+            .query_with_semantic(
+                &Query {
+                    query: Some("board squealing".into()),
+                    ..Query::default()
+                },
+                SemanticInput::Ready {
+                    embedder: &model,
+                    budget: BackfillBudget {
+                        max_items: 0,
+                        max_duration: std::time::Duration::from_secs(1),
+                    },
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            zero["semantic"]["covered"], 0,
+            "corrupt vector must not count as covered"
+        );
+        assert_eq!(zero["semantic"]["modelSha256"], sha);
+    }
+}

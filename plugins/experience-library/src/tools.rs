@@ -2,10 +2,12 @@
 
 use crate::embed::{CachedEmbedder, MODEL_PACK_ID, PackCache, TextEmbedder};
 use crate::prompt::{ConfirmationPrompt, display_path, escape_for_prompt};
-use crate::store::{BackfillBudget, Entries, ExperienceStore, Query, Revocation, SemanticInput};
+use crate::store::{
+    BackfillBudget, Entries, ExperienceStore, MAX_QUERY_LIMIT, Query, Revocation, SemanticInput,
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::canonical_sha256;
-use nexteda_plugin_sdk::server::{Call, serve};
+use nexteda_plugin_sdk::server::{Call, MountedPack, serve};
 use serde_json::{Value, json};
 
 const QUERY_TOOL: &str = "experience_query";
@@ -43,16 +45,25 @@ fn answer(
     let project = call.project().unwrap_or_default();
     let store = ExperienceStore::new(call.data_dir().context("no folder from the host")?, project);
     let model_pack = call.pack(MODEL_PACK_ID);
+    if model_pack.is_none() {
+        pack_cache.clear();
+    }
     match tool {
         QUERY_TOOL => {
             let query: Query =
                 serde_json::from_value(arguments).context("invalid experience_query args")?;
+            if let Some(limit) = query.limit {
+                ensure!(
+                    (1..=MAX_QUERY_LIMIT).contains(&limit),
+                    "limit must be between 1 and {MAX_QUERY_LIMIT}"
+                );
+            }
             let has_text = query
                 .query
                 .as_deref()
                 .map(str::trim)
                 .is_some_and(|q| !q.is_empty());
-            let semantic = if has_text {
+            let semantic = if has_text && !store.is_empty() {
                 match pack_cache.resolve(model_pack.as_ref()) {
                     CachedEmbedder::Absent => SemanticInput::Absent,
                     CachedEmbedder::Ready(embedder) => SemanticInput::Ready {
@@ -74,15 +85,7 @@ fn answer(
                 approved.map_err(|why| anyhow!("not written: {why}"))?,
                 "not written: the user did not approve the change"
             );
-            let embedder = if matches!(change, Change::Record(_)) {
-                match pack_cache.resolve(model_pack.as_ref()) {
-                    CachedEmbedder::Ready(e) => Some(e as &dyn TextEmbedder),
-                    CachedEmbedder::Absent | CachedEmbedder::Failed(_) => None,
-                }
-            } else {
-                None
-            };
-            change.commit(&store, &prompt.digest, embedder)
+            change.commit(&store, &prompt.digest, pack_cache, model_pack.as_ref())
         }
         other => bail!("unknown tool {other:?}"),
     }
@@ -250,13 +253,17 @@ impl Change {
         &self,
         store: &ExperienceStore,
         digest: &str,
-        embedder: Option<&dyn TextEmbedder>,
+        pack_cache: &mut PackCache,
+        model_pack: Option<&MountedPack>,
     ) -> Result<Value> {
         match self {
-            Self::Record(entries) => store.commit_record_with_embedder(
+            Self::Record(entries) => store.commit_record_with_lazy_embedder(
                 entries,
                 digest,
-                embedder,
+                || match pack_cache.resolve(model_pack) {
+                    CachedEmbedder::Ready(e) => Some(e as &dyn TextEmbedder),
+                    CachedEmbedder::Absent | CachedEmbedder::Failed(_) => None,
+                },
                 BackfillBudget::write_default(),
             ),
             Self::Revoke(revocation) => store.commit_revoke(revocation, digest),
@@ -386,5 +393,137 @@ mod tests {
         assert_eq!(sc1["parts"], sc2["parts"]);
         assert_eq!(sc1["parts"], sc3["parts"]);
         assert_eq!(sc1["parts"][0]["mpn"], "TPS54331DR");
+    }
+
+    #[test]
+    fn empty_library_query_does_not_load_corrupt_pack_and_write_commits_even_with_corrupt_pack() {
+        let data = tempdir().unwrap();
+        let pack_dir = tempdir().unwrap();
+        let project = tempdir().unwrap();
+
+        // Corrupt model pack: missing files / invalid manifest.
+        fs::write(pack_dir.path().join(MODEL_MANIFEST_FILE), b"{bad json").unwrap();
+
+        let data_str = data.path().to_string_lossy().replace('\\', "/");
+        let proj_str = project.path().to_string_lossy().replace('\\', "/");
+        let pack_str = pack_dir.path().to_string_lossy().replace('\\', "/");
+        let pack_meta = json!({
+            MODEL_PACK_ID: {
+                "dir": pack_str,
+                "version": "0.1.0",
+                "contentSha256": "c".repeat(64)
+            }
+        });
+
+        let reqs = [
+            // 1. Empty library query must short-circuit without loading the corrupt pack into cache.
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": QUERY_TOOL,
+                    "arguments": { "query": "TPS54331" },
+                    "_meta": {
+                        "io.nexteda/dataDir": data_str,
+                        "io.nexteda/projectRoot": proj_str,
+                        "io.nexteda/packs": pack_meta
+                    }
+                }
+            }),
+            // 2. Approved record write must commit safely even when mounted pack is corrupt.
+            json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {
+                    "name": WRITE_TOOL,
+                    "arguments": {
+                        "action": "record",
+                        "parts": [{
+                            "manufacturer": "TI", "mpn": "TPS54331DR", "package": "SOIC-8",
+                            "conditions": "12V 转 3.3V",
+                            "board": { "version": "V1", "samples": "2" }
+                        }]
+                    },
+                    "_meta": {
+                        "io.nexteda/dataDir": data_str,
+                        "io.nexteda/projectRoot": proj_str,
+                        "io.nexteda/packs": pack_meta
+                    }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0", "id": "ask-1",
+                "result": { "action": "accept", "content": { "approve": true } }
+            }),
+            // 3. Listing query with uninstalled pack must evict cached pack state.
+            json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {
+                    "name": QUERY_TOOL,
+                    "arguments": {},
+                    "_meta": {
+                        "io.nexteda/dataDir": data_str,
+                        "io.nexteda/projectRoot": proj_str,
+                        "io.nexteda/packs": {}
+                    }
+                }
+            }),
+        ];
+
+        let input: String = reqs.iter().map(|r| format!("{r}\n")).collect();
+        let mut out = Vec::new();
+        let mut cache = PackCache::default();
+        // Verify directly via serve_as using a shared PackCache so we can inspect eviction!
+        let mut step = 0usize;
+        nexteda_plugin_sdk::server::serve(
+            ("nexteda-experience", crate::VERSION),
+            &catalog(),
+            |tool, arguments, call| {
+                step += 1;
+                let res = answer(tool, arguments, call, &mut cache)
+                    .map_err(|e| json!({ "error": format!("{e:#}") }));
+                if step == 1 {
+                    assert!(
+                        !cache.is_populated(),
+                        "empty library query must not load model pack into cache"
+                    );
+                } else if step == 2 {
+                    assert!(
+                        cache.is_populated(),
+                        "post-commit embed attempt populated cache"
+                    );
+                } else if step == 3 {
+                    assert!(
+                        !cache.is_populated(),
+                        "uninstalled pack must be evicted even on listing query"
+                    );
+                }
+                res
+            },
+            input.as_bytes(),
+            &mut out,
+        )
+        .unwrap();
+
+        let lines: Vec<Value> = std::str::from_utf8(&out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        // lines: [0]=reply id 1, [1]=elicitation ask-1, [2]=reply id 2, [3]=reply id 3
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(lines[0]["result"]["isError"], false);
+        assert_eq!(
+            lines[0]["result"]["structuredContent"]["note"],
+            "the library is empty"
+        );
+        assert_eq!(lines[2]["result"]["isError"], false);
+        assert_eq!(
+            lines[2]["result"]["structuredContent"]["recordIds"],
+            json!([1])
+        );
+        assert_eq!(lines[3]["result"]["isError"], false);
+        assert_eq!(
+            lines[3]["result"]["structuredContent"]["parts"][0]["mpn"],
+            "TPS54331DR"
+        );
     }
 }

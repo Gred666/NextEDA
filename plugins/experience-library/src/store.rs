@@ -94,6 +94,11 @@ impl ExperienceStore {
         self.dir.join("experience.created")
     }
 
+    /// True when no library has been created yet (neither `experience.db` nor its marker exists).
+    pub fn is_empty(&self) -> bool {
+        !self.db_path().exists() && !self.marker_path().exists()
+    }
+
     /// A copy in memory, empty for a library that does not exist yet. Every failure names the file
     /// and leaves it untouched: the library is never rebuilt.
     fn open(&self) -> Result<Connection> {
@@ -246,9 +251,9 @@ impl ExperienceStore {
             }
         }
 
-        let (parts, more_parts, parts_by_words) =
+        let (parts, more_parts, parts_had_words, parts_returned_words) =
             self.find_parts(&conn, text, near_parts, limit, query.include_revoked)?;
-        let (preferences, more_preferences, prefs_by_words) =
+        let (preferences, more_preferences, prefs_had_words, prefs_returned_words) =
             self.find_preferences(&conn, text, near_preferences, limit, query.all_projects)?;
         let mut result = json!({ "parts": parts, "preferences": preferences });
         if more_parts || more_preferences {
@@ -257,24 +262,27 @@ impl ExperienceStore {
         if let Some(status) = semantic_status {
             result["semantic"] = status;
         }
-        if let Some(text) = text
-            && !parts_by_words
-            && !prefs_by_words
-        {
-            log_miss(&conn, text)?;
-            dirty = true;
-            if parts.is_empty() && preferences.is_empty() {
-                result["note"] = json!(
-                    "nothing matched; try other wording (synonym, part number without suffix) before concluding there is no experience"
-                );
-            } else {
-                result["note"] = json!(
-                    "only semantic matches found (no exact keyword or value match); verify part numbers and conditions carefully"
-                );
+        if let Some(text) = text {
+            if !parts_had_words && !prefs_had_words {
+                log_miss(&conn, text)?;
+                dirty = true;
+            }
+            if !parts_returned_words && !prefs_returned_words {
+                if parts.is_empty() && preferences.is_empty() {
+                    result["note"] = json!(
+                        "nothing matched; try other wording (synonym, part number without suffix) before concluding there is no experience"
+                    );
+                } else {
+                    result["note"] = json!(
+                        "only semantic matches found (no exact keyword or value match); verify part numbers and conditions carefully"
+                    );
+                }
             }
         }
         if dirty {
-            self.save(&mut conn)?;
+            // Read-only query must not fail if persisting cached embeddings or miss logs fails
+            // (e.g. read-only data directory or temporary disk pressure).
+            let _ = self.save(&mut conn);
         }
         Ok(result)
     }
@@ -286,20 +294,29 @@ impl ExperienceStore {
         near: Option<Vec<i64>>,
         limit: usize,
         include_revoked: bool,
-    ) -> Result<(Vec<Value>, bool, bool)> {
+    ) -> Result<(Vec<Value>, bool, bool, bool)> {
         let mut by_words = HashSet::new();
         let ids: Vec<i64> = match text {
             Some(text) => {
                 let mut fts_ranked = Vec::new();
                 let mut exact_hits = HashMap::new();
                 if let Some(prepared) = prepare_query(text) {
+                    // Exclude parts with no live records when `include_revoked` is false so dead
+                    // entries never occupy top FTS5 ranks and depress live RRF scores.
+                    let sql = if include_revoked {
+                        "SELECT search.ref, search.body, p.mpn
+                         FROM search JOIN parts p ON p.id = search.ref
+                         WHERE search MATCH ?1 AND search.kind = 'part'
+                         ORDER BY bm25(search), search.ref DESC"
+                    } else {
+                        "SELECT search.ref, search.body, p.mpn
+                         FROM search JOIN parts p ON p.id = search.ref
+                         WHERE search MATCH ?1 AND search.kind = 'part'
+                           AND EXISTS (SELECT 1 FROM records r WHERE r.part_id = p.id AND r.revoked_at_ms IS NULL)
+                         ORDER BY bm25(search), search.ref DESC"
+                    };
                     let rows: Vec<(i64, String, String)> = conn
-                        .prepare(
-                            "SELECT search.ref, search.body, p.mpn
-                             FROM search JOIN parts p ON p.id = search.ref
-                             WHERE search MATCH ?1 AND search.kind = 'part'
-                             ORDER BY bm25(search), search.ref DESC",
-                        )?
+                        .prepare(sql)?
                         .query_map(params![prepared.expression], |row| {
                             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
                         })?
@@ -335,7 +352,7 @@ impl ExperienceStore {
                 by_words.extend(fts_ranked.iter().copied());
                 let capped_near = near.map(|n| capped(n, &by_words));
                 if fts_ranked.is_empty() && capped_near.as_ref().is_none_or(Vec::is_empty) {
-                    return Ok((Vec::new(), false, false));
+                    return Ok((Vec::new(), false, false, false));
                 }
                 fuse_ranks(&fts_ranked, &exact_hits, capped_near.as_deref())
             }
@@ -344,16 +361,17 @@ impl ExperienceStore {
                 .query_map([], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?,
         };
+        let had_word_match = !by_words.is_empty();
         let mut found = Vec::new();
-        let mut any_by_words = false;
+        let mut any_returned_by_words = false;
         for id in ids {
             if let Some(mut item) = part_json(conn, id, include_revoked, text)? {
                 if found.len() == limit {
-                    return Ok((found, true, any_by_words));
+                    return Ok((found, true, had_word_match, any_returned_by_words));
                 }
                 if text.is_some() {
                     if by_words.contains(&id) {
-                        any_by_words = true;
+                        any_returned_by_words = true;
                     } else {
                         item["matchKind"] = json!("semantic");
                         item["semanticNote"] = json!(SEMANTIC_NOTE);
@@ -362,7 +380,7 @@ impl ExperienceStore {
                 found.push(item);
             }
         }
-        Ok((found, false, any_by_words))
+        Ok((found, false, had_word_match, any_returned_by_words))
     }
 
     fn find_preferences(
@@ -372,24 +390,40 @@ impl ExperienceStore {
         near: Option<Vec<i64>>,
         limit: usize,
         all_projects: bool,
-    ) -> Result<(Vec<Value>, bool, bool)> {
+    ) -> Result<(Vec<Value>, bool, bool, bool)> {
         let mut by_words = HashSet::new();
         let ids: Vec<i64> = match text {
             Some(text) => {
                 let ranked: Vec<i64> = if let Some(prepared) = prepare_query(text) {
-                    conn.prepare(
-                        "SELECT ref FROM search WHERE search MATCH ?1 AND kind = 'preference'
-                         ORDER BY bm25(search), ref DESC",
-                    )?
-                    .query_map(params![prepared.expression], |row| row.get(0))?
-                    .collect::<rusqlite::Result<_>>()?
+                    // Exclude other projects' private preferences when `all_projects` is false so
+                    // hidden rows never occupy top FTS5 ranks and depress current-project matches.
+                    if all_projects {
+                        conn.prepare(
+                            "SELECT search.ref FROM search
+                             JOIN preferences pr ON pr.id = search.ref
+                             WHERE search MATCH ?1 AND search.kind = 'preference'
+                             ORDER BY bm25(search), search.ref DESC",
+                        )?
+                        .query_map(params![prepared.expression], |row| row.get(0))?
+                        .collect::<rusqlite::Result<_>>()?
+                    } else {
+                        conn.prepare(
+                            "SELECT search.ref FROM search
+                             JOIN preferences pr ON pr.id = search.ref
+                             WHERE search MATCH ?1 AND search.kind = 'preference'
+                               AND (pr.project IS NULL OR pr.project = ?2)
+                             ORDER BY bm25(search), search.ref DESC",
+                        )?
+                        .query_map(params![prepared.expression, self.project], |row| row.get(0))?
+                        .collect::<rusqlite::Result<_>>()?
+                    }
                 } else {
                     Vec::new()
                 };
                 by_words.extend(ranked.iter().copied());
                 let capped_near = near.map(|n| capped(n, &by_words));
                 if ranked.is_empty() && capped_near.as_ref().is_none_or(Vec::is_empty) {
-                    return Ok((Vec::new(), false, false));
+                    return Ok((Vec::new(), false, false, false));
                 }
                 fuse_ranks(&ranked, &HashMap::new(), capped_near.as_deref())
             }
@@ -398,16 +432,17 @@ impl ExperienceStore {
                 .query_map([], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?,
         };
+        let had_word_match = !by_words.is_empty();
         let mut found = Vec::new();
-        let mut any_by_words = false;
+        let mut any_returned_by_words = false;
         for id in ids {
             if let Some(mut item) = self.preference_json(conn, id, all_projects)? {
                 if found.len() == limit {
-                    return Ok((found, true, any_by_words));
+                    return Ok((found, true, had_word_match, any_returned_by_words));
                 }
                 if text.is_some() {
                     if by_words.contains(&id) {
-                        any_by_words = true;
+                        any_returned_by_words = true;
                     } else {
                         item["matchKind"] = json!("semantic");
                         item["semanticNote"] = json!(SEMANTIC_NOTE);
@@ -416,7 +451,7 @@ impl ExperienceStore {
                 found.push(item);
             }
         }
-        Ok((found, false, any_by_words))
+        Ok((found, false, had_word_match, any_returned_by_words))
     }
 
     fn preference_json(
@@ -565,10 +600,25 @@ impl ExperienceStore {
         embedder: Option<&dyn TextEmbedder>,
         budget: BackfillBudget,
     ) -> Result<Value> {
+        self.commit_record_with_lazy_embedder(entries, approved, || embedder, budget)
+    }
+
+    /// Write approved entries to disk FIRST, then lazily resolve the optional embedder to compute
+    /// vectors for the newly committed entries on a best-effort basis.
+    pub(crate) fn commit_record_with_lazy_embedder<'a, F>(
+        &self,
+        entries: &Entries,
+        approved: &str,
+        resolve_embedder: F,
+        budget: BackfillBudget,
+    ) -> Result<Value>
+    where
+        F: FnOnce() -> Option<&'a dyn TextEmbedder>,
+    {
         validate_entries(entries)?;
         let mut conn = self.open()?;
         let (result, record_ids, pref_ids) = self.write_entries(&mut conn, entries, approved)?;
-        if let Some(embedder) = embedder
+        if let Some(embedder) = resolve_embedder()
             && let Ok(true) = embed_new_entries(&mut conn, embedder, &record_ids, &pref_ids, budget)
         {
             // Best-effort save of cached vectors; the committed records are already safely on disk.
