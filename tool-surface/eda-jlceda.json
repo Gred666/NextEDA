@@ -349,7 +349,7 @@
         "destructiveHint": true,
         "openWorldHint": false,
         "readOnlyHint": false,
-        "title": "在嘉立创里改原理图（画、删除、断开）"
+        "title": "在嘉立创里画原理图（也能删除、断开）"
       },
       "inputSchema": {
         "additionalProperties": false,
@@ -671,7 +671,7 @@
         "destructiveHint": false,
         "openWorldHint": false,
         "readOnlyHint": true,
-        "title": "排原理图怎么改（画、删除、断开）"
+        "title": "排原理图怎么画（也能删除、断开）"
       },
       "inputSchema": {
         "additionalProperties": false,
