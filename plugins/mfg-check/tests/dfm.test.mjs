@@ -774,11 +774,11 @@ test('DFM-010 solder mask bridge: measures copper pad edge-to-edge (not expanded
 // ---------------------------------------------------------------------------
 // 12. Real Case 1 JLCEDA board: 0 false-positive errors + empirical checks
 // ---------------------------------------------------------------------------
-test('Real Case 1 JLCEDA board achieves 0 false-positive errors across all 10 DFM rules', () => {
+test('Real Case 1 JLCEDA board achieves 0 false-positive errors across all 11 DFM rules', () => {
   const pack = inspectPack({ gerberDir: CASE1_MFG_DIR });
   const res = dfmCheck({ pack });
   assert.equal(res.summary.error, 0, `expected 0 errors on Case 1, got: ${JSON.stringify(res.findings.filter(f => f.severity === 'error'))}`);
-  assert.equal(res.summary.rulesChecked, 10);
+  assert.equal(res.summary.rulesChecked, 11);
   assert.equal(res.summary.rulesSkipped, 0);
   assert.equal(res.deduplicatedViaCount, 58);
   assert.equal(res.disclaimer, DFM_DISCLAIMER);
@@ -860,30 +860,30 @@ test('Upgrading packVersion or changing limits updates limitsSha256 and flags pr
       ['D10*', `X${g(5)}Y${g(5)}D02*`, `X${g(15)}Y${g(5)}D01*`, 'D11*', `X${g(20)}Y${g(15)}D03*`],
     ),
   });
-  const prior = runDfmOnFiles(board, { today: '2026-12-25' });
+  const prior = runDfmOnFiles(board, { today: '2027-01-02' });
   assert.equal(prior.status, 'pass');
   assert.equal(prior.packId, 'nexteda.pack-stackup-jlcpcb');
-  assert.equal(prior.packVersion, '0.3.0');
+  assert.equal(prior.packVersion, '0.4.0');
   assert.match(prior.limitsSha256, /^[0-9a-f]{64}$/);
   assert.equal(prior.limitsOverdue, undefined);
 
   // Same pack & before reviewBy -> not stale
-  const fresh = checkDfmStaleness(prior, {}, { today: '2026-12-25' });
+  const fresh = checkDfmStaleness(prior, {}, { today: '2027-01-02' });
   assert.equal(fresh.stale, false);
 
-  // Upgraded pack (v0.4.0 with stricter 0.12 mm trace width) -> stale + recheck catches 0.11 mm trace!
+  // Upgraded pack (v0.5.0 with stricter 0.12 mm trace width) -> stale + recheck catches 0.11 mm trace!
   const { doc } = loadDfmLimits();
   const upgraded = structuredClone(doc);
-  upgraded.packVersion = '0.4.0';
+  upgraded.packVersion = '0.5.0';
   upgraded.rules.traceWidth.outer['1-2']['1'] = 0.12;
 
-  const after = runDfmOnFiles(board, { limits: upgraded, today: '2026-12-25' });
+  const after = runDfmOnFiles(board, { limits: upgraded, today: '2027-01-02' });
   assert.notEqual(after.limitsSha256, prior.limitsSha256);
-  assert.equal(after.packVersion, '0.4.0');
+  assert.equal(after.packVersion, '0.5.0');
   assert.equal(after.status, 'fail');
   assert.equal(after.findings.filter(f => f.ruleId === 'DFM-001' && f.severity === 'error').length, 1);
 
-  const staleCheck = checkDfmStaleness(prior, upgraded, { today: '2026-12-25' });
+  const staleCheck = checkDfmStaleness(prior, upgraded, { today: '2027-01-02' });
   assert.equal(staleCheck.stale, true);
   assert.ok(staleCheck.reasons.some(r => r.includes('packVersion')));
   assert.ok(staleCheck.reasons.some(r => r.includes('limitsSha256')));
@@ -891,21 +891,281 @@ test('Upgrading packVersion or changing limits updates limitsSha256 and flags pr
   // Evidence references embed packId@packVersion:sha256 prefix
   const evPrior = dfmSuggestedEvidence(prior, []);
   const evAfter = dfmSuggestedEvidence(after, []);
-  assert.ok(evPrior.at(-1).reference.includes(`nexteda.pack-stackup-jlcpcb@0.3.0:${prior.limitsSha256.slice(0, 12)}`));
-  assert.ok(evAfter.at(-1).reference.includes(`nexteda.pack-stackup-jlcpcb@0.4.0:${after.limitsSha256.slice(0, 12)}`));
+  assert.ok(evPrior.at(-1).reference.includes(`nexteda.pack-stackup-jlcpcb@0.4.0:${prior.limitsSha256.slice(0, 12)}`));
+  assert.ok(evAfter.at(-1).reference.includes(`nexteda.pack-stackup-jlcpcb@0.5.0:${after.limitsSha256.slice(0, 12)}`));
 
   // Past reviewBy date -> flagged overdue (for both bundled and custom limits), degrades status from pass, and emits unverified evidence
-  const late = runDfmOnFiles(board, { today: '2027-04-01' });
-  assert.match(late.limitsOverdue, /reviewBy 2027-03-25.*unverified/);
+  const late = runDfmOnFiles(board, { today: '2027-04-03' });
+  assert.match(late.limitsOverdue, /reviewBy 2027-04-02.*unverified/);
   assert.equal(late.status, 'review', 'overdue pack must not return status pass');
   const lateEv = dfmSuggestedEvidence(late, []);
-  assert.ok(lateEv.some(e => e.verdict === 'unverified' && e.subject.includes('reviewBy 2027-03-25')));
+  assert.ok(lateEv.some(e => e.verdict === 'unverified' && e.subject.includes('reviewBy 2027-04-02')));
 
-  const lateCustom = runDfmOnFiles(board, { limits: doc, today: '2027-04-01' });
-  assert.match(lateCustom.limitsOverdue, /reviewBy 2027-03-25.*unverified/);
+  const lateCustom = runDfmOnFiles(board, { limits: doc, today: '2027-04-03' });
+  assert.match(lateCustom.limitsOverdue, /reviewBy 2027-04-02.*unverified/);
   assert.equal(lateCustom.status, 'review');
 
-  const lateStale = checkDfmStaleness(prior, {}, { today: '2027-04-01' });
+  const lateStale = checkDfmStaleness(prior, {}, { today: '2027-04-03' });
   assert.equal(lateStale.stale, true);
   assert.ok(lateStale.reasons.some(r => r.includes('reviewBy')));
+});
+
+// ---------------------------------------------------------------------------
+// 15. DFM-011: Blind & Buried Vias (JLCPCB HDI) + Layer-Span-Scoped DSU/Clearance
+// ---------------------------------------------------------------------------
+function excellonWithHeader(headerLines, tools, hits) {
+  return `${headerLines.join('\n')}\n${excellon(tools, hits)}`;
+}
+
+function base4LayerBoard(overrides = {}) {
+  return baseBoard({
+    'Gerber_TopLayer.GTL': gerber(
+      [[10, 'C,0.20'], [11, 'C,0.60'], [12, 'C,0.25']],
+      ['D10*', `X${g(5)}Y${g(5)}D02*`, `X${g(10)}Y${g(5)}D01*`, 'D11*', `X${g(20)}Y${g(15)}D03*`, 'D12*', `X${g(12)}Y${g(12)}D03*`],
+    ),
+    'Gerber_InnerLayer1.G1': gerber(
+      [[10, 'C,0.20'], [11, 'C,0.60'], [12, 'C,0.25']],
+      ['D11*', `X${g(20)}Y${g(15)}D03*`, 'D12*', `X${g(12)}Y${g(12)}D03*`],
+    ),
+    'Gerber_InnerLayer2.G2': gerber(
+      [[10, 'C,0.20'], [11, 'C,0.60'], [12, 'C,0.25']],
+      ['D11*', `X${g(20)}Y${g(15)}D03*`],
+    ),
+    'Gerber_BottomLayer.GBL': gerber(
+      [[10, 'C,0.20'], [11, 'C,0.60']],
+      ['D11*', `X${g(20)}Y${g(15)}D03*`],
+    ),
+    ...overrides,
+  });
+}
+
+test('DFM-011 blind & buried vias: layer count, HASL, diameter boundaries, annular ring, and outline clearance', () => {
+  // 1) 2-layer board with blind via -> DFM-011 error (requires 4-24 layers), zero DFM-003/DFM-004 false errors
+  const twoLayerBlind = runDfmOnFiles(
+    baseBoard({
+      'board-F_Cu-In1_Cu.drl': excellon([[1, 0.10]], ['T01', 'X12.0Y12.0']),
+    }),
+    { layers: 2 },
+  );
+  assert.equal(twoLayerBlind.findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'error').length, 1);
+  assert.equal(twoLayerBlind.findings.filter(f => f.ruleId === 'DFM-003').length, 0);
+  assert.equal(twoLayerBlind.findings.filter(f => f.ruleId === 'DFM-004').length, 0);
+
+  // 2) Compliant 4-layer L1-L2 blind via (0.10 mm drill, 0.25 mm pads on L1 & L2 -> 0.075 mm exact ring!)
+  //    passes with 0 errors and exactly 1 HDI process advisory review
+  const makeBlind4L = (diam, padDiam = diam + 0.15, x = 12, y = 12, extra = {}, opts = {}) =>
+    runDfmOnFiles(
+      base4LayerBoard({
+        'Gerber_TopLayer.GTL': gerber(
+          [[10, 'C,0.20'], [11, 'C,0.60'], [12, `C,${padDiam.toFixed(4)}`]],
+          ['D10*', `X${g(5)}Y${g(5)}D02*`, `X${g(8)}Y${g(5)}D01*`, 'D11*', `X${g(20)}Y${g(15)}D03*`, 'D12*', `X${g(x)}Y${g(y)}D03*`],
+        ),
+        'Gerber_InnerLayer1.G1': gerber(
+          [[11, 'C,0.60'], [12, `C,${padDiam.toFixed(4)}`]],
+          ['D11*', `X${g(20)}Y${g(15)}D03*`, 'D12*', `X${g(x)}Y${g(y)}D03*`],
+        ),
+        'board-F_Cu-In1_Cu.drl': excellonWithHeader(
+          ['; #@! TF.FileFunction,Plated,1,2,Blind'],
+          [[1, diam]],
+          ['T01', `X${x.toFixed(4)}Y${y.toFixed(4)}`],
+        ),
+        ...extra,
+      }),
+      { layers: 4, surfaceFinish: 'enig', ...opts },
+    );
+
+  // Exact boundaries: 0.075 mm and 0.125 mm pass with 0 errors and 1 HDI advisory review
+  for (const d of [0.075, 0.10, 0.125]) {
+    const r = makeBlind4L(d);
+    assert.equal(r.summary.error, 0, `blind ${d} mm should have 0 errors, got ${JSON.stringify(r.findings)}`);
+    assert.equal(r.findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'review').length, 1);
+    assert.equal(r.status, 'review');
+  }
+  // 0.14 mm and 0.15 mm (> 0.125 cap table, <= 0.15 FAQ) -> 0 errors, 2 reviews (diameter + HDI advisory)
+  for (const d of [0.14, 0.15]) {
+    const r = makeBlind4L(d);
+    assert.equal(r.summary.error, 0, `blind ${d} mm should be review not error`);
+    assert.equal(r.findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'review').length, 2);
+  }
+  // Out of bounds: 0.07 mm (< 0.075) and 0.16 mm (> 0.15) -> DFM-011 error
+  assert.equal(makeBlind4L(0.07).findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'error').length, 1);
+  assert.equal(makeBlind4L(0.16).findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'error').length, 1);
+
+  // Annular ring on L1/L2: 0.25 mm pad on 0.10 mm hole = 0.075 mm passes; 0.22 mm pad = 0.06 mm fails on both L1 & L2
+  assert.equal(makeBlind4L(0.10, 0.22).findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'error').length, 2);
+
+  // Blind via to routed outline clearance: >= 0.35 mm passes, < 0.35 mm fails DFM-011
+  // Center at y = r + clear (hole diam 0.10 -> r = 0.05; pad diam 0.25 -> pad r = 0.125 -> copper edge at y - 0.125)
+  // At y = 0.40, hole edge to y=0 is 0.35 mm (pad edge is 0.275 >= 0.20 DFM-007) -> 0 errors!
+  assert.equal(makeBlind4L(0.10, 0.25, 12, 0.40).summary.error, 0);
+  // At y = 0.36, hole edge to y=0 is 0.31 mm (< 0.35 DFM-011; pad edge is 0.235 >= 0.20 DFM-007) -> DFM-011 error!
+  const edgeFail = makeBlind4L(0.10, 0.25, 12, 0.36);
+  assert.equal(edgeFail.findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'error').length, 1);
+  assert.equal(edgeFail.findings.filter(f => f.ruleId === 'DFM-007').length, 0);
+
+  // 3) Buried vias (L2-L3): 0.15 & 0.55 pass; 0.10 & 0.12 -> review; 0.09 & 0.56 -> error
+  const makeBuried4L = diam =>
+    runDfmOnFiles(
+      base4LayerBoard({
+        'Gerber_InnerLayer1.G1': gerber(
+          [[11, 'C,0.60'], [12, `C,${(diam + 0.16).toFixed(4)}`]],
+          ['D11*', `X${g(20)}Y${g(15)}D03*`, 'D12*', `X${g(12)}Y${g(12)}D03*`],
+        ),
+        'Gerber_InnerLayer2.G2': gerber(
+          [[11, 'C,0.60'], [12, `C,${(diam + 0.16).toFixed(4)}`]],
+          ['D11*', `X${g(20)}Y${g(15)}D03*`, 'D12*', `X${g(12)}Y${g(12)}D03*`],
+        ),
+        'board-In1_Cu-In2_Cu.drl': excellon([[1, diam]], ['T01', 'X12.0Y12.0']),
+      }),
+      { layers: 4, surfaceFinish: 'enig' },
+    );
+  for (const d of [0.15, 0.55]) {
+    const r = makeBuried4L(d);
+    assert.equal(r.summary.error, 0, `buried ${d} mm should have 0 errors`);
+    assert.equal(r.findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'review').length, 1);
+  }
+  for (const d of [0.10, 0.12]) {
+    const r = makeBuried4L(d);
+    assert.equal(r.summary.error, 0, `buried extreme ${d} mm should be review not error`);
+    assert.equal(r.findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'review').length, 2);
+  }
+  assert.equal(makeBuried4L(0.09).findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'error').length, 1);
+  assert.equal(makeBuried4L(0.56).findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'error').length, 1);
+
+  // 4) 6-layer HDI + HASL -> DFM-011 error; 6-layer HDI + ENIG -> 0 errors
+  const sixLayerHdi = finish =>
+    runDfmOnFiles(
+      base4LayerBoard({
+        'Gerber_InnerLayer3.G3': gerber([[11, 'C,0.60']], ['D11*', `X${g(20)}Y${g(15)}D03*`]),
+        'Gerber_InnerLayer4.G4': gerber([[11, 'C,0.60']], ['D11*', `X${g(20)}Y${g(15)}D03*`]),
+        'board-F_Cu-In1_Cu.drl': excellonWithHeader(['; #@! TF.FileFunction,Plated,1,2,Blind'], [[1, 0.10]], ['T01', 'X12.0Y12.0']),
+      }),
+      { layers: 6, surfaceFinish: finish },
+    );
+  assert.equal(sixLayerHdi('hasl').findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'error').length, 1);
+  assert.equal(sixLayerHdi('leadfree_hasl').findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'error').length, 1);
+  assert.equal(sixLayerHdi('enig').summary.error, 0);
+});
+
+test('DFM-011 scopes DSU, hole-to-copper, and hole-to-hole to layer span, and flags unmarked/ambiguous drills', () => {
+  // 1) L1-L2 blind via at (12, 12) passes DIRECTLY over an unrelated track on L3 (G2) & L4 (GBL) at y=12:
+  //    must NOT short or report DFM-005/DFM-011 on L3/L4, and must NOT union L1 and L4 nets!
+  const nonPenetrated = runDfmOnFiles(
+    base4LayerBoard({
+      'Gerber_InnerLayer2.G2': gerber(
+        [[10, 'C,0.20'], [11, 'C,0.60']],
+        ['D11*', `X${g(20)}Y${g(15)}D03*`, 'D10*', `X${g(10)}Y${g(12)}D02*`, `X${g(14)}Y${g(12)}D01*`],
+      ),
+      'Gerber_BottomLayer.GBL': gerber(
+        [[10, 'C,0.20'], [11, 'C,0.60']],
+        ['D11*', `X${g(20)}Y${g(15)}D03*`, 'D10*', `X${g(10)}Y${g(12)}D02*`, `X${g(14)}Y${g(12)}D01*`],
+      ),
+      'board-F_Cu-In1_Cu.drl': excellonWithHeader(['; #@! TF.FileFunction,Plated,1,2,Blind'], [[1, 0.10]], ['T01', 'X12.0Y12.0']),
+    }),
+    { layers: 4, surfaceFinish: 'enig' },
+  );
+  assert.equal(nonPenetrated.summary.error, 0, `unexpected errors: ${JSON.stringify(nonPenetrated.findings)}`);
+
+  // 2) Different-net track on penetrated layer L2 (G1) near L1-L2 blind via (0.10 mm drill, r=0.05; track w=0.10, r=0.05):
+  //    gap = 0.15 mm passes (y = 12 + 0.05 + 0.05 + 0.15 = 12.25, pad r=0.125 so pad-to-track is 0.075... wait keep pad-to-track >= 0.09 -> use 0.25 pad? No, pad r=0.125 + track r=0.05 = 0.175 -> at y=12.265, pad-to-track=0.09 & hole-to-track=0.165; use 0.12 mm drill + 0.27 pad? Better: check blind via-to-track < 0.15 on L2 with pad radius 0.125 and track at y=12.23 -> hole edge gap=0.13 < 0.15)
+  const makeL2Track = holeGap =>
+    runDfmOnFiles(
+      base4LayerBoard({
+        'Gerber_InnerLayer1.G1': gerber(
+          [[10, 'C,0.10'], [11, 'C,0.60'], [12, 'C,0.25']],
+          [
+            'D11*', `X${g(20)}Y${g(15)}D03*`,
+            'D12*', `X${g(12)}Y${g(12)}D03*`,
+            'D10*', `X${g(10)}Y${g(12 + 0.05 + 0.05 + holeGap)}D02*`, `X${g(14)}Y${g(12 + 0.05 + 0.05 + holeGap)}D01*`,
+          ],
+        ),
+        'board-F_Cu-In1_Cu.drl': excellonWithHeader(['; #@! TF.FileFunction,Plated,1,2,Blind'], [[1, 0.10]], ['T01', 'X12.0Y12.0']),
+      }),
+      { layers: 4, surfaceFinish: 'enig' },
+    );
+  // At holeGap = 0.17 mm (pad-to-track = 0.095 >= 0.09, hole-to-track = 0.17 >= 0.15) -> 0 errors
+  assert.equal(makeL2Track(0.17).summary.error, 0);
+  // At holeGap = 0.13 mm (< 0.15) -> DFM-011 error on InnerLayer1
+  assert.ok(makeL2Track(0.13).findings.some(f => f.ruleId === 'DFM-011' && f.severity === 'error' && f.layer === 'Gerber_InnerLayer1.G1'));
+
+  // 3) Stacked L1-L2 blind + L2-L3 buried at same (12, 12) AND opposite-side L1-L2 + L3-L4 at same (12, 12):
+  //    neither shares a dielectric interval, so 0 hole-to-hole false errors!
+  const stacked = runDfmOnFiles(
+    base4LayerBoard({
+      'Gerber_InnerLayer2.G2': gerber(
+        [[11, 'C,0.60'], [12, 'C,0.32']],
+        ['D11*', `X${g(20)}Y${g(15)}D03*`, 'D12*', `X${g(12)}Y${g(12)}D03*`],
+      ),
+      'Gerber_InnerLayer1.G1': gerber(
+        [[11, 'C,0.60'], [12, 'C,0.32']],
+        ['D11*', `X${g(20)}Y${g(15)}D03*`, 'D12*', `X${g(12)}Y${g(12)}D03*`],
+      ),
+      'board-F_Cu-In1_Cu.drl': excellonWithHeader(['; #@! TF.FileFunction,Plated,1,2,Blind'], [[1, 0.10]], ['T01', 'X12.0Y12.0']),
+      'board-In1_Cu-In2_Cu.drl': excellonWithHeader(['; #@! TF.FileFunction,Plated,2,3,Buried'], [[1, 0.15]], ['T01', 'X12.0Y12.0']),
+    }),
+    { layers: 4, surfaceFinish: 'enig' },
+  );
+  assert.equal(stacked.summary.error, 0, `stacked L1-L2 + L2-L3 should have 0 errors: ${JSON.stringify(stacked.findings)}`);
+
+  // 4) Two L1-L2 blind vias (0.10 mm): diff-net 0.24 mm passes / 0.20 mm fails; same-net 0.13 mm passes / 0.11 mm fails
+  const blindPair = (gap, sameNet) =>
+    runDfmOnFiles(
+      base4LayerBoard({
+        'Gerber_TopLayer.GTL': gerber(
+          [[10, 'C,0.12'], [11, 'C,0.60'], [12, 'C,0.25']],
+          [
+            'D11*', `X${g(20)}Y${g(15)}D03*`,
+            'D12*', `X${g(12)}Y${g(12)}D03*`, `X${g(12 + 0.10 + gap)}Y${g(12)}D03*`,
+            ...(sameNet ? ['D10*', `X${g(12)}Y${g(12)}D02*`, `X${g(12 + 0.10 + gap)}Y${g(12)}D01*`] : []),
+          ],
+        ),
+        'Gerber_InnerLayer1.G1': gerber(
+          [[11, 'C,0.60'], [12, 'C,0.25']],
+          ['D11*', `X${g(20)}Y${g(15)}D03*`, 'D12*', `X${g(12)}Y${g(12)}D03*`, `X${g(12 + 0.10 + gap)}Y${g(12)}D03*`],
+        ),
+        'board-F_Cu-In1_Cu.drl': excellonWithHeader(
+          ['; #@! TF.FileFunction,Plated,1,2,Blind'],
+          [[1, 0.10]],
+          ['T01', 'X12.0Y12.0', `X${(12.10 + gap).toFixed(4)}Y12.0`],
+        ),
+      }),
+      { layers: 4, surfaceFinish: 'enig' },
+    );
+  assert.equal(blindPair(0.24, false).findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'error').length, 0);
+  assert.equal(blindPair(0.23, false).findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'error').length, 1);
+  assert.equal(
+    blindPair(0.20, false).findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'error' && f.note.includes('Blind via-to-via')).length,
+    1,
+  );
+  assert.equal(blindPair(0.13, true).findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'error').length, 0);
+  assert.equal(blindPair(0.11, true).findings.filter(f => f.ruleId === 'DFM-011' && f.severity === 'error').length, 1);
+
+  // 5) Ambiguous partial drill hint & 4-layer unmarked drill -> skippedChecks DFM-011 (status incomplete)
+  const ambiguous = runDfmOnFiles(
+    base4LayerBoard({
+      'board_blind.drl': excellon([[1, 0.10]], ['T01', 'X12.0Y12.0']),
+    }),
+    { layers: 4 },
+  );
+  assert.ok(ambiguous.skippedChecks.some(s => s.ruleId === 'DFM-011' && s.evidenceLevel === 'unverified'));
+  assert.equal(ambiguous.status, 'incomplete');
+
+  const unmarked4L = runDfmOnFiles(
+    base4LayerBoard({
+      'Drill_PTH_Through_Via.DRL': null,
+      'board_via.drl': excellon([[1, 0.30]], ['T01', 'X20.0Y15.0']),
+    }),
+    { layers: 4 },
+  );
+  assert.ok(unmarked4L.skippedChecks.some(s => s.ruleId === 'DFM-011' && s.reason.includes('board_via.drl')));
+  assert.equal(unmarked4L.status, 'incomplete');
+
+  // 6) Out-of-range layer span (In3_Cu on a 4-layer board) -> DFM-011 error
+  const outOfRange = runDfmOnFiles(
+    base4LayerBoard({
+      'board-F_Cu-In3_Cu.drl': excellon([[1, 0.10]], ['T01', 'X12.0Y12.0']),
+    }),
+    { layers: 4, surfaceFinish: 'enig' },
+  );
+  assert.ok(outOfRange.findings.some(f => f.ruleId === 'DFM-011' && f.severity === 'error' && f.note.includes('exceeds')));
 });

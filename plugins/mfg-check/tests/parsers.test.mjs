@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import { readZipBuffer, buildZipBuffer, ZipSecurityError } from '../lib/zip.mjs';
 import { parseGerber } from '../lib/gerber.mjs';
-import { parseExcellon } from '../lib/excellon.mjs';
+import { parseDrillSpan, parseExcellon } from '../lib/excellon.mjs';
 import { parseBomBuffer, parseCplBuffer, parsePadsNetlist } from '../lib/table.mjs';
 
 test('ZIP reader extracts deflated and stored entries and rejects traversal, absolute, duplicate, symlink, and bomb payloads', () => {
@@ -392,4 +392,68 @@ test('Table parser decodes UTF-16LE TSV, UTF-8 CSV, GB18030 CSV, and PADS netlis
   assert.equal(parsedMil.rows[0].side, 'T');
   assert.ok(Math.abs(parsedMil.rows[1].yMm - 25.4) < 0.001);
   assert.equal(parsedMil.rows[1].side, 'B');
+});
+
+test('Excellon parseDrillSpan decodes X2 headers, JLCEDA comments, KiCad/Altium filenames, and flags ambiguous/unmarked files', () => {
+  // 1. Gerber/Excellon X2 TF.FileFunction (Blind, Buried, PTH, NPTH)
+  const x2Blind = parseDrillSpan('; #@! TF.FileFunction,Plated,1,2,Blind\nM48\nMETRIC,TZ\n%\nM30\n', 'board.drl');
+  assert.equal(x2Blind.spanStatus, 'partial');
+  assert.equal(x2Blind.spanSource, 'x2_header');
+  assert.equal(x2Blind.declaredSpanKind, 'blind');
+  assert.deepEqual(x2Blind.rawSpan, { from: { kind: 'layer', index: 1 }, to: { kind: 'layer', index: 2 } });
+
+  const x2Buried = parseDrillSpan('; #@! TF.FileFunction,Plated,2,3,Buried,Drill\nM48\n', 'board.drl');
+  assert.equal(x2Buried.spanStatus, 'partial');
+  assert.equal(x2Buried.declaredSpanKind, 'buried');
+  assert.deepEqual(x2Buried.rawSpan, { from: { kind: 'layer', index: 2 }, to: { kind: 'layer', index: 3 } });
+
+  const x2Through = parseDrillSpan('; #@! TF.FileFunction,Plated,1,4,PTH,Drill\nM48\n', 'board.drl');
+  assert.equal(x2Through.spanStatus, 'through');
+  assert.equal(x2Through.declaredSpanKind, 'through');
+
+  const x2Npth = parseExcellon('; #@! TF.FileFunction,NonPlated,1,4,NPTH,Drill\nM48\nMETRIC,TZ\nT01C1.0\n%\nT01\nX1000Y1000\nM30\n', 'board.drl');
+  assert.equal(x2Npth.drillRole, 'npth');
+  assert.equal(x2Npth.spanStatus, 'through');
+
+  // 2. JLCEDA header comments & LAYER_PAIR
+  const jlcedaThrough = parseDrillSpan(';TYPE=PLATED\n;Layer: PTH_Through_Via\nM48\n', 'any.drl');
+  assert.equal(jlcedaThrough.spanStatus, 'through');
+  assert.equal(jlcedaThrough.spanSource, 'header_comment');
+
+  const lpHeader = parseDrillSpan('M48\n;LAYER_PAIR=1,2\nMETRIC,TZ\n', 'vias.drl');
+  assert.equal(lpHeader.spanStatus, 'partial');
+  assert.deepEqual(lpHeader.rawSpan, { from: { kind: 'layer', index: 1 }, to: { kind: 'layer', index: 2 } });
+
+  const layerComment = parseDrillSpan(';Layer: Blind_Top_to_Inner1\nM48\n', 'vias.drl');
+  assert.equal(layerComment.spanStatus, 'partial');
+  assert.equal(layerComment.declaredSpanKind, 'blind');
+  assert.deepEqual(layerComment.rawSpan, { from: { kind: 'top' }, to: { kind: 'inner', index: 1 } });
+
+  // 3. Strictly anchored KiCad / JLCEDA / Altium filenames
+  const kicadBlind = parseExcellon('M48\nMETRIC,TZ\nT01C0.10\n%\nT01\nX1000Y1000\nM30\n', 'project-F_Cu-In1_Cu.drl');
+  assert.equal(kicadBlind.spanStatus, 'partial');
+  assert.equal(kicadBlind.spanSource, 'filename');
+  assert.equal(kicadBlind.drillRole, 'via');
+  assert.deepEqual(kicadBlind.rawSpan, { from: { kind: 'top' }, to: { kind: 'inner', index: 1 } });
+
+  const kicadBuried = parseDrillSpan('M48\n', 'project-In1_Cu-In2_Cu.drl');
+  assert.equal(kicadBuried.spanStatus, 'partial');
+  assert.deepEqual(kicadBuried.rawSpan, { from: { kind: 'inner', index: 1 }, to: { kind: 'inner', index: 2 } });
+
+  const altiumPair = parseDrillSpan('M48\n', 'Drill_PTH_L1_L2.DRL');
+  assert.equal(altiumPair.spanStatus, 'partial');
+  assert.deepEqual(altiumPair.rawSpan, { from: { kind: 'layer', index: 1 }, to: { kind: 'layer', index: 2 } });
+
+  // 4. Ambiguous partial hints & X2 NonPlated backdrills -> unknown_partial (never guessed)
+  assert.equal(parseDrillSpan('M48\n', 'board_blind_vias.drl').spanStatus, 'unknown_partial');
+  assert.equal(parseDrillSpan('; Backdrill holes\nM48\n', 'board.drl').spanStatus, 'unknown_partial');
+  assert.equal(
+    parseDrillSpan('; #@! TF.FileFunction,NonPlated,1,2,Blind,Drill\nM48\n', 'board-backdrill.drl').spanStatus,
+    'unknown_partial',
+  );
+
+  // 5. Explicit through filename vs unmarked generic filename (and revision numbers must NOT look like a layer pair)
+  assert.equal(parseDrillSpan('M48\n', 'Drill_PTH_Through.DRL').spanStatus, 'through');
+  assert.equal(parseDrillSpan('M48\n', 'board.drl').spanStatus, 'unmarked');
+  assert.equal(parseDrillSpan('M48\n', 'board_rev1_2.drl').spanStatus, 'unmarked');
 });
