@@ -1,67 +1,93 @@
-// NextEDA: regression tests for the R013 LED-driver patch (calibration choice, not proposed upstream).
+// NextEDA: regression tests for which LEDs R013 reports, asks about or accepts (calibration choice, not proposed upstream).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { comp, ledPins, lintOf, findingsOf } from './helpers.mjs';
 
-const ht16k33 = pins => comp('u', 'U2', { 'Manufacturer Part': 'HT16K33A-28SOP', Name: 'HT16K33A-28SOP', Description: '开关频率:-;' }, pins);
-const driverQuestions = (lint, designator) => lint.openQuestions.filter(q => q.related.includes(designator));
+const ic = (pins, props = {}) => comp('u', 'U2', { 'Manufacturer Part': 'XYZ9000', ...props }, [['90', 'GND', 'GND'], ['91', 'VDD', '5V'], ...pins]);
+const resistor = (designator, a, b) => comp(designator, designator, { Value: '330' }, [['1', '1', a], ['2', '2', b]]);
+const led = (designator, anode, cathode) => comp(designator, designator, {}, ledPins(anode, cathode));
+const reported = lint => findingsOf(lint, 'R013').map(f => f.params.designator).sort();
+const asked = lint => lint.openQuestions.filter(q => /LED/.test(q.question));
 
-test('R013: LEDs on a matrix-driver IC are not P1 findings; each driver gets one open question', () => {
-  const comps = {
-    u: ht16k33([['1', 'VSS', 'GND'], ['2', 'COM0/AD', 'ROW0'], ['10', 'ROW15/K13/INT', 'COL0'], ['28', 'VDD', '5V']]),
-    // A resistor on the power rail is not a current-limiting resistor.
-    r: comp('r', 'R9', { Value: '10k' }, [['1', '1', '5V'], ['2', '2', 'GND']]),
-  };
-  for (let i = 0; i < 4; i++) comps[`l${i}`] = comp(`l${i}`, `LED${i + 1}`, {}, ledPins('COL0', 'ROW0'));
-  const lint = lintOf(comps);
-  assert.equal(findingsOf(lint, 'R013').length, 0);
-  const q = driverQuestions(lint, 'U2');
-  assert.equal(q.length, 1);
-  assert.match(q[0].question, /4 颗 LED/);
+/** Each case: what is drawn, the LEDs R013 reports, and how many LED questions it asks. */
+const check = (name, parts, p1, questions) => test(`R013: ${name}`, () => {
+  const lint = lintOf(Object.fromEntries(parts.map(c => [c.props['Unique ID'], c])));
+  assert.deepEqual(reported(lint), p1);
+  assert.equal(asked(lint).length, questions);
 });
 
-test('R013: an IC recognised only by its description counts as an LED driver', () => {
+test('R013: LEDs on an unknown IC are asked about once, whatever the part is called', () => {
   const lint = lintOf({
-    u: comp('u', 'U7', { 'Manufacturer Part': 'XYZ9000', Name: 'XYZ9000', Description: '16通道 点阵驱动芯片' },
-      [['1', 'VSS', 'GND'], ['2', 'OUT0', 'LEDK'], ['3', 'VDD', '5V']]),
-    l: comp('l', 'LED1', {}, ledPins('5V', 'LEDK')),
+    u: ic([['2', 'COM0/AD', 'ROW0'], ['3', 'ROW15/K13/INT', 'COL0']]),
+    ...Object.fromEntries([1, 2, 3, 4].map(i => [`l${i}`, led(`LED${i}`, 'COL0', 'ROW0')])),
   });
-  assert.equal(findingsOf(lint, 'R013').length, 0);
-  assert.equal(driverQuestions(lint, 'U7').length, 1);
+  assert.deepEqual(reported(lint), []);
+  const [q, ...rest] = asked(lint);
+  assert.equal(rest.length, 0);
+  assert.match(q.question, /^4 颗 LED（LED1、LED2、LED3…）接在 U2（XYZ9000）/);
+  assert.deepEqual(q.related, ['U2', 'LED1', 'LED2', 'LED3']);
 });
 
-test('R013: an IC that is not on the driver list does not hide the finding (the list is explicit, not a catch-all)', () => {
-  const lint = lintOf({
-    u: comp('u', 'U2', { 'Manufacturer Part': 'XYZ9000', Name: 'XYZ9000' }, [['1', 'VSS', 'GND'], ['2', 'P1', 'ROW0'], ['3', 'P2', 'COL0'], ['4', 'VDD', '5V']]),
-    l: comp('l', 'LED1', {}, ledPins('COL0', 'ROW0')),
-  });
-  assert.equal(findingsOf(lint, 'R013').length, 1);
+for (const name of ['PA1', 'PC13-TAMPER-RTC', 'PH0/OSC_IN', 'GPIO18', 'IO0', 'GP4', 'RA0/AN0', 'P1.0/TA0CLK', 'P13', 'PTB2', 'MTMS/GPIO4', 'P000']) {
+  check(`an LED straight on the general-purpose pin ${name} is P1`, [ic([['2', name, 'N1']]), led('LED1', 'N1', 'GND')], ['LED1'], 0);
+}
+for (const name of ['OUT0', 'SW', 'SEG1/KS1', 'COM0', 'LED0', 'CA1', '1', '', 'P0+']) {
+  check(`an LED on the IC pin "${name}" is a question`, [ic([['2', name, 'N1']]), led('LED1', '5V', 'N1')], [], 1);
+}
+
+check('an LED across the rails is P1 beside an IC', [ic([['2', 'OUT0', 'N9']]), led('LED1', '5V', 'GND')], ['LED1'], 0);
+check('an IC supply pin on the LED net drives nothing', [comp('u', 'U2', {}, [['1', 'GND', 'GND'], ['2', 'VDD', 'N1']]), led('LED1', 'N1', 'GND')], ['LED1'], 0);
+check('an NC pin on the LED net drives nothing', [ic([['2', 'NC', 'N1']]), led('LED1', 'N1', 'GND')], ['LED1'], 0);
+check('an unclassified part with more than two pins counts as an IC',
+  [comp('m', 'M1', {}, [['1', 'A1', 'N1'], ['2', 'A2', 'N2'], ['3', 'A3', 'N3']]), led('LED1', '5V', 'N1')], [], 1);
+check('an unclassified two-pin part does not', [comp('m', 'M1', {}, [['1', '1', 'N1'], ['2', '2', 'GND']]), led('LED1', '5V', 'N1')], ['LED1'], 0);
+check('a GPIO on one side does not hide a sink pin on the other', [ic([['2', 'PA1', 'A'], ['3', 'OUT0', 'K']]), led('LED1', 'A', 'K')], [], 1);
+check('an LED between two GPIOs is P1', [ic([['2', 'PA1', 'A'], ['3', 'PA2', 'K']]), led('LED1', 'A', 'K')], ['LED1'], 0);
+
+check('a pull-down beside a GPIO-driven LED limits nothing', [ic([['2', 'PA1', 'N1']]), led('LED1', 'N1', 'GND'), resistor('R1', 'N1', 'GND')], ['LED1'], 0);
+check('a pull-down to another ground net limits nothing', [led('LED1', 'N1', 'GND'), resistor('R1', 'N1', 'AGND')], ['LED1'], 0);
+check('a pull-up beside an LED that returns to power limits nothing', [led('LED1', '5V', 'N1'), resistor('R1', 'N1', '3V3')], ['LED1'], 0);
+check('a resistor across the LED limits nothing', [led('LED1', 'A', 'K'), resistor('R1', 'A', 'K')], ['LED1'], 0);
+check('a resistor from a GPIO node to another signal is a branch', [ic([['2', 'PA1', 'N1']]), led('LED1', 'N1', 'GND'), resistor('R1', 'N1', 'Q_BASE')], ['LED1'], 0);
+check('a pull-up on a GPIO node limits nothing while the pin drives', [ic([['2', 'PA1', 'N1']]), led('LED1', 'N1', 'GND'), resistor('R1', 'N1', '3V3')], ['LED1'], 0);
+check('a series resistor from the GPIO counts', [ic([['2', 'PA1', 'DRV']]), resistor('R1', 'DRV', 'N1'), led('LED1', 'N1', 'GND'), resistor('R2', 'N1', 'GND')], [], 0);
+check('a series resistor on the far side of a GPIO LED counts', [ic([['2', 'PA1', 'N0']]), led('LED1', 'N0', 'N1'), resistor('R1', 'N1', 'GND')], [], 0);
+check('a sense resistor under an IC feedback pin counts', [ic([['2', 'FB', 'SENSE'], ['3', 'SW', 'OUT']]), led('LED1', 'OUT', 'SENSE'), resistor('R1', 'SENSE', 'GND')], [], 0);
+check('a resistor array on the node is taken as in series',
+  [led('LED1', 'N1', 'GND'), comp('rn', 'RN1', {}, [['1', '1', 'N1'], ['2', '2', 'GND'], ['3', '3', 'X'], ['4', '4', 'Y']])], [], 0);
+
+const string = [led('LED1', 'TOP', 'M1'), led('LED2', 'M1', 'M2'), led('LED3', 'M2', 'BOT')];
+check('a string of LEDs on an IC is one question', [ic([['2', 'SW', 'TOP'], ['3', 'FB', 'BOT']]), ...string], [], 1);
+check('a string of LEDs with one resistor is accepted', [...string, resistor('R1', 'BOT', 'GND')], [], 0);
+check('a string of LEDs across a GPIO and ground is P1', [ic([['2', 'PA1', 'TOP'], ['3', 'OUT0', 'N9']]), ...string, resistor('R1', 'TOP', 'GND')], ['LED1', 'LED2', 'LED3'], 0);
+check('parallel LEDs are not a string', [led('LED1', 'N1', 'GND'), led('LED2', 'N1', 'GND')], ['LED1', 'LED2'], 0);
+check('a node with a third part on it ends the string',
+  [led('LED1', '5V', 'N1'), led('LED2', 'N1', 'GND'), resistor('R1', 'N1', 'GND')], ['LED2'], 0);
+check('a rail ends the string even when only two LEDs are on it',
+  [led('LED1', '5V', 'N1'), led('LED2', '5V', 'GND'), resistor('R1', 'N1', 'GND')], ['LED2'], 0);
+
+test('R013: a chip described as an LED driver is an IC, not an LED', () => {
+  for (const Description of ['LED驱动', '类型:LED恒流驱动', 'LED 矩阵驱动芯片', 'LED Backlight Driver', 'LED控制器']) {
+    const lint = lintOf({ u: ic([['2', 'OUT', 'N1']], { Description }), l: led('LED1', '5V', 'N1') });
+    assert.deepEqual(reported(lint), [], Description);
+    assert.equal(asked(lint).length, 1, Description);
+  }
 });
 
-test('R013: a driver IC that only shares a power pin with the LED does not hide the finding', () => {
-  const lint = lintOf({
-    u: ht16k33([['1', 'VSS', 'GND'], ['2', 'COM0/AD', 'ROW0'], ['28', 'VDD', '5V']]),
-    l: comp('l', 'LED1', {}, ledPins('5V', 'GND')),
-  });
-  assert.equal(findingsOf(lint, 'R013').length, 1);
-  assert.equal(driverQuestions(lint, 'U2').length, 0);
+test('R013: an LED described with its drive current is still an LED', () => {
+  for (const Description of ['LED,红色', 'LED 驱动电流:20mA', 'LED;驱动方式:恒流']) {
+    const lint = lintOf({ d: comp('d', 'U5', { Description }, ledPins('5V', 'GND')) });
+    assert.deepEqual(reported(lint), ['U5'], Description);
+  }
 });
 
-test('R013: a driver-IC LED that also has a series resistor raises neither a finding nor a question', () => {
+test('R056: the current is estimated from the series resistor, not from one beside the LED or on ground', () => {
   const lint = lintOf({
-    u: ht16k33([['1', 'VSS', 'GND'], ['2', 'COM0/AD', 'ROW0'], ['28', 'VDD', '5V']]),
-    l: comp('l', 'LED1', {}, ledPins('N1', 'ROW0')),
-    r: comp('r', 'R1', { Value: '330' }, [['1', '1', '5V'], ['2', '2', 'N1']]),
+    u: ic([['2', 'OUT0', 'N1']]),
+    g: comp('g', 'R3', { Value: '1M' }, [['1', '1', 'GND'], ['2', '2', 'Y']]),
+    p: comp('p', 'R2', { Value: '1M' }, [['1', '1', 'N1'], ['2', '2', 'GND']]),
+    r: comp('r', 'R1', { Value: '330' }, [['1', '1', 'N1'], ['2', '2', 'X']]),
+    l: led('LED1', 'N1', 'GND'),
   });
-  assert.equal(findingsOf(lint, 'R013').length, 0);
-  assert.equal(driverQuestions(lint, 'U2').length, 0);
-});
-
-test('R013: a driver IC supply pin on the LED net is not a driver output and does not hide the finding', () => {
-  const lint = lintOf({
-    u: ht16k33([['1', 'VSS', 'GND'], ['2', 'VDD', 'N1']]),
-    l: comp('l', 'LED1', {}, ledPins('N1', 'GND')),
-  });
-  assert.equal(findingsOf(lint, 'R013').length, 1);
-  assert.equal(driverQuestions(lint, 'U2').length, 0);
+  assert.deepEqual(findingsOf(lint, 'R056'), []);
 });
