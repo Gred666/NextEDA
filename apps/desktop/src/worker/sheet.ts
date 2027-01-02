@@ -17,6 +17,7 @@ export class SheetFeed {
   /** 正在问的那次改动，写成以后工程就是这个样子 */
   private asked: DiffImage | undefined;
   private writing = 0;
+  private keepSeq = 0;
 
   constructor(
     private readonly host: HostMcpGateway,
@@ -58,21 +59,25 @@ export class SheetFeed {
       this.asked = undefined;
       try {
         const result = await next(name, ...rest);
-        if (!result.isError && this.asked) void this.keep(this.asked, result.structuredContent?.applied);
+        if (!result.isError) {
+          const seq = ++this.keepSeq;
+          if (this.asked) void this.keep(this.asked, result.structuredContent?.applied, seq);
+        }
         return result;
       } finally {
         this.writing--;
+        if (this.writing === 0) this.asked = undefined;
       }
     });
   }
 
-  private async keep(image: DiffImage, applied: unknown): Promise<void> {
+  private async keep(image: DiffImage, applied: unknown, seq: number): Promise<void> {
     const sources = await this.written(applied);
-    // 不知道写了哪些文件，以后就比不出旧没旧
-    if (sources.size === 0) return;
+    // 等指纹期间又写成了一次，或者不知道写了哪些文件：不能拿旧结果盖掉新的
+    if (seq !== this.keepSeq || sources.size === 0) return;
     const sheet: WrittenSheet = { image };
     const latest = await this.fresh.show(sheet, Promise.resolve(sources));
-    if (latest && this.file) keepSheet(this.file, { sheet, sources });
+    if (latest && seq === this.keepSeq && this.file) keepSheet(this.file, { sheet, sources });
   }
 
   /** 刚写进去的那些文件，现在的指纹 */

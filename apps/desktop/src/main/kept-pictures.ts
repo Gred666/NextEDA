@@ -84,12 +84,15 @@ export function parseBoard(text: string): KeptBoard | undefined {
   return VIEWS.some((view) => drawing[view]) ? { drawing, sources: found.sources } : undefined;
 }
 
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
 export function parseSheet(text: string): KeptSheet | undefined {
   const found = parse(text);
   const image = isObject(found?.raw.sheet) ? found.raw.sheet.image : undefined;
   if (!found || !isObject(image)) return undefined;
   const { name, mime, data } = image;
-  if (typeof name !== "string" || typeof data !== "string") return undefined;
+  if (typeof name !== "string" || name.length === 0 || typeof data !== "string" || !BASE64.test(data))
+    return undefined;
   if (mime !== "image/svg+xml" && mime !== "image/png") return undefined;
   return { sheet: { image: { name, mime, data } }, sources: found.sources };
 }

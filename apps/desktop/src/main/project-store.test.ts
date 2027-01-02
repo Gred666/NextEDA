@@ -166,6 +166,13 @@ describe("最近的项目", () => {
     expect(await look()).toEqual({ sheet: image });
     writeFileSync(sheet, JSON.stringify({ sheet: { image: { ...image, mime: "text/html" } }, sources: {} }));
     expect(await look()).toBeNull();
+    writeFileSync(sheet, JSON.stringify({ sheet: { image: { ...image, data: "" } }, sources: {} }));
+    expect(await look()).toBeNull();
+    writeFileSync(
+      sheet,
+      JSON.stringify({ sheet: { image: { ...image, data: "not base64!" } }, sources: {} }),
+    );
+    expect(await look()).toBeNull();
     // 有图，可是不在列表里
     keepBoard(store.boardFile(folder("b")), {
       drawing: { top: "<svg/>", maskColorChosen: false },

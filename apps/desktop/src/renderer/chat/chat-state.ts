@@ -321,9 +321,11 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
     return { ...state, parts: { list: message.parts, ...(message.edited ? { edited: true } : {}) } };
   if (message.type === "drawing") return { ...state, drawing: message.drawing };
   if (message.type === "sheet") {
-    // 只是「旧没旧」变了：图还用原来那份，不重画，镜头也不动
-    const same = state.sheet?.image.data === message.sheet.image.data ? state.sheet.image : undefined;
-    return { ...state, sheet: same ? { ...message.sheet, image: same } : message.sheet };
+    // 只是「旧没旧」变了：图还用原来那份，不重画，镜头也不动；换了地址（新一次写入）不能沿用旧地址
+    const prev = state.sheet?.image;
+    const next = message.sheet.image;
+    const same = prev && prev.name === next.name && prev.mime === next.mime && prev.data === next.data;
+    return { ...state, sheet: same ? { ...message.sheet, image: prev } : message.sheet };
   }
   if (message.type === "page/show")
     return {

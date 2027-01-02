@@ -122,3 +122,56 @@ it("同时在写两份：分不清图是哪份的，都不记", async () => {
   await new Promise((resolve) => setTimeout(resolve, 5));
   expect(sent).toEqual([]);
 });
+
+it("先写完的那次迟迟才取回指纹，不能反过来盖掉后一次写进工程的图", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "nexteda-sheet-order-"));
+  made.push(dir);
+  const file = join(dir, "sheets", "a.json");
+  const sent: ServerMessage[] = [];
+  const img1 = {
+    name: "nexteda://run/any_eda/1/after.svg",
+    mime: "image/svg+xml" as const,
+    data: "PHN2ZzE+PC9zdmc+",
+  };
+  const img2 = {
+    name: "nexteda://run/any_eda/2/after.svg",
+    mime: "image/svg+xml" as const,
+    data: "PHN2ZzI+PC9zdmc+",
+  };
+  let releaseFirst = () => {};
+  const firstFingerprints = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let fpCalls = 0;
+  let current = img1;
+  const host = {
+    callTool: async (name: string) => {
+      if (name === "workspace_fingerprints") {
+        fpCalls += 1;
+        if (fpCalls === 1) await firstFingerprints;
+        return { isError: false, text: "", structuredContent: { files: { "hw/a.eprj3": `p${fpCalls}` } } };
+      }
+      if (name === PROMOTE) feed.asking(PROMOTE, card({ after: current.name }), diff({ after: current }));
+      return {
+        isError: false,
+        text: "",
+        structuredContent: { applied: { added: [], modified: ["hw/a.eprj3"], removed: [] } },
+      } as HostToolResult;
+    },
+  } as unknown as HostMcpGateway;
+  const feed = new SheetFeed(host, (m) => sent.push(m), file);
+  const wrapped = feed.wrap(host);
+
+  // 第一次写完，但取指纹卡住；接着第二次写完并很快落盘
+  await wrapped.callTool(PROMOTE, { runId: "r1" });
+  current = img2;
+  await wrapped.callTool(PROMOTE, { runId: "r2" });
+  await vi.waitFor(() => expect(feed.latest()?.sheet.image).toEqual(img2));
+  await vi.waitFor(() => expect(existsSync(file)).toBe(true));
+
+  // 现在第一次的指纹才回来：绝不能把 img2 盖回 img1
+  releaseFirst();
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  expect(feed.latest()?.sheet.image).toEqual(img2);
+  expect(new SheetFeed(host, () => {}, file).latest()?.sheet.image).toEqual(img2);
+});

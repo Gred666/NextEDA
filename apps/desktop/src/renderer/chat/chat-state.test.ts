@@ -897,4 +897,31 @@ describe("原理图那页摆哪一张", () => {
     for (const chat of [true, false])
       expect(chatReducer(later, { type: "forget-project", chat }).sheet).toBeNull();
   });
+
+  it("新一次写入的图字节与上次相同、但地址变了：要换成新地址，否则后来改过工程不会标旧", () => {
+    const sameBytes = btoa("<svg/>");
+    const msg = (name: string, edited?: true): ChatAction => ({
+      type: "server",
+      messages: [
+        {
+          type: "sheet",
+          sheet: { image: { name, mime: "image/svg+xml", data: sameBytes }, ...(edited ? { edited } : {}) },
+        },
+      ],
+    });
+    const first = run([msg("r1")]);
+    const second = run([msg("r2")], first);
+    const edited = run([msg("r2", true)], second);
+    expect(edited.sheet?.image.name).toBe("r2");
+    expect(edited.sheet?.image).toBe(second.sheet?.image);
+    const approvedSecond: Figure = {
+      id: "d2",
+      after: { name: "r2", mime: "image/svg+xml", data: sameBytes },
+      state: "approved",
+    };
+    expect(shownFigure({ figure: approvedSecond, sheet: edited.sheet })).toMatchObject({
+      id: "d2",
+      edited: true,
+    });
+  });
 });
