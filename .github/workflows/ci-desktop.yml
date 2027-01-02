@@ -46,7 +46,8 @@ jobs:
   check:
     name: desktop (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # Windows 上编译 7 到 9 分钟、窗口测试 5 分钟，机器慢一点就到 14 分钟
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
