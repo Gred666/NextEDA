@@ -863,7 +863,7 @@ test('Upgrading packVersion or changing limits updates limitsSha256 and flags pr
   const prior = runDfmOnFiles(board, { today: '2026-12-25' });
   assert.equal(prior.status, 'pass');
   assert.equal(prior.packId, 'nexteda.pack-stackup-jlcpcb');
-  assert.equal(prior.packVersion, '0.2.0');
+  assert.equal(prior.packVersion, '0.3.0');
   assert.match(prior.limitsSha256, /^[0-9a-f]{64}$/);
   assert.equal(prior.limitsOverdue, undefined);
 
@@ -871,15 +871,15 @@ test('Upgrading packVersion or changing limits updates limitsSha256 and flags pr
   const fresh = checkDfmStaleness(prior, {}, { today: '2026-12-25' });
   assert.equal(fresh.stale, false);
 
-  // Upgraded pack (v0.3.0 with stricter 0.12 mm trace width) -> stale + recheck catches 0.11 mm trace!
+  // Upgraded pack (v0.4.0 with stricter 0.12 mm trace width) -> stale + recheck catches 0.11 mm trace!
   const { doc } = loadDfmLimits();
   const upgraded = structuredClone(doc);
-  upgraded.packVersion = '0.3.0';
+  upgraded.packVersion = '0.4.0';
   upgraded.rules.traceWidth.outer['1-2']['1'] = 0.12;
 
   const after = runDfmOnFiles(board, { limits: upgraded, today: '2026-12-25' });
   assert.notEqual(after.limitsSha256, prior.limitsSha256);
-  assert.equal(after.packVersion, '0.3.0');
+  assert.equal(after.packVersion, '0.4.0');
   assert.equal(after.status, 'fail');
   assert.equal(after.findings.filter(f => f.ruleId === 'DFM-001' && f.severity === 'error').length, 1);
 
@@ -891,8 +891,8 @@ test('Upgrading packVersion or changing limits updates limitsSha256 and flags pr
   // Evidence references embed packId@packVersion:sha256 prefix
   const evPrior = dfmSuggestedEvidence(prior, []);
   const evAfter = dfmSuggestedEvidence(after, []);
-  assert.ok(evPrior.at(-1).reference.includes(`nexteda.pack-stackup-jlcpcb@0.2.0:${prior.limitsSha256.slice(0, 12)}`));
-  assert.ok(evAfter.at(-1).reference.includes(`nexteda.pack-stackup-jlcpcb@0.3.0:${after.limitsSha256.slice(0, 12)}`));
+  assert.ok(evPrior.at(-1).reference.includes(`nexteda.pack-stackup-jlcpcb@0.3.0:${prior.limitsSha256.slice(0, 12)}`));
+  assert.ok(evAfter.at(-1).reference.includes(`nexteda.pack-stackup-jlcpcb@0.4.0:${after.limitsSha256.slice(0, 12)}`));
 
   // Past reviewBy date -> flagged overdue (for both bundled and custom limits), degrades status from pass, and emits unverified evidence
   const late = runDfmOnFiles(board, { today: '2027-04-01' });

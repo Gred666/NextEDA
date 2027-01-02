@@ -1,0 +1,307 @@
+{
+  "schemaVersion": 1,
+  "snapshotDate": "2027-01-02",
+  "reviewBy": "2027-04-02",
+  "source": "JLCPCB online impedance calculator (jlcpcb.com/pcb-impedance-calculator), stackup page (jlcpcb.com/impedance), and calculator user guide (jlcpcb.com/help/article/user-guide-to-the-jlcpcb-impedance-calculator, Nan Ya Plastics NP-155F for 4-8 layers), all read 2027-01-02 for a 6-layer 1.6 mm board, 1 oz outer / 0.5 oz inner copper",
+  "notes": "pressedDielectricMm is the L1-L2 (and symmetric L5-L6) prepreg thickness after lamination used by JLCPCB's calculator for outer microstrip widths; nominalPrepregSheetMm is the glass-cloth sheet rating named in the material column (e.g. \"3313 RC57% 4.2mil\"). Core dielectric constants (coreDk) are read verbatim from JLCPCB's Nan Ya Plastics NP-155F (4 to 8 layers) table in the calculator user guide (0.13 mm -> 4.17, 0.40 mm -> 4.36, 0.55 mm -> 4.41, 0.70 mm -> 4.53). referencePoints are the exact widths returned by JLCPCB's calculator on 2027-01-02 (1 oz outer / 0.5 oz inner, 5 mil = 0.127 mm differential pair spacing, non-coplanar). Note that JLCPCB's user guide lists 1.6 mil plated external copper thickness for 1 oz while the stackup table lists 0.035 mm (1.38 mil); final production widths must still be confirmed against JLCPCB's impedance confirmation sheet and TDR coupon measurements. After reviewBy, read the figures from JLCPCB again; until then treat them as unverified.",
+  "common": {
+    "totalThicknessMm": 1.6,
+    "outerCopperMm": 0.035,
+    "outerCopperMil": 1.38,
+    "innerCopperMm": 0.0152,
+    "innerCopperMil": 0.6,
+    "etchFactorMm": 0.01778,
+    "etchFactorMil": 0.7,
+    "solderMask": {
+      "c1Mm": 0.03048,
+      "c2Mm": 0.01524,
+      "c3Mm": 0.03048,
+      "c1Mil": 1.2,
+      "c2Mil": 0.6,
+      "c3Mil": 1.2,
+      "erMask": 3.8
+    },
+    "defaultTolerancePct": 10
+  },
+  "stackups": {
+    "JLC06161H-3313": {
+      "id": "JLC06161H-3313",
+      "layerCount": 6,
+      "layerRoles": [
+        "signal",
+        "gnd_plane",
+        "signal",
+        "power_or_gnd",
+        "gnd_plane",
+        "signal"
+      ],
+      "finishedThicknessMm": 1.54,
+      "prepregType": "1x 3313",
+      "pressedDielectricMm": 0.0994,
+      "pressedDielectricMil": 3.91,
+      "nominalPrepregSheetMm": 0.10668,
+      "nominalPrepregSheetMil": 4.2,
+      "prepregDk": 4.1,
+      "coreThicknessMm": 0.55,
+      "coreDk": 4.41,
+      "centerDielectric": {
+        "material": "1x 2116",
+        "pressedDielectricMm": 0.1088,
+        "pressedDielectricMil": 4.28,
+        "nominalPrepregSheetMm": 0.12446,
+        "nominalPrepregSheetMil": 4.9,
+        "dk": 4.16
+      },
+      "layerStack": [
+        { "layer": "L1", "kind": "copper", "material": "1 oz copper", "thicknessMm": 0.035 },
+        { "layer": "L1-L2", "kind": "prepreg", "material": "3313 RC57% 4.2mil", "thicknessMm": 0.0994, "dk": 4.1 },
+        { "layer": "L2", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L2-L3", "kind": "core", "material": "0.55mm H/H without copper", "thicknessMm": 0.55, "dk": 4.41 },
+        { "layer": "L3", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L3-L4", "kind": "prepreg", "material": "2116 RC54% 4.9mil", "thicknessMm": 0.1088, "dk": 4.16 },
+        { "layer": "L4", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L4-L5", "kind": "core", "material": "0.55mm H/H without copper", "thicknessMm": 0.55, "dk": 4.41 },
+        { "layer": "L5", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L5-L6", "kind": "prepreg", "material": "3313 RC57% 4.2mil", "thicknessMm": 0.0994, "dk": 4.1 },
+        { "layer": "L6", "kind": "copper", "material": "1 oz copper", "thicknessMm": 0.035 }
+      ],
+      "referencePoints": [
+        {
+          "topology": "microstrip",
+          "signalLayer": "L1",
+          "referenceLayers": ["L2"],
+          "targetOhm": 50,
+          "widthMil": 5.94,
+          "widthMm": 0.15088,
+          "source": "JLCPCB impedance calculator, 2027-01-02"
+        },
+        {
+          "topology": "diff_microstrip",
+          "signalLayer": "L1",
+          "referenceLayers": ["L2"],
+          "targetOhm": 90,
+          "widthMil": 4.86,
+          "spacingMil": 5.0,
+          "widthMm": 0.12344,
+          "spacingMm": 0.127,
+          "source": "JLCPCB impedance calculator, 2027-01-02"
+        },
+        {
+          "topology": "stripline",
+          "signalLayer": "L3",
+          "referenceLayers": ["L2", "L4"],
+          "targetOhm": 50,
+          "widthMil": 5.62,
+          "widthMm": 0.14275,
+          "source": "JLCPCB impedance calculator, 2027-01-02"
+        },
+        {
+          "topology": "diff_stripline",
+          "signalLayer": "L3",
+          "referenceLayers": ["L2", "L4"],
+          "targetOhm": 90,
+          "widthMil": 4.63,
+          "spacingMil": 5.0,
+          "widthMm": 0.1176,
+          "spacingMm": 0.127,
+          "source": "JLCPCB impedance calculator, 2027-01-02"
+        }
+      ]
+    },
+    "JLC06161H-1080": {
+      "id": "JLC06161H-1080",
+      "layerCount": 6,
+      "layerRoles": [
+        "signal",
+        "gnd_plane",
+        "signal",
+        "power_or_gnd",
+        "gnd_plane",
+        "signal"
+      ],
+      "finishedThicknessMm": 1.59,
+      "prepregType": "1x 1080",
+      "pressedDielectricMm": 0.0764,
+      "pressedDielectricMil": 3.01,
+      "nominalPrepregSheetMm": 0.08382,
+      "nominalPrepregSheetMil": 3.3,
+      "prepregDk": 3.91,
+      "coreThicknessMm": 0.55,
+      "coreDk": 4.41,
+      "centerDielectric": {
+        "material": "1x 7628",
+        "pressedDielectricMm": 0.2028,
+        "pressedDielectricMil": 7.98,
+        "nominalPrepregSheetMm": 0.21844,
+        "nominalPrepregSheetMil": 8.6,
+        "dk": 4.4
+      },
+      "layerStack": [
+        { "layer": "L1", "kind": "copper", "material": "1 oz copper", "thicknessMm": 0.035 },
+        { "layer": "L1-L2", "kind": "prepreg", "material": "1080 RC67% 3.3mil", "thicknessMm": 0.0764, "dk": 3.91 },
+        { "layer": "L2", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L2-L3", "kind": "core", "material": "0.55mm H/H without copper", "thicknessMm": 0.55, "dk": 4.41 },
+        { "layer": "L3", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L3-L4", "kind": "prepreg", "material": "7628 RC49% 8.6mil", "thicknessMm": 0.2028, "dk": 4.4 },
+        { "layer": "L4", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L4-L5", "kind": "core", "material": "0.55mm H/H without copper", "thicknessMm": 0.55, "dk": 4.41 },
+        { "layer": "L5", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L5-L6", "kind": "prepreg", "material": "1080 RC67% 3.3mil", "thicknessMm": 0.0764, "dk": 3.91 },
+        { "layer": "L6", "kind": "copper", "material": "1 oz copper", "thicknessMm": 0.035 }
+      ],
+      "referencePoints": [
+        {
+          "topology": "microstrip",
+          "signalLayer": "L1",
+          "referenceLayers": ["L2"],
+          "targetOhm": 50,
+          "widthMil": 4.22,
+          "widthMm": 0.10719,
+          "source": "JLCPCB impedance calculator, 2027-01-02"
+        },
+        {
+          "topology": "diff_microstrip",
+          "signalLayer": "L1",
+          "referenceLayers": ["L2"],
+          "targetOhm": 90,
+          "widthMil": 3.85,
+          "spacingMil": 5.0,
+          "widthMm": 0.09779,
+          "spacingMm": 0.127,
+          "source": "JLCPCB impedance calculator, 2027-01-02"
+        }
+      ]
+    },
+    "JLC06161H-2116A": {
+      "id": "JLC06161H-2116A",
+      "layerCount": 6,
+      "layerRoles": [
+        "signal",
+        "gnd_plane",
+        "signal",
+        "power_or_gnd",
+        "gnd_plane",
+        "signal"
+      ],
+      "finishedThicknessMm": 1.56,
+      "prepregType": "1x 2116",
+      "pressedDielectricMm": 0.1164,
+      "pressedDielectricMil": 4.58,
+      "nominalPrepregSheetMm": 0.12446,
+      "nominalPrepregSheetMil": 4.9,
+      "prepregDk": 4.16,
+      "coreThicknessMm": 0.13,
+      "coreDk": 4.17,
+      "centerDielectric": {
+        "material": "1x 2116 + 0.70 mm bare core + 1x 2116",
+        "pressedDielectricMm": 0.9328,
+        "pressedDielectricMil": 36.72,
+        "prepregThicknessEachMm": 0.1164,
+        "prepregDk": 4.16,
+        "bareCoreThicknessMm": 0.7,
+        "bareCoreDk": 4.53
+      },
+      "layerStack": [
+        { "layer": "L1", "kind": "copper", "material": "1 oz copper", "thicknessMm": 0.035 },
+        { "layer": "L1-L2", "kind": "prepreg", "material": "2116 RC54% 4.9mil", "thicknessMm": 0.1164, "dk": 4.16 },
+        { "layer": "L2", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L2-L3", "kind": "core", "material": "0.13mm H/HOZ without copper", "thicknessMm": 0.13, "dk": 4.17 },
+        { "layer": "L3", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L3-Core", "kind": "prepreg", "material": "2116 RC54% 4.9mil", "thicknessMm": 0.1164, "dk": 4.16 },
+        { "layer": "Center-Core", "kind": "core", "material": "0.7mm bare core without copper", "thicknessMm": 0.7, "dk": 4.53 },
+        { "layer": "Core-L4", "kind": "prepreg", "material": "2116 RC54% 4.9mil", "thicknessMm": 0.1164, "dk": 4.16 },
+        { "layer": "L4", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L4-L5", "kind": "core", "material": "0.13mm H/HOZ without copper", "thicknessMm": 0.13, "dk": 4.17 },
+        { "layer": "L5", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L5-L6", "kind": "prepreg", "material": "2116 RC54% 4.9mil", "thicknessMm": 0.1164, "dk": 4.16 },
+        { "layer": "L6", "kind": "copper", "material": "1 oz copper", "thicknessMm": 0.035 }
+      ],
+      "referencePoints": [
+        {
+          "topology": "microstrip",
+          "signalLayer": "L1",
+          "referenceLayers": ["L2"],
+          "targetOhm": 50,
+          "widthMil": 7.14,
+          "widthMm": 0.18136,
+          "source": "JLCPCB impedance calculator, 2027-01-02"
+        },
+        {
+          "topology": "diff_microstrip",
+          "signalLayer": "L1",
+          "referenceLayers": ["L2"],
+          "targetOhm": 90,
+          "widthMil": 5.63,
+          "spacingMil": 5.0,
+          "widthMm": 0.143,
+          "spacingMm": 0.127,
+          "source": "JLCPCB impedance calculator, 2027-01-02"
+        }
+      ]
+    },
+    "JLC06161H-7628": {
+      "id": "JLC06161H-7628",
+      "layerCount": 6,
+      "layerRoles": [
+        "signal",
+        "gnd_plane",
+        "signal",
+        "power_or_gnd",
+        "gnd_plane",
+        "signal"
+      ],
+      "finishedThicknessMm": 1.55,
+      "prepregType": "1x 7628",
+      "pressedDielectricMm": 0.2104,
+      "pressedDielectricMil": 8.28,
+      "nominalPrepregSheetMm": 0.21844,
+      "nominalPrepregSheetMil": 8.6,
+      "prepregDk": 4.4,
+      "coreThicknessMm": 0.4,
+      "coreDk": 4.36,
+      "centerDielectric": {
+        "material": "1x 7628",
+        "pressedDielectricMm": 0.2028,
+        "pressedDielectricMil": 7.98,
+        "nominalPrepregSheetMm": 0.21844,
+        "nominalPrepregSheetMil": 8.6,
+        "dk": 4.4
+      },
+      "layerStack": [
+        { "layer": "L1", "kind": "copper", "material": "1 oz copper", "thicknessMm": 0.035 },
+        { "layer": "L1-L2", "kind": "prepreg", "material": "7628 RC49% 8.6mil", "thicknessMm": 0.2104, "dk": 4.4 },
+        { "layer": "L2", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L2-L3", "kind": "core", "material": "0.4mm H/HOZ without copper", "thicknessMm": 0.4, "dk": 4.36 },
+        { "layer": "L3", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L3-L4", "kind": "prepreg", "material": "7628 RC49% 8.6mil", "thicknessMm": 0.2028, "dk": 4.4 },
+        { "layer": "L4", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L4-L5", "kind": "core", "material": "0.4mm H/HOZ without copper", "thicknessMm": 0.4, "dk": 4.36 },
+        { "layer": "L5", "kind": "copper", "material": "0.5 oz copper", "thicknessMm": 0.0152 },
+        { "layer": "L5-L6", "kind": "prepreg", "material": "7628 RC49% 8.6mil", "thicknessMm": 0.2104, "dk": 4.4 },
+        { "layer": "L6", "kind": "copper", "material": "1 oz copper", "thicknessMm": 0.035 }
+      ],
+      "referencePoints": [
+        {
+          "topology": "microstrip",
+          "signalLayer": "L1",
+          "referenceLayers": ["L2"],
+          "targetOhm": 50,
+          "widthMil": 14.12,
+          "widthMm": 0.35865,
+          "source": "JLCPCB impedance calculator, 2027-01-02"
+        },
+        {
+          "topology": "diff_microstrip",
+          "signalLayer": "L1",
+          "referenceLayers": ["L2"],
+          "targetOhm": 90,
+          "widthMil": 8.61,
+          "spacingMil": 5.0,
+          "widthMm": 0.21869,
+          "spacingMm": 0.127,
+          "source": "JLCPCB impedance calculator, 2027-01-02"
+        }
+      ]
+    }
+  }
+}

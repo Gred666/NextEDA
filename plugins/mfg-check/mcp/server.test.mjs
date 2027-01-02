@@ -463,7 +463,7 @@ test('mfg_dfm_check runs under --permission, writes dfm.json/dfm-report.md, hono
     const res1 = await server.call('mfg_dfm_check', { gerberZip: zip }, run1);
     assert.notEqual(res1.isError, true, JSON.stringify(res1));
     assert.equal(res1.structuredContent.packId, 'nexteda.pack-stackup-jlcpcb');
-    assert.equal(res1.structuredContent.packVersion, '0.2.0');
+    assert.equal(res1.structuredContent.packVersion, bundled.packVersion);
     assert.equal(res1.structuredContent.limitsSource, 'bundled');
     assert.equal(res1.structuredContent.pathsRelativeToRunDir, true);
     assert.deepEqual(res1.structuredContent.files, ['dfm.json', 'dfm-report.md']);

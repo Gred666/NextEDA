@@ -1,17 +1,18 @@
 {
   "schemaVersion": 1,
   "id": "nexteda.pack-stackup-jlcpcb",
-  "name": "嘉立创 4 层受控阻抗叠层与工艺限值数据包",
-  "description": "提供嘉立创 4 层受控阻抗叠层参数与 DFM 工艺限值数据",
-  "version": "0.2.0",
+  "name": "嘉立创 4/6 层受控阻抗叠层与工艺限值数据包",
+  "description": "提供嘉立创 4 层与 6 层受控阻抗叠层参数及 DFM 工艺限值数据",
+  "version": "0.3.0",
   "kind": "pack",
   "license": "CC-BY-4.0",
   "files": [
     "jlcpcb-4layer-stackups.json",
+    "jlcpcb-6layer-stackups.json",
     "jlcpcb-dfm-limits.json",
     "skills/multilayer-impedance.md"
   ],
-  "contentSha256": "2e9096d077292acc2229de4ba7ed961eb1869c3774d1d7ce16ff1c4d97532f9a",
+  "contentSha256": "d680c4c5f8bc83f863e792a4dce962711a9a4a60d91bd5668f423da9e3e1cdfb",
   "permissions": {
     "filesystem": "none",
     "network": "none",
