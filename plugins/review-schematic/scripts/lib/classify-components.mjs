@@ -1,3 +1,4 @@
+// Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0); see PATCHES.md.
 /**
  * Component / net classification heuristics.
  * All decisions are explainable: every result carries a basis and confidence.
@@ -107,6 +108,8 @@ const DESCRIPTION_RULES = [
   [/ferrite\s*bead|\bfb\b|磁珠/i, 'ferrite'],
   [/resistor\s*(array|network)|排阻|电阻排/i, 'resistor_array'],
   [/\bmosfet\b|\bnmos\b|\bpmos\b|场效应管/i, 'mosfet'],
+  // "LED 驱动 / 控制 / 调节" names what a chip does, not what it is; 驱动电流 is a parameter of an LED.
+  [/(\bled\b|发光二极管)[^;,；，:：]{0,16}((驱动|控制|调节)(?!电[流压])|driver|controller|regulator)/i, 'ic'],
   [/\bled\b|light\s*emitting|发光二极管/i, 'led'],
   [/\bzener\b|\bschottky\b|\brectifier\b|二极管|整流/i, 'diode'],
   [/\bcrystal\b|\boscillator\b|\bresonator\b|晶振|谐振器/i, 'crystal'],

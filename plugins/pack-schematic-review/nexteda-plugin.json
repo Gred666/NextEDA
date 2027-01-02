@@ -3,7 +3,7 @@
   "id": "nexteda.pack-schematic-review",
   "name": "原理图审查方法与规则目录",
   "description": "提供原理图审查方法、DRC 规则目录与网表格式参考文档",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "pack",
   "license": "Apache-2.0",
   "files": [
@@ -17,7 +17,7 @@
     "references/rule-catalog.md",
     "skills/schematic-review-method.md"
   ],
-  "contentSha256": "2261483e4136fee03ec1fd4b66a36df8fdf34130382d8e68da3a1dcbc367161c",
+  "contentSha256": "81a8a8266b471026f7c1546ad7e39578bb06cf1670f434dcfa005fb345cd772f",
   "permissions": {
     "filesystem": "none",
     "output": "none",

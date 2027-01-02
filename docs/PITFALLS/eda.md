@@ -434,3 +434,13 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 **做法**：这几样由 `Plan::beside_nets` 另外列出来。宿主对「报了改动却没说改了什么」的插件也照实写一句，不留空白。工具多了一种能改的东西，就要问一遍：卡上说得出来吗。
 
 守它的测试：`plugins/eda-jlceda/src/schematic/tests.rs` 的 `an_edit_says_what_parts_and_nets_do_not_show`、`plugins/eda-jlceda/src/words.rs` 的 `what_parts_and_nets_do_not_show_is_told_too`、`crates/host/src/workspace/edit.rs` 的 `what_a_plugin_says_is_cut_to_a_card_and_says_so`
+
+## 按引脚名和描述判断的规则，只用自己造的名字测会漏一大片（2027-01-02）
+
+**现象**：审图规则按引脚名认 GPIO，测试里全是 `PA1`、`GPIO18` 这种干净的名字，都过。换成嘉立创库里的符号：ATmega328P 写 `(PCINT23/AIN1)PD7`，新唐写 `PB.5`，TI 无线芯片写 `DIO_0`，一个都认不出；反过来 AW9523 的恒流输出叫 `P0_0`，被当成 GPIO。描述也一样：「导通电阻:52mΩ」把负载开关分成电阻，「线性LED恒流调节器」把驱动芯片分成 LED。
+
+**原因**：引脚名和描述是别人写的自由文本，没有统一写法，凭印象列出来的样子和库里的对不上。
+
+**做法**：写这类规则前先取一批真实符号（几百颗，正反两类都要）跑一遍，数认错和漏认的各是哪些，再把代表性的写法原样放进测试。名字说明不了的，改看连接（有没有自己的电源脚、地脚、I2C 脚），还分不出就标待确认。
+
+守它的测试：`plugins/review-schematic/tests/r013-led-driver.test.mjs` 的 `an LED straight on the general-purpose pin`、`plugins/review-schematic/tests/r013-led-driver.test.mjs` 的 `on a chip with I2C pins of its own may be a current sink (AW9523)`、`plugins/review-schematic/tests/r013-led-driver.test.mjs` 的 `a switch chip whose description names its on-resistance is not a resistor`
