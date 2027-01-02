@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BoardDrawing, BoardSnapshot, PageResult } from "../../shared/agent-protocol";
 import type { Figure } from "../chat/chat-state";
@@ -13,7 +13,12 @@ import { Stage } from "./Stage";
 beforeEach(() => {
   window.matchMedia = (() => ({ addEventListener() {}, removeEventListener() {} })) as never;
 });
+// 画板子是一帧一帧画的：不卸掉，测试环境拆了它还在画，就会报 `requestAnimationFrame` 没有定义
+const roots: Root[] = [];
 afterEach(() => {
+  act(() => {
+    for (const root of roots.splice(0)) root.unmount();
+  });
   document.body.innerHTML = "";
 });
 
@@ -34,6 +39,7 @@ const both = { [A]: "3D", [B]: "热图" };
 function mount() {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
+  roots.push(root);
   const open = vi.fn();
   const pageLink = { desk: new PageDesk(), open, call: () => {} };
   const props = {
