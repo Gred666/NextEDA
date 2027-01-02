@@ -191,6 +191,97 @@ fn a_schematic_is_planned_without_writing_and_drawn_once_with_readback() -> Resu
         drawn.said["openEnds"]["unconnectedPins"],
         json!(["R2.1 (1)"])
     );
+    assert_eq!(drawn.said["openEnds"]["danglingWires"], json!([]));
+    assert!(drawn.changed);
+    in_three_sessions(&mock, "inspect", "draw");
+    Ok(())
+}
+
+#[test]
+fn removing_parts_and_disconnecting_pins_updates_readback_and_user_words() -> Result<()> {
+    let mock = MockCli::new(REVIEWED)?;
+    let mut host = Host::with_mock(&mock)?;
+    let (_, mut before, mut after) = small_drawing();
+    let part = |x: i32, first: i32, second: i32| {
+        json!({"id": format!("p_{x}"), "supplier_part": "C25804", "x": x, "y": 100, "pins": [
+            {"pinNumber": "1", "pinName": "1", "x": first, "y": 100, "side": "left"},
+            {"pinNumber": "2", "pinName": "2", "x": second, "y": 100, "side": "right"}
+        ]})
+    };
+    before["snapshot"]["parts"] = json!({"R1": part(100, 80, 120), "R2": part(200, 220, 180)});
+    before["snapshot"]["wires"] = json!({
+        "w1": {"line": [120, 100, 140, 100], "net": "+3V3"},
+        "w2": {"line": [180, 100, 160, 100], "net": "+3V3"}
+    });
+    before["snapshot"]["nets"] = json!({"+3V3": ["R1.2", "R2.2"]});
+    before["details"] = json!({
+        "R1": {"rotation": 0, "mirror": false, "properties": {}, "noConnect": ["1"]},
+        "R2": {"rotation": 180, "mirror": false, "properties": {}, "noConnect": []}
+    });
+
+    after["snapshot"]["parts"] = json!({"R1": part(100, 80, 120)});
+    after["snapshot"]["wires"] = json!({"w1": {"line": [120, 100, 140, 100], "net": "+3V3"}});
+    after["snapshot"]["nets"] = json!({"+3V3": ["R1.2"]});
+    after["details"] = json!({
+        "R1": {"rotation": 0, "mirror": false, "properties": {}, "noConnect": ["1"]}
+    });
+
+    let library = serde_json::from_str(include_str!("fixtures/case1-library.json"))?;
+    mock.answers("resolve", &library)?;
+    mock.answers("inspect", &before)?;
+    mock.answers("inspect-after", &after)?;
+    mock.answers("draw", &json!({"written": true}))?;
+
+    let request = json!({"remove": ["R2"]});
+    let plan = host.ok("jlceda_plan_schematic", &mock.on_project(request.clone()))?;
+    assert_eq!(plan.said["drawable"], true, "{plan:?}");
+    assert_eq!(plan.said["removes"]["parts"], json!(["R2"]));
+    assert_eq!(plan.said["removes"]["wires"], json!(1));
+
+    // Neither a page that kept a wire, nor one where the edit broke off after the first deletion.
+    let mut kept_wire = after.clone();
+    kept_wire["snapshot"]["wires"]["w2"] = before["snapshot"]["wires"]["w2"].clone();
+    for (saved, mode, says) in [
+        (&kept_wire, "", "wire w2 is still there"),
+        (&after, "lose_reply", "EXECUTION_TIMEOUT"),
+        (&after, "crash", "invalid CLI JSON"),
+        (&after, "fail_draw", "EXECUTION_ERROR"),
+    ] {
+        mock.answers("inspect-after", saved)?;
+        mock.mode(mode)?;
+        fails(&mut host, &mock, "jlceda_apply_schematic", &request, says)?;
+    }
+
+    mock.mode("")?;
+    mock.answers("inspect-after", &after)?;
+    mock.forget()?;
+    let drawn = host.ok("jlceda_apply_schematic", &mock.on_project(request))?;
+    assert_eq!(drawn.said["status"], "verified");
+    assert_eq!(drawn.said["semanticDiff"]["partsRemoved"], json!(["R2"]));
+    assert_eq!(
+        drawn.said["warnings"],
+        json!(["R1.2 is left alone on net +3V3"])
+    );
+    assert_eq!(
+        drawn.said["openEnds"],
+        json!({"unconnectedPins": [], "singlePinNets": {"+3V3": ["R1.2"]}, "danglingWires": []})
+    );
+    assert_eq!(
+        drawn.told["lines"],
+        json!([
+            "删除器件：R2",
+            "原理图网络 +3V3：断开 R2.2",
+            "删掉 1 处连线"
+        ])
+    );
+    assert_eq!(
+        drawn.told["notes"],
+        json!(["网络 +3V3 上现在只剩 R1.2 一个引脚"])
+    );
+    assert_eq!(
+        drawn.told["now"],
+        json!(["只有一个引脚的网络：+3V3（R1.2）"])
+    );
     assert!(drawn.changed);
     in_three_sessions(&mock, "inspect", "draw");
     Ok(())

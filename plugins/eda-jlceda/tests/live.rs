@@ -193,7 +193,7 @@ fn testcase_1_is_drawn_and_laid_out() -> Result<()> {
     let drawn = bench.ok("jlceda_apply_schematic", request)?;
     assert_eq!(
         drawn.said["openEnds"],
-        json!({"unconnectedPins": [], "singlePinNets": {}})
+        json!({"unconnectedPins": [], "singlePinNets": {}, "danglingWires": []})
     );
     let pictures = &drawn.said["visuals"]["after"];
     keep(
@@ -399,4 +399,337 @@ fn parts_are_found_in_the_library() -> Result<()> {
         assert!(listed.any(|part| part["lcsc"] == lcsc), "{mpn}: {result}");
     }
     Ok(())
+}
+
+/// Runs `body` in a session of its own on the page of a test project, as a person would draw there,
+/// and saves. In it `identity` names the page and `inner` takes the value out of an answer.
+fn by_hand(manifest: &Path, body: &str) -> Result<Value> {
+    let cli = std::env::var_os("NEXTEDA_EDA_CLI").unwrap_or_else(|| "lceda-pro".into());
+    let ask = |args: &[&str]| -> Result<Value> {
+        let out = std::process::Command::new(&cli).args(args).output()?;
+        let answer: Value = serde_json::from_slice(&out.stdout)?;
+        anyhow::ensure!(answer["ok"] == true, "lceda-pro {}: {answer}", args[0]);
+        Ok(answer["value"].clone())
+    };
+    let manifest = manifest.to_str().context("manifest")?;
+    let opened = ask(&["open", "--headless", "true", "--path", manifest])?;
+    let session = opened["sessionId"].as_str().context("sessionId")?;
+    let script = format!(
+        r#"const inner = (answer) => {{ if (answer?.ok !== true) throw Error(JSON.stringify(answer)); return answer.value; }};
+const pause = (ms) => new Promise((go) => setTimeout(go, ms));
+for (let n = 0; n < 20 && !(await eda.sys_Environment.getUserInfo())?.uuid; n++) await pause(250);
+let sch;
+for (let n = 0; n < 8 && !sch; n++) {{
+  if (await eda.dmt_Project.waitForReady(undefined, 3000)) {{
+    sch = (await eda.dmt_Schematic.getAllSchematicsInfo())?.find((s) => s.parentBoardName);
+  }}
+  if (!sch && {project}) await eda.dmt_Project.openProject({project});
+  if (!sch) await pause(500);
+}}
+if (!sch) throw Error("project not ready");
+const projectId = (await eda.dmt_Project.getCurrentProjectInfo()).uuid;
+const identity = {{ projectId, schematicName: sch.name, pageName: sch.page[0].name }};
+const tab = await eda.dmt_EditorControl.openDocument(sch.page[0].uuid);
+await eda.dmt_EditorControl.waitForDocumentReady(tab, 8000);
+await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 6000 }});
+const done = await (async () => {{{body}}})();
+await pause(1500);
+await eda.sch_Document.save();
+inner(await eda.sch_SourceDocument.waitForPersistReady({{ projectId, timeoutMs: 6000 }}));
+return done ?? null;"#,
+        project = opened["projectId"],
+    );
+    let file = tempfile::NamedTempFile::new()?;
+    fs::write(file.path(), script)?;
+    let file = file.path().to_str().context("script")?;
+    let run = ["invoke", "--session", session, "--code-file", file];
+    let drawn = ask(&[&run[..], &["--timeout", "90000"]].concat());
+    let closed = ask(&["session", "close", "--session", session, "--destroy"]);
+    let drawn = drawn?;
+    closed?;
+    Ok(drawn)
+}
+
+/// Add schematic `netport` symbols wired to the given pins on an existing test project copy.
+fn add_netports(manifest: &Path, ports: &[(&str, &str, &str)]) -> Result<()> {
+    let body = format!(
+        r#"for (const [designator, number, net] of {}) {{
+  const pin = inner(await eda.sch_SourcePrimitiveComponent.get({{ ...identity, designator }})).pins
+    .find((p) => p.pinNumber === number);
+  await eda.sch_PrimitiveComponent.createNetPort("BI", net, pin.x - 50, pin.y, 0, false);
+  inner(await eda.sch_SourcePrimitiveWire.add({{ ...identity, line: [pin.x, pin.y, pin.x - 50, pin.y] }}));
+}}"#,
+        json!(ports)
+    );
+    by_hand(manifest, &body)?;
+    Ok(())
+}
+
+/// Removing parts and disconnecting pins across all four real wire/symbol shapes: direct 3-pin
+/// wire (partial cut & redraw), T-junction, power symbol (`netflag`), and schematic port
+/// (`netport`) (#375).
+#[test]
+#[ignore = "requires the JLCEDA Pro client and NEXTEDA_EDA_SEED"]
+fn removing_and_disconnecting_work_on_all_wire_shapes() -> Result<()> {
+    let mut bench = Bench::with("NEXTEDA_EDA_SEED")?;
+    // Place 8 resistors on clear grid positions:
+    // - R1, R2, R3 stacked vertically share a direct 3-pin wire on BUS_A (pin 2 at x=220).
+    // - R4, R5, R6 meet at a T-junction on T_NET at (550, 700).
+    // - R1.1 and R4.1 carry +3V3 power symbols (`netflag`).
+    // - R7.1 and R8.1 carry PORT_A schematic ports (`netport`, added via createNetPort below).
+    let setup = json!({
+        "parts": [
+            {"designator": "R1", "lcsc": "C25804", "x": 200, "y": 700},
+            {"designator": "R2", "lcsc": "C25804", "x": 200, "y": 600},
+            {"designator": "R3", "lcsc": "C25804", "x": 200, "y": 500},
+            {"designator": "R4", "lcsc": "C25804", "x": 450, "y": 700},
+            {"designator": "R5", "lcsc": "C25804", "x": 650, "y": 700},
+            {"designator": "R6", "lcsc": "C25804", "x": 590, "y": 580},
+            {"designator": "R7", "lcsc": "C25804", "x": 450, "y": 400},
+            {"designator": "R8", "lcsc": "C25804", "x": 650, "y": 400}
+        ],
+        "nets": [
+            {"net": "+3V3", "pins": ["R1.1", "R4.1"], "as": "power"},
+            {"net": "GND", "pins": ["R2.1", "R3.1", "R5.2", "R6.2", "R7.2", "R8.2"], "as": "ground"}
+        ],
+        "wires": [
+            {"net": "BUS_A", "points": ["R1.2", "R2.2", "R3.2"]},
+            {"net": "T_NET", "points": ["R4.2", [550, 700], "R5.1"]},
+            {"net": "T_NET", "points": [[550, 700], [550, 580], "R6.1"]}
+        ]
+    });
+    let drawn = bench.ok("jlceda_apply_schematic", setup)?.said;
+    assert_eq!(drawn["status"], "verified", "{drawn}");
+
+    // Attach two `netport` symbols for PORT_A on R7.1 and R8.1 and confirm the net forms.
+    add_netports(
+        &bench.manifest,
+        &[("R7", "1", "PORT_A"), ("R8", "1", "PORT_A")],
+    )?;
+    let with_ports = bench.ok("jlceda_read_board", json!({}))?.said;
+    assert_eq!(
+        with_ports["snapshot"]["nets"]["PORT_A"],
+        json!(["R7.1", "R8.1"]),
+        "{with_ports}"
+    );
+
+    // Cut R3.2 off the 3-pin wire (partial cut & redraw) and remove R3 (plus its GND netflag),
+    // cut R6.1 off the T-junction, cut R4.1 off its +3V3 netflag, and cut R7.1 off its PORT_A netport.
+    let edit = json!({
+        "remove": ["R3"],
+        "disconnect": ["R6.1", "R4.1", "R7.1"]
+    });
+    let plan = bench.ok("jlceda_plan_schematic", edit.clone())?.said;
+    assert_eq!(plan["drawable"], true, "{plan}");
+    assert_eq!(plan["removes"]["parts"], json!(["R3"]), "{plan}");
+    assert_eq!(plan["removes"]["symbols"], json!(3), "{plan}");
+    let after_edit = bench.ok("jlceda_apply_schematic", edit)?.said;
+    assert_eq!(after_edit["status"], "verified", "{after_edit}");
+
+    let board = bench.ok("jlceda_read_board", json!({}))?.said;
+    let parts = board["snapshot"]["parts"].as_object().context("parts")?;
+    assert!(!parts.contains_key("R3"), "R3 must be removed: {board}");
+    for kept in ["R1", "R2", "R4", "R5", "R6", "R7", "R8"] {
+        assert!(parts.contains_key(kept), "{kept} must stay: {board}");
+    }
+    let nets = &board["snapshot"]["nets"];
+    assert_eq!(nets["BUS_A"], json!(["R1.2", "R2.2"]), "{nets}");
+    assert_eq!(nets["T_NET"], json!(["R4.2", "R5.1"]), "{nets}");
+    assert_eq!(nets["+3V3"], json!(["R1.1"]), "{nets}");
+    assert_eq!(nets["PORT_A"], json!(["R8.1"]), "{nets}");
+    bench.finish()
+}
+
+/// What people draw on the canvas and the plugin does not: a symbol right on a pin, two parts that
+/// touch, a part of two units and a short symbol; and a new wire that ends on one that stays.
+#[test]
+#[ignore = "requires the JLCEDA Pro client and NEXTEDA_EDA_SEED"]
+fn pins_keep_their_nets_when_a_page_drawn_by_hand_is_cut() -> Result<()> {
+    let mut bench = Bench::with("NEXTEDA_EDA_SEED")?;
+    let drawn = by_hand(
+        &bench.manifest,
+        r#"
+const ask = ["C25804", "C2059153"], more = ["C999999901", "C999999902", "C999999903"];
+const found = await eda.lib_Device.getByLcscIds([...ask, ...more]);
+const [resistor, amplifier] = ask.map((id) => found.find((d) => JSON.stringify(d).includes(`"${id}"`)));
+const source = eda.sch_SourcePrimitiveComponent, canvas = eda.sch_PrimitiveComponent;
+const put = async (designator, x, y) => inner(await source.add({ ...identity,
+  libraryUuid: resistor.libraryUuid, name: resistor.name, designator, x, y }));
+const wire = async (line, net) => inner(await eda.sch_SourcePrimitiveWire.add({ ...identity, line, ...(net && { net }) }));
+for (const [name, x, y] of [["R1", 200, 700], ["R2", 300, 700], ["R3", 200, 550], ["R4", 240, 550],
+  ["R5", 200, 400], ["R6", 400, 400], ["R7", 290, 300], ["R8", 600, 700], ["R9", 800, 700],
+  ["R10", 200, 200], ["R11", 800, 550]]) await put(name, x, y);
+const symbol = amplifier.symbol, units = (await eda.lib_Symbol.get(symbol.uuid, symbol.libraryUuid)).subPartNames;
+for (const [i, unit] of units.entries()) {
+  const half = await canvas.create(amplifier, 600 + 200 * i, 250, unit, 0, false, true, true);
+  // Without an ID of its own the editor gives it one, and writes that down, in the next netlist.
+  await half.setState_Designator("U1").setState_UniqueId("gge900").done();
+}
+await pause(1500);
+await canvas.createNetFlag("Ground", "GND", 220, 700, 0, false);
+await eda.sch_PrimitiveWire.create([220, 700, 280, 700]);
+await wire([220, 550, 220, 500], "TOUCH");
+await wire([820, 550, 860, 550], "TOUCH");
+await wire([220, 400, 380, 400], "JOIN");
+await wire([220, 200, 260, 200], "AMP");
+for (const half of await canvas.getAll("part")) {
+  if (half.getState_Designator() !== "U1") continue;
+  const pin = (await half.getAllPins()).find((p) => ["3", "5"].includes(p.getState_PinNumber()));
+  const [x, y] = [pin.getState_X(), pin.getState_Y()];
+  await wire([x, y, x - 30, y], "AMP");
+}
+const short = await canvas.createShortCircuitFlag(700, 700, 0, false);
+await wire([620, 700, 690, 700]);
+await wire([710, 700, 780, 700]);
+return short.getState_ComponentType();
+"#,
+    )?;
+    assert_eq!(drawn, "short_symbol");
+    let nets = |board: Answer| board.said["snapshot"]["nets"].clone();
+    let before = nets(bench.ok("jlceda_read_board", json!({}))?);
+
+    let plan = bench.ok("jlceda_plan_schematic", json!({"disconnect": ["R8.2"]}))?;
+    let problems = plan.said["problems"].to_string();
+    assert!(
+        problems.contains("ends on a short_symbol at (690, 700)"),
+        "{problems}"
+    );
+
+    let edit = json!({
+        "disconnect": ["R2.1"],
+        "remove": ["R4", "U1"],
+        "wires": [{"net": "JOIN", "points": ["R7.2", [340, 300], [340, 400]]}]
+    });
+    let cut = bench.ok("jlceda_apply_schematic", edit)?;
+    assert_eq!(cut.said["status"], "verified", "{}", cut.said);
+    let after = nets(bench.ok("jlceda_read_board", json!({}))?);
+    let mut expected = before;
+    expected["GND"] = json!(["R1.2"]);
+    expected["TOUCH"] = json!(["R11.2", "R3.2"]);
+    expected["JOIN"] = json!(["R5.2", "R6.1", "R7.2"]);
+    expected["AMP"] = json!(["R10.2"]);
+    assert_eq!(after, expected);
+    bench.finish()
+}
+
+/// #375 acceptance: inject Case 5's shared CC resistor fault on Case 1, verify `review-schematic`
+/// catches R061, fix in place via disconnect + add part/nets, and verify R061/R048 clear while
+/// every other part, net, and coordinate stays identical.
+#[test]
+#[ignore = "requires the JLCEDA Pro client, NEXTEDA_EDA_SEED, and node"]
+fn testcase_5_shared_cc_resistor_is_fixed_in_place() -> Result<()> {
+    let (case, _) = case_1()?;
+    let mut bench = Bench::with("NEXTEDA_EDA_SEED")?;
+
+    // Build faulty Case 1 request: drop R2, merge CC2 pins (J1.CC2, D1.D2-) into CC1.
+    let mut faulty = case["request"].clone();
+    let r2 = faulty["parts"]
+        .as_array()
+        .context("parts")?
+        .iter()
+        .find(|p| p["designator"] == "R2")
+        .context("R2")?
+        .clone();
+    faulty["parts"]
+        .as_array_mut()
+        .context("parts")?
+        .retain(|p| p["designator"] != "R2");
+    let nets = faulty["nets"].as_array_mut().context("nets")?;
+    for entry in nets.iter_mut() {
+        if entry["net"] == "GND" {
+            entry["pins"]
+                .as_array_mut()
+                .context("GND pins")?
+                .retain(|p| p != "R2.2");
+        } else if entry["net"] == "CC1" {
+            let pins = entry["pins"].as_array_mut().context("CC1 pins")?;
+            pins.push(json!("J1.CC2"));
+            pins.push(json!("D1.D2-"));
+        }
+    }
+    nets.retain(|entry| entry["net"] != "CC2");
+
+    bench.ok("jlceda_apply_schematic", faulty)?;
+    let before_fix = bench.ok("jlceda_read_board", json!({}))?.said;
+
+    let review_rules = |bench: &mut Bench| -> Result<Vec<String>> {
+        let exported = bench.ok("jlceda_export_schematic", json!({}))?;
+        let folder = exported.file(&exported.said["outputDir"])?;
+        let out = tempfile::tempdir()?;
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .context("repo root")?;
+        let script = repo.join("plugins/review-schematic/scripts/review.mjs");
+        let end = std::process::Command::new("node")
+            .args([
+                script.to_str().context("script path")?,
+                "run",
+                "--netlist",
+                folder.join("board.enet").to_str().context("enet")?,
+                "--bom",
+                folder.join("bom.csv").to_str().context("bom")?,
+                "--drc",
+                folder.join("drc.json").to_str().context("drc")?,
+                "--mode",
+                "standard",
+                "--no-screenshots",
+                "--out",
+                out.path().to_str().context("out")?,
+            ])
+            .output()?;
+        anyhow::ensure!(
+            end.status.success(),
+            "review.mjs failed: {}",
+            String::from_utf8_lossy(&end.stderr)
+        );
+        let lint: Value = serde_json::from_slice(&fs::read(out.path().join("lint.json"))?)?;
+        let rules = lint["findings"]
+            .as_array()
+            .context("findings")?
+            .iter()
+            .filter_map(|f| f["ruleId"].as_str().map(str::to_owned))
+            .collect();
+        Ok(rules)
+    };
+
+    let before_rules = review_rules(&mut bench)?;
+    assert!(
+        before_rules.iter().any(|r| r == "R061"),
+        "expected R061 on shared CC resistor fault: {before_rules:?}"
+    );
+
+    // Fix in place: disconnect J1.CC2 and D1.D2- from CC1, place R2 back, wire CC2 & GND.
+    let fix = json!({
+        "disconnect": ["J1.CC2", "D1.D2-"],
+        "parts": [r2],
+        "nets": [
+            {"net": "CC2", "pins": ["J1.CC2", "R2.1", "D1.D2-"]},
+            {"net": "GND", "pins": ["R2.2"], "as": "ground"}
+        ]
+    });
+    let fixed = bench.ok("jlceda_apply_schematic", fix)?.said;
+    assert_eq!(fixed["status"], "verified", "{fixed}");
+
+    let after_fix = bench.ok("jlceda_read_board", json!({}))?.said;
+    assert_eq!(after_fix["snapshot"]["nets"], case["netlist"]);
+    for (name, old_part) in before_fix["snapshot"]["parts"]
+        .as_object()
+        .context("before parts")?
+    {
+        let new_part = &after_fix["snapshot"]["parts"][name];
+        assert_eq!(new_part["x"], old_part["x"], "{name} x moved");
+        assert_eq!(new_part["y"], old_part["y"], "{name} y moved");
+        assert_eq!(
+            new_part["supplier_part"], old_part["supplier_part"],
+            "{name} part changed"
+        );
+    }
+
+    let after_rules = review_rules(&mut bench)?;
+    assert!(
+        !after_rules.iter().any(|r| r == "R061" || r == "R048"),
+        "CC resistor findings must be gone after fix: {after_rules:?}"
+    );
+    bench.finish()
 }

@@ -9,6 +9,11 @@ fn parse(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
 }
 
+fn library() -> &'static Value {
+    static READ: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| parse(LIBRARY));
+    &READ
+}
+
 fn edit(request: Value) -> SchematicEdit {
     serde_json::from_value(request).unwrap()
 }
@@ -23,7 +28,7 @@ fn empty_page() -> Value {
 }
 
 fn plan_on(state: &Value, request: Value) -> Plan {
-    Plan::new(&edit(request), state, &parse(LIBRARY)).unwrap()
+    Plan::new(&edit(request), state, library()).unwrap()
 }
 
 /// The page as the editor would save `plan`: connected by geometry the way 4.1.128 does it.
@@ -31,8 +36,57 @@ fn plan_on(state: &Value, request: Value) -> Plan {
 /// or that of a symbol at an end.
 fn saved(before: &Value, request: &Value, plan: &Plan) -> Value {
     let mut state = before.clone();
-    let library = parse(LIBRARY);
-    let mut pins: Vec<(String, Point)> = Vec::new();
+    let library = library();
+    let script = plan.script();
+    let removed_parts: BTreeSet<&str> = script["remove"]["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if !removed_parts.is_empty() {
+        let drop_names: Vec<String> = state["snapshot"]["parts"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, p)| {
+                p["id"]
+                    .as_str()
+                    .is_some_and(|id| removed_parts.contains(id))
+                    || p["units"].as_array().is_some_and(|us| {
+                        us.iter().any(|u| {
+                            u["id"]
+                                .as_str()
+                                .is_some_and(|id| removed_parts.contains(id))
+                        })
+                    })
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for name in drop_names {
+            state["snapshot"]["parts"]
+                .as_object_mut()
+                .unwrap()
+                .remove(&name);
+            state["details"].as_object_mut().unwrap().remove(&name);
+        }
+    }
+    for id in script["remove"]["wires"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        state["snapshot"]["wires"]
+            .as_object_mut()
+            .unwrap()
+            .remove(id);
+    }
+    if let Some(syms) = script["remove"]["symbols"].as_object() {
+        for id in syms.keys() {
+            state["symbols"].as_object_mut().unwrap().remove(id);
+        }
+    }
     for part in edit(request.clone()).parts {
         let device = &library["library"][&part.lcsc];
         let mut own = device["pins"].clone();
@@ -41,36 +95,125 @@ fn saved(before: &Value, request: &Value, plan: &Plan) -> Value {
             let (dx, dy) = pose(at, part.rotation, part.mirror);
             pin["x"] = json!(part.x + dx);
             pin["y"] = json!(part.y + dy);
-            let id = format!("{}.{}", part.designator, pin["pinNumber"].as_str().unwrap());
-            pins.push((id, (part.x + dx, part.y + dy)));
         }
-        state["snapshot"]["parts"][&part.designator] =
-            json!({"supplier_part": part.lcsc, "x": part.x, "y": part.y, "pins": own});
+        let mut idx = 0usize;
+        let id = loop {
+            let cand = format!("p_{}_{idx}", part.designator);
+            let used = state["snapshot"]["parts"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|p| p["id"] == cand);
+            if !used {
+                break cand;
+            }
+            idx += 1;
+        };
+        state["snapshot"]["parts"][&part.designator] = json!({
+            "id": id, "supplier_part": part.lcsc, "x": part.x, "y": part.y, "pins": own
+        });
         state["details"][&part.designator] = json!({
             "rotation": part.rotation, "mirror": part.mirror, "properties": {}, "noConnect": [],
         });
     }
-    let script = plan.script();
-    let mut nets = net_table(&state["snapshot"]["nets"]).unwrap();
-    for (i, wire) in script["wires"].as_array().unwrap().iter().enumerate() {
-        let line: Vec<[f64; 4]> = serde_json::from_value(wire["line"].clone()).unwrap();
-        let ends = |at: Point| {
-            line.iter()
-                .any(|l| same((l[0], l[1]), at) || same((l[2], l[3]), at))
-        };
-        let symbol = script["symbols"]
+    let mut w_idx = 0usize;
+    let old_wire_ids: BTreeSet<String> = before["snapshot"]["wires"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    for wire in script["wires"].as_array().unwrap() {
+        let flat: Vec<f64> = wire["line"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|s| ends((s["x"].as_f64().unwrap(), s["y"].as_f64().unwrap())));
-        let name = wire["net"]
-            .as_str()
-            .or_else(|| symbol.and_then(|s| s["net"].as_str()))
+            .flat_map(|seg| seg.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()))
+            .collect();
+        let id = loop {
+            let cand = format!("w_{w_idx}");
+            w_idx += 1;
+            if !old_wire_ids.contains(&cand) && state["snapshot"]["wires"].get(&cand).is_none() {
+                break cand;
+            }
+        };
+        state["snapshot"]["wires"][id] = json!({
+            "line": flat,
+            "net": wire["net"].as_str().unwrap_or_default(),
+        });
+    }
+    let mut s_idx = 0usize;
+    let old_sym_ids: BTreeSet<String> = before["symbols"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    for sym in script["symbols"].as_array().unwrap() {
+        let id = loop {
+            let cand = format!("s_{s_idx}");
+            s_idx += 1;
+            if !old_sym_ids.contains(&cand) && state["symbols"].get(&cand).is_none() {
+                break cand;
+            }
+        };
+        let x = sym["x"].as_f64().unwrap();
+        let y = sym["y"].as_f64().unwrap();
+        state["symbols"][id] = json!({
+            "type": "netflag",
+            "net": sym["net"],
+            "x": x,
+            "y": y,
+            "rotation": sym["rotation"],
+            "pins": [[x, y]],
+        });
+    }
+    let mut pins: Vec<(String, Point)> = Vec::new();
+    for (name, part) in state["snapshot"]["parts"].as_object().unwrap() {
+        for pin in part["pins"].as_array().unwrap() {
+            let at = (pin["x"].as_f64().unwrap(), pin["y"].as_f64().unwrap());
+            pins.push((format!("{name}.{}", pin["pinNumber"].as_str().unwrap()), at));
+        }
+    }
+    let sym_list: Vec<(String, Point)> = state["symbols"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|s| {
+            let net = s["net"].as_str().unwrap_or_default().to_owned();
+            s["pins"].as_array().unwrap().iter().map(move |p| {
+                (
+                    net.clone(),
+                    (p[0].as_f64().unwrap(), p[1].as_f64().unwrap()),
+                )
+            })
+        })
+        .collect();
+    let mut nets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (i, (_, wire)) in state["snapshot"]["wires"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let flat: Vec<f64> = serde_json::from_value(wire["line"].clone()).unwrap();
+        let ends = |at: Point| {
+            flat.chunks_exact(4)
+                .any(|c| same((c[0], c[1]), at) || same((c[2], c[3]), at))
+        };
+        let symbol = sym_list.iter().find(|(_, at)| ends(*at));
+        let wire_net = wire["net"].as_str().filter(|n| !n.is_empty());
+        let name = wire_net
+            .or_else(|| symbol.map(|(n, _)| n.as_str()).filter(|n| !n.is_empty()))
             .map_or(format!("$1N{i}"), str::to_owned);
-        let joined = pins.iter().filter(|(_, at)| ends(*at));
-        nets.entry(name)
-            .or_default()
-            .extend(joined.map(|(id, _)| id.clone()));
+        let joined: Vec<String> = pins
+            .iter()
+            .filter(|(_, at)| ends(*at))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if !joined.is_empty() {
+            nets.entry(name).or_default().extend(joined);
+        }
     }
     state["snapshot"]["nets"] = json!(nets);
     for mark in script["noConnect"].as_array().unwrap() {
@@ -103,7 +246,7 @@ fn testcase_1_is_drawn_as_its_netlist_says() {
     );
     assert_eq!(
         open_ends(&after).unwrap(),
-        json!({"unconnectedPins": [], "singlePinNets": {}})
+        json!({"unconnectedPins": [], "singlePinNets": {}, "danglingWires": []})
     );
 }
 
@@ -493,7 +636,7 @@ fn pins_left_open_are_listed() {
     let state = saved(&blank, &request, &plan_on(&blank, request.clone()));
     assert_eq!(
         open_ends(&state).unwrap(),
-        json!({"unconnectedPins": ["R1.2 (2)", "R2.1 (1)"], "singlePinNets": {"A": ["R1.1"]}})
+        json!({"unconnectedPins": ["R1.2 (2)", "R2.1 (1)"], "singlePinNets": {"A": ["R1.1"]}, "danglingWires": []})
     );
 }
 
@@ -570,4 +713,940 @@ fn an_edit_says_what_parts_and_nets_do_not_show() {
     let plan = plan_on(&units, json!({"properties": {"R1": {"Value": "9k"}}}));
     let done = plan.beside_nets(&units, &units);
     assert_eq!(done.properties[0].before, Some(json!("47k")));
+}
+
+#[test]
+fn removing_a_part_takes_its_exclusive_wires_and_symbols_and_warns_of_single_pin_net() {
+    let initial = json!({
+        "parts": pair(),
+        "nets": [
+            {"net": "CC1", "pins": ["R1.1", "R2.1"]},
+            {"net": "GND", "pins": ["R1.2", "R2.2"], "as": "ground"}
+        ]
+    });
+    let blank = empty_page();
+    let before = saved(&blank, &initial, &plan_on(&blank, initial.clone()));
+    let request = json!({"remove": ["R2"]});
+    let plan = plan_on(&before, request.clone());
+    assert_eq!(plan.problems, Vec::<String>::new());
+    assert_eq!(
+        plan.warning_texts(),
+        vec![
+            "R1.1 is left alone on net CC1",
+            "R1.2 is left alone on net GND"
+        ]
+    );
+    assert!(plan.warnings()[0].for_user.contains("CC1"));
+    assert_eq!(plan.preview()["removes"]["parts"], json!(["R2"]));
+    let after = saved(&before, &request, &plan);
+    assert_eq!(
+        plan.differences(&before, &after).unwrap(),
+        Vec::<String>::new()
+    );
+    assert!(after["snapshot"]["parts"].get("R2").is_none());
+    assert_eq!(
+        after["snapshot"]["parts"]["R1"],
+        before["snapshot"]["parts"]["R1"]
+    );
+    assert_eq!(after["details"]["R1"], before["details"]["R1"]);
+    assert_eq!(
+        open_ends(&after).unwrap(),
+        json!({
+            "unconnectedPins": [],
+            "singlePinNets": {"CC1": ["R1.1"], "GND": ["R1.2"]},
+            "danglingWires": []
+        })
+    );
+}
+
+#[test]
+fn replacing_a_removed_part_on_the_same_net_warns_about_pcb_not_single_pin() {
+    let initial = json!({
+        "parts": pair(),
+        "nets": [{"net": "CC1", "pins": ["R1.1", "R2.1"]}]
+    });
+    let blank = empty_page();
+    let before = saved(&blank, &initial, &plan_on(&blank, initial.clone()));
+    let request = json!({
+        "remove": ["R2"],
+        "parts": [{"designator": "R2", "lcsc": "C23186", "x": 200, "y": 100}],
+        "nets": [{"net": "CC1", "pins": ["R2.1"]}]
+    });
+    let plan = plan_on(&before, request.clone());
+    assert_eq!(plan.problems, Vec::<String>::new());
+    assert_eq!(
+        plan.warning_texts(),
+        vec!["R2 is removed and placed anew: the PCB sees a different part"]
+    );
+    assert!(plan.warnings()[0].for_user.contains("新器件"));
+    let after = saved(&before, &request, &plan);
+    assert_eq!(
+        plan.differences(&before, &after).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        after["snapshot"]["parts"]["R2"]["supplier_part"],
+        json!("C23186")
+    );
+    assert_eq!(after["snapshot"]["nets"]["CC1"], json!(["R1.1", "R2.1"]));
+}
+
+#[test]
+fn disconnecting_one_pin_from_a_t_junction_keeps_the_other_two_joined() {
+    // R1.2=(120,100), R2.1=(180,100), R3 at (150,200) rotated 90 -> R3.1=(150,180) facing down.
+    // The branch to R3.1 has a corner so the walker must follow multi-piece branches to the joint.
+    let initial = json!({
+        "parts": [
+            {"designator": "R1", "lcsc": "C25804", "x": 100, "y": 100},
+            {"designator": "R2", "lcsc": "C25804", "x": 200, "y": 100},
+            {"designator": "R3", "lcsc": "C25804", "x": 150, "y": 200, "rotation": 90}
+        ],
+        "wires": [
+            {"net": "CC1", "points": ["R1.2", [150, 100], "R2.1"]},
+            {"net": "CC1", "points": [[150, 100], [150, 140], [160, 140], [160, 180], "R3.1"]}
+        ]
+    });
+    let blank = empty_page();
+    let before = saved(&blank, &initial, &plan_on(&blank, initial.clone()));
+    // Disconnect R3.1 and connect it to a new net CC2 with a new resistor R4.
+    let request = json!({
+        "disconnect": ["R3.1"],
+        "parts": [{"designator": "R4", "lcsc": "C25804", "x": 300, "y": 200}],
+        "nets": [{"net": "CC2", "pins": ["R3.1", "R4.1"]}]
+    });
+    let plan = plan_on(&before, request.clone());
+    assert_eq!(plan.problems, Vec::<String>::new());
+    assert_eq!(plan.warnings, []);
+    assert_eq!(plan.removal.redrawn.len(), 1);
+    assert_eq!(
+        plan.removal.redrawn[0].0.len(),
+        2,
+        "{:?}",
+        plan.removal.redrawn
+    );
+    let after = saved(&before, &request, &plan);
+    assert_eq!(
+        plan.differences(&before, &after).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(after["snapshot"]["nets"]["CC1"], json!(["R1.2", "R2.1"]));
+    assert_eq!(after["snapshot"]["nets"]["CC2"], json!(["R3.1", "R4.1"]));
+    assert_eq!(
+        after["snapshot"]["parts"]["R1"],
+        before["snapshot"]["parts"]["R1"]
+    );
+    assert_eq!(
+        after["snapshot"]["parts"]["R2"],
+        before["snapshot"]["parts"]["R2"]
+    );
+    assert_eq!(
+        after["snapshot"]["parts"]["R3"],
+        before["snapshot"]["parts"]["R3"]
+    );
+    assert_eq!(open_ends(&after).unwrap()["danglingWires"], json!([]));
+}
+
+#[test]
+fn disconnecting_a_named_two_pin_wire_relabels_the_kept_pin_and_warns() {
+    let initial = json!({
+        "parts": pair(),
+        "wires": [{"net": "CC1", "points": ["R1.2", "R2.1"]}]
+    });
+    let blank = empty_page();
+    let before = saved(&blank, &initial, &plan_on(&blank, initial.clone()));
+    let request = json!({"disconnect": ["R2.1"]});
+    let plan = plan_on(&before, request.clone());
+    assert_eq!(plan.problems, Vec::<String>::new());
+    assert_eq!(
+        plan.warning_texts(),
+        vec!["R1.2 is left alone on net CC1", "R2.1 is left unconnected"]
+    );
+    let after = saved(&before, &request, &plan);
+    assert_eq!(
+        plan.differences(&before, &after).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(after["snapshot"]["nets"], json!({"CC1": ["R1.2"]}));
+    assert_eq!(
+        open_ends(&after).unwrap()["singlePinNets"],
+        json!({"CC1": ["R1.2"]})
+    );
+    assert!(
+        open_ends(&after).unwrap()["unconnectedPins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "R2.1 (1)")
+    );
+}
+
+#[test]
+fn untouched_wire_losing_adjacent_symbol_is_redrawn_named_without_false_short() {
+    // Regression: w1 (unnamed, on R1.2 + dead-end stub) meets w2 (unnamed, R2.1 + VCC symbol).
+    // Cutting R2.1 deletes w2 and the VCC symbol; w1 must be redrawn as VCC rather than
+    // relabelling R1.2 on top of w1 as an unnamed wire (which falsely tripped check_wires).
+    let base = json!({"parts": pair()});
+    let blank = empty_page();
+    let mut before = saved(&blank, &base, &plan_on(&blank, base.clone()));
+    before["snapshot"]["wires"] = json!({
+        "w1": {"line": [120, 100, 150, 100, 150, 100, 150, 130], "net": ""},
+        "w2": {"line": [150, 100, 180, 100, 180, 100, 180, 120], "net": ""}
+    });
+    before["symbols"] = json!({
+        "sym1": {"type": "netflag", "net": "VCC", "x": 180, "y": 120, "rotation": 0, "pins": [[180, 120]]}
+    });
+    before["snapshot"]["nets"] = json!({"VCC": ["R1.2", "R2.1"]});
+
+    let request = json!({"disconnect": ["R2.1"]});
+    let plan = plan_on(&before, request.clone());
+    assert_eq!(plan.problems, Vec::<String>::new());
+    assert!(
+        plan.removal.wires.contains("w1"),
+        "{:?}",
+        plan.removal.wires
+    );
+    assert!(
+        plan.removal.wires.contains("w2"),
+        "{:?}",
+        plan.removal.wires
+    );
+    assert!(plan.removal.symbols.contains_key("sym1"));
+    assert!(
+        plan.removal
+            .redrawn
+            .iter()
+            .any(|(_, net)| net.as_deref() == Some("VCC")),
+        "{:?}",
+        plan.removal.redrawn
+    );
+    let after = saved(&before, &request, &plan);
+    assert_eq!(
+        plan.differences(&before, &after).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(after["snapshot"]["nets"], json!({"VCC": ["R1.2"]}));
+}
+
+#[test]
+fn pins_joined_only_by_an_unnamed_wire_are_not_parted_unasked() {
+    // R1.2=(120,100), R2.2=(120,200) on left; R3.1=(180,150) cut in middle;
+    // R4.1=(240,100), R5.1=(240,200) on right; all joined by one unnamed wire `$1N1`.
+    let parts = json!({
+        "parts": [
+            {"designator": "R1", "lcsc": "C25804", "x": 100, "y": 100},
+            {"designator": "R2", "lcsc": "C25804", "x": 100, "y": 200},
+            {"designator": "R3", "lcsc": "C25804", "x": 200, "y": 150},
+            {"designator": "R4", "lcsc": "C25804", "x": 260, "y": 100},
+            {"designator": "R5", "lcsc": "C25804", "x": 260, "y": 200}
+        ]
+    });
+    let blank = empty_page();
+    let mut before = saved(&blank, &parts, &plan_on(&blank, parts.clone()));
+    before["snapshot"]["wires"] = json!({
+        "w1": {
+            "line": [
+                120, 100, 150, 100,
+                150, 100, 150, 150,
+                120, 200, 150, 200,
+                150, 200, 150, 150,
+                150, 150, 180, 150,
+                180, 150, 210, 150,
+                210, 150, 210, 100,
+                210, 100, 240, 100,
+                210, 150, 210, 200,
+                210, 200, 240, 200
+            ],
+            "net": ""
+        }
+    });
+    before["snapshot"]["nets"] = json!({"$1N1": ["R1.2", "R2.2", "R3.1", "R4.1", "R5.1"]});
+
+    let plan = plan_on(&before, json!({"disconnect": ["R3.1"]}));
+    assert_eq!(plan.problems.len(), 1, "{:?}", plan.problems);
+    assert!(
+        plan.problems[0].contains("[R1.2 R2.2] from [R4.1 R5.1]"),
+        "{:?}",
+        plan.problems
+    );
+    // The part that sits in the middle, instead of its pin.
+    let gone = plan_on(&before, json!({"remove": ["R3"]}));
+    assert!(
+        gone.problems[0].contains("would also part"),
+        "{:?}",
+        gone.problems
+    );
+    // At the end of the wire nobody else is parted.
+    let end = plan_on(&before, json!({"disconnect": ["R1.2"]}));
+    assert_eq!(end.problems, Vec::<String>::new());
+
+    // As the refusal says: name them all, and those that stay get a name.
+    let request = json!({
+        "disconnect": ["R1.2", "R2.2", "R3.1", "R4.1", "R5.1"],
+        "nets": [{"net": "SENSE", "pins": ["R1.2", "R2.2", "R4.1", "R5.1"]}]
+    });
+    let plan = plan_on(&before, request.clone());
+    assert_eq!(plan.problems, Vec::<String>::new());
+    let after = saved(&before, &request, &plan);
+    assert_eq!(
+        plan.differences(&before, &after).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        after["snapshot"]["nets"],
+        json!({"SENSE": ["R1.2", "R2.2", "R4.1", "R5.1"]})
+    );
+}
+
+#[test]
+fn a_pin_in_the_middle_of_a_star_does_not_take_the_others_along() {
+    // Two unnamed wires meet only at the pin that goes.
+    let parts = json!({"parts": [
+        {"designator": "R1", "lcsc": "C25804", "x": 100, "y": 100},
+        {"designator": "R2", "lcsc": "C25804", "x": 200, "y": 100},
+        {"designator": "R3", "lcsc": "C25804", "x": 100, "y": 200}
+    ]});
+    let blank = empty_page();
+    let mut before = saved(&blank, &parts, &plan_on(&blank, parts.clone()));
+    before["snapshot"]["wires"] = json!({"w1": {"line": [
+        120, 100, 180, 100, 180, 100, 180, 200, 180, 200, 120, 200], "net": ""}});
+    before["snapshot"]["nets"] =
+        json!({"$1N1": ["R1.2", "R2.1", "R3.2"], "$2N1": ["U9.1", "U9.2"]});
+    let plan = plan_on(&before, json!({"disconnect": ["R2.1"]}));
+    assert_eq!(plan.problems.len(), 1, "{:?}", plan.problems);
+    assert!(
+        plan.problems[0].contains("[R1.2] from [R3.2]"),
+        "{:?}",
+        plan.problems
+    );
+}
+
+#[test]
+fn a_name_only_a_symbol_can_carry_is_refused_before_anything_is_deleted() {
+    let base = json!({"parts": [
+        {"designator": "R1", "lcsc": "C25804", "x": 100, "y": 100},
+        {"designator": "R2", "lcsc": "C25804", "x": 200, "y": 100}
+    ]});
+    let blank = empty_page();
+    let mut before = saved(&blank, &base, &plan_on(&blank, base.clone()));
+    before["snapshot"]["wires"] = json!({"w1": {"line": [120, 100, 180, 100], "net": ""}});
+    before["symbols"] = json!({
+        "s1": {"type": "netflag", "net": "Vin", "x": 180, "y": 100, "rotation": 0, "pins": [[180, 100]]}
+    });
+    before["snapshot"]["nets"] = json!({"Vin": ["R1.2", "R2.1"]});
+    let plan = plan_on(&before, json!({"disconnect": ["R2.1"]}));
+    assert_eq!(plan.problems.len(), 1, "{:?}", plan.problems);
+    assert!(
+        plan.problems[0].contains("no wire drawn here can carry its name"),
+        "{:?}",
+        plan.problems
+    );
+
+    let request = json!({
+        "disconnect": ["R1.2", "R2.1"],
+        "nets": [{"net": "VIN", "pins": ["R1.2"]}]
+    });
+    let plan = plan_on(&before, request.clone());
+    assert_eq!(plan.problems, Vec::<String>::new());
+    let after = saved(&before, &request, &plan);
+    assert_eq!(after["snapshot"]["nets"], json!({"VIN": ["R1.2"]}));
+}
+
+#[test]
+fn removing_unnamed_two_pin_wire_leaves_kept_pin_unconnected_and_warns() {
+    let base = json!({"parts": pair()});
+    let blank = empty_page();
+    let mut before = saved(&blank, &base, &plan_on(&blank, base.clone()));
+    before["snapshot"]["wires"] = json!({"w1": {"line": [120, 100, 180, 100], "net": ""}});
+    before["snapshot"]["nets"] = json!({"$1N1": ["R1.2", "R2.1"]});
+
+    let request = json!({"remove": ["R2"]});
+    let plan = plan_on(&before, request.clone());
+    assert_eq!(plan.problems, Vec::<String>::new());
+    assert_eq!(plan.warning_texts(), vec!["R1.2 is left unconnected"]);
+    let after = saved(&before, &request, &plan);
+    assert_eq!(
+        plan.differences(&before, &after).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(after["snapshot"]["nets"], json!({}));
+    assert_eq!(after["snapshot"]["wires"], json!({}));
+}
+
+#[test]
+fn dangling_wires_are_detected_and_warned_about() {
+    let base = json!({"parts": pair()});
+    let blank = empty_page();
+    let mut page = saved(&blank, &base, &plan_on(&blank, base.clone()));
+    page["snapshot"]["wires"] = json!({
+        "w_float": {"line": [0, 0, 40, 0], "net": "FLOATING"},
+        "w_stub": {"line": [120, 100, 150, 100], "net": ""},
+        "w_label": {"line": [80, 100, 50, 100], "net": "OK_LBL"},
+        "w_sym": {"line": [180, 100, 180, 120], "net": ""}
+    });
+    page["symbols"] = json!({
+        "s1": {"type": "netflag", "net": "GND", "x": 180, "y": 120, "rotation": 0, "pins": [[180, 120]]}
+    });
+    page["snapshot"]["nets"] = json!({"OK_LBL": ["R1.1"], "GND": ["R2.1"]});
+    let open = open_ends(&page).unwrap();
+    assert_eq!(open["danglingWires"], json!(["(0, 0)", "(150, 100)"]));
+
+    // Cutting a branch off an unnamed T-wire that already had a dead-end stub warns of the stub.
+    let mut tee = saved(&blank, &base, &plan_on(&blank, base.clone()));
+    tee["snapshot"]["wires"] = json!({
+        "w1": {"line": [120, 100, 150, 100, 150, 100, 180, 100, 150, 100, 150, 140], "net": ""}
+    });
+    tee["snapshot"]["nets"] = json!({"$1N1": ["R1.2", "R2.1"]});
+    let plan = plan_on(&tee, json!({"disconnect": ["R2.1"]}));
+    assert_eq!(plan.problems, Vec::<String>::new());
+    assert_eq!(
+        plan.warning_texts(),
+        [
+            "R1.2 is left unconnected",
+            "R2.1 is left unconnected",
+            "dangling wire left at (150, 140)"
+        ]
+    );
+    let after = saved(&tee, &json!({"disconnect": ["R2.1"]}), &plan);
+    assert_eq!(
+        open_ends(&after).unwrap()["danglingWires"],
+        json!(["(150, 140)"])
+    );
+}
+
+#[test]
+fn invalid_removals_and_touching_pins_are_refused() {
+    let base = json!({"parts": pair()});
+    let blank = empty_page();
+    let mut page = saved(&blank, &base, &plan_on(&blank, base.clone()));
+    // Move R2 so R2.1 sits directly on R1.2 at (120, 100) without a wire.
+    for pin in page["snapshot"]["parts"]["R2"]["pins"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if pin["pinNumber"] == "1" {
+            pin["x"] = json!(120.0);
+        }
+    }
+    page["snapshot"]["nets"] = json!({"SHORT": ["R1.2", "R2.1"]});
+    let plan = plan_on(
+        &page,
+        json!({"remove": ["R9"], "disconnect": ["R1.1", "R2.1", "R9.1"]}),
+    );
+    for expected in [
+        "remove: no part R9 on this page",
+        "R1.1 is not connected",
+        "R2.1 touches R1.2 without a wire between them",
+        "no part R9 on this page",
+    ] {
+        assert!(
+            plan.problems.iter().any(|p| p.contains(expected)),
+            "{expected}: {:?}",
+            plan.problems
+        );
+    }
+}
+
+#[test]
+fn removing_a_multi_unit_part_deletes_every_unit_id() {
+    let page = amplifier();
+    let plan = plan_on(&page, json!({"remove": ["U4"]}));
+    assert_eq!(plan.problems, Vec::<String>::new());
+    assert_eq!(plan.script()["remove"]["parts"], json!(["a", "b"]));
+    let after = saved(&page, &json!({"remove": ["U4"]}), &plan);
+    assert_eq!(
+        plan.differences(&page, &after).unwrap(),
+        Vec::<String>::new()
+    );
+    assert!(after["snapshot"]["parts"].get("U4").is_none());
+}
+
+#[test]
+fn untouched_parts_wires_and_symbols_must_not_change_during_removal() {
+    let initial = json!({
+        "parts": [
+            {"designator": "R1", "lcsc": "C25804", "x": 100, "y": 100},
+            {"designator": "R2", "lcsc": "C25804", "x": 200, "y": 100},
+            {"designator": "R3", "lcsc": "C25804", "x": 300, "y": 200}
+        ],
+        "nets": [
+            {"net": "A", "pins": ["R1.1", "R2.1"]},
+            {"net": "GND", "pins": ["R1.2", "R3.2"], "as": "ground"}
+        ]
+    });
+    let blank = empty_page();
+    let before = saved(&blank, &initial, &plan_on(&blank, initial.clone()));
+    let request = json!({"remove": ["R2"]});
+    let plan = plan_on(&before, request.clone());
+    let good = saved(&before, &request, &plan);
+    assert_eq!(
+        plan.differences(&before, &good).unwrap(),
+        Vec::<String>::new()
+    );
+
+    let removed_wire = plan.removal.wires.iter().next().unwrap().clone();
+    let kept_wire = before["snapshot"]["wires"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .find(|id| !plan.removal.wires.contains(*id))
+        .unwrap()
+        .clone();
+    let kept_symbol = before["symbols"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+
+    let mut bad = good.clone();
+    bad["snapshot"]["parts"]["R2"] = before["snapshot"]["parts"]["R2"].clone();
+    assert!(
+        plan.differences(&before, &bad)
+            .unwrap()
+            .iter()
+            .any(|d| d.contains("part R2 is still there"))
+    );
+
+    let mut bad = good.clone();
+    bad["snapshot"]["wires"][&removed_wire] = before["snapshot"]["wires"][&removed_wire].clone();
+    assert!(
+        plan.differences(&before, &bad)
+            .unwrap()
+            .iter()
+            .any(|d| d.contains(&format!("wire {removed_wire} is still there")))
+    );
+
+    let mut bad = good.clone();
+    bad["snapshot"]["wires"][&kept_wire]["line"][0] = json!(999.0);
+    assert!(
+        plan.differences(&before, &bad)
+            .unwrap()
+            .iter()
+            .any(|d| d.contains(&format!("wire {kept_wire} changed")))
+    );
+
+    let mut bad = good.clone();
+    bad["symbols"][&kept_symbol]["x"] = json!(999.0);
+    assert!(
+        plan.differences(&before, &bad)
+            .unwrap()
+            .iter()
+            .any(|d| d.contains(&format!("symbol {kept_symbol} changed")))
+    );
+
+    let mut bad = good.clone();
+    bad["symbols"]["extra_sym"] =
+        json!({"type": "netflag", "net": "GND", "x": 0, "y": 0, "rotation": 0, "pins": [[0, 0]]});
+    assert!(
+        plan.differences(&before, &bad)
+            .unwrap()
+            .iter()
+            .any(|d| d.contains("expected 0 new symbol(s), saved 1"))
+    );
+
+    let mut bad = good.clone();
+    bad["details"]["R3"]["rotation"] = json!(90);
+    assert!(
+        plan.differences(&before, &bad)
+            .unwrap()
+            .iter()
+            .any(|d| d.contains("existing part R3 was turned or relabelled"))
+    );
+}
+
+#[test]
+fn replacing_a_part_treats_its_properties_and_no_connect_as_new() {
+    let blank = empty_page();
+    let initial = json!({
+        "parts": [{"designator": "R1", "lcsc": "C25804", "x": 100, "y": 100}],
+        "nets": [{"net": "SIG", "pins": ["R1.1"]}],
+        "noConnect": ["R1.2"],
+        "properties": {"R1": {"Value": "10k"}},
+    });
+    let before = saved(&blank, &initial, &plan_on(&blank, initial.clone()));
+    let replace = json!({
+        "remove": ["R1"],
+        "parts": [{"designator": "R1", "lcsc": "C23186", "x": 100, "y": 100}],
+        "nets": [{"net": "SIG", "pins": ["R1.1"]}],
+        "noConnect": ["R1.2"],
+        "properties": {"R1": {"Value": "10k"}},
+    });
+    let plan = plan_on(&before, replace.clone());
+    assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+    let after = saved(&before, &replace, &plan);
+    let beside = plan.beside_nets(&before, &after);
+    assert_eq!(beside.properties.len(), 1);
+    assert_eq!(beside.properties[0].before, None);
+    assert_eq!(beside.properties[0].supplier_part, json!("C23186"));
+    assert_eq!(beside.no_connect, ["R1.2"]);
+}
+
+/// Small numbers from a fixed seed, so that a failure shows again.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+/// A page with five parts and up to four wires, on a grid of 5 by 5 points, as the editor keeps
+/// it: wires that touch are one object, and pins and symbols are on a wire where a piece of it
+/// ends. Pieces may cross each other and pins in the middle. A wire has its name from itself, from
+/// its symbols, or has none.
+fn scribble(dice: &mut Dice) -> Value {
+    const SIDE: usize = 5;
+    let at = |v: usize| ((v % SIDE * 100) as f64, (v / SIDE * 100) as f64);
+    let mut page = empty_page();
+    let mut owner = [None; SIDE * SIDE];
+    // Points that a piece passes: whether it is upright. No wire may end there.
+    let mut passed: BTreeMap<usize, bool> = BTreeMap::new();
+    for w in 0..4 {
+        let free = |v: &usize| owner[*v].is_none() && !passed.contains_key(v);
+        let free: Vec<usize> = (0..owner.len()).filter(free).collect();
+        let mut on = vec![free[dice.below(free.len())]];
+        let mut line: Vec<[f64; 4]> = Vec::new();
+        for _ in 0..dice.below(10) {
+            let from = on[dice.below(on.len())];
+            let (upright, length) = (dice.below(2) == 1, 1 + dice.below(2));
+            let (step, along) = if upright {
+                (SIDE, from / SIDE)
+            } else {
+                (1, from % SIDE)
+            };
+            if along + length >= SIDE {
+                continue;
+            }
+            let (middle, to) = (from + step, from + step * length);
+            let taken = |v: usize| owner[v].is_some_and(|o| o != w) || passed.contains_key(&v);
+            let crosses = length == 1
+                || owner[middle].is_none()
+                    && !on.contains(&middle)
+                    && passed.get(&middle) != Some(&upright);
+            let (a, b) = (at(from), at(to));
+            let piece = [a.0, a.1, b.0, b.1];
+            if taken(to) || !crosses || line.contains(&piece) {
+                continue;
+            }
+            if length == 2 {
+                passed.insert(middle, upright);
+            }
+            line.push(piece);
+            on.push(to);
+            for &v in &on {
+                owner[v] = Some(w);
+            }
+        }
+        if line.is_empty() {
+            continue;
+        }
+        let name = ["", "", "A", "B"][dice.below(4)];
+        // A wire drawn by a program does not become one with the wire it ends on, but for the name.
+        let apart = match name {
+            "" => line.len(),
+            _ => 1 + dice.below(line.len()),
+        };
+        for (half, line) in ["", "b"].iter().zip([&line[..apart], &line[apart..]]) {
+            if !line.is_empty() {
+                page["snapshot"]["wires"][format!("w{w}{half}")] =
+                    json!({"line": line.concat(), "net": name});
+            }
+        }
+        if name.is_empty() && dice.below(2) == 0 {
+            let net = ["GND", "VCC", "A"][dice.below(3)];
+            for s in 0..=dice.below(2) {
+                let (x, y) = at(on[dice.below(on.len())]);
+                page["symbols"][format!("s{w}{s}")] = json!({"type": "netflag", "net": net,
+                    "x": x, "y": y, "rotation": 0, "pins": [[x, y]]});
+            }
+        }
+    }
+    for name in ["R1", "R2", "R3", "R4", "R5"] {
+        let mut pin = |number: &str| {
+            let (x, y) = at(dice.below(owner.len()));
+            let side = ["left", "right", "top", "bottom"][dice.below(4)];
+            json!({"pinNumber": number, "pinName": "", "x": x, "y": y, "side": side})
+        };
+        page["snapshot"]["parts"][name] =
+            json!({"id": name, "x": 0, "y": 0, "pins": [pin("1"), pin("2")]});
+        page["details"][name] = json!({"rotation": 0, "mirror": false, "noConnect": []});
+    }
+    // The rules that say what is connected after an edit say it of this page too.
+    let nothing = json!({});
+    saved(&page, &nothing, &plan_on(&page, nothing.clone()))
+}
+
+#[test]
+fn whatever_is_cut_the_other_pins_keep_their_nets() {
+    let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
+    let (mut drawn, mut refused) = (0, 0);
+    for round in 0..3000 {
+        let page = scribble(&mut dice);
+        let before = net_table(&page["snapshot"]["nets"]).unwrap();
+        let (mut remove, mut disconnect) = (Vec::new(), Vec::new());
+        let mut cut: BTreeSet<String> = BTreeSet::new();
+        for name in ["R1", "R2", "R3", "R4", "R5"] {
+            let pin = format!("{name}.1");
+            match dice.below(6) {
+                0 => {
+                    cut.extend([pin, format!("{name}.2")]);
+                    remove.push(name);
+                }
+                1 if before.values().any(|pins| pins.contains(&pin)) => {
+                    cut.insert(pin.clone());
+                    disconnect.push(pin);
+                }
+                _ => {}
+            }
+        }
+        if cut.is_empty() {
+            continue;
+        }
+        let request = json!({"remove": remove, "disconnect": disconnect});
+        let plan = plan_on(&page, request.clone());
+        let told = || {
+            let (parts, wires) = (&page["snapshot"]["parts"], &page["snapshot"]["wires"]);
+            let symbols = &page["symbols"];
+            format!("{round}: {request} on {parts} {wires} {symbols}: {plan:?}")
+        };
+        if !plan.problems.is_empty() {
+            // Only for pins at one point, and for pins that one wire without a name holds.
+            let apart = |problem: &String| {
+                problem.contains("touches")
+                    || problem.contains("runs over")
+                    || problem.contains("would also part")
+            };
+            assert!(plan.problems.iter().all(apart), "{}", told());
+            refused += 1;
+            continue;
+        }
+        drawn += 1;
+        let after = saved(&page, &request, &plan);
+        assert_eq!(
+            plan.differences(&page, &after).unwrap(),
+            Vec::<String>::new(),
+            "{}",
+            told()
+        );
+        let now = net_table(&after["snapshot"]["nets"]).unwrap();
+        let nothing = BTreeSet::new();
+        for (net, pins) in &before {
+            let stay: BTreeSet<String> = pins.difference(&cut).cloned().collect();
+            if !net.starts_with('$') {
+                assert_eq!(now.get(net).unwrap_or(&nothing), &stay, "{}", told());
+            } else if stay.len() > 1 {
+                assert!(now.values().any(|pins| *pins == stay), "{}", told());
+            } else if let Some(alone) = stay.first().filter(|_| pins.len() > 1) {
+                let said = format!("{alone} is left unconnected");
+                assert!(plan.warning_texts().contains(&said.as_str()), "{}", told());
+            }
+        }
+        let wires = wires(&after["snapshot"]).unwrap();
+        let ends: Vec<Point> = wires
+            .iter()
+            .flat_map(|w| &w.pieces)
+            .flat_map(|&(a, b)| [a, b])
+            .collect();
+        for symbol in object(&after["symbols"]).unwrap().values() {
+            let at: Vec<Point> = serde_json::from_value(symbol["pins"].clone()).unwrap();
+            let held = ends.iter().any(|&end| same(end, at[0]));
+            assert!(held, "a symbol hangs on nothing: {}", told());
+        }
+        let dangling = |state: &Value| removal::dangling_wires(state).unwrap().len();
+        assert!(dangling(&after) <= dangling(&page), "{}", told());
+    }
+    assert!(drawn > 3 * refused && refused > 0, "{drawn} {refused}");
+}
+
+/// R1.2 at (120, 100) and R2.1 at (180, 100) with this wire and these symbols on them.
+fn joined(wire: Value, symbols: Value, nets: Value) -> Value {
+    let base = json!({"parts": pair()});
+    let blank = empty_page();
+    let mut page = saved(&blank, &base, &plan_on(&blank, base.clone()));
+    page["snapshot"]["wires"] = json!({ "w1": wire });
+    page["symbols"] = symbols;
+    page["snapshot"]["nets"] = nets;
+    page
+}
+
+/// A symbol right on a pin connects by a wire only, so it holds nothing once that wire is cut.
+#[test]
+fn a_symbol_on_a_pin_that_stays_goes_with_the_wire_and_a_label_takes_its_place() {
+    // The last piece has no length: the editor puts one under a symbol set on a pin.
+    let page = joined(
+        json!({"line": [120, 100, 180, 100, 120, 100, 120, 100], "net": ""}),
+        json!({"s1": {"type": "netflag", "net": "GND", "x": 120, "y": 100, "rotation": 0,
+            "pins": [[120, 100]]}}),
+        json!({"GND": ["R1.2", "R2.1"]}),
+    );
+    let request = json!({"disconnect": ["R2.1"]});
+    let plan = plan_on(&page, request.clone());
+    assert_eq!(plan.problems, Vec::<String>::new());
+    let after = saved(&page, &request, &plan);
+    assert_eq!(after["snapshot"]["nets"], json!({"GND": ["R1.2"]}));
+    assert_eq!(after["symbols"], json!({}));
+    assert_eq!(
+        plan.differences(&page, &after).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_part_can_go_though_its_pin_touches_one_that_stays() {
+    let mut page = joined(
+        json!({"line": [120, 100, 120, 200], "net": "A"}),
+        json!({"s1": {"type": "netport", "net": "A", "x": 120, "y": 200, "rotation": 0,
+            "pins": [[120, 200]]}}),
+        json!({"A": ["R1.2", "R2.1"]}),
+    );
+    for pin in page["snapshot"]["parts"]["R2"]["pins"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if pin["pinNumber"] == "1" {
+            pin["x"] = json!(120);
+        }
+    }
+    let plan = plan_on(&page, json!({"disconnect": ["R2.1"]}));
+    assert!(
+        plan.problems[0].contains("touches R1.2"),
+        "{:?}",
+        plan.problems
+    );
+    let request = json!({"remove": ["R2"]});
+    let plan = plan_on(&page, request.clone());
+    assert_eq!(plan.problems, Vec::<String>::new());
+    let after = saved(&page, &request, &plan);
+    assert_eq!(after["snapshot"]["wires"], page["snapshot"]["wires"]);
+    assert_eq!(after["symbols"], page["symbols"]);
+    assert_eq!(after["snapshot"]["nets"], json!({"A": ["R1.2"]}));
+}
+
+/// A block on the page has many pins and is no part: it must not go with the wire on one of them.
+#[test]
+fn a_wire_to_a_symbol_that_joins_more_is_not_cut() {
+    for kind in ["block_symbol", "short_symbol"] {
+        let page = joined(
+            json!({"line": [180, 100, 150, 100, 150, 100, 150, 150], "net": "A"}),
+            json!({"b1": {"type": kind, "net": "", "x": 150, "y": 180, "rotation": 0,
+                "pins": [[150, 150], [150, 210]]}}),
+            json!({"A": ["R2.1"]}),
+        );
+        let plan = plan_on(&page, json!({"remove": ["R2"]}));
+        assert_eq!(plan.problems.len(), 1, "{:?}", plan.problems);
+        let said = format!("ends on a {kind} at (150, 150)");
+        assert!(plan.problems[0].contains(&said), "{:?}", plan.problems);
+        assert!(plan.removal.symbols.is_empty());
+    }
+    // A wire between two blocks touches no part and leads somewhere all the same.
+    let mut page = empty_page();
+    page["snapshot"]["wires"] = json!({"w1": {"line": [0, 0, 50, 0], "net": ""}});
+    page["symbols"] = json!({"b1": {"type": "block_symbol", "pins": [[0, 0]]},
+        "b2": {"type": "block_symbol", "pins": [[50, 0]]}});
+    assert_eq!(open_ends(&page).unwrap()["danglingWires"], json!([]));
+}
+
+/// A wire whose end is on another is joined to it by the editor, measured on 4.1.128.
+#[test]
+fn a_wire_that_a_new_one_was_joined_to_is_still_there() {
+    let initial = json!({
+        "parts": [
+            {"designator": "R1", "lcsc": "C25804", "x": 100, "y": 100},
+            {"designator": "R2", "lcsc": "C25804", "x": 200, "y": 100},
+            {"designator": "R3", "lcsc": "C25804", "x": 100, "y": 300}
+        ],
+        "nets": [{"net": "B", "pins": ["R3.1", "R3.2"]}],
+        "wires": [{"net": "A", "points": ["R1.2", "R2.1"]}]
+    });
+    let blank = empty_page();
+    let before = saved(&blank, &initial, &plan_on(&blank, initial.clone()));
+    let request = json!({
+        "disconnect": ["R3.2"],
+        "wires": [{"net": "A", "points": ["R3.2", [150, 300], [150, 100]]}]
+    });
+    let plan = plan_on(&before, request.clone());
+    assert_eq!(plan.problems, Vec::<String>::new());
+    let mut after = saved(&before, &request, &plan);
+    let wires = after["snapshot"]["wires"].as_object_mut().unwrap();
+    wires.retain(|_, wire| wire["net"] != "A");
+    let one = json!({"net": "A", "line": [120, 100, 150, 100, 150, 100, 180, 100,
+        120, 300, 150, 300, 150, 300, 150, 100]});
+    wires.insert("joined".to_owned(), one);
+    assert_eq!(
+        plan.differences(&before, &after).unwrap(),
+        Vec::<String>::new()
+    );
+    // Not when a piece of it is missing, or it is on another net.
+    for (at, value) in [("line", json!([120, 100, 150, 100])), ("net", json!("C"))] {
+        let mut bad = after.clone();
+        bad["snapshot"]["wires"]["joined"][at] = value;
+        let found = plan.differences(&before, &bad).unwrap();
+        assert!(found[0].contains("changed, which was not"), "{found:?}");
+    }
+}
+
+#[test]
+fn what_is_on_other_pages_is_said() {
+    let mut page = amplifier();
+    page["snapshot"]["nets"]["SENSE"] = json!(["R7.1", "U4.9"]);
+    let plan = plan_on(&page, json!({"remove": ["U4"]}));
+    let said = "U4 goes from this page only: its pins U4.9 are on another page";
+    assert!(
+        plan.warning_texts().contains(&said),
+        "{:?}",
+        plan.warning_texts()
+    );
+
+    // The wire's own name will not do either, if people gave it one that cannot be drawn.
+    let page = joined(
+        json!({"line": [80, 100, 80, 50, 80, 50, 120, 50, 120, 50, 180, 50, 120, 100, 120, 50, 180, 50, 180, 100],
+            "net": "Vbat"}),
+        json!({}),
+        json!({"Vbat": ["R1.1", "R1.2", "R2.1"]}),
+    );
+    let plan = plan_on(&page, json!({"disconnect": ["R2.1"]}));
+    assert!(
+        plan.problems[0].starts_with("net \"Vbat\" cannot be cut in part"),
+        "{:?}",
+        plan.problems
+    );
+
+    // The advice to give the net a new name here would part the pins over there.
+    let page = joined(
+        json!({"line": [120, 100, 180, 100], "net": ""}),
+        json!({"s1": {"type": "netflag", "net": "Vin", "x": 180, "y": 100, "rotation": 0,
+            "pins": [[180, 100]]}}),
+        json!({"Vin": ["R1.2", "R2.1", "U9.1"]}),
+    );
+    let plan = plan_on(&page, json!({"disconnect": ["R2.1"]}));
+    assert!(
+        plan.problems[0].ends_with("which parts them from U9.1 on other pages"),
+        "{:?}",
+        plan.problems
+    );
+}
+
+#[test]
+fn a_label_that_finds_no_room_says_where_it_comes_from() {
+    let page = joined(
+        json!({"line": [120, 100, 180, 100], "net": "SENSOR_OUT"}),
+        json!({}),
+        json!({"SENSOR_OUT": ["R1.2", "R2.1"]}),
+    );
+    let plan = plan_on(&page, json!({"disconnect": ["R2.1"]}));
+    let why = "a label for R1.2, whose wire is cut: name R1.2 in disconnect and wire it yourself";
+    assert!(
+        plan.problems.iter().all(|p| p.contains(why)),
+        "{:?}",
+        plan.problems
+    );
+    let request = json!({
+        "disconnect": ["R1.2", "R2.1"],
+        "wires": [{"net": "SENSOR_OUT", "points": ["R1.2", [120, 200]]}]
+    });
+    assert_eq!(plan_on(&page, request).problems, Vec::<String>::new());
 }

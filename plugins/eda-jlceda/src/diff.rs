@@ -273,39 +273,72 @@ fn pin_set(val: &Value) -> BTreeSet<String> {
     }
 }
 
+/// Nets without a name, by what they are called after and before. The editor calls such a net after
+/// its wire (`$1N77`), so it has another name once the wire was drawn again; its pins tell.
+fn unnamed_nets<'a>(
+    old: &BTreeMap<&'a str, &Value>,
+    new: &BTreeMap<&'a str, &Value>,
+) -> BTreeMap<&'a str, &'a str> {
+    let of = |nets: &BTreeMap<&'a str, &Value>| -> Vec<(&'a str, BTreeSet<String>)> {
+        let unnamed = nets.iter().filter(|(net, _)| net.starts_with('$'));
+        unnamed.map(|(net, pins)| (*net, pin_set(pins))).collect()
+    };
+    let (old, new) = (of(old), of(new));
+    let mut pairs = Vec::new();
+    for (was, old_pins) in &old {
+        for (is, new_pins) in &new {
+            let shared = old_pins.intersection(new_pins).count();
+            if shared > 0 || old_pins == new_pins {
+                pairs.push((shared, *is, *was));
+            }
+        }
+    }
+    pairs.sort_by_key(|(shared, ..)| std::cmp::Reverse(*shared));
+    let mut names = BTreeMap::new();
+    for (_, is, was) in pairs {
+        if !names.contains_key(is) && !names.values().any(|taken| *taken == was) {
+            names.insert(is, was);
+        }
+    }
+    names
+}
+
 fn diff_net_table(
     before: Option<&Value>,
     after: Option<&Value>,
 ) -> (Vec<String>, Vec<String>, Vec<NetDelta>) {
     let old = object_map(before);
     let new = object_map(after);
+    let unnamed = unnamed_nets(&old, &new);
+    let was_called = |net: &'_ str| match net.starts_with('$') {
+        true => unnamed.get(net).copied(),
+        false => old.get_key_value(net).map(|(net, _)| *net),
+    };
     let mut added = Vec::new();
-    let mut removed = Vec::new();
     let mut modified = Vec::new();
 
     for (net, new_val) in &new {
-        match old.get(net) {
-            None => added.push((*net).to_owned()),
-            Some(old_val) => {
-                let old_pins = pin_set(old_val);
-                let new_pins = pin_set(new_val);
-                let added_pins: Vec<String> = new_pins.difference(&old_pins).cloned().collect();
-                let removed_pins: Vec<String> = old_pins.difference(&new_pins).cloned().collect();
-                if !added_pins.is_empty() || !removed_pins.is_empty() {
-                    modified.push(NetDelta {
-                        net: (*net).to_owned(),
-                        added_pins,
-                        removed_pins,
-                    });
-                }
-            }
+        let Some(was) = was_called(net) else {
+            added.push((*net).to_owned());
+            continue;
+        };
+        let (old_pins, new_pins) = (pin_set(old[was]), pin_set(new_val));
+        let added_pins: Vec<String> = new_pins.difference(&old_pins).cloned().collect();
+        let removed_pins: Vec<String> = old_pins.difference(&new_pins).cloned().collect();
+        if !added_pins.is_empty() || !removed_pins.is_empty() {
+            modified.push(NetDelta {
+                net: was.to_owned(),
+                added_pins,
+                removed_pins,
+            });
         }
     }
-    for net in old.keys() {
-        if !new.contains_key(net) {
-            removed.push((*net).to_owned());
-        }
-    }
+    let still = |net: &str| match net.starts_with('$') {
+        true => unnamed.values().any(|was| *was == net),
+        false => new.contains_key(net),
+    };
+    let removed = old.keys().filter(|net| !still(net));
+    let removed = removed.map(|net| (*net).to_owned()).collect();
     (added, removed, modified)
 }
 
@@ -493,5 +526,24 @@ mod tests {
 
         // Empty snapshots produce empty diff.
         assert!(compute_semantic_diff(&json!({}), &json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_net_without_a_name_is_followed_by_its_pins() {
+        let before = json!({"nets": {"$1N77": ["R1.2", "R2.1", "U1.3"], "$1N78": ["R5.1", "R6.1"],
+            "$1N79": ["R7.1", "R8.1"], "A": ["R9.1"]}});
+        // The first wire lost R2.1 and was drawn again, the second only has the number that was
+        // free, the third is gone and another took its name.
+        let after = json!({"nets": {"$1N90": ["R1.2", "U1.3"], "$1N77": ["R5.1", "R6.1"],
+            "$1N79": ["R3.1", "R4.1"], "A": ["R9.1"]}});
+        let diff = compute_semantic_diff(&before, &after);
+        let cut = NetDelta {
+            net: "$1N77".to_owned(),
+            added_pins: Vec::new(),
+            removed_pins: vec!["R2.1".to_owned()],
+        };
+        assert_eq!(diff.schematic_nets_modified, [cut]);
+        assert_eq!(diff.schematic_nets_added, ["$1N79"]);
+        assert_eq!(diff.schematic_nets_removed, ["$1N79"]);
     }
 }
