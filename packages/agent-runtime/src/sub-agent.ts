@@ -289,7 +289,7 @@ async function work(options: SubAgentRunOptions, depth: number, clock: RunClock)
     },
   ];
 
-  const maxTurns = options.profile.maxTurns;
+  const maxTurns = options.profile.maxTurns ?? Number.POSITIVE_INFINITY;
   const retries = options.retries ?? { ...DEFAULT_RETRY_POLICY, used: 0 };
   const rawDoomThreshold = options.doomLoopThreshold ?? DEFAULT_DOOM_LOOP_THRESHOLD;
   const doomThreshold = Math.max(

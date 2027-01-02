@@ -114,11 +114,11 @@ describe("step limit", () => {
   it("hands back what a subagent found so far, marked partial", async () => {
     const reviewer = BUILTIN_AGENT_PROFILES.find((p) => p.name === "reviewer");
     if (!reviewer) throw new Error("no reviewer");
-    const run = async (steps: number, maxTurns: number, say: string) => {
+    const run = async (steps: number, maxTurns: number | undefined, say: string) => {
       const seen: ModelTurnInput[] = [];
       const events: AgentEvent[] = [];
       const reply = await runSubAgent({
-        profile: { ...reviewer, model: "inherit", maxTurns },
+        profile: { ...reviewer, model: "inherit", ...(maxTurns ? { maxTurns } : {}) },
         brief: "review",
         target,
         transport: worker(steps, seen, say),
@@ -135,7 +135,7 @@ describe("step limit", () => {
     );
     expect(cut.seen.map((i) => lastText(i).includes("[step limit]"))).toEqual([false, false, true]);
     expect((await run(9, 2, "")).text).toContain("It had not written anything yet.");
-    // Enough for a review packet by packet, which 8 steps was not.
-    expect((await run(30, reviewer.maxTurns, "")).text).toBe("done");
+    // Without a number of its own there is no limit on the steps: its time limit holds it.
+    expect((await run(300, undefined, "")).text).toBe("done");
   });
 });

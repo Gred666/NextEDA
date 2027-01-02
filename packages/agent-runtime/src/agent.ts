@@ -72,7 +72,12 @@ import {
   withoutContractUpdates,
 } from "./pinned-contract.js";
 import type { PolicyEngine } from "./policy.js";
-import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } from "./profiles.js";
+import {
+  type AgentProfile,
+  type AgentProfileRegistry,
+  BUILTIN_AGENT_PROFILES,
+  LEAD_MAX_STEPS,
+} from "./profiles.js";
 import { createRedactor, hiddenValueRefusal, type Redactor, secretValues } from "./redact.js";
 import {
   type ListedEvidence,
@@ -284,7 +289,7 @@ export class LeadEngineerAgent {
     this.profile = options.profile ?? (BUILTIN_AGENT_PROFILES[0] as AgentProfile);
     this.profiles = options.profiles;
     this.skillsMarkdown = options.skillsMarkdown ?? "";
-    this.maxStepsPerTurn = options.maxStepsPerTurn ?? this.profile.maxTurns;
+    this.maxStepsPerTurn = options.maxStepsPerTurn ?? this.profile.maxTurns ?? LEAD_MAX_STEPS;
     this.maxSubagentDepth = options.maxSubagentDepth ?? 1;
     const concurrent = options.maxConcurrentSubagents ?? 4;
     this.maxConcurrentSubagents = Number.isFinite(concurrent) ? Math.max(1, Math.floor(concurrent)) : 4;
