@@ -123,7 +123,8 @@ describe("PolicyEngine and local project command execution", () => {
       expect(timedOut.timedOut).toBe(true);
       expect(Date.now() - started).toBeLessThan(4000);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      // The killed command may hold its folder a moment longer.
+      rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     }
   });
 
