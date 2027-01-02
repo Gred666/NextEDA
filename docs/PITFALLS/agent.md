@@ -188,6 +188,12 @@ Windows 上不再为「删改普通文件」弹卡时，`Set-Content board.eprj3
 
 守它的测试：`packages/agent-runtime/tests/turn-ledger.test.ts` 的 `stopped by the user before the first reply: what they said is kept`
 
+## 从别人手里取走的东西，当场就要存（2027-01-02）
+
+助手干活时用户说的话，运行时一取走，界面那边就没有了。原来等对它的回答回来再存，应用这时被关掉，话和图就没了；整理对话的快照里又有同一句，重开显示两遍。做法：取走当场写一条会话记录；读快照时，已经有自己那条记录的不再算。开头那句不一样，它失败时会退回给用户，见上一条。
+
+守它的测试：`packages/agent-runtime/tests/said-meanwhile.test.ts` 的 `is in the conversation when the application closes before the reply, with its pictures and pastes`；`packages/agent-runtime/tests/transcript.test.ts` 的 `takes from a snapshot only what has no record of its own`
+
 ## 流正常结束，不等于回复说完了（2026-12-26）
 
 OpenAI SDK 遇到 `[DONE]` 或连接提前断开都只是让迭代结束，分不出来；Gemini SDK 同样。做法：没有结束原因又没看到 `[DONE]` 就报错（`client.ts` 的 `watchForDone`）。另外，Anthropic SDK 会拒发预计超过 10 分钟的非流式请求（`max_tokens` 超过 21333）：不流式的路径（子 Agent）默认值压在这个数以内，用户自己设得更大就改走流式。

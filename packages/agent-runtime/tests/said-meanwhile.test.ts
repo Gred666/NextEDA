@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -43,11 +43,15 @@ const place = (inputTokens = 100): AssistantMessage => ({
 
 type Reply = AssistantMessage | Error | (() => AssistantMessage | Error);
 
-/** `during`: what the user says while that tool call (from 1) runs. */
+/** `during`: what the user says while that tool call (from 1) runs. `fails`: every call does. */
 function lead(
   root: string,
   replies: Reply[],
-  { during = {}, ...extra }: { during?: Record<number, UserSaid[]> } & Partial<LeadAgentOptions> = {},
+  {
+    during = {},
+    fails = false,
+    ...extra
+  }: { during?: Record<number, UserSaid[]>; fails?: boolean } & Partial<LeadAgentOptions> = {},
 ) {
   const seen: ModelTurnInput[] = [];
   const events: AgentEvent[] = [];
@@ -57,7 +61,7 @@ function lead(
     listTools: async () => [{ name: "place", description: "place", input_schema: { type: "object" } }],
     callTool: async () => {
       waiting.push(...(during[++calls] ?? []));
-      return { isError: false, text: "placed" };
+      return fails ? { isError: true, text: "no such part" } : { isError: false, text: "placed" };
     },
     listResources: async () => [],
     readResource: async () => "",
@@ -150,6 +154,17 @@ describe("what the user says while the lead works", () => {
     await expect(stopped.turn("放", stop.signal)).rejects.toThrow();
     expect(stopped.waiting).toEqual([{ text: "改用 0603" }]);
 
+    const late = new AbortController();
+    const done = lead(project(), [
+      () => {
+        late.abort();
+        return say("放好了。");
+      },
+    ]);
+    done.waiting.push({ text: "改用 0603" });
+    await done.turn("放", late.signal);
+    expect(done.waiting).toEqual([{ text: "改用 0603" }]);
+
     const full = lead(
       project(),
       [
@@ -166,16 +181,17 @@ describe("what the user says while the lead works", () => {
 
   it("is kept when the request with it fails, and the next turn carries on after it", async () => {
     const root = project();
-    const first = lead(root, [place(), new Error("boom"), say("好，0603。")], {
+    const first = lead(root, [place(), new Error("boom"), new Error("again"), say("好，0603。")], {
       during: { 1: [{ text: "改用 0603" }] },
     });
     await expect(first.turn("放")).rejects.toThrow("boom");
-    expect(readTurns(root, "s")).toMatchObject([{ reason: "failed", answered: true, said: "改用 0603" }]);
+    expect(readTurns(root, "s")).toMatchObject([{ reason: "failed", answered: true }]);
     expect(reopened(root).said).toEqual([you("放"), you("改用 0603")]);
 
+    await expect(first.turn("还在吗")).rejects.toThrow("again");
     await first.turn("继续");
-    // The two sides still take turns.
-    expect(shape(first.seen[2])).toEqual([
+    // The two sides still take turns, and a message whose first request failed was never sent.
+    expect(shape(first.seen[3])).toEqual([
       "user:放",
       "assistant:tool_call",
       "user:tool_result+改用 0603+继续",
@@ -185,17 +201,33 @@ describe("what the user says while the lead works", () => {
     expect(again.said).toEqual(spoken(first.agent));
   });
 
-  it("is named by the record of a turn the application was closed in", async () => {
+  it("is in the conversation when the application closes before the reply, with its pictures and pastes", async () => {
     const root = project();
-    const { turn } = lead(root, [place(), () => new Error("x")], { during: { 1: [{ text: "改用 0603" }] } });
-    await expect(turn("放")).rejects.toThrow();
-    const file = path.join(root, ".nexteda", "turns", "s.jsonl");
-    const lines = readFileSync(file, "utf8").trim().split("\n");
-    expect(lines.map((l) => JSON.parse(l).kind)).toEqual(["turn_start", "step", "tool", "said", "turn_end"]);
-    writeFileSync(file, `${lines.slice(0, -1).join("\n")}\n`);
-    expect(readTurns(root, "s")).toMatchObject([
-      { reason: "application_closed", answered: false, said: "改用 0603" },
-    ]);
+    const image = { type: "image" as const, media_type: "image/png", data: "iVBORw0KGgo=" };
+    const netlist = "C1 100nF\n".repeat(4_000);
+    const during = {
+      1: [
+        { text: "照这张图", images: [image] },
+        { text: "和这份网表", pastes: [netlist] },
+      ],
+    };
+    let closed: ReturnType<typeof reopened> | undefined;
+    const { seen, turn } = lead(
+      root,
+      [
+        place(),
+        () => {
+          closed = reopened(root);
+          return say("好。");
+        },
+      ],
+      { during },
+    );
+    await turn("放");
+
+    expect(shape(seen[1])?.at(-1)).toMatch(/^user:tool_result\+image\+照这张图\+和这份网表\+\[pasted_text\]/);
+    expect(closed?.history).toEqual(seen[1]?.history);
+    expect(closed?.said.map((e) => "text" in e && e.text)).toEqual(["放", "照这张图", "和这份网表"]);
   });
 
   it("is there once after a fold, and takes the place of a reminder", async () => {
@@ -226,15 +258,98 @@ describe("what the user says while the lead works", () => {
     expect(reopened(root).said).toEqual(said);
   });
 
+  it("may be a picture alone, with no empty text beside it", async () => {
+    const image = { type: "image" as const, media_type: "image/png", data: "iVBORw0KGgo=" };
+    const during = { 1: [{ text: "", images: [image] }] };
+    const { seen, turn } = lead(project(), [place(), say("好。")], { during });
+    await turn("放");
+    // Anthropic refuses empty text, and this message goes out again with every later request.
+    expect(seen[1]?.history.at(-1)?.blocks.slice(1)).toEqual([image]);
+  });
+
+  it("reads back as said, each once, when its step or the next turn folds", async () => {
+    const root = project();
+    const compaction = { highWaterTokens: 2_000, lowWaterTokens: 300, keepRecentMessages: 2 };
+    const during = { 1: [{ text: "改用 0603" }, { text: "留测试点" }], 2: [{ text: "R3 也要" }] };
+    const { agent, events, turn } = lead(
+      root,
+      [place(5_000), say("好。"), place(), new Error("boom"), place(5_000), say("好了。")],
+      { during, compaction },
+    );
+    await turn("放");
+    await expect(turn("再放")).rejects.toThrow("boom");
+    // Long enough to fold in the same message as what the failed request had.
+    await turn(`继续 ${"x".repeat(6_000)}`);
+
+    expect(events.filter((e) => e.type === "context_compacted").length).toBeGreaterThan(1);
+    const said = spoken(agent);
+    expect(said.flatMap((e) => ("text" in e && e.role === "user" ? [e.text.slice(0, 5)] : []))).toEqual([
+      "放",
+      "改用 06",
+      "留测试点",
+      "再放",
+      "R3 也要",
+      "继续 xx",
+    ]);
+    const again = reopened(root);
+    expect(again.said).toEqual(said);
+    expect(again.history).toEqual(agent.getHistory());
+  });
+
+  it("keeps a turn going that would stop at the same call failing again", async () => {
+    const during = { 3: [{ text: "这个料没有，换一个" }] };
+    const { seen, events, waiting, turn } = lead(
+      project(),
+      [place(), place(), place(), place(), say("换好了。")],
+      { during, fails: true },
+    );
+    const reply = await turn("放");
+
+    expect(reply.blocks).toEqual([{ type: "text", text: "换好了。" }]);
+    expect(shape(seen[3])?.at(-1)).toBe("user:tool_result+这个料没有，换一个");
+    expect(events.filter((e) => e.type === "doom_loop_tripped")).toEqual([]);
+    expect(waiting).toEqual([]);
+  });
+
+  it("goes before a reminder that is still to be sent", async () => {
+    const root = project();
+    const { agent, seen, waiting, turn } = lead(
+      root,
+      [say("原理图读完了，接下来我去跑 DRC。"), say("好，先不跑。")],
+      { onEvent: (e) => e.type === "unfinished_nudge" && waiting.push({ text: "先别跑" }) },
+    );
+    await turn("看看");
+    expect(shape(seen[1])?.at(-1)).toBe("user:先别跑");
+    expect(reopened(root).history).toEqual(agent.getHistory());
+  });
+
+  it("is still shown when the session file cannot be written", async () => {
+    const root = project();
+    const store = new JsonlSessionStore(root, "s");
+    const append = store.appendMessage.bind(store);
+    store.appendMessage = (message) => {
+      if (JSON.stringify(message).includes("0603")) throw new Error("disk full");
+      append(message);
+    };
+    const during = { 1: [{ text: "改用 0603" }, { text: "留测试点" }] };
+    const { agent, turn } = lead(root, [place()], { during, sessionStore: store });
+    await expect(turn("放")).rejects.toThrow("disk full");
+    expect(spoken(agent)).toEqual([you("放"), you("改用 0603"), you("留测试点")]);
+  });
+
   it("hides keys and files long pastes like the first message", async () => {
     const root = project();
     const key = "sk-ant-e2e-secret-0123456789";
-    const during = { 1: [{ text: `密钥是 ${key}`, pastes: ["C1 100nF\n".repeat(500)] }] };
+    const during = { 1: [{ text: `密钥是 ${key}`, pastes: [`${key}\n${"C1 100nF\n".repeat(4_000)}`] }] };
     const { seen, turn } = lead(root, [place(), say("好。")], { during });
     await turn("放");
     const text = JSON.stringify(seen[1]?.history);
     expect(text).toContain("密钥是");
+    expect(text).toMatch(/, saved as s\/paste/);
     expect(text).not.toContain(key);
-    expect(readFileSync(path.join(root, ".nexteda", "turns", "s.jsonl"), "utf8")).not.toContain(key);
+    const files = readdirSync(path.join(root, ".nexteda"), { recursive: true, withFileTypes: true });
+    for (const f of files.filter((f) => f.isFile())) {
+      expect(readFileSync(path.join(f.parentPath, f.name), "utf8"), f.name).not.toContain(key);
+    }
   });
 });
