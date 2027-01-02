@@ -1,0 +1,42 @@
+{
+  "stackupId": "JLC06161H-3313",
+  "layerCount": 6,
+  "planes": [
+    {
+      "layer": "L2",
+      "net": "GND",
+      "rect": { "minX": 0, "minY": 0, "maxX": 60, "maxY": 40 },
+      "voids": []
+    },
+    {
+      "layer": "L4",
+      "net": "VDD_3V3",
+      "rect": { "minX": 0, "minY": 0, "maxX": 60, "maxY": 40 },
+      "voids": []
+    },
+    {
+      "layer": "L5",
+      "net": "GND",
+      "rect": { "minX": 0, "minY": 0, "maxX": 60, "maxY": 40 },
+      "voids": []
+    }
+  ],
+  "traces": [
+    { "net": "USB_HS_DP", "layer": "L1", "x1Mm": 5, "y1Mm": 16, "x2Mm": 32, "y2Mm": 16, "widthMm": 0.09 },
+    { "net": "USB_HS_DM", "layer": "L1", "x1Mm": 5, "y1Mm": 16.217, "x2Mm": 32, "y2Mm": 16.217, "widthMm": 0.09 },
+    { "net": "USB_HS_DP", "layer": "L6", "x1Mm": 32, "y1Mm": 16, "x2Mm": 48, "y2Mm": 16, "widthMm": 0.09 },
+    { "net": "USB_HS_DM", "layer": "L6", "x1Mm": 32, "y1Mm": 16.217, "x2Mm": 48, "y2Mm": 16.217, "widthMm": 0.09 },
+    { "net": "SYS_CHIP_PU", "layer": "L3", "x1Mm": 12, "y1Mm": 28, "x2Mm": 44, "y2Mm": 28, "widthMm": 0.15 }
+  ],
+  "vias": [
+    { "net": "USB_HS_DP", "xMm": 32, "yMm": 16, "outerDiameterMm": 0.45 },
+    { "net": "USB_HS_DM", "xMm": 32, "yMm": 16.217, "outerDiameterMm": 0.45 },
+    { "net": "GND", "xMm": 32.8, "yMm": 15.2, "outerDiameterMm": 0.45 },
+    { "net": "GND", "xMm": 32.8, "yMm": 17.017, "outerDiameterMm": 0.45 }
+  ],
+  "pads": [
+    { "ref": "J1_USBC", "layer": "L1", "xMm": 5, "yMm": 16, "radiusMm": 0.4 },
+    { "ref": "U1_ESP32P4", "layer": "L6", "xMm": 48, "yMm": 16, "radiusMm": 0.4 },
+    { "ref": "U2_DCDC", "layer": "L1", "xMm": 14, "yMm": 32, "radiusMm": 0.6 }
+  ]
+}
