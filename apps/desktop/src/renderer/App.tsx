@@ -17,6 +17,7 @@ import { Icon } from "./icon/Icon";
 import { Mark } from "./Mark";
 import { ProjectDialogs, ProjectNotices } from "./project/ProjectDialogs";
 import { ProjectButton, ProjectMenu, showPlugins } from "./project/ProjectMenu";
+import { RoleProblems } from "./project/RoleProblems";
 import { useProject } from "./project/useProject";
 import { useProjectActions } from "./project/useProjectActions";
 import { SettingsDialog } from "./settings/SettingsDialog";
@@ -192,7 +193,12 @@ export function App() {
           model={lead?.model ?? null}
           onOpenSettings={() => setSettingsOpen(true)}
           guide={<Guide steps={steps} onAction={onGuideAction} all={home} />}
-          notices={<ProjectNotices error={projectState.error} actions={actions} />}
+          notices={
+            <>
+              <ProjectNotices error={projectState.error} actions={actions} />
+              <RoleProblems problems={chat.state.roleProblems} />
+            </>
+          }
           home={
             home
               ? {

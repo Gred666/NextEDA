@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ServerMessage } from "../../shared/agent-protocol";
+import type { ServerMessage, TurnSignal } from "../../shared/agent-protocol";
 import { chatStatus } from "../home/recent-text";
 import { type ChatAction, type ChatState, canSend, chatReducer, initialChatState } from "./chat-state";
 
@@ -17,14 +17,133 @@ const end = (turnId: string, outcome: "done" | "aborted" | "failed", message?: s
 });
 
 describe("chatReducer", () => {
-  it("界面还没用到的消息（运行时信号）不改动状态", () => {
+  const signal = (s: TurnSignal): ChatAction => ({
+    type: "server",
+    messages: [{ type: "turn/signal", turnId: "t1", signal: s }],
+  });
+  const ref = { provider: "p", model: "m-1" };
+  const lines = (s: ChatState) =>
+    s.items
+      .flatMap((i) => (i.kind === "agent" ? i.parts : []))
+      .flatMap((p) => (p.type === "notice" ? p.text : []));
+
+  it("和这场对话无关的信号不改动状态", () => {
     const before = run([ready, { type: "send", turnId: "t1", text: "你好" }]);
-    const signal = { kind: "subagent_started", name: "reviewer", depth: 1 } as const;
-    const after = run(
-      [{ type: "server", messages: [{ type: "turn/signal", turnId: "t1", signal }] }],
-      before,
+    for (const s of [
+      { kind: "context_compacted", role: "reviewer", beforeTokens: 9, afterTokens: 3 },
+      { kind: "context_window_lowered", role: "reviewer", ...ref, windowTokens: 32_000 },
+      { kind: "optional_fields_dropped", role: "lead", ...ref, fields: ["prompt_cache_key"] },
+    ] satisfies TurnSignal[])
+      expect(run([signal(s)], before)).toBe(before);
+  });
+
+  it("模型没看到图、没用上思考强度、读得比以为的少：写一行说清楚", () => {
+    const s = run([
+      ready,
+      { type: "send", turnId: "t1", text: "看看图" },
+      signal({ kind: "images_withheld", role: "lead", ...ref, count: 1 }),
+      signal({ kind: "images_withheld", role: "reviewer", ...ref, count: 1 }),
+      signal({ kind: "optional_fields_dropped", role: "lead", ...ref, fields: ["reasoning_effort"] }),
+      signal({ kind: "context_window_lowered", role: "lead", ...ref, windowTokens: 32_768 }),
+    ]);
+    expect(lines(s)).toEqual([
+      "「m-1」看不了图，有 1 张图没发给它。要它看图，在设置里换一个能看图的模型。",
+      "子助手用的「m-1」看不了图，有 1 张图没发给它。要它看图，在设置里换一个能看图的模型。",
+      "「m-1」的服务退回了带附加设置的请求，去掉后才收下。思考强度没有发给它，它按默认档回答。",
+      "「m-1」一次最多读约 32K token，比原来以为的少。已按这个数来，更早的对话会早一点整理成要点。",
+    ]);
+  });
+
+  it("同样几张图每次请求都会再报，只写一次，下一轮也不再写；图多了才再写", () => {
+    const images = (count: number) => signal({ kind: "images_withheld", role: "lead", ...ref, count });
+    const one = run([ready, { type: "send", turnId: "t1", text: "看看图" }, images(1)]);
+    expect(run([images(1)], one)).toBe(one);
+    expect(lines(run([images(2)], one))).toHaveLength(2);
+    const next = run([end("t1", "done"), { type: "send", turnId: "t2", text: "再看看" }], one);
+    const again = run(
+      [
+        {
+          type: "server",
+          messages: [
+            {
+              type: "turn/signal",
+              turnId: "t2",
+              signal: { kind: "images_withheld", role: "lead", ...ref, count: 1 },
+            },
+          ],
+        },
+      ],
+      next,
     );
-    expect(after).toEqual(before);
+    expect(again).toBe(next);
+  });
+
+  const images = (turnId: string, role: string, count: number): ChatAction => ({
+    type: "server",
+    messages: [{ type: "turn/signal", turnId, signal: { kind: "images_withheld", role, ...ref, count } }],
+  });
+  const ask = (turnId: string): ChatAction => ({ type: "send", turnId, text: "看看图" });
+
+  it("换了助手进程，同样的张数是另外的图，照样写", () => {
+    // 只读项目：对话留在界面上，新的助手不记得
+    const one = run([ready, ask("t1"), images("t1", "lead", 1), end("t1", "done")]);
+    const restarted = run([{ type: "worker", state: { phase: "starting" } }, ready], one);
+    expect(lines(run([ask("t2"), images("t2", "lead", 1)], restarted))).toHaveLength(2);
+  });
+
+  it("整理掉旧图以后，新来的图照样写，张数不比原来多也写", () => {
+    const folded: TurnSignal = {
+      kind: "context_compacted",
+      role: "lead",
+      beforeTokens: 9,
+      afterTokens: 3,
+    };
+    const one = run([ready, ask("t1"), images("t1", "lead", 1), signal(folded), images("t1", "lead", 1)]);
+    expect(lines(one).filter((l) => l.includes("看不了图"))).toHaveLength(2);
+  });
+
+  it("子助手每次派出去看的是自己的图：下一轮照样写", () => {
+    const one = run([ready, ask("t1"), images("t1", "reviewer", 1), images("t1", "reviewer", 1)]);
+    expect(lines(one)).toHaveLength(1);
+    const next = run([end("t1", "done"), ask("t2"), images("t2", "reviewer", 1)], one);
+    expect(lines(next)).toHaveLength(2);
+  });
+
+  it("网关退回请求时附加项是一起去掉的：不说它只是不收思考强度", () => {
+    for (const field of ["reasoning_effort", "enable_thinking"]) {
+      const s = run([
+        ready,
+        ask("t1"),
+        signal({ kind: "optional_fields_dropped", role: "lead", ...ref, fields: [field] }),
+      ]);
+      expect(lines(s)).toEqual([
+        "「m-1」的服务退回了带附加设置的请求，去掉后才收下。思考强度没有发给它，它按默认档回答。",
+      ]);
+    }
+  });
+
+  it("别的事每次发生都写一行", () => {
+    const nudge = signal({ kind: "unfinished_nudge", role: "lead" });
+    expect(lines(run([ready, { type: "send", turnId: "t1", text: "检查" }, nudge, nudge]))).toHaveLength(2);
+  });
+
+  it("角色文件的问题跟着助手进程走：新的进程读过才算", () => {
+    const problem = {
+      file: "a.md",
+      source: "user",
+      name: "a",
+      message: "少了 description",
+      loaded: false,
+    } as const;
+    const s = run([
+      ready,
+      {
+        type: "server",
+        messages: [{ type: "roles", roles: [], problems: [problem], projectRolesOff: false }],
+      },
+    ]);
+    expect(s.roleProblems).toEqual([problem]);
+    expect(run([{ type: "worker", state: { phase: "starting" } }], s).roleProblems).toEqual([]);
   });
 
   it("一轮：发送、流式文字拼成一段、工具另起一条、结束", () => {
