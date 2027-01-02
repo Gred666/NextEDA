@@ -1,5 +1,15 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  type Dirent,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import type { ToolSpec } from "./models/types.js";
 
@@ -102,6 +112,7 @@ export class ToolOutputGate {
       this.outputsRoot = options.readonlyCacheDir
         ? inCache(options.projectRoot, options.readonlyCacheDir, "tool-outputs")
         : null;
+      if (this.outputsRoot) dropOldSessions(this.outputsRoot, this.sessionId);
     } else {
       this.outputsRoot = path.join(options.projectRoot, ".nexteda", "tool-outputs");
     }
@@ -175,17 +186,33 @@ export class ToolOutputGate {
         return fail(`Refusing to read non-regular file for tool output ${id}.`);
       }
       content = readFileSync(filePath, "utf8");
+      // Reading counts as use: `dropOldSessions` in another window goes by the folder's time.
+      if (this.untrustedReadonly) touch(path.dirname(filePath));
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
         return fail(`Tool output ${id} no longer exists.`);
       }
-      return fail(`Could not read tool output ${id}: ${err instanceof Error ? err.message : String(err)}`);
+      // The code only: the message would name the folder.
+      return fail(
+        `Could not read tool output ${id}: ${(err as NodeJS.ErrnoException)?.code ?? "unknown error"}`,
+      );
     }
 
     return readPart(content, args, `tool_output id=${id}`, `Tool output ${id}`);
   }
 
   private write(callId: string, text: string, isJson: boolean): string {
+    try {
+      return this.writeFile(callId, text, isJson);
+    } catch (err) {
+      if (!this.untrustedReadonly) throw err;
+      // The cache is in the user's own folder: its path, with their name in it, stays out of the conversation.
+      const { code } = err as NodeJS.ErrnoException;
+      throw new Error(`the application's cache folder cannot be written${code ? ` (${code})` : ""}`);
+    }
+  }
+
+  private writeFile(callId: string, text: string, isJson: boolean): string {
     const root = this.outputsRoot as string;
     const sessionDir = path.join(root, this.sessionId);
     const own = this.untrustedReadonly ? [] : [path.join(this.projectRoot, ".nexteda")];
@@ -318,6 +345,46 @@ function searchText(content: string, words: readonly string[], where: string, li
         ? `, showing ${hits.length}; add words to narrow it down`
         : "; read around one with offset";
   return [`[${where}: ${total}${note}]`, ...hits].join("\n");
+}
+
+/** A read-only session is never reopened: what is left of one is of no use once it has surely ended. */
+const KEEP_CACHED_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Removes only what a gate puts there: plain files in a session folder. Never recursively: on Windows
+ * the Node inside Electron 45 follows a junction when it does, and empties what the junction leads to.
+ */
+function dropOldSessions(root: string, own: string): void {
+  let entries: Dirent[];
+  try {
+    // Not through a link, which would lead to folders that are not ours.
+    if (!lstatSync(root).isDirectory()) return;
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return; // Nothing kept yet.
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === own || !SESSION_ID_RE.test(entry.name)) continue;
+    const dir = path.join(root, entry.name);
+    try {
+      if (Date.now() - lstatSync(dir).mtimeMs <= KEEP_CACHED_MS) continue;
+      for (const file of readdirSync(dir, { withFileTypes: true })) {
+        if (file.isFile()) unlinkSync(path.join(dir, file.name));
+      }
+      rmdirSync(dir);
+    } catch {
+      // Held open, gone already, or holding something else: the others are still cleared.
+    }
+  }
+}
+
+function touch(dir: string): void {
+  const now = new Date();
+  try {
+    utimesSync(dir, now, now);
+  } catch {
+    // The text was read all the same.
+  }
 }
 
 /** A folder of the application's cache, for a session that must not write into the project. */

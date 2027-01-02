@@ -36,7 +36,7 @@ import { PartsFeed } from "./parts";
 import { PluginPages } from "./plugin-pages";
 import { PluginShop } from "./plugin-shop";
 import { customWindowProbe, providerRegistry } from "./registry";
-import { loadRoles } from "./roles";
+import { loadRoles, readonlyCacheDir } from "./roles";
 import { leadTarget } from "./target";
 
 /** 跨天会话的 id：一个项目目录一份对话 */
@@ -207,6 +207,7 @@ async function createSession(
     config.projectDir && !policy.isUntrustedReadonly()
       ? new JsonlSessionStore(config.projectDir, SESSION_ID)
       : undefined;
+  const cacheDir = config.projectDir && readonlyCacheDir(process.env, config.projectDir);
   session = new AgentSession(
     (onEvent) => {
       const agent = new LeadEngineerAgent({
@@ -231,6 +232,7 @@ async function createSession(
         ...(host ? { host } : {}),
         ...(packCatalog ? { skillsMarkdown: packCatalog } : {}),
         sessionStore,
+        ...(cacheDir ? { toolOutput: { readonlyCacheDir: cacheDir } } : {}),
         streaming: true,
         onEvent,
       });

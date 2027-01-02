@@ -1,7 +1,7 @@
 // 角色（子 Agent）：自带的，加上用户自己写的和项目带的文件（#546）。文件怎么写见 docs/怎么写一个角色.md。
 import { existsSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   AgentProfileRegistry,
   LOCAL_EXEC_TOOL_NAME,
@@ -33,6 +33,19 @@ export function userDataDir(env: Env): string | undefined {
   if (process.platform === "win32") return join(userInfo().homedir, ".nexteda-data");
   if (process.platform === "darwin") return join(homedir(), "Library/Application Support/NextEDA");
   return join(env.XDG_DATA_HOME || join(homedir(), ".local/share"), "nexteda");
+}
+
+/**
+ * 只读项目的长结果、长粘贴存在这里，不写进项目。放在用户数据目录，命令碰不到。
+ * 项目自己包着数据目录时（比如打开了整个用户文件夹）没有地方能放，就不存。
+ */
+export function readonlyCacheDir(env: Env, projectDir: string): string | undefined {
+  const dataDir = userDataDir(env);
+  if (!dataDir) return undefined;
+  const cache = join(dataDir, "cache");
+  const rel = relative(resolve(projectDir), cache);
+  const outside = isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`);
+  return outside ? cache : undefined;
 }
 
 /**
