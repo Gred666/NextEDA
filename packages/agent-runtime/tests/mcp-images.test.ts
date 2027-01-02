@@ -250,6 +250,7 @@ describe("session image files", () => {
     const root = makeTempDir();
     const store = new JsonlSessionStore(root, "s1");
     store.appendMessage({ role: "user", blocks: [{ type: "text", text: "x" }] });
+    store.appendMessage({ role: "assistant", origin: "anthropic", blocks: [{ type: "text", text: "ok" }] });
     const old = { seq: 9, ts: new Date().toISOString(), kind: "message", message: withImage };
     writeFileSync(store.filePath, `${readFileSync(store.filePath, "utf8")}${JSON.stringify(old)}\n`);
     expect(new JsonlSessionStore(root, "s1").load().history.at(-1)).toEqual(withImage);
