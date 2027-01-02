@@ -23,18 +23,18 @@ export interface Ending {
   message?: string;
 }
 
+interface SaidEntry {
+  text: string;
+  images: number;
+  /** How many characters were pasted besides `text`. */
+  pastedChars?: number;
+}
+
 export type LedgerEntry =
   /** `provider` and `model` are the role's target; each step says which model answered. */
-  | {
-      kind: "turn_start";
-      text: string;
-      images: number;
-      /** How many characters were pasted besides `text`. */
-      pastedChars?: number;
-      role: string;
-      provider: string;
-      model: string;
-    }
+  | ({ kind: "turn_start"; role: string; provider: string; model: string } & SaidEntry)
+  /** What the user said while the turn ran, when the model got to hear it. */
+  | ({ kind: "said" } & SaidEntry)
   | {
       kind: "step";
       step: number;
@@ -69,6 +69,7 @@ export type LedgerRecord = LedgerEntry & { turnId: string; ts: string };
 export interface TurnSummary extends Omit<Ending, "reason"> {
   turnId: string;
   startedAt: string;
+  /** What they said last: what started the turn, or what the model heard meanwhile. */
   said: string;
   images: number;
   pastedChars?: number;
@@ -101,6 +102,15 @@ const TURN_END_REASONS: ReadonlySet<string> = new Set<TurnEndReason>([
   "step_limit",
   "repeated_failures",
 ]);
+
+export function saidForLedger(said: {
+  text: string;
+  images?: readonly unknown[];
+  pastes?: readonly string[] | undefined;
+}): SaidEntry {
+  const pastedChars = (said.pastes ?? []).reduce((sum, text) => sum + text.length, 0);
+  return { text: said.text, images: said.images?.length ?? 0, ...(pastedChars > 0 ? { pastedChars } : {}) };
+}
 
 export function turnEndingOf(err: unknown, signal: AbortSignal | undefined): Ending {
   if (signal?.aborted) return { reason: "stopped_by_user" };
@@ -185,6 +195,7 @@ export function readTurns(projectRoot: string, sessionId: string, limit = 1): Tu
   if (!(limit > 0)) return [];
   if (!tryLstat(file)) return [];
   const turns = new Map<string, TurnSummary>();
+  const heard = new Set<string>();
   for (const line of readFileSync(file, "utf8").split("\n")) {
     let parsed: unknown;
     try {
@@ -211,6 +222,16 @@ export function readTurns(projectRoot: string, sessionId: string, limit = 1): Tu
     const turn = turns.get(record.turnId);
     if (!turn) continue;
     if (record.kind === "step") turn.answered = true;
+    if (record.kind === "said" && typeof record.text === "string") {
+      turn.said = turn.answered ? record.text : `${turn.said}\n${record.text}`;
+      const pasted = (turn.answered ? 0 : (turn.pastedChars ?? 0)) + (Number(record.pastedChars) || 0);
+      if (pasted > 0) turn.pastedChars = pasted;
+      else delete turn.pastedChars;
+      turn.answered = false;
+      heard.add(turn.turnId);
+    }
+    // A turn that could still end wrote down what it had heard.
+    if (record.kind === "turn_end" && heard.has(turn.turnId)) turn.answered = true;
     if (
       record.kind === "turn_end" &&
       typeof record.reason === "string" &&

@@ -1,4 +1,4 @@
-export { type LeadAgentOptions, LeadEngineerAgent, type RunTurnOptions } from "./agent.js";
+export { type LeadAgentOptions, LeadEngineerAgent, type RunTurnOptions, type UserSaid } from "./agent.js";
 export type { AgentEvent, ContextStatus, ToolEventCall } from "./agent-events.js";
 export {
   type CompactionOptions,

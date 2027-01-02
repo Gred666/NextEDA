@@ -62,6 +62,8 @@ export type AgentEvent =
   | { type: "unfinished_nudge"; role: string }
   /** That request failed. The turn ends with the reply before it, not with an error. */
   | { type: "unfinished_nudge_failed"; role: string; message: string; status?: number }
+  /** What the user said while the turn ran is in the conversation now: the next request has it. */
+  | { type: "user_heard"; role: string; messages: number }
   | { type: "turn_aborted"; role: string; step: number }
   /** A request failed in a way worth trying again; `seconds` is the pause before it. */
   | ({ type: "model_retry_wait"; role: string } & RetryWait)

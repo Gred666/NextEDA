@@ -280,8 +280,8 @@ export class JsonlSessionStore {
           early = [];
         }
         const prev = history[history.length - 1];
-        if (message.role === "user" && !hasToolResult(message) && isToolResultOnlyUser(prev)) {
-          // Re-attach continuation user blocks persisted after a mid-tool abort onto the trailing tool_result turn.
+        if (message.role === "user" && !hasToolResult(message) && prev?.role === "user") {
+          // Said after a step's results, while the turn ran or after it stopped: one message with them.
           history[history.length - 1] = {
             role: "user",
             blocks: [...prev.blocks, ...message.blocks],
@@ -553,15 +553,4 @@ function validateSessionRecord(value: unknown, lineNumber: number): SessionRecor
 
 function hasToolResult(msg: NeutralMessage | undefined): boolean {
   return msg !== undefined && msg.role === "user" && msg.blocks.some((b) => b.type === "tool_result");
-}
-
-function isToolResultOnlyUser(
-  msg: NeutralMessage | undefined,
-): msg is Extract<NeutralMessage, { role: "user" }> {
-  return (
-    msg !== undefined &&
-    msg.role === "user" &&
-    msg.blocks.length > 0 &&
-    msg.blocks.every((b) => b.type === "tool_result")
-  );
 }
