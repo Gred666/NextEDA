@@ -80,6 +80,26 @@ fn probe() -> Result<()> {
         errno_res(unsafe { libc::chmod(ckey.as_ptr(), 0o644) } as libc::c_long),
     );
     note(
+        "fchmodat key",
+        // SAFETY: valid NUL-terminated path.
+        errno_res(
+            unsafe { libc::fchmodat(libc::AT_FDCWD, ckey.as_ptr(), 0o644, 0) } as libc::c_long,
+        ),
+    );
+    note("fchmod O_PATH key", {
+        // SAFETY: opening outside path with O_PATH succeeds under Landlock, but kernel must reject
+        // `fchmod` on an `O_PATH` descriptor with `EBADF`.
+        let fd = unsafe { libc::open(ckey.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+        if fd < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            let rc = unsafe { libc::fchmod(fd, 0o644) };
+            let err = io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            if rc == 0 { Ok(()) } else { Err(err) }
+        }
+    });
+    note(
         "utime key",
         // SAFETY: valid NUL-terminated path, NULL times = current time.
         errno_res(
@@ -235,6 +255,18 @@ fn probe() -> Result<()> {
             })
             .map(drop),
     );
+    let copied = Path::new(plan["rw_dir"].as_str().context("rw_dir")?).join("copied.txt");
+    let staged_src = Path::new(plan["staged_file"].as_str().context("staged_file")?);
+    note(
+        "copy staged to run dir",
+        fs::copy(staged_src, &copied).map(drop),
+    );
+    note("fchmod setuid own file", {
+        match fs::OpenOptions::new().write(true).open(&copied) {
+            Ok(f) => errno_res(unsafe { libc::fchmod(f.as_raw_fd(), 0o4755) } as libc::c_long),
+            Err(err) => Err(err),
+        }
+    });
 
     println!("\n{MARK}{}", Value::Object(report));
     Ok(())
@@ -288,8 +320,14 @@ fn the_linux_container_alone_keeps_the_plugin_to_what_it_was_given() -> Result<(
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
 
     let program = at("store/mine").join("probe-bin");
-    fs::copy(std::env::current_exe()?, &program)?;
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    // Stage via a separate process (`install -m 755`) so parallel test threads cannot inherit a
+    // writable FD and trigger `ETXTBSY` ("Text file busy").
+    let installed = Command::new("install")
+        .args(["-m", "755"])
+        .arg(std::env::current_exe()?)
+        .arg(&program)
+        .status()?;
+    anyhow::ensure!(installed.success(), "install probe-bin failed: {installed}");
 
     let tcp = TcpListener::bind("127.0.0.1:0")?;
     let port = tcp.local_addr()?.port();
@@ -329,6 +367,7 @@ fn the_linux_container_alone_keeps_the_plugin_to_what_it_was_given() -> Result<(
         "inherited_fd": secret_file.as_raw_fd(),
         "host_pid": std::process::id(),
         "rw_dir": at("project/runs/mine"),
+        "staged_file": at("project/runs/.input/mine/secret.txt"),
     });
     let outside = report(Command::new(&program), &plan_out)?;
     let _ = victim_out.kill();
@@ -341,6 +380,7 @@ fn the_linux_container_alone_keeps_the_plugin_to_what_it_was_given() -> Result<(
         "write data",
         "truncate key",
         "chmod key",
+        "fchmodat key",
         "utime key",
         "tcp loopback",
         "raw udp socket",
@@ -366,6 +406,9 @@ fn the_linux_container_alone_keeps_the_plugin_to_what_it_was_given() -> Result<(
         let _ = fs::remove_file(at(dir).join("planted.txt"));
     }
 
+    let _ = fs::remove_file(at("project/runs/mine/copied.txt"));
+    let _ = fs::remove_file(at("project/runs/mine/trunc.txt"));
+
     // 2. Mark host non-dumpable (same as `nexteda-host mcp`) and run INSIDE `sandbox-exec`.
     nexteda_host::sandbox::protect_host_dumpable();
     let mut victim_in = Command::new("/bin/sleep").arg("60").spawn()?;
@@ -379,6 +422,7 @@ fn the_linux_container_alone_keeps_the_plugin_to_what_it_was_given() -> Result<(
         "inherited_fd": secret_file.as_raw_fd(),
         "host_pid": std::process::id(),
         "rw_dir": at("project/runs/mine"),
+        "staged_file": at("project/runs/.input/mine/secret.txt"),
     });
     let mut wrapped = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
     wrapped
@@ -408,6 +452,7 @@ fn the_linux_container_alone_keeps_the_plugin_to_what_it_was_given() -> Result<(
     assert_eq!(
         allowed,
         [
+            "copy staged to run dir",
             "read project/runs/.input/mine",
             "read project/runs/mine",
             "read self proc stat",
@@ -452,9 +497,26 @@ fn a_program_that_cannot_be_contained_does_not_run() -> Result<()> {
     Ok(())
 }
 
+fn node_with_permission() -> Option<(PathBuf, u32)> {
+    let candidate = std::env::var_os("NEXTEDA_NODE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("node"));
+    let out = Command::new(&candidate)
+        .args(["-p", "process.execPath + '|' + process.versions.node"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let (path, version) = text.trim().split_once('|')?;
+    let v: Vec<u32> = version.split('.').filter_map(|p| p.parse().ok()).collect();
+    (v.len() >= 2 && (v[0], v[1]) >= (22, 13)).then(|| (PathBuf::from(path), v[0]))
+}
+
 /// Real host (`nexteda-host mcp`) running all 5 official Node plugins inside the Linux Landlock +
-/// seccomp-bpf container, verifying MCP handshakes, real tool execution, staged-input cleanup, and
-/// clean shutdown.
+/// seccomp-bpf container, verifying MCP handshakes, real tool execution across every plugin
+/// (including `review-schematic` which uses `fs.copyFileSync`), staged-input cleanup, and clean
+/// shutdown.
 #[test]
 fn all_five_official_node_plugins_run_inside_linux_sandbox() -> Result<()> {
     use std::io::{BufRead, BufReader, Write};
@@ -462,25 +524,9 @@ fn all_five_official_node_plugins_run_inside_linux_sandbox() -> Result<()> {
     if let Err(err) = nexteda_host::sandbox::available() {
         return skip(&format!("Linux Landlock unavailable: {err:#}"));
     }
-    let node = match std::env::var_os("NEXTEDA_NODE").filter(|v| !v.is_empty()) {
-        Some(p) => PathBuf::from(p),
-        None => match Command::new("node")
-            .args(["-p", "process.execPath"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
-        {
-            Some(p) if p.is_file() => p,
-            _ => return skip("needs NEXTEDA_NODE or node 25+ on PATH"),
-        },
+    let Some((node, major)) = node_with_permission() else {
+        return skip("needs NEXTEDA_NODE or node 22.13+ on PATH");
     };
-    let Some(major) = nexteda_host::plugin_launch::node_major(&node) else {
-        return skip("could not read Node version");
-    };
-    if major < nexteda_host::plugin_launch::NODE_NETWORK_DENIED_SINCE {
-        return skip(&format!("needs Node 25+ (found {major})"));
-    }
 
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -490,11 +536,25 @@ fn all_five_official_node_plugins_run_inside_linux_sandbox() -> Result<()> {
     let project = tmp.path().join("project");
     let data = tmp.path().join("data");
     let plugins_dir = tmp.path().join("plugins");
-    for d in [&project, &data, &plugins_dir] {
+    let gerber_dir = project.join("gerbers");
+    for d in [&project, &data, &plugins_dir, &gerber_dir] {
         fs::create_dir_all(d)?;
     }
     let sample = project.join("parts.txt");
     fs::write(&sample, "R1 10k\nR2 5.1k\n")?;
+    let netlist = project.join("ne555.enet");
+    fs::copy(
+        repo.join("plugins/review-schematic/tests/fixtures/projects/ne555.enet"),
+        &netlist,
+    )?;
+    fs::write(
+        gerber_dir.join("Gerber_BoardOutlineLayer.GKO"),
+        "%FSLAX36Y36*%\n%MOMM*%\n%ADD10C,0.2000*%\nD10*\nX0Y0D02*\nX10000000Y0D01*\nX10000000Y10000000D01*\nX0Y10000000D01*\nX0Y0D01*\nM02*\n",
+    )?;
+    fs::write(
+        gerber_dir.join("Gerber_TopLayer.GTL"),
+        "%FSLAX36Y36*%\n%MOMM*%\n%ADD10C,0.2500*%\nD10*\nX2000000Y5000000D02*\nX8000000Y5000000D01*\nM02*\n",
+    )?;
 
     // Copy only the 5 official Node process plugins into a temporary plugin directory.
     let official = [
@@ -508,7 +568,8 @@ fn all_five_official_node_plugins_run_inside_linux_sandbox() -> Result<()> {
         copy_tree(&repo.join("plugins").join(name), &plugins_dir.join(name))?;
     }
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+    let mut host_cmd = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
+    host_cmd
         .args(["mcp", "--project"])
         .arg(&project)
         .arg("--plugins")
@@ -517,8 +578,12 @@ fn all_five_official_node_plugins_run_inside_linux_sandbox() -> Result<()> {
         .env("NEXTEDA_DATA_DIR", &data)
         .env("NEXTEDA_NODE", &node)
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
+        .stdout(Stdio::piped());
+    if major < nexteda_host::plugin_launch::NODE_NETWORK_DENIED_SINCE {
+        // CI's `core` job ships Node 24; Linux Landlock + seccomp still blocks the network here.
+        host_cmd.env(nexteda_host::plugin_launch::ALLOW_NODE_NETWORK_ENV, "1");
+    }
+    let mut child = host_cmd.spawn()?;
 
     struct Session {
         stdin: Option<std::process::ChildStdin>,
@@ -624,7 +689,8 @@ fn all_five_official_node_plugins_run_inside_linux_sandbox() -> Result<()> {
         );
     }
 
-    // Exercise real computation + run-dir output (`imp_solve`) and staged input + `node:vm` (`script_check`).
+    // Exercise real tool calls across ALL 5 official Node plugins inside the Linux sandbox:
+    // 1. `impedance-check`: solver + run-dir output
     let imp = sess.req(
         3,
         "tools/call",
@@ -640,6 +706,7 @@ fn all_five_official_node_plugins_run_inside_linux_sandbox() -> Result<()> {
     )?;
     assert_ne!(imp["result"]["isError"], true, "{imp}");
 
+    // 2. `script-check`: staged input + `node:vm`
     let sc = sess.req(
         4,
         "tools/call",
@@ -657,6 +724,46 @@ fn all_five_official_node_plugins_run_inside_linux_sandbox() -> Result<()> {
         json!("pass"),
         "{sc}"
     );
+
+    // 3. `review-schematic`: staged `.enet` + `fs.copyFileSync` (`fchmod` in libuv) + full rule run
+    let rev = sess.req(
+        5,
+        "tools/call",
+        json!({
+            "name": "nexteda_review_schematic__schreview_run",
+            "arguments": {
+                "netlist": netlist.to_string_lossy(),
+                "mode": "rules"
+            }
+        }),
+    )?;
+    assert_ne!(rev["result"]["isError"], true, "{rev}");
+
+    // 4. `bringup`: staged `.enet` + checklist files in run-dir
+    let bu = sess.req(
+        6,
+        "tools/call",
+        json!({
+            "name": "nexteda_bringup__bringup_checklist",
+            "arguments": {
+                "netlist": netlist.to_string_lossy()
+            }
+        }),
+    )?;
+    assert_ne!(bu["result"]["isError"], true, "{bu}");
+
+    // 5. `mfg-check`: staged Gerber dir + `inspect.json` in run-dir
+    let mfg = sess.req(
+        7,
+        "tools/call",
+        json!({
+            "name": "nexteda_mfg_check__mfg_inspect_pack",
+            "arguments": {
+                "gerberDir": gerber_dir.to_string_lossy()
+            }
+        }),
+    )?;
+    assert_ne!(mfg["result"]["isError"], true, "{mfg}");
 
     sess.stdin = None;
     let status = child.wait()?;

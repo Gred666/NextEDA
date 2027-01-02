@@ -324,5 +324,7 @@ Windows 上 node 起的子进程跟着它一起结束，锁当场就放。Linux 
   守它的测试：`crates/host/tests/sandbox_linux.rs` 的 `the_linux_container_alone_keeps_the_plugin_to_what_it_was_given`
 - **`PR_SET_PDEATHSIG(SIGKILL)` 绑在 `fork` 线程而非进程上**：Tokio 工作线程退出时会误杀仍在运行的插件。Linux 必须经进程级常驻线程（`nexteda-linux-spawner`）拉起插件并在 `pre_exec` 复核 `getppid()`。\
   守它的测试：`crates/host/src/plugin_process.rs` 的 `closing_or_dropping_a_plugin_ends_its_whole_tree`
+- **Node `fs.copyFileSync`（libuv）与 Rust `std::fs::copy` 会调 `fchmod`**：把 `SYS_fchmod` 一并拉黑会导致审图插件（`review-schematic`）及任何复制文件的插件报 `EPERM: operation not permitted, copyfile`。实测确认 Linux 内核拒绝在 `O_PATH` 句柄上调 `fchmod`（返回 `EBADF`），且 Landlock 阻断打开白名单外文件，因此保持封禁按路径的 `chmod`/`fchmodat`/`fchmodat2` 并仅放行不带 `S_ISUID|S_ISGID` 位的 `fchmod(fd, mode)` 即可在保证 `evidence-ed25519.key` 等白名单外文件零暴露的前提下兼容标准文件复制。\
+  守它的测试：`crates/host/tests/sandbox_linux.rs` 的 `the_linux_container_alone_keeps_the_plugin_to_what_it_was_given`；`crates/host/tests/sandbox_linux.rs` 的 `all_five_official_node_plugins_run_inside_linux_sandbox`
 - **WSL2 `/mnt/*`（9p `drvfs`）无 inode 缓存**：`landlock_add_rule` 用 `O_PATH` 绑定的内核 inode 对象与 `execve` 后重新 `open()` 分配的不是同一个，Landlock 会对白名单内路径仍返回 `EACCES`。原生 Linux 文件系统（ext4/tmpfs/xfs/overlayfs）与 WSL2 ext4 路径无此问题。\
   没有测试守：WSL2 9p 驱动行为，CI 在原生 ext4 上运行。

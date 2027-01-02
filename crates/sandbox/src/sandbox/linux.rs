@@ -18,7 +18,14 @@
 //!     Also denies `connect`/`bind`/`listen`/`accept`/`accept4` in depth.
 //!   - Denies new processes & session escapes (`fork`, `vfork`, `setsid`, `clone` without `CLONE_THREAD`,
 //!     `clone3 -> ENOSYS` so glibc/Node/Python fall back to `clone(CLONE_THREAD)`).
-//!   - Denies metadata mutations Landlock does not mediate (`chmod*`, `chown*`, `utime*`, `*xattr`).
+//!   - Denies metadata mutations on arbitrary paths Landlock does not mediate (`chmod`, `fchmodat`,
+//!     `fchmodat2`, `chown*`, `utime*`, `*xattr`). Allows `fchmod(fd, mode)` without setuid/setgid
+//!     bits so standard copy helpers (Node `fs.copyFileSync` / libuv, Rust `std::fs::copy`) work in
+//!     writable run directories; files outside the Landlock allowlist remain unreachable because
+//!     Landlock blocks opening them and Linux rejects `fchmod` on `O_PATH` descriptors (`EBADF`).
+//!     Residual limit: a same-UID plugin can still `fchmod` files it may open `O_RDONLY` (its own
+//!     plugin directory or ephemeral staged inputs), though it cannot alter their content or set
+//!     setuid/setgid bits.
 //!   - Denies keyring, ptrace, cross-process VM, bpf, io_uring, pidfd, namespaces/mounts, and
 //!     terminal injection (`ioctl` `TIOCSTI` / `TIOCLINUX`).
 //!   - Closes inherited file descriptors >= 3 (`close_range` + `/proc/self/fd` fallback) before `execve`.
@@ -76,6 +83,7 @@ const SYS_PIDFD_GETFD: i64 = 438;
 const CLOSE_RANGE_CLOEXEC: u32 = 1 << 2;
 
 const TIOCLINUX: u32 = 0x541C;
+const FCHMOD_FORBIDDEN_MODE_BITS: u32 = libc::S_ISUID | libc::S_ISGID;
 
 /// Namespace flags that `clone` must never carry even if `CLONE_THREAD` is also set.
 const CLONE_NEW_MASK: u32 = (libc::CLONE_NEWNS
@@ -491,8 +499,9 @@ pub(crate) fn build_seccomp_filter(landlock_abi: i32, self_pid: u32) -> Vec<Sock
         libc::SYS_accept4,
         // Session & process-group escape
         libc::SYS_setsid,
-        // Metadata writes not mediated by Landlock
-        libc::SYS_fchmod,
+        // Path-based metadata writes not mediated by Landlock (`fchmod` is filtered below so
+        // `fs.copyFileSync` / `std::fs::copy` work on already-opened writable FDs without exposing
+        // files outside Landlock, since `fchmod` on `O_PATH` fails with `EBADF`).
         libc::SYS_fchmodat,
         SYS_FCHMODAT2,
         libc::SYS_fchown,
@@ -580,7 +589,25 @@ pub(crate) fn build_seccomp_filter(landlock_abi: i32, self_pid: u32) -> Vec<Sock
     f.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
     f.push(stmt(BPF_RET | BPF_K, eperm));
 
-    // 7. `ioctl(fd, request, ...)`: deny terminal input injection (`TIOCSTI`, `TIOCLINUX`).
+    // 7. `fchmod(fd, mode)`: allow regular permission copies (`fs.copyFileSync` / libuv passes
+    //    `st_mode` including `S_IFREG`), but deny setuid/setgid bits.
+    f.push(jump(
+        BPF_JMP | BPF_JEQ | BPF_K,
+        libc::SYS_fchmod as u32,
+        0,
+        4,
+    ));
+    f.push(stmt(BPF_LD | BPF_W | BPF_ABS, OFF_ARG1_LO));
+    f.push(jump(
+        BPF_JMP | BPF_JSET | BPF_K,
+        FCHMOD_FORBIDDEN_MODE_BITS,
+        0,
+        1,
+    ));
+    f.push(stmt(BPF_RET | BPF_K, eperm));
+    f.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+
+    // 8. `ioctl(fd, request, ...)`: deny terminal input injection (`TIOCSTI`, `TIOCLINUX`).
     f.push(jump(
         BPF_JMP | BPF_JEQ | BPF_K,
         libc::SYS_ioctl as u32,
@@ -856,6 +883,45 @@ mod tests {
                         0
                     ]
                 ),
+                eperm
+            );
+
+            // fchmod: regular mode (including S_IFREG from libuv copyFileSync) allowed;
+            // setuid/setgid bits and path-based fchmodat/chmod denied.
+            assert_eq!(
+                eval_bpf(
+                    f,
+                    AUDIT_ARCH,
+                    libc::SYS_fchmod as u32,
+                    [3, 0o100644, 0, 0, 0, 0]
+                ),
+                SECCOMP_RET_ALLOW
+            );
+            assert_eq!(
+                eval_bpf(
+                    f,
+                    AUDIT_ARCH,
+                    libc::SYS_fchmod as u32,
+                    [3, 0o4755, 0, 0, 0, 0]
+                ),
+                eperm
+            );
+            assert_eq!(
+                eval_bpf(
+                    f,
+                    AUDIT_ARCH,
+                    libc::SYS_fchmod as u32,
+                    [3, 0o2755, 0, 0, 0, 0]
+                ),
+                eperm
+            );
+            assert_eq!(
+                eval_bpf(f, AUDIT_ARCH, libc::SYS_fchmodat as u32, [0; 6]),
+                eperm
+            );
+            #[cfg(target_arch = "x86_64")]
+            assert_eq!(
+                eval_bpf(f, AUDIT_ARCH, libc::SYS_chmod as u32, [0; 6]),
                 eperm
             );
 

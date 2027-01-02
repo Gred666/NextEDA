@@ -1792,7 +1792,15 @@ mod tests {
             .unwrap();
         assert_ne!(result.is_error, Some(true), "{result:?}");
         let receipts = project.join("receipts/test_probe");
-        let receipt = fs::read_dir(receipts).unwrap().next().unwrap().unwrap();
+        let receipt = fs::read_dir(&receipts)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.ends_with(".json") && !name.ends_with(".result.json")
+            })
+            .expect("signed receipt file");
         let envelope: serde_json::Value =
             serde_json::from_slice(&fs::read(receipt.path()).unwrap()).unwrap();
         let signed = base64::Engine::decode(
