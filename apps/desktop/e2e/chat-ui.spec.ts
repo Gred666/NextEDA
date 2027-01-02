@@ -318,12 +318,15 @@ test("关最小化的窗口：先露出来再问，慢慢想也不会自己关�
   await page.keyboard.press("Escape");
   await expect(page.locator("dialog")).toHaveCount(0);
 
-  // 放进定时器：这一句先回来，卡死的页面不会再答话
+  // 放进定时器：这一句先回来，卡死的页面不会再答话。等它真卡住再关：在后台的窗口定时器会被放慢，先关的话页面还答得上
+  const stuck = page.waitForEvent("console", (message) => message.text() === "卡死");
   await page.evaluate(() => {
     setTimeout(() => {
+      console.log("卡死");
       for (;;);
     });
   });
+  await stuck;
   const gone = app.waitForEvent("close");
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
   await gone;
