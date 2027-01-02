@@ -73,7 +73,7 @@ pub const KEEP_RUNNING_CAPABILITY: &str = "io.nexteda/keepRunning";
 pub enum PluginKind {
     /// Layer 1: pure data & hardware engineering skills (JSON/Markdown, zero executable code).
     Pack,
-    /// Layer 2: a WebAssembly module (WASI preview 1) that `nexteda-wasm` interprets. The same file
+    /// Layer 2: a WebAssembly module (WASI preview 1) that `nexteda-wasm` runs. The same file
     /// runs on every system, and reaches only the folders its permissions name.
     Wasm,
     /// Layer 2: supervised subprocess speaking standard MCP with least-privilege permissions.

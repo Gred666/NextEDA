@@ -296,6 +296,230 @@ fn a_hostile_module_gets_errors_and_no_more() {
     let random = "(loop $l (drop (call $random (i32.const 0) (i32.const 60000))) (br $l))";
     let why = String::from_utf8(module(random).stderr).unwrap();
     assert!(why.contains("computed too long"), "{why}");
+
+    // Failing fd_write / fd_read calls must still pay call + per-iovec fuel before parsing iovs,
+    // whether `moved` is invalid or the 1024th iovec is out of bounds.
+    let dir = tempfile::tempdir().unwrap();
+    for (name, call_name, fd, moved, poison_last_iov, iters, fuel) in [
+        (
+            "bad_write_moved.wasm",
+            "fd_write",
+            1,
+            -1,
+            false,
+            500,
+            "200000",
+        ),
+        (
+            "bad_read_moved.wasm",
+            "fd_read",
+            0,
+            -1,
+            false,
+            500,
+            "200000",
+        ),
+        (
+            "bad_write_last_iov.wasm",
+            "fd_write",
+            1,
+            8192,
+            true,
+            20,
+            "100000",
+        ),
+    ] {
+        let path = dir.path().join(name);
+        let setup = if poison_last_iov {
+            "(i32.store (i32.const 8184) (i32.const 65535)) (i32.store (i32.const 8188) (i32.const 2))"
+        } else {
+            ""
+        };
+        let wat = format!(
+            r#"(module
+  (import "wasi_snapshot_preview1" "{call_name}" (func $io (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (func (export "_start") (local $i i32)
+    {setup}
+    (loop $l
+      (drop (call $io (i32.const {fd}) (i32.const 0) (i32.const 1024) (i32.const {moved})))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $l (i32.lt_u (local.get $i) (i32.const {iters}))))))"#
+        );
+        fs::write(&path, wat::parse_str(wat).unwrap()).unwrap();
+        let out = run(&path, &["--fuel", fuel], "");
+        let why = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {why}");
+        assert!(why.contains("computed too long"), "{name}: {why}");
+    }
+
+    // Total iov byte length exceeding u32::MAX (WASI size) must return EINVAL (28) without
+    // writing or truncating nwritten.
+    let overflow_path = dir.path().join("iov_overflow.wasm");
+    let overflow_wat = r#"(module
+  (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+  (memory (export "memory") 80)
+  (func (export "_start") (local $i i32)
+    (loop $fill
+      (i32.store (i32.mul (local.get $i) (i32.const 8)) (i32.const 0))
+      (i32.store (i32.add (i32.mul (local.get $i) (i32.const 8)) (i32.const 4)) (i32.const 5242880))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $fill (i32.lt_u (local.get $i) (i32.const 1024))))
+    (call $exit (call $write (i32.const 1) (i32.const 0) (i32.const 1024) (i32.const 8192)))))"#;
+    fs::write(&overflow_path, wat::parse_str(overflow_wat).unwrap()).unwrap();
+    let overflow = run(&overflow_path, &["--fuel", "50000000"], "");
+    assert_eq!(
+        (overflow.status.code(), overflow.stdout.len()),
+        (Some(28), 0),
+        "{}",
+        String::from_utf8_lossy(&overflow.stderr)
+    );
+}
+
+#[test]
+fn runtime_boundaries_exit_codes_start_and_limits_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let run_wat = |name: &str, wat: &str, args: &[&str]| {
+        let path = dir.path().join(name);
+        fs::write(&path, wat::parse_str(wat).unwrap()).unwrap();
+        run(&path, args, "")
+    };
+
+    // proc_exit edge values: 0 and 255 pass through; >255 maps to 1 (never wraps 256 to 0).
+    for (code, expected) in [(0u32, 0), (255, 255), (256, 1), (u32::MAX, 1)] {
+        let out = run_wat(
+            &format!("exit_{code}.wasm"),
+            &format!(
+                r#"(module
+  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+  (func (export "_start") (call $exit (i32.const {}))))"#,
+                code as i32
+            ),
+            &[],
+        );
+        assert_eq!(out.status.code(), Some(expected), "proc_exit({code})");
+        assert!(out.stderr.is_empty(), "proc_exit({code}): {:?}", out.stderr);
+    }
+
+    // proc_raise exits with 134 without stderr noise.
+    let raised = run_wat(
+        "raise.wasm",
+        r#"(module
+  (import "wasi_snapshot_preview1" "proc_raise" (func $raise (param i32) (result i32)))
+  (func (export "_start") (drop (call $raise (i32.const 6)))))"#,
+        &[],
+    );
+    assert_eq!(raised.status.code(), Some(134));
+    assert!(raised.stderr.is_empty(), "{:?}", raised.stderr);
+
+    // (start $f) runs during instantiation: proc_exit, OutOfFuel, and WASI calls all work.
+    for (code, expected) in [(0u32, 0), (42, 42), (256, 1)] {
+        let out = run_wat(
+            &format!("start_exit_{code}.wasm"),
+            &format!(
+                r#"(module
+  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+  (func $init (call $exit (i32.const {code})))
+  (start $init))"#
+            ),
+            &[],
+        );
+        assert_eq!(out.status.code(), Some(expected), "start proc_exit({code})");
+        assert!(out.stderr.is_empty(), "{:?}", out.stderr);
+    }
+    let start_spin = run_wat(
+        "start_spin.wasm",
+        r#"(module
+  (func $init (loop $l (br $l)))
+  (start $init))"#,
+        &["--fuel", "10000"],
+    );
+    assert_eq!(start_spin.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&start_spin.stderr).contains("computed too long"),
+        "{}",
+        String::from_utf8_lossy(&start_spin.stderr)
+    );
+    let start_write = run_wat(
+        "start_write.wasm",
+        r#"(module
+  (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\10\00\00\00\02\00\00\00")
+  (data (i32.const 16) "hi")
+  (func $init (drop (call $write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8))))
+  (start $init)
+  (func (export "_start")))"#,
+        &[],
+    );
+    assert!(start_write.status.success(), "{:?}", start_write.stderr);
+    assert_eq!(start_write.stdout, b"hi");
+
+    // Fuel CLI edge cases: 0 traps OutOfFuel, u64::MAX runs, invalid values fail with usage.
+    let noop = r#"(module (func (export "_start")))"#;
+    let zero_fuel = run_wat("zero_fuel.wasm", noop, &["--fuel", "0"]);
+    assert_eq!(zero_fuel.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&zero_fuel.stderr).contains("computed too long"),
+        "{}",
+        String::from_utf8_lossy(&zero_fuel.stderr)
+    );
+    let max_fuel = run_wat("max_fuel.wasm", noop, &["--fuel", &u64::MAX.to_string()]);
+    assert!(max_fuel.status.success(), "{:?}", max_fuel.stderr);
+    for bad in ["abc", "-1", ""] {
+        let out = run_wat("bad_fuel.wasm", noop, &["--fuel", bad]);
+        assert_eq!(out.status.code(), Some(1), "fuel={bad:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("usage:"),
+            "fuel={bad:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // StoreLimits: 512 MiB exact memory allowed; 512 MiB + 1 page, 9 tables, and 1_000_001 table
+    // elements rejected at instantiation.
+    let mem_exact = run_wat(
+        "mem_exact.wasm",
+        r#"(module (memory (export "memory") 8192) (func (export "_start")))"#,
+        &[],
+    );
+    assert!(mem_exact.status.success(), "{:?}", mem_exact.stderr);
+    let mem_over = run_wat(
+        "mem_over.wasm",
+        r#"(module (memory (export "memory") 8193) (func (export "_start")))"#,
+        &[],
+    );
+    assert_eq!(mem_over.status.code(), Some(1));
+    let nine_tables = run_wat(
+        "nine_tables.wasm",
+        r#"(module
+  (table 1 funcref) (table 1 funcref) (table 1 funcref)
+  (table 1 funcref) (table 1 funcref) (table 1 funcref)
+  (table 1 funcref) (table 1 funcref) (table 1 funcref)
+  (func (export "_start")))"#,
+        &[],
+    );
+    assert_eq!(nine_tables.status.code(), Some(1));
+    let big_table = run_wat(
+        "big_table.wasm",
+        r#"(module (table 1000001 funcref) (func (export "_start")))"#,
+        &[],
+    );
+    assert_eq!(big_table.status.code(), Some(1));
+
+    // Infinite recursion traps cleanly as a Wasm stack overflow without aborting the host process.
+    let overflow = run_wat(
+        "stack_overflow.wasm",
+        r#"(module (func $f (export "_start") (call $f)))"#,
+        &["--fuel", "100000000"],
+    );
+    let why = String::from_utf8_lossy(&overflow.stderr);
+    assert_eq!(overflow.status.code(), Some(1), "{why}");
+    assert!(
+        why.contains("the plugin crashed") && why.contains("call stack exhausted"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -384,7 +608,8 @@ fn simd128_executes_and_disallowed_proposals_are_refused() {
         String::from_utf8_lossy(&simd.stderr)
     );
 
-    // Relaxed SIMD, multi-memory and memory64 are disabled at validation time.
+    // Relaxed SIMD, multi-memory, memory64, GC, typed function references, threads, exceptions,
+    // custom page sizes and wide arithmetic are disabled at validation/compile time.
     for (name, wat) in [
         (
             "relaxed.wasm",
@@ -406,13 +631,55 @@ fn simd128_executes_and_disallowed_proposals_are_refused() {
   (memory (export "memory") i64 1)
   (func (export "_start")))"#,
         ),
+        (
+            "func_ref.wasm",
+            r#"(module
+  (type $t (func))
+  (func $f)
+  (elem declare func $f)
+  (func (export "_start")
+    (call_ref $t (ref.func $f))))"#,
+        ),
+        (
+            "gc_rec.wasm",
+            r#"(module
+  (rec (type $t (func)))
+  (func (export "_start")))"#,
+        ),
+        (
+            "gc_struct.wasm",
+            r#"(module
+  (type $s (struct (field i32)))
+  (func (export "_start")))"#,
+        ),
+        (
+            "threads.wasm",
+            r#"(module
+  (memory (export "memory") 1 2 shared)
+  (func (export "_start")))"#,
+        ),
+        (
+            "exceptions.wasm",
+            r#"(module
+  (tag $e)
+  (func (export "_start") (throw $e)))"#,
+        ),
+        (
+            "custom_page_sizes.wasm",
+            r#"(module
+  (memory (export "memory") 1 (pagesize 1))
+  (func (export "_start")))"#,
+        ),
+        (
+            "wide_arithmetic.wasm",
+            r#"(module
+  (func (export "_start")
+    (drop (drop (i64.add128 (i64.const 0) (i64.const 0) (i64.const 0) (i64.const 0))))))"#,
+        ),
     ] {
         let out = run_wat(name, wat);
-        assert_eq!(
-            out.status.code(),
-            Some(1),
-            "{name}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{name}: {stderr}");
+        assert!(stderr.contains("load the module"), "{name}: {stderr}");
     }
 }

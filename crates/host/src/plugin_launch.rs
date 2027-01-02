@@ -443,7 +443,7 @@ fn sites(manifest: &PluginManifest) -> Result<Vec<String>> {
         .map_err(|why| anyhow::anyhow!("plugin {} permissions.network: {why}", manifest.id))
 }
 
-/// A `.wasm` plugin. The interpreter opens the folders named here for it, and the module sees them
+/// A `.wasm` plugin. The runtime opens the folders named here for it, and the module sees them
 /// under the paths they have; its own folder it always gets.
 fn launch_wasm(
     plugin: &LoadedPlugin,

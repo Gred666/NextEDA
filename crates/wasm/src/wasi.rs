@@ -323,10 +323,10 @@ fn iovs(memory: &[u8], at: u32, count: u32) -> Answer<Vec<std::ops::Range<usize>
     if count > MAX_IOVS {
         return errno(EINVAL);
     }
+    range(memory, at, count * 8)?;
     let entry = |i: u32| {
-        let at = at.checked_add(i * 8).ok_or(Fail::Errno(EFAULT))?;
-        let len = at.checked_add(4).ok_or(Fail::Errno(EFAULT))?;
-        range(memory, get_u32(memory, at)?, get_u32(memory, len)?)
+        let at = at + i * 8;
+        range(memory, get_u32(memory, at)?, get_u32(memory, at + 4)?)
     };
     (0..count).map(entry).collect()
 }
@@ -378,21 +378,31 @@ fn transfer(
     writing: bool,
 ) -> Result<i32, Error> {
     let mut run = || {
-        let wanted = with(&mut caller, |memory, _| {
-            let buffers = iovs(memory, at, count)?;
+        // Charge the call and per-iovec parsing cost up front so failing EFAULT/EINVAL loops
+        // cannot allocate and scan 1024 iovecs per call without paying proportional fuel.
+        charge(&mut caller, CALL_FUEL + u64::from(count.min(MAX_IOVS)) * 16)?;
+        let (buffers, wanted) = with(&mut caller, |memory, _| {
             range(memory, moved, 4)?;
-            Ok(buffers.iter().map(|b| b.len() as u64).sum::<u64>())
+            let buffers = iovs(memory, at, count)?;
+            let wanted: u64 = buffers.iter().map(|b| b.len() as u64).sum();
+            // WASI `nread`/`nwritten` is `u32`; reject total lengths that would truncate.
+            if u32::try_from(wanted).is_err() {
+                return errno(EINVAL);
+            }
+            Ok((buffers, wanted))
         })?;
         // Before the work: what is not paid for is not done. A read is paid by what it brought.
-        charge(&mut caller, CALL_FUEL + if writing { wanted } else { 0 })?;
+        if writing && wanted > 0 {
+            charge(&mut caller, wanted)?;
+        }
         let (total, messages) = with(&mut caller, |memory, state| {
-            let buffers = iovs(memory, at, count)?;
             let mut messages = 0;
             let total = match writing {
                 true => write(state, fd, memory, &buffers, offset)?,
                 false => read(state, fd, memory, &buffers, offset, &mut messages)?,
             };
-            put(memory, moved, &(total as u32).to_le_bytes())?;
+            let moved_bytes = u32::try_from(total).map_err(|_| Fail::Errno(EINVAL))?;
+            put(memory, moved, &moved_bytes.to_le_bytes())?;
             Ok((total, messages))
         })?;
         if messages > 0 {
@@ -400,7 +410,10 @@ fn transfer(
             let fuel = caller.data().fuel.saturating_mul(messages);
             return caller.set_fuel(fuel).map_err(Fail::Trap);
         }
-        charge(&mut caller, if writing { 0 } else { total as u64 })
+        if !writing && total > 0 {
+            charge(&mut caller, total as u64)?;
+        }
+        Ok(())
     };
     finish(run())
 }

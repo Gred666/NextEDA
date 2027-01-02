@@ -12,7 +12,7 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use wasi::{ProcExit, State};
-use wasmtime::{Config, Engine, Linker, Module, Store, Trap};
+use wasmtime::{Config, Engine, Linker, Module, Store, Trap, WasmFeatures};
 
 /// Computation steps and bytes moved per message from the host. The host's own limit on a call
 /// normally ends a runaway first; this ends one whose host has died.
@@ -71,6 +71,13 @@ fn run(options: &Options) -> Result<u8> {
     config.wasm_relaxed_simd(false);
     config.wasm_multi_memory(false);
     config.wasm_memory64(false);
+    // The `gc` Cargo feature is disabled; also clear GC and typed function references from
+    // Wasmtime's WASM3 default set so modules cannot use `rec`/`call_ref` and validation stays on
+    // wasmparser's fast path.
+    config.wasm_gc(false);
+    config.wasm_features(WasmFeatures::FUNCTION_REFERENCES, false);
+    // In-memory JIT compilation does not need ELF symbol tables (WasmBacktrace uses address maps).
+    config.debug_symbols(false);
     let engine = Engine::new(&config).map_err(|err| anyhow::anyhow!("{err:#}"))?;
     let module = Module::new(&engine, read_module(&options.module)?)
         .map_err(|err| anyhow::anyhow!("{err:#}"))
