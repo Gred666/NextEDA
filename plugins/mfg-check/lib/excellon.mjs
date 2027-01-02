@@ -9,6 +9,190 @@ export function classifyDrillFile(filePath) {
   return 'mixed';
 }
 
+function parseLayerToken(raw) {
+  const tok = String(raw ?? '').trim().toLowerCase();
+  if (!tok) return null;
+  if (/^(?:f[._]?cu|top(?:layer)?|gtl)$/.test(tok)) return { kind: 'top' };
+  if (/^(?:b[._]?cu|bot(?:tom)?(?:layer)?|gbl)$/.test(tok)) return { kind: 'bottom' };
+  const innerM = tok.match(/^(?:in(\d+)[._]?cu|inner(?:layer)?(\d+))$/);
+  if (innerM) {
+    const n = Number(innerM[1] ?? innerM[2]);
+    if (Number.isInteger(n) && n >= 1) return { kind: 'inner', index: n };
+  }
+  const absM = tok.match(/^l(\d+)$/);
+  if (absM) {
+    const n = Number(absM[1]);
+    if (Number.isInteger(n) && n >= 1) return { kind: 'layer', index: n };
+  }
+  return null;
+}
+
+/**
+ * Parse drill layer-pair metadata from authoritative header comments (Gerber/Excellon X2
+ * `; #@! TF.FileFunction,...`, JLCEDA `;Layer:`, `;LAYER_PAIR=`) or explicit anchored filenames
+ * (KiCad `getDrillFileName` `-F_Cu-In1_Cu.drl`, JLCEDA/Altium `Drill_PTH_L1_L2.drl`).
+ * Never guesses when a partial-drill hint or unmarked file cannot be decoded unambiguously.
+ */
+export function parseDrillSpan(text, filePath = '') {
+  const head = String(text ?? '').replace(/\r/g, '').split('\n').slice(0, 80);
+  let x2Plated = null;
+  let headerPartialHint = false;
+
+  for (const rawLine of head) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    // 1. Gerber X2 / KiCad Excellon X2 TF.FileFunction
+    //    e.g. `; #@! TF.FileFunction,Plated,1,2,Blind` or `%TF.FileFunction,Plated,2,3,Buried,Drill*%`
+    const x2 = line.match(
+      /(?:TF\.FileFunction)\s*,\s*(Plated|NonPlated)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(PTH|NPTH|Blind|Buried)\b/i,
+    );
+    if (x2) {
+      x2Plated = x2[1].toLowerCase() === 'plated';
+      const fromN = Number(x2[2]);
+      const toN = Number(x2[3]);
+      const fn = x2[4].toLowerCase();
+      const declaredSpanKind = fn === 'blind' ? 'blind' : fn === 'buried' ? 'buried' : 'through';
+      // KiCad exports controlled-depth backdrills as `NonPlated,<from>,<to>,Blind` (gendrill_writer_base.cpp).
+      if (!x2Plated && declaredSpanKind !== 'through') {
+        return {
+          spanStatus: 'unknown_partial',
+          spanSource: 'x2_header',
+          declaredSpanKind: null,
+          rawSpan: null,
+          x2Plated,
+        };
+      }
+      return {
+        spanStatus: declaredSpanKind === 'through' ? 'through' : 'partial',
+        spanSource: 'x2_header',
+        declaredSpanKind,
+        rawSpan: { from: { kind: 'layer', index: fromN }, to: { kind: 'layer', index: toN } },
+        x2Plated,
+      };
+    }
+
+    if (!line.startsWith(';')) continue;
+
+    // 2. Explicit JLCEDA through-hole header comment (`;Layer: PTH_Through`, `;Layer: PTH_Through_Via`, `;Layer: NPTH_Through`)
+    if (/^;\s*Layer\s*:\s*(?:PTH|NPTH)_Through(?:_Via)?\b/i.test(line)) {
+      return {
+        spanStatus: 'through',
+        spanSource: 'header_comment',
+        declaredSpanKind: 'through',
+        rawSpan: null,
+        x2Plated,
+      };
+    }
+
+    // 3. Explicit `;LAYER_PAIR=a,b` or `;Layer: ... <L1>_to_<L2>`
+    const lp = line.match(/^;\s*LAYER_PAIR\s*=\s*([A-Za-z0-9_.]+)\s*[,:-]\s*([A-Za-z0-9_.]+)/i);
+    if (lp) {
+      const from = parseLayerToken(lp[1]) ?? (/^\d+$/.test(lp[1]) ? { kind: 'layer', index: Number(lp[1]) } : null);
+      const to = parseLayerToken(lp[2]) ?? (/^\d+$/.test(lp[2]) ? { kind: 'layer', index: Number(lp[2]) } : null);
+      if (from && to) {
+        return {
+          spanStatus: 'partial',
+          spanSource: 'header_comment',
+          declaredSpanKind: null,
+          rawSpan: { from, to },
+          x2Plated,
+        };
+      }
+      headerPartialHint = true;
+    }
+
+    const layerSpan = line.match(
+      /^;\s*Layer\s*:\s*(?:(?:PTH|Via|Blind|Buried)[_-]+)*([A-Za-z0-9_.]+?)(?:[_-]+to[_-]+|[_-])([A-Za-z0-9_.]+)\s*$/i,
+    );
+    if (layerSpan) {
+      const from = parseLayerToken(layerSpan[1]);
+      const to = parseLayerToken(layerSpan[2]);
+      if (from && to) {
+        const declaredSpanKind = /blind/i.test(line) ? 'blind' : /buried/i.test(line) ? 'buried' : null;
+        return {
+          spanStatus: 'partial',
+          spanSource: 'header_comment',
+          declaredSpanKind,
+          rawSpan: { from, to },
+          x2Plated,
+        };
+      }
+    }
+
+    if (/\b(?:blind|buried|backdrill)\b/i.test(line)) {
+      headerPartialHint = true;
+    }
+  }
+
+  // 4. Explicit anchored filename layer pair (KiCad / JLCEDA / Altium)
+  const base = path.posix.basename(filePath);
+  const stem = base.replace(/\.[^.]+$/, '');
+  const kicadPair = stem.match(
+    /(?:^|[-_])(F[._]Cu|B[._]Cu|In\d+[._]Cu)[-_](F[._]Cu|B[._]Cu|In\d+[._]Cu)(?:[-_](?:Via|Blind|Buried|PTH))?$/i,
+  );
+  if (kicadPair) {
+    const from = parseLayerToken(kicadPair[1]);
+    const to = parseLayerToken(kicadPair[2]);
+    if (from && to) {
+      const declaredSpanKind = /blind/i.test(stem) ? 'blind' : /buried/i.test(stem) ? 'buried' : null;
+      return {
+        spanStatus: 'partial',
+        spanSource: 'filename',
+        declaredSpanKind,
+        rawSpan: { from, to },
+        x2Plated,
+      };
+    }
+  }
+
+  const namedPair = stem.match(
+    /(?:^|[-_])(Top(?:Layer)?|Bottom(?:Layer)?|Bot|Inner(?:Layer)?\d+|L\d+)(?:[-_]+to[-_]+|[-_])(Top(?:Layer)?|Bottom(?:Layer)?|Bot|Inner(?:Layer)?\d+|L\d+)(?:[-_](?:Via|Blind|Buried|PTH))?$/i,
+  );
+  if (namedPair) {
+    const from = parseLayerToken(namedPair[1]);
+    const to = parseLayerToken(namedPair[2]);
+    if (from && to) {
+      const declaredSpanKind = /blind/i.test(stem) ? 'blind' : /buried/i.test(stem) ? 'buried' : null;
+      return {
+        spanStatus: 'partial',
+        spanSource: 'filename',
+        declaredSpanKind,
+        rawSpan: { from, to },
+        x2Plated,
+      };
+    }
+  }
+
+  if (headerPartialHint || /(?:^|[^a-z])(?:blind|buried|backdrill)(?:[^a-z]|$)/i.test(stem)) {
+    return {
+      spanStatus: 'unknown_partial',
+      spanSource: headerPartialHint ? 'header_hint' : 'filename_hint',
+      declaredSpanKind: null,
+      rawSpan: null,
+      x2Plated,
+    };
+  }
+
+  if (/(?:^|[^a-z])(?:through|pth|npth)(?:[^a-z]|$)/i.test(stem)) {
+    return {
+      spanStatus: 'through',
+      spanSource: 'filename',
+      declaredSpanKind: 'through',
+      rawSpan: null,
+      x2Plated,
+    };
+  }
+
+  return {
+    spanStatus: 'unmarked',
+    spanSource: 'none',
+    declaredSpanKind: null,
+    rawSpan: null,
+    x2Plated,
+  };
+}
+
 function parseExcellonCoord(raw, intDigits, decDigits, zeroMode) {
   if (raw.includes('.')) return Number(raw);
   let sign = 1;
@@ -180,9 +364,27 @@ export function parseExcellon(text, filePath = '') {
     }
   }
 
+  const span = parseDrillSpan(text, filePath);
+  let drillRole = classifyDrillFile(filePath);
+  const hasInnerEndpoint =
+    span.rawSpan && (span.rawSpan.from.kind === 'inner' || span.rawSpan.to.kind === 'inner');
+  if (drillRole === 'mixed' && span.x2Plated === false) drillRole = 'npth';
+  else if (
+    drillRole === 'mixed' &&
+    span.spanStatus === 'partial' &&
+    span.x2Plated !== false &&
+    (span.declaredSpanKind === 'blind' || span.declaredSpanKind === 'buried' || hasInnerEndpoint)
+  ) {
+    drillRole = 'via';
+  }
+
   return {
     file: filePath,
-    drillRole: classifyDrillFile(filePath),
+    drillRole,
+    spanStatus: span.spanStatus,
+    spanSource: span.spanSource,
+    declaredSpanKind: span.declaredSpanKind,
+    rawSpan: span.rawSpan,
     unit,
     zeroMode,
     hasEof,

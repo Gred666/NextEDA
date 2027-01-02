@@ -414,7 +414,7 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 
 守它的测试：`plugins/mfg-check/tests/dfm.test.mjs` 的 `DFM-009 silkscreen width: boundary 0.15, thin stroke fails, unused aperture & filled arc dot pass`（第 4 条）
 
-守它的测试：`plugins/mfg-check/tests/dfm.test.mjs` 的 `Real Case 1 JLCEDA board achieves 0 false-positive errors across all 10 DFM rules`（第 1、5 条）
+守它的测试：`plugins/mfg-check/tests/dfm.test.mjs` 的 `Real Case 1 JLCEDA board achieves 0 false-positive errors across all 11 DFM rules`（第 1、5 条）
 
 ## DFM 预检：跳过的东西要说出来（2026-12-26，#515）
 
@@ -444,3 +444,15 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 **做法**：写这类规则前先取一批真实符号（几百颗，正反两类都要）跑一遍，数认错和漏认的各是哪些，再把代表性的写法原样放进测试。名字说明不了的，改看连接（有没有自己的电源脚、地脚、I2C 脚），还分不出就标待确认。
 
 守它的测试：`plugins/review-schematic/tests/r013-led-driver.test.mjs` 的 `an LED straight on the general-purpose pin`、`plugins/review-schematic/tests/r013-led-driver.test.mjs` 的 `on a chip with I2C pins of its own may be a current sink (AW9523)`、`plugins/review-schematic/tests/r013-led-driver.test.mjs` 的 `a switch chip whose description names its on-resistance is not a resistor`
+
+## 盲埋孔层跨：KiCad X2 背钻、叠孔介质区间与未解码钻孔文件（#689，2027-01-02）
+
+- **KiCad 控制深度背钻写的是 `NonPlated,...,Blind`**：核对 KiCad 上游 `pcbnew/exporters/gendrill_writer_base.cpp`（L373、L414），背钻的 Gerber/Excellon X2 头写作 `TF.FileFunction,NonPlated,<from>,<to>,Blind`。只看 `Blind` 会当成镀铜盲孔，只看 `NonPlated` 会当成普通通孔 NPTH；两者同时出现时标为 `unknown_partial` 并记进 `skippedChecks`。
+
+  守它的测试：`plugins/mfg-check/tests/parsers.test.mjs` 的 `Excellon parseDrillSpan decodes X2 headers, JLCEDA comments, KiCad/Altium filenames, and flags ambiguous/unmarked files`
+- **叠孔（如 L1–L2 盲孔叠 L2–L3 埋孔）不在同一介质层共钻**：钻孔间孔距（`DFM-006`/`DFM-011`）按开区间交集 `a.startLayer < b.endLayer && b.startLayer < a.endLayer` 判断介质重叠，避免把不同压合周期、只在 L2 捕获焊盘相接的叠孔误报成孔距冲突；L2 铜层上异网焊盘/孔壁净空仍由 `DFM-002` 和 `DFM-005`/`DFM-011` 守住。
+
+  守它的测试：`plugins/mfg-check/tests/dfm.test.mjs` 的 `DFM-011 scopes DSU, hole-to-copper, and hole-to-hole to layer span, and flags unmarked/ambiguous drills`
+- **无法解码层跨的局部钻孔（`unknown_partial`）不能继续跑通孔规则**：若放进通孔 `DFM-003`/`DFM-004` 或全层 DSU，会把 `0.10 mm` 盲孔误报成通孔钻径过小或底层缺焊环；统一跳过并同时登记 `DFM-003`–`DFM-006`、`DFM-011` 的 `skippedChecks`。
+
+  守它的测试：`plugins/mfg-check/tests/dfm.test.mjs` 的 `DFM-011 scopes DSU, hole-to-copper, and hole-to-hole to layer span, and flags unmarked/ambiguous drills`

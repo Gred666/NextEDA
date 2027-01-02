@@ -577,22 +577,133 @@ function extractOutlineCenterline(source) {
   return segs;
 }
 
+function resolveLayerToken(tok, effectiveLayers) {
+  if (!tok) return null;
+  if (tok.kind === 'top') return 1;
+  if (tok.kind === 'bottom') return effectiveLayers;
+  if (tok.kind === 'inner') return tok.index + 1;
+  if (tok.kind === 'layer') return tok.index;
+  return null;
+}
+
+function resolveDrillSpan(df, effectiveLayers) {
+  const spanStatus = df.spanStatus ?? 'unmarked';
+  const spanSource = df.spanSource ?? 'none';
+  if (spanStatus === 'unknown_partial') {
+    return {
+      spanKind: 'unknown_partial',
+      startLayer: 1,
+      endLayer: effectiveLayers,
+      spanStatus,
+      spanSource,
+      outOfRange: false,
+    };
+  }
+  if (df.rawSpan) {
+    const a = resolveLayerToken(df.rawSpan.from, effectiveLayers);
+    const b = resolveLayerToken(df.rawSpan.to, effectiveLayers);
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a === b || a < 1 || b < 1) {
+      return {
+        spanKind: 'unknown_partial',
+        startLayer: 1,
+        endLayer: effectiveLayers,
+        spanStatus: 'unknown_partial',
+        spanSource,
+        outOfRange: false,
+      };
+    }
+    const startLayer = Math.min(a, b);
+    const endLayer = Math.max(a, b);
+    const innerOutOfRange =
+      (df.rawSpan.from.kind === 'inner' && a >= effectiveLayers) ||
+      (df.rawSpan.to.kind === 'inner' && b >= effectiveLayers);
+    const outOfRange = endLayer > effectiveLayers || innerOutOfRange;
+    const bothInner = df.rawSpan.from.kind === 'inner' && df.rawSpan.to.kind === 'inner';
+    let spanKind;
+    if (df.declaredSpanKind === 'blind') spanKind = 'blind';
+    else if (df.declaredSpanKind === 'buried') spanKind = 'buried';
+    else if (outOfRange) spanKind = bothInner ? 'buried' : 'blind';
+    else if (startLayer === 1 && endLayer === effectiveLayers) spanKind = 'through';
+    else if (startLayer === 1 || endLayer === effectiveLayers) spanKind = 'blind';
+    else spanKind = 'buried';
+    return { spanKind, startLayer, endLayer, spanStatus, spanSource, outOfRange };
+  }
+  return {
+    spanKind: 'through',
+    startLayer: 1,
+    endLayer: effectiveLayers,
+    spanStatus,
+    spanSource,
+    outOfRange: false,
+  };
+}
+
+function holeSpansLayer(h, stackIndex) {
+  if (h.spanKind === 'unknown_partial') return false;
+  if (h.spanKind === 'through') return true;
+  if (!Number.isInteger(stackIndex) || !Number.isInteger(h.startLayer) || !Number.isInteger(h.endLayer)) return true;
+  return stackIndex >= h.startLayer && stackIndex <= h.endLayer;
+}
+
+/** Two drills share a drilled dielectric interval iff (a.start, a.end) intersects (b.start, b.end).
+ *  Stacked vias meeting only at a capture pad layer (e.g. L1-L2 + L2-L3) do not share dielectric. */
+function holesOverlapLayers(a, b) {
+  if (a.spanKind === 'unknown_partial' || b.spanKind === 'unknown_partial') return false;
+  return a.startLayer < b.endLayer && b.startLayer < a.endLayer;
+}
+
+function assignCopperStackIndices(copperData, effectiveLayers) {
+  const inner = copperData
+    .filter(l => l.role === 'inner_copper')
+    .sort((a, b) => (a.src.copperIndex ?? 999) - (b.src.copperIndex ?? 999) || a.file.localeCompare(b.file));
+  const innerIndices = inner.map(l => l.src.copperIndex).filter(n => Number.isInteger(n) && n >= 1);
+  const allInnerIndexed = innerIndices.length === inner.length && inner.length > 0;
+  const minInner = allInnerIndexed ? Math.min(...innerIndices) : 0;
+  const maxInner = allInnerIndexed ? Math.max(...innerIndices) : 0;
+  const useDirectX2 = allInnerIndexed && minInner >= 2 && maxInner < effectiveLayers;
+  const useInnerPlusOne = allInnerIndexed && minInner === 1 && maxInner + 1 < effectiveLayers;
+
+  for (const l of copperData) {
+    if (l.role === 'top_copper') l.stackIndex = 1;
+    else if (l.role === 'bottom_copper') l.stackIndex = effectiveLayers;
+  }
+  inner.forEach((l, idx) => {
+    if (useDirectX2) l.stackIndex = l.src.copperIndex;
+    else if (useInnerPlusOne) l.stackIndex = l.src.copperIndex + 1;
+    else l.stackIndex = idx + 2;
+  });
+}
+
 /**
  * Deduplicate drill hits across JLCEDA's Drill_PTH_Through.DRL and Drill_PTH_Through_Via.DRL.
  * Matched holes are classified once as `kind: 'via'` so via annular-ring and spacing rules apply.
  */
-function normalizeDrills(drillFiles) {
+function normalizeDrills(drillFiles, effectiveLayers) {
   const viaHoles = [];
   const pthHoles = [];
   const npthHoles = [];
   const platedSlots = [];
   const npthSlots = [];
+  const drillFilesMeta = [];
 
   for (const df of drillFiles) {
+    const span = resolveDrillSpan(df, effectiveLayers);
+    drillFilesMeta.push({
+      file: df.file,
+      drillRole: df.drillRole,
+      ...span,
+      holeCount: df.holes.length + df.slots.length,
+    });
     for (const h of df.holes) {
       const item = {
         file: df.file,
         drillRole: df.drillRole,
+        spanKind: span.spanKind,
+        startLayer: span.startLayer,
+        endLayer: span.endLayer,
+        spanStatus: span.spanStatus,
+        spanSource: span.spanSource,
+        outOfRange: span.outOfRange,
         isSlot: false,
         xMm: h.xMm,
         yMm: h.yMm,
@@ -604,8 +715,9 @@ function normalizeDrills(drillFiles) {
         isCastellated: false,
       };
       if (df.drillRole === 'npth') npthHoles.push({ ...item, kind: 'npth' });
-      else if (df.drillRole === 'via') viaHoles.push({ ...item, kind: 'via' });
-      else pthHoles.push({ ...item, kind: 'pth' });
+      else if (df.drillRole === 'via' || span.spanKind === 'blind' || span.spanKind === 'buried') {
+        viaHoles.push({ ...item, kind: 'via' });
+      } else pthHoles.push({ ...item, kind: 'pth' });
     }
     for (const s of df.slots) {
       const w = s.diameterMm ?? 0;
@@ -613,6 +725,12 @@ function normalizeDrills(drillFiles) {
       const item = {
         file: df.file,
         drillRole: df.drillRole,
+        spanKind: span.spanKind,
+        startLayer: span.startLayer,
+        endLayer: span.endLayer,
+        spanStatus: span.spanStatus,
+        spanSource: span.spanSource,
+        outOfRange: span.outOfRange,
         isSlot: true,
         xMm: s.xMm,
         yMm: s.yMm,
@@ -630,16 +748,18 @@ function normalizeDrills(drillFiles) {
     }
   }
 
-  // Deduplicate vias repeated inside Drill_PTH_Through.DRL (match each via at most once against pth).
+  // Deduplicate through-vias repeated inside Drill_PTH_Through.DRL (match each via at most once against pth).
   const takenPth = new Uint8Array(pthHoles.length);
   if (viaHoles.length && pthHoles.length) {
     const grid = new SpatialGrid(0.5);
     pthHoles.forEach((h, idx) => grid.insert(idx, h.bbox));
     for (const v of viaHoles) {
+      if (v.spanKind !== 'through') continue;
       const cands = grid.query(v.bbox, SAME_HOLE_POS_MM);
       for (const idx of cands) {
         if (takenPth[idx]) continue;
         const p = pthHoles[idx];
+        if (p.spanKind !== 'through') continue;
         if (Math.hypot(p.xMm - v.xMm, p.yMm - v.yMm) > SAME_HOLE_POS_MM) continue;
         if (v.diameterMm != null && p.diameterMm != null && Math.abs(p.diameterMm - v.diameterMm) > SAME_HOLE_DIAM_MM) continue;
         takenPth[idx] = 1;
@@ -660,6 +780,7 @@ function normalizeDrills(drillFiles) {
     allPlated,
     allNpth,
     all: [...allPlated, ...allNpth],
+    drillFilesMeta,
     deduplicatedViaCount: takenPth.reduce((s, v) => s + v, 0),
   };
 }
@@ -920,7 +1041,7 @@ export function dfmCheck({
 
   // --- Parse layers and drills ---
   const gerberMetaByFile = new Map(pack.gerbers.map(g => [g.file, g]));
-  const drills = normalizeDrills(pack.drills);
+  const drills = normalizeDrills(pack.drills, effectiveLayers);
 
   const byRole = new Map();
   const copperLayerList = [];
@@ -990,13 +1111,16 @@ export function dfmCheck({
       grid,
       rawStrokes,
       bgaZones: [],
+      stackIndex: null,
     });
   }
+  assignCopperStackIndices(copperData, effectiveLayers);
 
   // Tag flashes that contain drill holes (via / PTH / castellated) and detect BGA pad clusters on outer layers
   for (const layer of copperData) {
     if (layer.unsupported) continue;
     for (const h of drills.allPlated) {
+      if (!holeSpansLayer(h, layer.stackIndex)) continue;
       const cands = layer.grid.query(h.bbox, 0.05);
       for (const idx of cands) {
         const p = layer.prims[idx];
@@ -1049,11 +1173,12 @@ export function dfmCheck({
       }
     }
   }
-  // Join copper components across layers via every plated hole
+  // Join copper components across layers via every plated hole (strictly within each hole's layer span)
   const holeConnectedPrims = drills.allPlated.map(() => []);
   for (const layer of copperData) {
     if (layer.unsupported || layer.hasClear) continue;
     drills.allPlated.forEach((h, hIdx) => {
+      if (!holeSpansLayer(h, layer.stackIndex)) return;
       const holePart = { from: h.from, to: h.to, r: h.r + TOUCH_EPS, bbox: h.bbox };
       for (const idx of layer.grid.query(h.bbox, 0.02)) {
         const p = layer.prims[idx];
@@ -1338,7 +1463,8 @@ export function dfmCheck({
         continue;
       }
 
-      // 2+ layer boards
+      // 2+ layer boards (blind, buried, and undecodable partial drills are handled in DFM-011)
+      if (h.spanKind === 'blind' || h.spanKind === 'buried' || h.spanKind === 'unknown_partial') continue;
       if (h.kind === 'via' || h.kind === 'pth') {
         const minD = microviaOk ? rule.platedHole['2+'].microviaMinMm : rule.platedHole['2+'].minMm;
         const cond = microviaOk
@@ -1444,6 +1570,7 @@ export function dfmCheck({
     const pthEff = lookupPthAnnularRingLimit(rule, { layers: effectiveLayers, copperOz });
     for (const h of drills.allPlated) {
       if (h.isCastellated || !(h.diameterMm > 0)) continue;
+      if (h.spanKind === 'blind' || h.spanKind === 'buried' || h.spanKind === 'unknown_partial') continue;
       const isVia = h.kind === 'via';
       const limit = isVia ? rule.viaRadialMinMm : pthEff.limit;
       const inferred = isVia ? false : pthEff.inferred;
@@ -1502,10 +1629,21 @@ export function dfmCheck({
       checkedRules.add('DFM-005');
       const sideLimits = layer.isOuter ? rule.outer : rule.inner;
 
-      // Plated holes: check clearance to copper of DIFFERENT connected components (including castellated holes)
+      // Plated holes: check clearance to copper of DIFFERENT connected components on layers the hole penetrates
       drills.allPlated.forEach((h, hIdx) => {
         if (!(h.diameterMm > 0)) return;
-        const limit = h.kind === 'via' ? sideLimits.viaMm : sideLimits.pthMm;
+        if (!holeSpansLayer(h, layer.stackIndex)) return;
+        const useHdiTrackLimit =
+          (h.spanKind === 'blind' || h.spanKind === 'buried') && Boolean(rules.blindBuriedVias?.viaToTrackMinMm);
+        const limit = useHdiTrackLimit
+          ? rules.blindBuriedVias.viaToTrackMinMm
+          : h.kind === 'via'
+            ? sideLimits.viaMm
+            : sideLimits.pthMm;
+        const ruleForClear = useHdiTrackLimit ? rules.blindBuriedVias : rule;
+        const condForClear = useHdiTrackLimit
+          ? `HDI ${h.spanKind} via to copper clearance (min ${limit} mm)`
+          : `${layer.isOuter ? 'outer' : 'inner'} ${h.kind === 'via' ? 'via' : 'PTH'} hole-to-copper clearance`;
         const holeComp = holeConnectedPrims[hIdx].length > 0 ? dsu.find(holeConnectedPrims[hIdx][0]) : -1;
         const holePart = { from: h.from, to: h.to, r: h.r, bbox: h.bbox };
         const probe = Math.max(limit, 0.5);
@@ -1525,15 +1663,15 @@ export function dfmCheck({
           trackMin('minHoleToCopperMm', minD);
           if (minD < limit - EPS) {
             addFinding({
-              ruleId: 'DFM-005',
+              ruleId: useHdiTrackLimit ? 'DFM-011' : 'DFM-005',
               severity: 'error',
               evidenceLevel: 'tool',
               layer: layer.file,
               locationMm: { x: witness.x, y: witness.y },
               measured: minD,
               limit,
-              limitSource: makeLimitSource(rule, `${layer.isOuter ? 'outer' : 'inner'} ${h.kind === 'via' ? 'via' : 'PTH'} hole-to-copper clearance`, false),
-              note: `${h.kind === 'via' ? 'Via' : 'PTH'} hole edge to copper clearance ${round4(minD)} mm < ${limit} mm`,
+              limitSource: makeLimitSource(ruleForClear, condForClear, false),
+              note: `${useHdiTrackLimit ? `${h.spanKind === 'blind' ? 'Blind' : 'Buried'} via` : h.kind === 'via' ? 'Via' : 'PTH'} hole edge to copper clearance ${round4(minD)} mm < ${limit} mm`,
             });
           }
         }
@@ -1542,6 +1680,7 @@ export function dfmCheck({
       // NPTH holes: check clearance to ALL copper on this layer
       for (const h of drills.allNpth) {
         if (!(h.diameterMm > 0)) continue;
+        if (!holeSpansLayer(h, layer.stackIndex)) continue;
         const limit = sideLimits.npthMm;
         const holePart = { from: h.from, to: h.to, r: h.r, bbox: h.bbox };
         const probe = Math.max(limit, 0.5);
@@ -1584,7 +1723,12 @@ export function dfmCheck({
   } else {
     checkedRules.add('DFM-006');
     const rule = rules.holeToHole;
-    const maxLimit = Math.max(rule.viaToViaMm, rule.padHoleToHoleMm);
+    const hdiBlind = rules.blindBuriedVias?.blind;
+    const maxLimit = Math.max(rule.viaToViaMm, rule.padHoleToHoleMm, hdiBlind?.toDiffNetViaMinMm ?? 0);
+    const platedCompOf = new Map();
+    drills.allPlated.forEach((h, idx) => {
+      if (holeConnectedPrims[idx]?.length > 0) platedCompOf.set(h, dsu.find(holeConnectedPrims[idx][0]));
+    });
     const holeGrid = new SpatialGrid(1.0);
     drills.all.forEach((h, i) => holeGrid.insert(i, h.bbox));
 
@@ -1595,25 +1739,41 @@ export function dfmCheck({
         if (j <= i) continue;
         const b = drills.all[j];
         if (!(b.diameterMm > 0)) continue;
+        if (!holesOverlapLayers(a, b)) continue;
         const bothVias = a.kind === 'via' && b.kind === 'via';
-        const limit = bothVias ? rule.viaToViaMm : rule.padHoleToHoleMm;
-        const cond = bothVias
-          ? `via hole-to-hole edge spacing (min ${limit} mm)`
-          : `pad hole-to-hole edge spacing (min ${limit} mm)`;
+        const hasBlind = bothVias && hdiBlind && (a.spanKind === 'blind' || b.spanKind === 'blind');
+        let limit;
+        let cond;
+        let ruleForPair = rule;
+        if (hasBlind) {
+          const ca = platedCompOf.get(a);
+          const cb = platedCompOf.get(b);
+          const sameNet = ca !== undefined && ca === cb;
+          limit = sameNet ? hdiBlind.toSameNetViaMinMm : hdiBlind.toDiffNetViaMinMm;
+          cond = sameNet
+            ? `HDI blind via to same-net via spacing (min ${limit} mm)`
+            : `HDI blind via to different-net via spacing (min ${limit} mm)`;
+          ruleForPair = rules.blindBuriedVias;
+        } else {
+          limit = bothVias ? rule.viaToViaMm : rule.padHoleToHoleMm;
+          cond = bothVias
+            ? `via hole-to-hole edge spacing (min ${limit} mm)`
+            : `pad hole-to-hole edge spacing (min ${limit} mm)`;
+        }
         const seg = segSegDistInfo(a.from, a.to, b.from, b.to);
         const edgeGap = Math.max(0, seg.d - a.r - b.r);
         trackMin('minHoleToHoleMm', edgeGap);
         if (edgeGap < limit - EPS) {
           addFinding({
-            ruleId: 'DFM-006',
+            ruleId: hasBlind ? 'DFM-011' : 'DFM-006',
             severity: 'error',
             evidenceLevel: 'tool',
             layer: a.file === b.file ? a.file : `${a.file} / ${b.file}`,
             locationMm: { x: (seg.ax + seg.bx) / 2, y: (seg.ay + seg.by) / 2 },
             measured: edgeGap,
             limit,
-            limitSource: makeLimitSource(rule, cond, false),
-            note: `${bothVias ? 'Via-to-via' : 'Pad hole-to-hole'} edge spacing ${round4(edgeGap)} mm < ${limit} mm`,
+            limitSource: makeLimitSource(ruleForPair, cond, false),
+            note: `${hasBlind ? 'Blind via-to-via' : bothVias ? 'Via-to-via' : 'Pad hole-to-hole'} edge spacing ${round4(edgeGap)} mm < ${limit} mm`,
           });
         }
       }
@@ -1996,6 +2156,279 @@ export function dfmCheck({
   }
   if (anyBridgeChecked) checkedRules.add('DFM-010');
   else if (!bridgeSkippedClear) addSkipped('DFM-010', 'requires matching outer copper and solder mask layers');
+
+  // =========================================================================
+  // DFM-011: Blind and Buried Vias (JLCPCB HDI, 4-24 layers)
+  // =========================================================================
+  const rule11 = rules.blindBuriedVias;
+  if (rule11) {
+    let dfm11Skipped = false;
+    for (const meta of drills.drillFilesMeta) {
+      if (meta.spanStatus === 'unknown_partial') {
+        const msg = `${meta.file}: drill file hints blind/buried/backdrill but layer pair could not be decoded unambiguously`;
+        for (const rId of ['DFM-003', 'DFM-004', 'DFM-005', 'DFM-006', 'DFM-011']) {
+          addSkipped(rId, msg);
+        }
+        dfm11Skipped = true;
+      } else if (
+        effectiveLayers >= rule11.minLayers &&
+        meta.drillRole !== 'npth' &&
+        meta.spanStatus === 'unmarked' &&
+        meta.holeCount > 0
+      ) {
+        addSkipped(
+          'DFM-011',
+          `${meta.file}: ${effectiveLayers}-layer drill file has no explicit Through/PTH/X2 layer-pair header or filename span; blind/buried check skipped rather than guessed`,
+        );
+        dfm11Skipped = true;
+      }
+    }
+
+    const partialVias = drills.allPlated.filter(h => h.spanKind === 'blind' || h.spanKind === 'buried');
+    if (partialVias.length === 0) {
+      if (!dfm11Skipped) checkedRules.add('DFM-011');
+    } else {
+      checkedRules.add('DFM-011');
+      const layerByIndex = new Map(copperData.filter(l => Number.isInteger(l.stackIndex)).map(l => [l.stackIndex, l]));
+      const outlineGrid11 = outlineSegs.length > 0 ? new SpatialGrid(2.0) : null;
+      if (outlineGrid11) outlineSegs.forEach((s, idx) => outlineGrid11.insert(idx, s.bbox));
+
+      const layerCountUnsupported = effectiveLayers < rule11.minLayers || effectiveLayers > rule11.maxLayers;
+      if (layerCountUnsupported) {
+        for (const h of partialVias) {
+          const spanLabel = `L${h.startLayer}-L${h.endLayer} (${h.spanKind})`;
+          addFinding({
+            ruleId: 'DFM-011',
+            severity: 'error',
+            evidenceLevel: 'tool',
+            layer: h.file,
+            locationMm: { x: h.xMm, y: h.yMm },
+            measured: effectiveLayers,
+            unit: 'layers',
+            limit: rule11.minLayers,
+            limitSource: makeLimitSource(rule11, `JLCPCB HDI blind/buried vias require ${rule11.minLayers}-${rule11.maxLayers} layers`, false),
+            note: `${h.spanKind === 'blind' ? 'Blind' : 'Buried'} via ${spanLabel} is not supported on ${effectiveLayers}-layer boards (JLCPCB HDI requires ${rule11.minLayers}-${rule11.maxLayers} layers)`,
+          });
+        }
+      } else {
+        if (effectiveLayers >= rule11.noHaslMinLayers && (surfaceFinish === 'hasl' || surfaceFinish === 'leadfree_hasl')) {
+          const first = partialVias[0];
+          addFinding({
+            ruleId: 'DFM-011',
+            severity: 'error',
+            evidenceLevel: 'tool',
+            layer: first.file,
+            locationMm: { x: first.xMm, y: first.yMm },
+            measured: effectiveLayers,
+            unit: 'layers',
+            limit: rule11.noHaslMinLayers,
+            limitSource: makeLimitSource(rule11, `${rule11.noHaslMinLayers}+ layer FR-4/HDI boards do not support HASL surface finish`, false),
+            note: `${effectiveLayers}-layer HDI board with blind/buried vias does not support ${surfaceFinish} surface finish (use ENIG or OSP)`,
+            dedupKey: `DFM-011|noHasl|${effectiveLayers}`,
+          });
+        }
+
+        const spanGroups = new Map();
+        const skippedAnnularLayers = new Set();
+
+        for (const h of partialVias) {
+          const spanLabel = `L${h.startLayer}-L${h.endLayer} (${h.spanKind})`;
+          if (h.outOfRange) {
+            addFinding({
+              ruleId: 'DFM-011',
+              severity: 'error',
+              evidenceLevel: 'tool',
+              layer: h.file,
+              locationMm: { x: h.xMm, y: h.yMm },
+              measured: h.endLayer,
+              unit: 'layers',
+              limit: effectiveLayers,
+              limitSource: makeLimitSource(rule11, `via layer span must fit within 1..${effectiveLayers}`, false),
+              note: `${h.spanKind === 'blind' ? 'Blind' : 'Buried'} via ${spanLabel} exceeds board layer count (${effectiveLayers}L)`,
+            });
+            continue;
+          }
+
+          const gKey = `${h.file}|${h.spanKind}|${h.startLayer}-${h.endLayer}`;
+          let grp = spanGroups.get(gKey);
+          if (!grp) {
+            grp = { file: h.file, spanKind: h.spanKind, startLayer: h.startLayer, endLayer: h.endLayer, count: 0, sample: h };
+            spanGroups.set(gKey, grp);
+          }
+          grp.count += 1;
+
+          // Diameter check
+          if (!(h.diameterMm > 0)) {
+            addSkipped('DFM-011', `${h.file}: ${spanLabel} hole at (${h.xMm}, ${h.yMm}) has no tool diameter`);
+          } else if (h.spanKind === 'blind') {
+            if (h.diameterMm < rule11.blind.minMm - EPS) {
+              addFinding({
+                ruleId: 'DFM-011',
+                severity: 'error',
+                evidenceLevel: 'tool',
+                layer: h.file,
+                locationMm: { x: h.xMm, y: h.yMm },
+                measured: h.diameterMm,
+                limit: rule11.blind.minMm,
+                limitSource: makeLimitSource(rule11, `HDI blind via diameter (${rule11.blind.minMm}-${rule11.blind.standardMaxMm} mm; FAQ up to ${rule11.blind.extremeMaxMm} mm)`, false),
+                note: `Blind via ${spanLabel} drill ${h.diameterMm} mm < minimum ${rule11.blind.minMm} mm`,
+              });
+            } else if (h.diameterMm > rule11.blind.extremeMaxMm + EPS) {
+              addFinding({
+                ruleId: 'DFM-011',
+                severity: 'error',
+                evidenceLevel: 'tool',
+                layer: h.file,
+                locationMm: { x: h.xMm, y: h.yMm },
+                measured: h.diameterMm,
+                limit: rule11.blind.extremeMaxMm,
+                limitSource: makeLimitSource(rule11, `HDI blind via maximum laser diameter (${rule11.blind.extremeMaxMm} mm)`, false),
+                note: `Blind via ${spanLabel} drill ${h.diameterMm} mm > maximum ${rule11.blind.extremeMaxMm} mm`,
+              });
+            } else if (h.diameterMm > rule11.blind.standardMaxMm + EPS) {
+              addFinding({
+                ruleId: 'DFM-011',
+                severity: 'review',
+                evidenceLevel: 'unverified',
+                layer: h.file,
+                locationMm: { x: h.xMm, y: h.yMm },
+                measured: h.diameterMm,
+                limit: rule11.blind.standardMaxMm,
+                limitSource: makeLimitSource(rule11, `HDI blind via capability table upper bound ${rule11.blind.standardMaxMm} mm (FAQ Q1 allows up to ${rule11.blind.extremeMaxMm} mm)`, false),
+                note: `Blind via ${spanLabel} drill ${h.diameterMm} mm exceeds ${rule11.blind.standardMaxMm} mm capability table bound (within ${rule11.blind.extremeMaxMm} mm FAQ limit; 需人工复核并确认厚径比 <= 1:1)`,
+              });
+            }
+          } else {
+            // Buried via
+            if (h.diameterMm < rule11.buried.extremeMinMm - EPS) {
+              addFinding({
+                ruleId: 'DFM-011',
+                severity: 'error',
+                evidenceLevel: 'tool',
+                layer: h.file,
+                locationMm: { x: h.xMm, y: h.yMm },
+                measured: h.diameterMm,
+                limit: rule11.buried.extremeMinMm,
+                limitSource: makeLimitSource(rule11, `HDI buried via minimum diameter (${rule11.buried.extremeMinMm} mm extreme / ${rule11.buried.standardMinMm} mm standard)`, false),
+                note: `Buried via ${spanLabel} drill ${h.diameterMm} mm < minimum ${rule11.buried.extremeMinMm} mm`,
+              });
+            } else if (h.diameterMm > rule11.buried.maxMm + EPS) {
+              addFinding({
+                ruleId: 'DFM-011',
+                severity: 'error',
+                evidenceLevel: 'tool',
+                layer: h.file,
+                locationMm: { x: h.xMm, y: h.yMm },
+                measured: h.diameterMm,
+                limit: rule11.buried.maxMm,
+                limitSource: makeLimitSource(rule11, `HDI buried via maximum diameter (${rule11.buried.maxMm} mm)`, false),
+                note: `Buried via ${spanLabel} drill ${h.diameterMm} mm > maximum ${rule11.buried.maxMm} mm`,
+              });
+            } else if (h.diameterMm < rule11.buried.standardMinMm - EPS) {
+              addFinding({
+                ruleId: 'DFM-011',
+                severity: 'review',
+                evidenceLevel: 'unverified',
+                layer: h.file,
+                locationMm: { x: h.xMm, y: h.yMm },
+                measured: h.diameterMm,
+                limit: rule11.buried.standardMinMm,
+                limitSource: makeLimitSource(rule11, `HDI buried via standard minimum ${rule11.buried.standardMinMm} mm (${rule11.buried.extremeMinMm} mm extreme requires penetrated dielectric <= ${rule11.buried.extremeMaxDielectricMm} mm)`, false),
+                note: `Buried via ${spanLabel} drill ${h.diameterMm} mm is in extreme range (${rule11.buried.extremeMinMm}-${rule11.buried.standardMinMm} mm; 需人工复核确认穿透介质厚 <= ${rule11.buried.extremeMaxDielectricMm} mm)`,
+              });
+            }
+          }
+
+          // Annular ring on start and end copper layers (>= 0.075 mm)
+          if (h.diameterMm > 0) {
+            for (const targetIdx of [h.startLayer, h.endLayer]) {
+              const cLayer = layerByIndex.get(targetIdx);
+              if (!cLayer || cLayer.unsupported || cLayer.hasClear) {
+                const sKey = `${h.file}|L${targetIdx}`;
+                if (!skippedAnnularLayers.has(sKey)) {
+                  skippedAnnularLayers.add(sKey);
+                  addSkipped(
+                    'DFM-011',
+                    `${h.file}: copper layer L${targetIdx} missing or unreadable (%LPC); blind/buried annular ring on L${targetIdx} skipped`,
+                  );
+                }
+                continue;
+              }
+              let bestRing = -Infinity;
+              for (const idx of cLayer.grid.query(h.bbox, 0.25)) {
+                const p = cLayer.prims[idx];
+                for (const part of p.parts) {
+                  const ring = holeAnnularRingInPart(h, part);
+                  if (ring > bestRing) bestRing = ring;
+                }
+              }
+              const measured = bestRing === -Infinity ? 0 : Math.max(0, bestRing);
+              trackMin('minAnnularRingMm', measured);
+              if (measured < rule11.annularRingMinMm - EPS) {
+                addFinding({
+                  ruleId: 'DFM-011',
+                  severity: 'error',
+                  evidenceLevel: 'tool',
+                  layer: cLayer.file,
+                  locationMm: { x: h.xMm, y: h.yMm },
+                  measured,
+                  limit: rule11.annularRingMinMm,
+                  limitSource: makeLimitSource(rule11, `HDI blind/buried via minimum annular ring (${rule11.annularRingMinMm} mm)`, false),
+                  note: `${h.spanKind === 'blind' ? 'Blind' : 'Buried'} via ${spanLabel} annular ring ${round4(measured)} mm on ${cLayer.file} < ${rule11.annularRingMinMm} mm`,
+                });
+              }
+            }
+          }
+
+          // Blind via to routed outline clearance (>= 0.35 mm)
+          if (h.spanKind === 'blind' && outlineGrid11 && h.diameterMm > 0) {
+            const limitEdge = rule11.blind.toRoutedEdgeMinMm;
+            const holePart = { from: h.from, to: h.to, r: h.r, bbox: h.bbox };
+            let minD = Infinity;
+            let witness = null;
+            for (const sIdx of outlineGrid11.query(h.bbox, Math.max(limitEdge, 0.5))) {
+              const info = partDistInfo(holePart, outlineSegs[sIdx], Math.max(limitEdge, 0.5));
+              if (info && info.d < minD) {
+                minD = info.d;
+                witness = info;
+              }
+            }
+            if (witness && minD < limitEdge - EPS) {
+              addFinding({
+                ruleId: 'DFM-011',
+                severity: 'error',
+                evidenceLevel: 'tool',
+                layer: outlineSrc.file,
+                locationMm: { x: witness.x, y: witness.y },
+                measured: minD,
+                limit: limitEdge,
+                limitSource: makeLimitSource(rule11, `HDI blind via to routed edge clearance (${limitEdge} mm)`, false),
+                note: `Blind via ${spanLabel} edge-to-outline clearance ${round4(minD)} mm < ${limitEdge} mm`,
+              });
+            }
+          }
+        }
+
+        // Emit one HDI process advisory per blind/buried layer-pair span
+        for (const grp of spanGroups.values()) {
+          const spanLabel = `L${grp.startLayer}-L${grp.endLayer} (${grp.spanKind})`;
+          addFinding({
+            ruleId: 'DFM-011',
+            severity: 'review',
+            evidenceLevel: 'unverified',
+            layer: grp.file,
+            locationMm: { x: grp.sample.xMm, y: grp.sample.yMm },
+            measured: grp.count,
+            unit: 'vias',
+            limit: 0,
+            limitSource: makeLimitSource(rule11, `HDI process confirmation for ${spanLabel}`, false),
+            note: `Detected ${grp.count} ${grp.spanKind} via(s) on ${spanLabel} (e.g. (${round3(grp.sample.xMm)}, ${round3(grp.sample.yMm)}) mm): 下单时须勾选嘉立创 HDI 工艺（将加价、延长交期并走工程审单）`,
+            dedupKey: `DFM-011|advisory|${grp.file}|${grp.spanKind}|${grp.startLayer}-${grp.endLayer}`,
+          });
+        }
+      }
+    }
+  }
 
   // Sort findings deterministically: error first, then review/warning/info, then ruleId, layer, coords.
   const sevOrder = { error: 0, review: 1, warning: 2, info: 3 };

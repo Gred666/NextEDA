@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const PACK_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SOURCE_URL = "https://jlcpcb.com/capabilities/pcb-capabilities";
-const SNAPSHOT_DATE = "2026-12-25";
+const SNAPSHOT_DATE = "2027-01-02";
 
 function assertCleanLf(buf, label) {
   const hasBom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
@@ -55,7 +55,7 @@ test("manifest matches Layer 1 pack contract and exact contentSha256", () => {
   const manifest = JSON.parse(raw.toString("utf8"));
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.id, "nexteda.pack-stackup-jlcpcb");
-  assert.equal(manifest.version, "0.3.0");
+  assert.equal(manifest.version, "0.4.0");
   assert.equal(manifest.kind, "pack");
   assert.equal(manifest.entry, undefined);
   assert.deepEqual(manifest.files, [
@@ -81,12 +81,12 @@ test("jlcpcb-dfm-limits.json metadata, provenance, and numeric validity", () => 
   assert.equal(doc.packId, manifest.id);
   assert.equal(doc.packVersion, manifest.version);
   assert.equal(doc.snapshotDate, SNAPSHOT_DATE);
-  assert.equal(doc.reviewBy, "2027-03-25");
+  assert.equal(doc.reviewBy, "2027-04-02");
   assert.equal(doc.sourceUrl, SOURCE_URL);
   assert.ok(typeof doc.notes === "string" && doc.notes.length > 0);
 
   const entries = Object.entries(doc.rules);
-  assert.equal(entries.length, 10, "must define DFM-001 through DFM-010");
+  assert.equal(entries.length, 11, "must define DFM-001 through DFM-011");
   entries.forEach(([name, rule], idx) => {
     const expectedId = `DFM-${String(idx + 1).padStart(3, "0")}`;
     assert.equal(rule.ruleId, expectedId, `${name} ruleId mismatch`);
@@ -123,6 +123,12 @@ test("jlcpcb-dfm-limits.json obeys physical monotonicity across all rule familie
   assert.ok(r.outlineClearance.routedMm < r.outlineClearance.vcutMm);
   assert.ok(r.silkscreenWidth.minLineWidthMm < r.silkscreenWidth.minTextHeightMm);
   assert.ok(r.solderMaskBridge.copper1oz.standardColorsMm < r.solderMaskBridge.copper1oz.blackWhiteMm && r.solderMaskBridge.copper1oz.blackWhiteMm < r.solderMaskBridge.copper2ozPlusMm);
+
+  const hdi = r.blindBuriedVias;
+  assert.ok(hdi.minLayers < hdi.noHaslMinLayers && hdi.noHaslMinLayers < hdi.maxLayers);
+  assert.ok(hdi.blind.minMm < hdi.blind.standardMaxMm && hdi.blind.standardMaxMm < hdi.blind.extremeMaxMm);
+  assert.ok(hdi.blind.toSameNetViaMinMm < hdi.blind.toDiffNetViaMinMm && hdi.blind.toDiffNetViaMinMm < hdi.blind.toRoutedEdgeMinMm);
+  assert.ok(hdi.buried.extremeMinMm < hdi.buried.standardMinMm && hdi.buried.standardMinMm < hdi.buried.maxMm);
 });
 
 test("jlcpcb-4layer-stackups.json parses cleanly and preserves all 3 stackups", () => {
