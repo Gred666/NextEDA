@@ -1600,15 +1600,20 @@ test("PCB 页和外观页：用例 1 的真实生产文件画出来，图层能�
     (layers?.x ?? 0) + (layers?.width ?? 9e9) <= (bar?.x ?? 0) ||
     (bar?.y ?? 0) + (bar?.height ?? 9e9) <= (layers?.y ?? 0);
   expect(apart).toBe(true);
-  // 八页都看得见，指示条正好在当前页下面
-  const [area, last, mine, mark] = await Promise.all([
+  // 八页都看得见，指示条滑到当前页下面停住
+  const [area, last] = await Promise.all([
     stage(page).boundingBox(),
     stage(page).getByRole("tab").last().boundingBox(),
-    tab("PCB").boundingBox(),
-    stage(page).locator("[role=tablist] > span").boundingBox(),
   ]);
   expect((last?.x ?? 9e9) + (last?.width ?? 0)).toBeLessThanOrEqual((area?.x ?? 0) + (area?.width ?? 0));
-  expect(Math.abs((mine?.x ?? 0) - (mark?.x ?? 99))).toBeLessThan(1.5);
+  const markOff = async () => {
+    const [mine, mark] = await Promise.all([
+      tab("PCB").boundingBox(),
+      stage(page).locator("[role=tablist] > span").boundingBox(),
+    ]);
+    return Math.abs((mine?.x ?? 0) - (mark?.x ?? 99));
+  };
+  await expect.poll(markOff).toBeLessThan(1.5);
   await shot(page, "pcb-small");
   await button(page, "收起").click();
   await page.setViewportSize({ width: 1440, height: 900 });
