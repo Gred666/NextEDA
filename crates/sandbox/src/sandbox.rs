@@ -448,11 +448,17 @@ pub use windows::{Container, exec, grant};
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_os = "linux")]
+pub use linux::{available, exec, protect_host_dumpable, query_landlock_abi};
+
+#[cfg(target_os = "linux")]
+mod linux;
+
 /// Files a test saves over once the next copies of them are made.
 #[cfg(any(test, feature = "test-hooks"))]
 static SAVES: std::sync::Mutex<Vec<(PathBuf, &str)>> = std::sync::Mutex::new(Vec::new());
 
-#[cfg(all(any(test, feature = "test-hooks"), windows))]
+#[cfg(all(any(test, feature = "test-hooks"), any(windows, target_os = "linux")))]
 pub fn saved_after_staging(file: PathBuf, text: &'static str) {
     SAVES.lock().unwrap().push((file, text));
 }

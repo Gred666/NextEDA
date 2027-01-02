@@ -3,14 +3,14 @@
 //! Three entry forms exist, the same for everyone's plugins, and nothing is looked up on `PATH`:
 //! - a `.mjs`/`.cjs`/`.js` file listed in `files`, with `externalBinary` naming `node`: run by the
 //!   host's Node (`NEXTEDA_NODE`, else `node` next to the host) under `--permission` (plus Windows
-//!   AppContainer);
+//!   AppContainer or Linux Landlock + seccomp-bpf);
 //! - a `.py` file listed in `files`, with `externalBinary` naming `python`: run by the host's
 //!   Python (`NEXTEDA_PYTHON`, `<data_dir>/runtimes/python/python[.exe]`, or `python` next to the
-//!   host) with `-E -s -B -X utf8 -u` inside Windows AppContainer (no network, no child processes,
-//!   staged inputs only);
+//!   host) with `-E -s -B -X utf8 -u` inside Windows AppContainer or Linux Landlock + seccomp-bpf
+//!   (no network, no child processes, staged inputs only);
 //! - for `kind: wasm`, a `.wasm` file listed in `files`: run by `nexteda-wasm` next to the host, which
-//!   gives it the folders of its permissions and nothing else, on every system; inside the Windows
-//!   AppContainer as well.
+//!   gives it the folders of its permissions and nothing else, on every system; inside the OS
+//!   container as well.
 //!
 //! The working directory is always the plugin directory.
 //!
@@ -39,6 +39,8 @@ pub const NODE_NETWORK_DENIED_SINCE: u32 = 25;
 pub const ALLOW_NODE_NETWORK_ENV: &str = "NEXTEDA_ALLOW_NODE_NETWORK";
 /// Development switch: run Python plugins on platforms without an OS container yet.
 pub const ALLOW_UNCONTAINED_PYTHON_ENV: &str = "NEXTEDA_ALLOW_UNCONTAINED_PYTHON";
+/// Development switch: run plugins without an OS sandbox when the kernel cannot enforce one.
+pub const ALLOW_UNCONTAINED_PLUGINS_ENV: &str = "NEXTEDA_ALLOW_UNCONTAINED_PLUGINS";
 
 #[derive(Debug)]
 pub struct LaunchSpec {
@@ -88,7 +90,11 @@ pub struct LaunchContext {
     pub allow_node_network: bool,
     /// `NEXTEDA_ALLOW_UNCONTAINED_PYTHON=1` (development only): Python has no limits of its own.
     pub allow_uncontained_python: bool,
-    /// Plugins run in a container (Windows only), started through `host_exe sandbox-exec`.
+    /// `NEXTEDA_ALLOW_UNCONTAINED_PLUGINS=1` (development only): allow starting plugins if the OS
+    /// sandbox is unavailable on this kernel (normally fails closed).
+    pub allow_uncontained_plugins: bool,
+    /// Plugins run in a container (Windows AppContainer / Linux Landlock+seccomp), started through
+    /// `host_exe sandbox-exec`.
     pub contain: Option<Contain>,
 }
 
@@ -158,9 +164,11 @@ pub struct Contain {
 }
 
 impl LaunchContext {
-    /// How plugins are contained; `None` everywhere but on Windows.
+    /// How plugins are contained; enabled on Windows (AppContainer) and Linux (Landlock + seccomp).
     pub(crate) fn contains(&self) -> Option<&Contain> {
-        self.contain.as_ref().filter(|_| cfg!(windows))
+        self.contain
+            .as_ref()
+            .filter(|_| cfg!(any(windows, target_os = "linux")))
     }
 
     /// Whether `plugin` gets copies of the files a call names, in place of the project.
@@ -203,6 +211,8 @@ impl LaunchContext {
             allow_node_network: std::env::var_os(ALLOW_NODE_NETWORK_ENV).as_deref()
                 == Some("1".as_ref()),
             allow_uncontained_python: std::env::var_os(ALLOW_UNCONTAINED_PYTHON_ENV).as_deref()
+                == Some("1".as_ref()),
+            allow_uncontained_plugins: std::env::var_os(ALLOW_UNCONTAINED_PLUGINS_ENV).as_deref()
                 == Some("1".as_ref()),
             contain: None,
         })
@@ -413,7 +423,7 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
     args.push(cwd.join(entry).into_os_string());
     if contained.is_none() {
         let missing = format!(
-            "plugin {} runs without a system container: only Windows has one, so only Node's --permission limits it",
+            "plugin {} runs without a system container: only Node's --permission limits it",
             manifest.id
         );
         warning = Some(match warning {
@@ -433,8 +443,17 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
     };
     match contained {
         None => Ok(spec),
-        Some(contain) => enclose(spec, contain, &folders, None)
-            .with_context(|| format!("contain plugin {}", manifest.id)),
+        Some(contain) => {
+            let runtime_dir = node_runtime_dir(node);
+            enclose(
+                spec,
+                contain,
+                &folders,
+                runtime_dir.as_deref(),
+                ctx.allow_uncontained_plugins,
+            )
+            .with_context(|| format!("contain plugin {}", manifest.id))
+        }
     }
 }
 
@@ -485,7 +504,7 @@ fn launch_wasm(
     };
     match ctx.contains() {
         None => Ok(spec),
-        Some(contain) => enclose(spec, contain, &folders, None)
+        Some(contain) => enclose(spec, contain, &folders, None, ctx.allow_uncontained_plugins)
             .with_context(|| format!("contain plugin {}", plugin.manifest.id)),
     }
 }
@@ -525,7 +544,7 @@ fn launch_python(
     if contained.is_none() {
         ensure!(
             ctx.allow_uncontained_python,
-            "plugin {} is written in Python, which requires an OS sandbox container (Windows AppContainer); set {ALLOW_UNCONTAINED_PYTHON_ENV}=1 to start it anyway during development",
+            "plugin {} is written in Python, which requires an OS sandbox container (Windows AppContainer or Linux Landlock+seccomp); set {ALLOW_UNCONTAINED_PYTHON_ENV}=1 to start it anyway during development",
             manifest.id
         );
         warning = Some(format!(
@@ -588,18 +607,28 @@ fn launch_python(
         None => Ok(spec),
         Some(contain) => {
             let home = python_home(python)?;
-            for private in [&ctx.project_root, &ctx.runs_root, &contain.records] {
+            let mut private: Vec<&Path> = vec![&ctx.project_root, &ctx.runs_root, &contain.records];
+            if let Some(data) = ctx.data_dir.as_deref() {
+                private.push(data);
+            }
+            for secret in private {
                 ensure!(
-                    !is_inside(private, &home),
+                    !is_inside(secret, &home),
                     "the folder of {} also holds {}; plugins may read all of it, so give Python a folder of its own",
                     python.display(),
-                    private.display()
+                    secret.display()
                 );
             }
             // By its real path: a link on the way there is one more thing the container may not read.
             spec.program = plain_path(&python.canonicalize()?);
-            enclose(spec, contain, &folders, Some(&home))
-                .with_context(|| format!("contain plugin {}", manifest.id))
+            enclose(
+                spec,
+                contain,
+                &folders,
+                Some(&home),
+                ctx.allow_uncontained_plugins || ctx.allow_uncontained_python,
+            )
+            .with_context(|| format!("contain plugin {}", manifest.id))
         }
     }
 }
@@ -612,9 +641,20 @@ fn is_inside(path: &Path, dir: &Path) -> bool {
         .map_or(true, |p| plain_path(&p).starts_with(dir))
 }
 
-/// The folder that `python` runs from and every Python plugin may read: one that holds a Python and
-/// nothing else, never a tools folder, a drive or a profile that also has one lying in it.
+/// The folder that holds `python`'s standard library and every Python plugin may read: on Windows
+/// the Python directory itself; on Unix only its `lib`/`lib64` tree (never `/usr/bin` or `/usr`),
+/// or a flat directory holding `Lib/os.py` / `python3*.zip`.
 fn python_home(python: &Path) -> Result<PathBuf> {
+    // Reject venv wrappers even if `<venv>/bin/python3` symlinks to the system interpreter.
+    if let Some(raw_dir) = python.parent() {
+        let raw_up = raw_dir.parent();
+        ensure!(
+            !raw_dir.join("pyvenv.cfg").exists()
+                && !raw_up.is_some_and(|p| p.join("pyvenv.cfg").exists()),
+            "{} belongs to a virtual environment, which starts another Python; plugins may not start programs, so name the Python it was made from",
+            python.display()
+        );
+    }
     let home = python
         .canonicalize()
         .ok()
@@ -631,17 +671,55 @@ fn python_home(python: &Path) -> Result<PathBuf> {
         "{} belongs to a virtual environment, which starts another Python; plugins may not start programs, so name the Python it was made from",
         python.display()
     );
-    let library = home.join("Lib").join("os.py").is_file()
+    let flat_library = home.join("Lib").join("os.py").is_file()
         || std::fs::read_dir(&home)?.flatten().any(|e| {
             let name = e.file_name().to_string_lossy().to_lowercase();
             name.starts_with("python3") && name.ends_with(".zip")
         });
-    ensure!(
-        library,
-        "{} has no Python library next to it (Lib or python3*.zip): name python.exe inside its own folder, not a shortcut to it",
+    if flat_library {
+        return Ok(home);
+    }
+    #[cfg(unix)]
+    if home.file_name().is_some_and(|n| n == "bin") {
+        for lib_name in ["lib", "lib64"] {
+            let lib_dir = up.join(lib_name);
+            let has_stdlib = std::fs::read_dir(&lib_dir).ok().is_some_and(|rd| {
+                rd.flatten().any(|e| {
+                    let name = e.file_name();
+                    name.to_string_lossy().starts_with("python3.")
+                        && e.path().join("os.py").is_file()
+                })
+            });
+            if has_stdlib {
+                return Ok(lib_dir);
+            }
+        }
+    }
+    anyhow::bail!(
+        "{} has no Python library next to it (Lib, python3*.zip, or ../lib/python3.*): name python inside its own folder, not a shortcut to it",
         python.display()
     );
-    Ok(home)
+}
+
+/// Optional read+exec runtime library folder for a standalone Node install outside `/usr`.
+#[cfg(target_os = "linux")]
+fn node_runtime_dir(node: &Path) -> Option<PathBuf> {
+    let real = node.canonicalize().ok()?;
+    let bin = real.parent()?;
+    if bin.file_name()? != "bin" {
+        return None;
+    }
+    let prefix = bin.parent()?;
+    if matches!(prefix.to_str(), Some("/" | "/usr" | "/usr/local")) {
+        return None;
+    }
+    let lib = prefix.join("lib");
+    lib.is_dir().then_some(lib)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn node_runtime_dir(_node: &Path) -> Option<PathBuf> {
+    None
 }
 
 /// Why a Python plugin that the user installs could not start on this computer, and what to do, for
@@ -650,20 +728,36 @@ pub fn python_unavailable(ctx: &LaunchContext) -> Option<(String, String)> {
     if ctx.allow_uncontained_python {
         return None;
     }
-    if !cfg!(windows) {
+    if !cfg!(any(windows, target_os = "linux")) {
         return Some((
-            "Python 插件现在只能装在 Windows 上：别的系统还没有能关住它的容器".to_owned(),
+            "Python 插件现在支持 Windows 与 Linux：当前系统还没有能关住它的容器".to_owned(),
             "看看有没有 Node 版的；在自己电脑上开发调试用 plugin test".to_owned(),
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    if !ctx.allow_uncontained_plugins
+        && let Err(err) = crate::sandbox::available()
+    {
+        return Some((
+            format!("当前 Linux 内核无法启用 Python 插件沙箱：{err:#}"),
+            "需要 Linux 5.13 及以上内核并启用 Landlock LSM；开发调试用 plugin test".to_owned(),
         ));
     }
     let folder = ctx
         .data_dir
         .as_deref()
         .map(|d| d.join("runtimes").join("python"));
-    let fix = format!(
-        "把一个完整的 Python 3 文件夹（里面直接有 python.exe 和 Lib）复制成 {}",
-        display_path(&folder.unwrap_or_else(|| "<数据目录>/runtimes/python".into()))
-    );
+    let fix = if cfg!(windows) {
+        format!(
+            "把一个完整的 Python 3 文件夹（里面直接有 python.exe 和 Lib）复制成 {}",
+            display_path(&folder.unwrap_or_else(|| "<数据目录>/runtimes/python".into()))
+        )
+    } else {
+        format!(
+            "设置 NEXTEDA_PYTHON 指向本机 python3（如 /usr/bin/python3），或把独立 Python 3 放到 {}",
+            display_path(&folder.unwrap_or_else(|| "<数据目录>/runtimes/python".into()))
+        )
+    };
     let Some(python) = ctx.python.as_deref().filter(|p| p.is_file()) else {
         return Some(("这台电脑上没有给插件用的 Python".to_owned(), fix));
     };
@@ -679,6 +773,7 @@ fn enclose(
     contain: &Contain,
     folders: &[(PathBuf, bool)],
     runtime_dir: Option<&Path>,
+    _allow_uncontained: bool,
 ) -> Result<LaunchSpec> {
     use crate::sandbox::{Container, grant};
     let mut capabilities = vec![grant(&spec.cwd, false)?];
@@ -724,12 +819,55 @@ fn under_program_files(dir: &Path) -> bool {
         .any(|root| !root.is_empty() && dir.starts_with(root))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn enclose(
+    mut spec: LaunchSpec,
+    contain: &Contain,
+    folders: &[(PathBuf, bool)],
+    runtime_dir: Option<&Path>,
+    allow_uncontained: bool,
+) -> Result<LaunchSpec> {
+    if let Err(err) = crate::sandbox::available() {
+        ensure!(
+            allow_uncontained,
+            "{err:#}（开发调试可设 {ALLOW_UNCONTAINED_PLUGINS_ENV}=1 放行）"
+        );
+        let note = format!(
+            "{ALLOW_UNCONTAINED_PLUGINS_ENV}=1: running without Linux Landlock sandbox ({err:#})"
+        );
+        spec.warning = Some(match spec.warning.take() {
+            Some(other) => format!("{other}; {note}"),
+            None => note,
+        });
+        return Ok(spec);
+    }
+    let target = std::mem::replace(&mut spec.program, contain.host_exe.clone());
+    let mut outer: Vec<OsString> = vec![
+        OsString::from("sandbox-exec"),
+        OsString::from("--ro"),
+        spec.cwd.clone().into_os_string(),
+    ];
+    for (dir, change) in folders {
+        outer.push(OsString::from(if *change { "--rw" } else { "--ro" }));
+        outer.push(dir.clone().into_os_string());
+    }
+    if let Some(dir) = runtime_dir {
+        outer.push(OsString::from("--rx"));
+        outer.push(dir.as_os_str().to_os_string());
+    }
+    outer.push(OsString::from("--"));
+    outer.push(target.into_os_string());
+    spec.args.splice(0..0, outer);
+    Ok(spec)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn enclose(
     _: LaunchSpec,
     _: &Contain,
     _: &[(PathBuf, bool)],
     _: Option<&Path>,
+    _: bool,
 ) -> Result<LaunchSpec> {
     anyhow::bail!("this system has no containers")
 }
@@ -785,6 +923,18 @@ mod tests {
         // What must stay closed, there already or not, lies outside of it.
         assert!(is_inside(&base.join("whole/project"), &base.join("whole")));
         assert!(!is_inside(&base.join("project"), &base.join("whole")));
+
+        // On Unix, a standard prefix layout returns only `lib/` (never `bin/`).
+        #[cfg(unix)]
+        {
+            let prefix = base.join("unix-py");
+            fs::create_dir_all(prefix.join("bin")).unwrap();
+            fs::create_dir_all(prefix.join("lib/python3.13")).unwrap();
+            let exe = prefix.join("bin/python3.13");
+            fs::write(&exe, "").unwrap();
+            fs::write(prefix.join("lib/python3.13/os.py"), "").unwrap();
+            assert_eq!(python_home(&exe).unwrap(), prefix.join("lib"));
+        }
     }
 
     /// Absolute path of `node` on PATH if it has a stable `--permission` (22.13+).
@@ -860,6 +1010,7 @@ mod tests {
             node_major: Some(26),
             allow_node_network: false,
             allow_uncontained_python: false,
+            allow_uncontained_plugins: false,
             contain: None,
         };
 
@@ -1007,6 +1158,7 @@ console.log(JSON.stringify({
             // This test checks the file grants; the network check has its own test.
             allow_node_network: true,
             allow_uncontained_python: false,
+            allow_uncontained_plugins: false,
             contain: None,
         };
         let spec = launch_spec(&loaded, &ctx).unwrap();
@@ -1060,6 +1212,7 @@ console.log(JSON.stringify({
             node_major: Some(26),
             allow_node_network: false,
             allow_uncontained_python: false,
+            allow_uncontained_plugins: false,
             contain: Some(Contain {
                 records: base.join("containers"),
                 host_exe: base.join("host.exe"),
@@ -1092,6 +1245,66 @@ console.log(JSON.stringify({
         assert!(format!("{refused:#}").contains("contain plugin"));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_plugin_starts_through_sandbox_exec_with_scoped_grants() {
+        if crate::sandbox::available().is_err() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = plain_path(&tmp.path().canonicalize().unwrap());
+        let plug = base.join("plug");
+        for dir in [&plug, &base.join("project")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(plug.join("main.mjs"), "").unwrap();
+        let node = base.join("node");
+        fs::write(&node, "").unwrap();
+        let ctx = LaunchContext {
+            host_dir: base.clone(),
+            node: Some(node.clone()),
+            python: None,
+            project_root: base.join("project"),
+            runs_root: base.join("runs"),
+            data_dir: Some(base.join("data")),
+            pack_dirs: BTreeMap::new(),
+            node_major: Some(26),
+            allow_node_network: false,
+            allow_uncontained_python: false,
+            allow_uncontained_plugins: false,
+            contain: Some(Contain {
+                records: base.join("containers"),
+                host_exe: base.join("nexteda-host"),
+            }),
+        };
+        let extra = json!({ "permissions": {
+            "filesystem": "project-readonly", "output": "run-dir", "network": "none",
+            "externalBinary": ["node"],
+        }});
+        let spec = launch_spec(&plugin(&plug, "main.mjs", extra), &ctx).unwrap();
+        assert_eq!(spec.program, base.join("nexteda-host"));
+        let args: Vec<_> = spec.args.iter().map(|a| a.to_string_lossy()).collect();
+        assert_eq!(args[0], "sandbox-exec");
+        let slug = plugin_tool_slug("test.probe").unwrap();
+        let inputs = input_dir(&ctx.runs_root, &slug).unwrap();
+        let runs = ctx.runs_root.join(&slug);
+        assert_eq!(
+            &args[1..7],
+            [
+                "--ro",
+                plug.to_str().unwrap(),
+                "--ro",
+                inputs.to_str().unwrap(),
+                "--rw",
+                runs.to_str().unwrap(),
+            ]
+        );
+        assert_eq!(args[7], "--");
+        assert_eq!(Path::new(args[8].as_ref()), node);
+        let project = display_path(&ctx.project_root);
+        assert!(!args.iter().any(|a| a.ends_with(&project)), "{args:?}");
+    }
+
     #[test]
     fn a_node_plugin_needs_a_node_that_denies_the_network() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1110,6 +1323,7 @@ console.log(JSON.stringify({
             node_major: major,
             allow_node_network: allow,
             allow_uncontained_python: false,
+            allow_uncontained_plugins: false,
             contain: None,
         };
         let offline = plugin(&plug, "main.mjs", json!({}));
@@ -1197,6 +1411,7 @@ console.log(JSON.stringify({
             node: Some(base.join("node.exe")),
             python: None,
             allow_uncontained_python: false,
+            allow_uncontained_plugins: false,
             project_root: base.join("project"),
             runs_root: base.join("runs"),
             data_dir: Some(data_root.clone()),
