@@ -5,7 +5,7 @@
 //! connections, and leave power symbols hanging. So the pieces to take away are worked out here:
 //! from each pin along the wire up to the next pin, joint or symbol. A wire object that loses
 //! pieces is deleted and what is left of it drawn again.
-use super::{NET_RULE, NetMark, NetPins, Point, same, valid_net};
+use super::{NET_RULE, NetMark, NetPins, Point, Segment, same, valid_net};
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,12 +19,47 @@ pub(super) struct Wire {
     pub(super) pieces: Pieces,
 }
 
+impl Wire {
+    /// Whether all of it is still among `drawn`. The editor joins it to a new wire that ends on
+    /// it, which may cut it there and give it another ID and, if it had none, a name.
+    pub(super) fn is_among(&self, drawn: &[Self]) -> bool {
+        let same_net = drawn
+            .iter()
+            .filter(|wire| self.net.is_empty() || wire.net == self.net);
+        let drawn: Vec<Segment> = same_net.flat_map(Self::segments).collect();
+        self.segments().all(|piece| {
+            let joints = drawn.iter().flat_map(|s| [s.from, s.to]);
+            let mut cut = piece.cut_at(joints).into_iter();
+            cut.all(|cut| drawn.iter().any(|s| s.same_as(&cut)))
+        })
+    }
+
+    fn segments(&self) -> impl Iterator<Item = Segment> {
+        self.pieces.iter().map(|&(from, to)| Segment {
+            from,
+            to,
+            net: None,
+        })
+    }
+}
+
 /// A component that is not a part, such as a power or ground symbol.
 struct Symbol {
     id: String,
     kind: String,
     net: String,
     pins: Vec<Point>,
+}
+
+impl Symbol {
+    /// Whether it ties its pins to something other than a name: what, the page does not tell.
+    fn joins(&self) -> bool {
+        matches!(self.kind.as_str(), "short_symbol" | "block_symbol")
+    }
+
+    fn pin_at(&self, p: Point) -> bool {
+        self.pins.iter().any(|&at| same(at, p))
+    }
 }
 
 /// What to delete from the page, and what to draw back so that nothing else changes.
@@ -35,6 +70,9 @@ pub(super) struct Removal {
     /// Primitive IDs of the wire objects and symbols (with their type) to delete.
     pub(super) wires: BTreeSet<String>,
     pub(super) symbols: BTreeMap<String, String>,
+    /// How many of `wires` keep nothing, and how many lose only some of their pieces.
+    pub(super) erased: usize,
+    pub(super) shortened: usize,
     /// What stays of the deleted wire objects: pieces and net name.
     pub(super) redrawn: Vec<(Pieces, Option<String>)>,
     /// Pins that stay on a net but lose the wire that put them there: label them again.
@@ -55,12 +93,28 @@ impl Piece {
     }
 }
 
+fn pieces_of(wires: &[Wire]) -> Vec<Piece> {
+    let all = wires.iter().enumerate();
+    all.flat_map(|(wire, w)| {
+        w.pieces.iter().map(move |&(from, to)| Piece {
+            wire,
+            ends: [from, to],
+            gone: false,
+        })
+    })
+    .collect()
+}
+
 fn alive_at(pieces: &[Piece], p: Point) -> Vec<usize> {
     let alive = pieces.iter().enumerate();
     alive
         .filter(|(_, piece)| !piece.gone && piece.ends_at(p))
         .map(|(i, _)| i)
         .collect()
+}
+
+pub(super) fn is_pin_of(pin: &str, part: &str) -> bool {
+    pin.split_once('.').is_some_and(|(name, _)| name == part)
 }
 
 /// The pieces still there, grouped by shared end points.
@@ -99,10 +153,12 @@ impl Removal {
         self.wires.is_empty() && self.symbols.is_empty()
     }
 
-    /// Cut the `cut` pins off the page. `kept` are all other pins; `nets` is updated to what the
-    /// page holds afterwards, less the pins in `labels`, which are to be put back on theirs.
+    /// Cut the `cut` pins off the page, some of them with their parts, `going`. `kept` are all
+    /// other pins; `nets` is updated to what the page holds afterwards, less the pins in `labels`,
+    /// which are to be put back on theirs.
     pub(super) fn plan(
         cut: &BTreeMap<String, Point>,
+        going: &[String],
         kept: &[(String, Point)],
         wires: &[Wire],
         symbol_table: &Value,
@@ -113,8 +169,14 @@ impl Removal {
         if cut.is_empty() {
             return Ok(found);
         }
+        let mut starts = Vec::new();
         for (pin, &at) in cut {
-            if let Some((other, _)) = kept.iter().find(|(_, p)| same(*p, at)) {
+            let Some((other, _)) = kept.iter().find(|(_, p)| same(*p, at)) else {
+                starts.push(at);
+                continue;
+            };
+            // A part that goes leaves what is at this point to the pin that stays.
+            if !going.iter().any(|part| is_pin_of(pin, part)) {
                 problems.push(format!(
                     "{pin} touches {other} without a wire between them, so they cannot be parted"
                 ));
@@ -124,19 +186,9 @@ impl Removal {
         let pin_on = |p: Point| {
             cut.values().any(|&at| same(at, p)) || kept.iter().any(|&(_, at)| same(at, p))
         };
-        let symbol_on = |p: Point| symbols.iter().any(|s| s.pins.iter().any(|&at| same(at, p)));
-        let mut pieces: Vec<Piece> = wires
-            .iter()
-            .enumerate()
-            .flat_map(|(wire, w)| {
-                w.pieces.iter().map(move |&(from, to)| Piece {
-                    wire,
-                    ends: [from, to],
-                    gone: false,
-                })
-            })
-            .collect();
-        for &pin in cut.values() {
+        let symbol_on = |p: Point| symbols.iter().any(|s| s.pin_at(p));
+        let mut pieces = pieces_of(wires);
+        for &pin in &starts {
             for first in alive_at(&pieces, pin) {
                 let (mut piece, mut from) = (first, pin);
                 loop {
@@ -151,10 +203,21 @@ impl Removal {
                 }
             }
         }
+        // The editor puts a wire without length under a symbol that is right on a pin. Whether it
+        // can be drawn again is not known, so the pin gets a label instead.
+        for i in 0..pieces.len() {
+            let (wire, [a, b]) = (pieces[i].wire, pieces[i].ends);
+            if same(a, b) && pieces.iter().any(|p| p.wire == wire && p.gone) {
+                pieces[i].gone = true;
+            }
+        }
         // What is left of a cut drawing is of no use without a pin on it.
         let holds_pin = |pieces: &[Piece], group: &[usize]| {
+            let joining = symbols.iter().filter(|s| s.joins()).flat_map(|s| &s.pins);
             kept.iter()
-                .any(|&(_, at)| group.iter().any(|&i| pieces[i].ends_at(at)))
+                .map(|(_, at)| at)
+                .chain(joining)
+                .any(|&at| group.iter().any(|&i| pieces[i].ends_at(at)))
         };
         let beside_cut = |pieces: &[Piece], group: &[usize]| {
             pieces.iter().filter(|p| p.gone).any(|gone| {
@@ -175,17 +238,20 @@ impl Removal {
             }
         }
         for symbol in &symbols {
-            let on_cut = symbol
-                .pins
-                .iter()
-                .any(|&p| cut.values().any(|&at| same(at, p)));
-            let hanging = symbol.pins.iter().any(|&p| {
-                pieces.iter().any(|piece| piece.gone && piece.ends_at(p))
-                    && alive_at(&pieces, p).is_empty()
-                    && !kept.iter().any(|&(_, at)| same(at, p))
+            let hanging = symbol.pins.iter().find(|&&p| {
+                let cut_here = starts.iter().any(|&at| same(at, p))
+                    || pieces.iter().any(|piece| piece.gone && piece.ends_at(p));
+                cut_here && alive_at(&pieces, p).is_empty()
             });
-            if on_cut || hanging {
-                found.symbols.insert(symbol.id.clone(), symbol.kind.clone());
+            match hanging {
+                Some((x, y)) if symbol.joins() => problems.push(format!(
+                    "the wire to cut ends on a {} at ({x}, {y}), and what that connects cannot be read here: change this wire in the editor",
+                    symbol.kind
+                )),
+                Some(_) => {
+                    found.symbols.insert(symbol.id.clone(), symbol.kind.clone());
+                }
+                None => {}
             }
         }
 
@@ -207,14 +273,10 @@ impl Removal {
             on.map(|(net, _)| net.clone())
         };
         let named = |net: &String| !net.starts_with('$');
-        let symbol_stays = |s: &Symbol, p: Point| {
-            !found.symbols.contains_key(&s.id) && s.pins.iter().any(|&q| same(q, p))
-        };
         let mut relabel: Vec<(String, String)> = Vec::new();
         for (pin, at) in kept {
             let lost = pieces.iter().any(|p| p.gone && p.ends_at(*at))
-                && alive_at(&pieces, *at).is_empty()
-                && !symbols.iter().any(|s| symbol_stays(s, *at));
+                && alive_at(&pieces, *at).is_empty();
             if !lost {
                 continue;
             }
@@ -256,33 +318,56 @@ impl Removal {
                 .unwrap_or(pieces[group[0]].wire);
             name_for.insert(wire, net);
         }
-        // A symbol may carry a name that no wire can, so nothing drawn here would join it again.
-        let given = name_for.values().chain(relabel.iter().map(|(net, _)| net));
-        let refused: BTreeSet<String> = given.filter(|net| !valid_net(net)).cloned().collect();
-        for net in &refused {
-            problems.push(format!(
-                "net {net:?} has its name from a symbol and a wire cannot carry it ({NET_RULE}), so it cannot be cut in part: name all its pins on this page in disconnect, and put those that stay on a new name in nets"
-            ));
-        }
-        relabel.retain(|(net, _)| !refused.contains(net));
-
         for (index, wire) in wires.iter().enumerate() {
-            let of_wire = (0..pieces.len()).filter(|&i| pieces[i].wire == index);
-            if !of_wire.clone().any(|i| pieces[i].gone) && !name_for.contains_key(&index) {
+            let (gone, left): (Vec<usize>, Vec<usize>) = (0..pieces.len())
+                .filter(|&i| pieces[i].wire == index)
+                .partition(|&i| pieces[i].gone);
+            if gone.is_empty() && !name_for.contains_key(&index) {
                 continue;
             }
             found.wires.insert(wire.id.clone());
+            if left.is_empty() {
+                found.erased += 1;
+            } else if !gone.is_empty() {
+                found.shortened += 1;
+            }
             let name = name_for
                 .get(&index)
                 .cloned()
                 .or_else(|| (!wire.net.is_empty()).then(|| wire.net.clone()));
-            for group in connected(&pieces, of_wire.filter(|&i| !pieces[i].gone)) {
+            for group in connected(&pieces, left.into_iter()) {
                 let left = group
                     .iter()
                     .map(|&i| (pieces[i].ends[0], pieces[i].ends[1]));
                 found.redrawn.push((left.collect(), name.clone()));
             }
         }
+        // A name that a symbol carries may be none that a wire can, so nothing drawn here would
+        // join it again.
+        let drawn = found.redrawn.iter().filter_map(|(_, net)| net.as_ref());
+        let given = drawn.chain(relabel.iter().map(|(net, _)| net));
+        let refused: BTreeSet<String> = given.filter(|net| !valid_net(net)).cloned().collect();
+        for net in &refused {
+            let here = |pin: &String| kept.iter().any(|(id, _)| id == pin);
+            let elsewhere: Vec<&str> = nets
+                .get(net)
+                .into_iter()
+                .flatten()
+                .filter(|pin| !here(pin))
+                .map(String::as_str)
+                .collect();
+            let parted = match elsewhere.is_empty() {
+                true => String::new(),
+                false => format!(
+                    ", which parts them from {} on other pages",
+                    elsewhere.join(" ")
+                ),
+            };
+            problems.push(format!(
+                "net {net:?} cannot be cut in part, because no wire drawn here can carry its name ({NET_RULE}): name all its pins on this page in disconnect, and put those that stay on a new name in nets{parted}"
+            ));
+        }
+        relabel.retain(|(net, _)| !refused.contains(net));
         for (net, pin) in relabel {
             if let Some(pins) = nets.get_mut(&net) {
                 pins.remove(&pin);
@@ -337,9 +422,6 @@ impl Removal {
 
     /// Pin coordinates of symbols that survive this removal.
     pub(super) fn surviving_symbol_pins(&self, symbol_table: &Value) -> Result<Vec<Point>> {
-        if !symbol_table.is_object() {
-            return Ok(Vec::new());
-        }
         Ok(symbols(symbol_table)?
             .into_iter()
             .filter(|s| !self.symbols.contains_key(&s.id))
@@ -348,64 +430,41 @@ impl Removal {
     }
 }
 
-/// Wire IDs on the page that are dangling: either part of a wire component that touches no
-/// component pin at all, or an unnamed wire with an open tip not on any pin or symbol.
+/// Where wires on the page lead nowhere: a drawing that touches no pin, or the open end of a wire
+/// without a name.
 pub(super) fn dangling_wires(state: &Value) -> Result<Vec<String>> {
     let snapshot = &state["snapshot"];
-    let wire_list = super::wires(snapshot)?;
-    if wire_list.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut pin_points: Vec<Point> = Vec::new();
+    let wires = super::wires(snapshot)?;
+    let symbols = symbols(&state["symbols"])?;
+    let mut pins: Vec<Point> = Vec::new();
     for (name, part) in super::object(&snapshot["parts"])? {
-        for pin in super::raw_pins(part, name)? {
-            pin_points.push((pin.x, pin.y));
-        }
+        pins.extend(
+            super::raw_pins(part, name)?
+                .iter()
+                .map(|pin| (pin.x, pin.y)),
+        );
     }
-    let symbol_points: Vec<Point> = if state["symbols"].is_object() {
-        symbols(&state["symbols"])?
-            .into_iter()
-            .flat_map(|s| s.pins)
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let pin_on = |p: Point| pin_points.iter().any(|&at| same(at, p));
-    let symbol_on = |p: Point| symbol_points.iter().any(|&at| same(at, p));
-    let pieces: Vec<Piece> = wire_list
-        .iter()
-        .enumerate()
-        .flat_map(|(wire, w)| {
-            w.pieces.iter().map(move |&(from, to)| Piece {
-                wire,
-                ends: [from, to],
-                gone: false,
-            })
-        })
-        .collect();
-    let mut dangling = BTreeSet::new();
+    pins.extend(symbols.iter().filter(|s| s.joins()).flat_map(|s| &s.pins));
+    let pieces = pieces_of(&wires);
+    let pin_on = |p: Point| pins.iter().any(|&at| same(at, p));
+    let mut dangling: Vec<Point> = Vec::new();
     for group in connected(&pieces, 0..pieces.len()) {
-        let has_pin = group
-            .iter()
-            .any(|&i| pieces[i].ends.iter().any(|&end| pin_on(end)));
-        if !has_pin {
-            for &i in &group {
-                dangling.insert(wire_list[pieces[i].wire].id.clone());
-            }
-        }
-    }
-    for piece in &pieces {
-        let wire = &wire_list[piece.wire];
-        if !wire.net.is_empty() {
+        let mut ends = group.iter().flat_map(|&i| pieces[i].ends);
+        if !ends.any(pin_on) {
+            dangling.push(pieces[group[0]].ends[0]);
             continue;
         }
-        let open_tip = piece
-            .ends
+        let unnamed = group
             .iter()
-            .any(|&end| alive_at(&pieces, end).len() == 1 && !pin_on(end) && !symbol_on(end));
-        if open_tip {
-            dangling.insert(wire.id.clone());
-        }
+            .filter(|&&i| wires[pieces[i].wire].net.is_empty());
+        dangling.extend(unnamed.flat_map(|&i| pieces[i].ends).filter(|&end| {
+            alive_at(&pieces, end).len() == 1
+                && !pin_on(end)
+                && !symbols.iter().any(|s| s.pin_at(end))
+        }));
     }
-    Ok(dangling.into_iter().collect())
+    Ok(dangling
+        .iter()
+        .map(|(x, y)| format!("({x}, {y})"))
+        .collect())
 }

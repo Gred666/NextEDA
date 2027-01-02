@@ -36,6 +36,9 @@ pub(crate) fn of_drawing(
     open: Option<&Value>,
 ) -> Changes {
     let mut lines = entities("器件", &diff.parts_added, &diff.parts_removed);
+    if !beside.replaced.is_empty() {
+        lines.push(format!("删掉后重新放的器件：{}", listed(&beside.replaced)));
+    }
     lines.extend(modified("器件", &diff.parts_modified));
     lines.extend(beside.properties.iter().take(MAX_LISTED).map(property));
     if let Some(more) = beside
@@ -54,16 +57,23 @@ pub(crate) fn of_drawing(
     if !beside.no_connect.is_empty() {
         lines.push(format!("标成不接的引脚：{}", listed(&beside.no_connect)));
     }
+    let taken = [
+        ("删掉", beside.erased_wires, "处连线"),
+        ("剪短", beside.shortened_wires, "处连线"),
+        ("删掉", beside.removed_symbols, "个电源、地或端口符号"),
+    ];
     let drawn = [
         ("画了", beside.wires, "处连线"),
         ("放了", beside.symbols, "个电源、地符号"),
     ];
-    let drawn = drawn.iter().filter(|(_, count, _)| *count > 0);
-    let drawn: Vec<_> = drawn
-        .map(|(did, count, what)| format!("{did} {count} {what}"))
-        .collect();
-    if !drawn.is_empty() {
-        lines.push(drawn.join("，"));
+    for counted in [&taken[..], &drawn] {
+        let counted = counted.iter().filter(|(_, count, _)| *count > 0);
+        let counted: Vec<_> = counted
+            .map(|(did, count, what)| format!("{did} {count} {what}"))
+            .collect();
+        if !counted.is_empty() {
+            lines.push(counted.join("，"));
+        }
     }
     let placements = (&diff.placements_added, &diff.placements_removed);
     lines.extend(entities(" PCB 上的器件", placements.0, placements.1));
@@ -72,15 +82,16 @@ pub(crate) fn of_drawing(
     lines.extend(entities("过孔", &diff.vias_added, &diff.vias_removed));
     lines.extend(modified("过孔", &diff.vias_modified));
     if lines.is_empty() {
-        lines.push(if beside.removed_wiring {
-            "删掉了多余的连线或符号".to_owned()
-        } else {
-            AS_IT_WAS.to_owned()
-        });
+        lines.push(AS_IT_WAS.to_owned());
+    }
+    let mut notes = warnings;
+    if let Some(more) = notes.len().checked_sub(MAX_LISTED).filter(|more| *more > 0) {
+        notes.truncate(MAX_LISTED);
+        notes.push(format!("另外还有 {more} 处要留意的，没有逐个列出"));
     }
     Changes {
         lines,
-        notes: warnings,
+        notes,
         now: open.map(still_open).unwrap_or_default(),
         ..Changes::default()
     }
@@ -127,9 +138,9 @@ fn still_open(open: &Value) -> Vec<String> {
         lines.push(format!("没接的引脚：{}", listed(pins)));
     }
     let dangling = open["danglingWires"].as_array().into_iter().flatten();
-    let dangling_count = dangling.filter(|v| v.is_string()).count();
-    if dangling_count > 0 {
-        lines.push(format!("悬空的导线：{dangling_count} 处"));
+    let dangling: Vec<_> = dangling.filter_map(Value::as_str).collect();
+    if !dangling.is_empty() {
+        lines.push(format!("悬空的导线在这些坐标：{}", listed(dangling)));
     }
     if let Some(error) = open["error"].as_str() {
         lines.push(format!("没能查出哪些引脚还没接：{error}"));
@@ -470,17 +481,25 @@ mod tests {
         assert_eq!(told.lines, [AS_IT_WAS]);
 
         let wiring_only = BesideNets {
-            removed_wiring: true,
+            replaced: vec!["R1".to_owned()],
+            wires: 1,
+            erased_wires: 2,
+            shortened_wires: 3,
+            removed_symbols: 1,
             ..BesideNets::default()
         };
-        let told = of_drawing(
-            &none,
-            &wiring_only,
-            Vec::new(),
-            Some(&json!({"danglingWires": ["w1", "w2"]})),
-        );
-        assert_eq!(told.lines, ["删掉了多余的连线或符号"]);
-        assert_eq!(told.now, ["悬空的导线：2 处"]);
+        let warnings = (0..14).map(|i| format!("{i}")).collect();
+        let open = json!({"danglingWires": ["(1, 2)", "(3, 4)"]});
+        let told = of_drawing(&none, &wiring_only, warnings, Some(&open));
+        let expected = [
+            "删掉后重新放的器件：R1",
+            "删掉 2 处连线，剪短 3 处连线，删掉 1 个电源、地或端口符号",
+            "画了 1 处连线",
+        ];
+        assert_eq!(told.lines, expected);
+        assert_eq!(told.notes.len(), 13);
+        assert_eq!(told.notes[12], "另外还有 2 处要留意的，没有逐个列出");
+        assert_eq!(told.now, ["悬空的导线在这些坐标：(1, 2)、(3, 4)"]);
 
         beside = BesideNets {
             properties: (0..14)

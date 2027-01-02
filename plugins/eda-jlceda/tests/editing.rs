@@ -238,18 +238,21 @@ fn removing_parts_and_disconnecting_pins_updates_readback_and_user_words() -> Re
     assert_eq!(plan.said["removes"]["parts"], json!(["R2"]));
     assert_eq!(plan.said["removes"]["wires"], json!(1));
 
-    // A saved page that failed to delete the part or its wire must not be kept.
+    // Neither a page that kept a wire, nor one where the edit broke off after the first deletion.
     let mut kept_wire = after.clone();
     kept_wire["snapshot"]["wires"]["w2"] = before["snapshot"]["wires"]["w2"].clone();
-    mock.answers("inspect-after", &kept_wire)?;
-    fails(
-        &mut host,
-        &mock,
-        "jlceda_apply_schematic",
-        &request,
-        "wire w2 is still there",
-    )?;
+    for (saved, mode, says) in [
+        (&kept_wire, "", "wire w2 is still there"),
+        (&after, "lose_reply", "EXECUTION_TIMEOUT"),
+        (&after, "crash", "invalid CLI JSON"),
+        (&after, "fail_draw", "EXECUTION_ERROR"),
+    ] {
+        mock.answers("inspect-after", saved)?;
+        mock.mode(mode)?;
+        fails(&mut host, &mock, "jlceda_apply_schematic", &request, says)?;
+    }
 
+    mock.mode("")?;
     mock.answers("inspect-after", &after)?;
     mock.forget()?;
     let drawn = host.ok("jlceda_apply_schematic", &mock.on_project(request))?;
@@ -265,7 +268,11 @@ fn removing_parts_and_disconnecting_pins_updates_readback_and_user_words() -> Re
     );
     assert_eq!(
         drawn.told["lines"],
-        json!(["删除器件：R2", "原理图网络 +3V3：断开 R2.2"])
+        json!([
+            "删除器件：R2",
+            "原理图网络 +3V3：断开 R2.2",
+            "删掉 1 处连线"
+        ])
     );
     assert_eq!(
         drawn.told["notes"],

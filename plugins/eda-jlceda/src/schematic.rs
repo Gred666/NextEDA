@@ -320,14 +320,18 @@ pub(crate) struct Plan {
 /// What an edit did to a page that a comparison of its parts and nets does not show.
 #[derive(Debug, Default)]
 pub(crate) struct BesideNets {
+    /// Parts taken away and placed anew under the same designator.
+    pub replaced: Vec<String>,
     pub properties: Vec<PropertyDelta>,
     /// Pins marked no-connect that were not before.
     pub no_connect: Vec<String>,
     pub wires: usize,
     /// Power and ground symbols.
     pub symbols: usize,
-    /// Wires or symbols were deleted even if parts and nets ended up unchanged.
-    pub removed_wiring: bool,
+    pub erased_wires: usize,
+    pub shortened_wires: usize,
+    /// Power and ground symbols and ports.
+    pub removed_symbols: usize,
 }
 
 #[derive(Debug)]
@@ -406,7 +410,7 @@ impl Plan {
         planner.check_parted(&removal.parted);
         planner.leave_open(edit);
         planner.set_properties(edit);
-        planner.check_wires();
+        planner.check_wires(&removal.labels);
         planner.finish(edit, state, found, removal)
     }
 
@@ -521,6 +525,8 @@ impl Plan {
             }
         }
         if taking_away {
+            let drawn = wires(new)?;
+            let was_drawn = wires(old)?;
             for (kind, table, gone) in [
                 (
                     "wire",
@@ -539,7 +545,9 @@ impl Plan {
                         if new.get(id).is_some() {
                             found.push(format!("{kind} {id} is still there"));
                         }
-                    } else if !kept(item, &new[id]) {
+                    } else if item != &new[id]
+                        && !was_drawn.iter().any(|w| w.id == *id && w.is_among(&drawn))
+                    {
                         found.push(format!("{kind} {id} changed, which was not asked for"));
                     }
                 }
@@ -611,10 +619,17 @@ impl Plan {
     /// `before` and `after` are as for [`Plan::differences`], which found none.
     pub(crate) fn beside_nets(&self, before: &Value, after: &Value) -> BesideNets {
         let drawn = |what: &str| self.script[what].as_array().map_or(0, Vec::len);
+        let placed = self.placed.keys();
         let mut done = BesideNets {
+            replaced: placed
+                .filter(|name| self.removed.contains(*name))
+                .cloned()
+                .collect(),
             wires: drawn("wires").saturating_sub(self.removal.redrawn.len()),
             symbols: drawn("symbols"),
-            removed_wiring: !self.removal.is_empty(),
+            erased_wires: self.removal.erased,
+            shortened_wires: self.removal.shortened,
+            removed_symbols: self.removal.symbols.len(),
             ..BesideNets::default()
         };
         for (part, wanted) in &self.properties {
@@ -732,13 +747,6 @@ fn units(snapshot: &Value) -> Result<BTreeMap<String, Vec<String>>> {
         }
     }
     Ok(found)
-}
-
-/// A wire or symbol that was not named: the same, except that a wire without a name may take
-/// the one of the net it was joined to.
-fn kept(old: &Value, new: &Value) -> bool {
-    let unnamed_wire = old.get("line").is_some() && old["net"] == "";
-    old == new || unnamed_wire && old["line"] == new["line"]
 }
 
 /// The canvas lists a wire as `[x1,y1,x2,y2, ...]`, four numbers per straight piece.
@@ -901,6 +909,7 @@ impl Planner {
             .collect();
         let mut removal = Removal::plan(
             &cut,
+            &edit.remove,
             &kept,
             wires,
             &state["symbols"],
@@ -921,6 +930,23 @@ impl Planner {
                         .or_else(single)
                         .with_context(|| format!("no ID of {name}"))?,
                 );
+                let pins = self.nets.values().flatten();
+                let elsewhere: Vec<&str> = pins
+                    .filter(|pin| removal::is_pin_of(pin, name))
+                    .map(String::as_str)
+                    .collect();
+                if !elsewhere.is_empty() {
+                    self.warnings.push(Warning {
+                        text: format!(
+                            "{name} goes from this page only: its pins {} are on another page",
+                            elsewhere.join(" ")
+                        ),
+                        for_user: format!(
+                            "{name} 只删了这一页上的部分，别的图页上还有：{}",
+                            elsewhere.join("、")
+                        ),
+                    });
+                }
             }
         }
         Ok(removal)
@@ -1366,8 +1392,9 @@ impl Planner {
         }
     }
 
-    /// Look for planned wires the editor would join to something else.
-    fn check_wires(&mut self) {
+    /// Look for planned wires the editor would join to something else. `labels` were not asked
+    /// for: their pins lose the wire that held them.
+    fn check_wires(&mut self, labels: &[NetPins]) {
         let mut problems = BTreeSet::new();
         for (i, wire) in self.segments.iter().enumerate().skip(self.existing) {
             let net = wire.net.as_deref().unwrap_or_default();
@@ -1375,20 +1402,27 @@ impl Planner {
                 "({}, {})-({}, {})",
                 wire.from.0, wire.from.1, wire.to.0, wire.to.1
             );
+            let mut labelled = labels.iter().filter(|l| l.net == net).flat_map(|l| &l.pins);
+            let labelled = labelled.find(|pin| self.pin_at(pin).is_some_and(|p| wire.ends_at(p)));
+            let why = labelled.map_or_else(String::new, |pin| {
+                format!(
+                    " (a label for {pin}, whose wire is cut: name {pin} in disconnect and wire it yourself)"
+                )
+            });
             for other in &self.segments[..i] {
                 if other.net != wire.net && wire.joins(other) {
                     let with = other.net.as_deref().unwrap_or("an unnamed wire");
-                    problems.insert(format!("wire {place} of {net} would short to {with}"));
+                    problems.insert(format!("wire {place} of {net} would short to {with}{why}"));
                 }
             }
             for (id, pin) in self.pins() {
                 if wire.contains(pin.at) && self.net_of(&id) != Some(net) {
-                    problems.insert(format!("wire {place} of {net} runs over {id}"));
+                    problems.insert(format!("wire {place} of {net} runs over {id}{why}"));
                 }
             }
             for (name, part) in &self.parts {
                 if part.covers(padded(wire)) {
-                    problems.insert(format!("wire {place} of {net} runs through {name}"));
+                    problems.insert(format!("wire {place} of {net} runs through {name}{why}"));
                 }
             }
         }
@@ -1419,20 +1453,17 @@ impl Planner {
                     });
                 }
             }
-            let was_connected: BTreeSet<&str> = self
-                .before_nets
-                .values()
-                .flatten()
-                .map(String::as_str)
-                .collect();
+            let connected = |nets: &BTreeMap<String, BTreeSet<String>>, id: &String| {
+                let on = nets.iter().find(|(_, pins)| pins.contains(id));
+                on.is_some_and(|(net, pins)| !net.starts_with('$') || pins.len() > 1)
+            };
             for (name, part) in self.parts.iter().filter(|(_, p)| !p.new) {
                 for pin in &part.pins {
                     let id = format!("{name}.{}", pin.number);
-                    if was_connected.contains(id.as_str())
-                        && self.net_of(&id).is_none()
-                        && !self
-                            .no_connect
-                            .contains(&(name.clone(), pin.number.clone()))
+                    let open = (name.clone(), pin.number.clone());
+                    if connected(&self.before_nets, &id)
+                        && !connected(&self.nets, &id)
+                        && !self.no_connect.contains(&open)
                     {
                         self.warnings.push(Warning {
                             text: format!("{id} is left unconnected"),
