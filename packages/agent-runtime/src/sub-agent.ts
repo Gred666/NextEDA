@@ -37,6 +37,7 @@ import {
   runsWithoutAsking,
   withUsableScript,
 } from "./own-tools.js";
+import { loadPinnedContract } from "./pinned-contract.js";
 import { PolicyEngine } from "./policy.js";
 import { type AgentProfile, BUILTIN_AGENT_PROFILES } from "./profiles.js";
 import { createRedactor, hiddenValueRefusal, type Redactor, secretValues } from "./redact.js";
@@ -215,11 +216,18 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
     (subDisclosure.active ? [...offeredAll, SEARCH_TOOLS_SPEC] : offeredAll).map((t) => [t.name, t]),
   );
 
+  const redactor = options.redactor ?? createRedactor([...secretValues(process.env), options.target.apiKey]);
+  // The requirements only. Decisions and test results are the conclusions of others, and a reviewer that has
+  // read them no longer looks for itself.
+  const requirements =
+    options.projectRoot && options.policy && !options.policy.isUntrustedReadonly()
+      ? loadPinnedContract(options.projectRoot, { files: ["project.md"] }, redactor.text).text
+      : "";
   const systemPrompt = buildSystemPrompt(
     options.profile,
     "",
     undefined,
-    "",
+    requirements,
     "",
     subDisclosure.directoryPrompt,
   );
@@ -229,7 +237,6 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       ? `\n\nAttached artifacts:\n\n${options.artifacts.map((a) => `--- FILE: ${a.path} ---\n${a.content}`).join("\n\n")}`
       : "";
 
-  const redactor = options.redactor ?? createRedactor([...secretValues(process.env), options.target.apiKey]);
   const history: NeutralMessage[] = [
     {
       role: "user",

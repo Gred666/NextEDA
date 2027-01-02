@@ -216,7 +216,7 @@ OpenAI SDK 遇到 `[DONE]` 或连接提前断开都只是让迭代结束，分�
 
 ## user 角色的消息不都是用户说的（2027-01-01）
 
-交接单和自动提醒在历史里都是 user 消息，因为协议只有这个角色。要数用户的话、摘用户的请求、显示对话时，只看 `role === "user"` 会把它们当成用户说的，一直带进交接单和重开后的气泡。按开头的标记认：`isNudge`，交接单见 `compaction.ts`。
+交接单和自动提醒在历史里都是 user 消息，因为协议只有这个角色。要数用户的话、摘用户的请求、显示对话时，只看 `role === "user"` 会把它们当成用户说的，一直带进交接单和重开后的气泡。按开头的标记认：`isNudge`、`isContractUpdate`、`pasteIn`，交接单见 `compaction.ts`。
 
 守它的测试：`packages/agent-runtime/tests/unfinished-nudge.test.ts` 的 `stays out of a fold's requests and is not labelled as the user in the originals`；`packages/agent-runtime/tests/unfinished-nudge.test.ts` 的 `is asked once, goes on, and reads back the same`
 
@@ -225,3 +225,21 @@ OpenAI SDK 遇到 `[DONE]` 或连接提前断开都只是让迭代结束，分�
 表情和生僻汉字在 JavaScript 字符串里占两个位置，`slice` 正好切在中间就剩半个。它写进 JSON 是一个落单的 `\ud83d`，Anthropic 会把整个请求退回 400（`no low surrogate in string`，[社区报告过多次](https://github.com/anthropics/claude-code/issues/2108)；本机没接真实厂商试）；它又留在历史里，以后每次都带着，这场对话就再也发不出去。截断之后去掉落单的一半；分段读时别让一段停在一个字中间，下一段从这个字开始，不然两段都读不到它。
 
 守它的测试：`packages/agent-runtime/tests/tool-output.test.ts` 的 `cuts nowhere inside a character: in the parts, around what a search finds, in the shape`；`packages/agent-runtime/tests/paste.test.ts` 的 `is cut between characters, in the note and when it is read back`
+
+## 会话中途别改系统提示（2027-01-01，#659）
+
+厂商的缓存按「工具、系统提示、历史」从头比，系统提示变一个字，后面整段历史都要重发。项目文档改一次就重写系统提示，30 句话改 6 次，缓存用不上的从 5.7% 涨到 20.4%（本机逐字节比）。中途要告诉模型的事放在用户那句话的末尾；等整理历史、缓存本来就要重写时再并进系统提示。
+
+守它的测试：`packages/agent-runtime/tests/pinned-contract.test.ts` 的 `stays as it was when a document changes, and the next message says what did, once`；`packages/agent-runtime/tests/pinned-contract.test.ts` 的 `goes into the system prompt when the history is folded, and the notes go`
+
+## 整理历史时要换的东西，等那次请求成功再换（2027-01-01）
+
+整理先在一份副本上做，请求成功了才换掉真的历史。系统提示、记着「模型知道到哪一版」的状态也要跟着这样做：先换了，请求又失败，历史没整理、系统提示却变了，缓存白丢，模型还会被告知一份它没见过的「原来是什么」。整理那一刻读文件也可能失败（Windows 上编辑器正占着），不能让它结束这一轮。
+
+守它的测试：`packages/agent-runtime/tests/pinned-contract.test.ts` 的 `stays when the request that folds fails: the next message is told of the change instead`；`packages/agent-runtime/tests/pinned-contract.test.ts` 的 `does not end a turn that folds while an editor holds a document`
+
+## 抹密钥在截断之前（2027-01-01）
+
+先截再抹，正好截在密钥中间时，剩下的半把不再像密钥，就漏进了系统提示。先对全文抹，再截、再比较。
+
+守它的测试：`packages/agent-runtime/tests/pinned-contract.test.ts` 的 `hides a key before it cuts the text, so that no half of one is left`

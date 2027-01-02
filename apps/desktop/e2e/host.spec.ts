@@ -469,6 +469,8 @@ test("检查页：用户手改了证据绑定的文件，核对后标黄失效",
 
   // 关掉项目重开应用：首页上打了一半的话，点开这个有检查记录的项目、离开首页以后还在
   await projectAction(page, "关闭这个项目（文件保留）");
+  // 等真的关上再退出：点完就退，主进程可能还没记下
+  await expect(page.getByRole("banner")).toContainText("还没有打开项目");
   await app.close();
   const again = await launch();
   const field = again.page.getByRole("textbox", { name: "给 NextEDA 的话" });
