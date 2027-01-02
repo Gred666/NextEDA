@@ -201,7 +201,7 @@ NEXTEDA_EDA_SEED=<空白工程> NEXTEDA_EDA_PROJECT=<画好的工程> cargo test
 | `testcase_1_is_drawn_and_laid_out` | 画出用例 1，回读网表和 `schematic.json` 一致；再摆件、铺铜，故意短路一次要报 `rolled_back`，工程一个字节不变（#232、#234） |
 | `a_finished_project_is_rendered_and_exported_for_review` | 渲染、导出审图用的文件夹；拿官方四层板跑会超过一次 8 MiB（#365、#446） |
 | `one_page_of_several_is_drawn_on` | 多页工程只画一页（#375）；`NEXTEDA_EDA_PROJECT` 换成多页的，`NEXTEDA_EDA_PAGE` 写页名 |
-| `removing_and_disconnecting_work_on_all_wire_shapes` | 删除器件与断开引脚（#375）：引脚直连、局部剪段重画、T 形接点、电源符号网络（`netport` 待真机核对 `createNetPort` 后补入） |
+| `removing_and_disconnecting_work_on_all_wire_shapes` | 删除器件与断开引脚（#375）：3 脚直连局部剪段重画、T 形接点、电源符号（`netflag`）与网络端口（`netport`） |
 | `testcase_5_shared_cc_resistor_is_fixed_in_place` | 用例 5 验收（#375）：在用例 1 副本上注入共用 CC 电阻错误、`review-schematic` 报 `R061`、原地断开并补回 `R2` 后重审 `R061`/`R048` 归零且其余器件、网络与坐标不变 |
 | `parts_are_found_in_the_library` | 查料，不开工程 |
 | `the_reviewed_api_is_the_one_on_file` | 4.1.123 上接口和存的基线逐项一致；别的版本不比，第一条断言就停。别的版本变了什么用 `jlceda_inspect_api_drift` 看，4.1.148 变的 6 个核对过了，不会列出来 |

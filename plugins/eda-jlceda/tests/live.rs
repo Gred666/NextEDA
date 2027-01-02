@@ -401,61 +401,189 @@ fn parts_are_found_in_the_library() -> Result<()> {
     Ok(())
 }
 
-/// Removing parts and disconnecting pins across direct pin-to-pin wires, partial cut & redraw,
-/// T-junctions, and power symbols (#375). Netport coverage is added once `createNetPort` is
-/// verified live on 4.1.148.
+/// Add schematic `netport` symbols wired to the given pins on an existing test project copy.
+fn add_netports(manifest: &Path, ports: &[(&str, &str, &str)]) -> Result<()> {
+    let cli = std::env::var_os("NEXTEDA_EDA_CLI")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(if cfg!(windows) {
+                "lceda-pro.exe"
+            } else {
+                "lceda-pro"
+            })
+        });
+    let ask = |args: &[&str]| -> Result<Value> {
+        let out = std::process::Command::new(&cli).args(args).output()?;
+        anyhow::ensure!(
+            out.status.success(),
+            "lceda-pro {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let parsed: Value = serde_json::from_slice(&out.stdout)?;
+        anyhow::ensure!(parsed["ok"] == true, "lceda-pro error: {parsed}");
+        Ok(parsed["value"].clone())
+    };
+
+    let manifest_str = manifest.to_str().context("manifest utf-8")?;
+    let project_name = manifest
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .context("project name")?;
+    let opened = ask(&["open", "--headless", "true", "--path", manifest_str])?;
+    let session = opened["sessionId"].as_str().context("sessionId")?;
+    let hint_id = opened["projectId"].clone();
+    let specs: Value = ports
+        .iter()
+        .map(|(part, pin, net)| json!({"part": part, "pin": pin, "net": net}))
+        .collect();
+    let script = format!(
+        r#"const projectName = {project_name};
+const hintId = {hint_id};
+const specs = {specs};
+for (let tries = 0; tries < 20 && !eda.sys_Environment.getUserInfo()?.uuid; tries++) {{
+  await new Promise((go) => setTimeout(go, 250));
+}}
+let ready = false;
+for (let attempt = 0; attempt < 6 && !ready; attempt++) {{
+  if (await eda.dmt_Project.waitForReady(undefined, 3000)) {{
+    const cur = await eda.dmt_Project.getCurrentProjectInfo();
+    const schs = await eda.dmt_Schematic.getAllSchematicsInfo();
+    if (cur?.uuid && schs?.length) {{ ready = true; break; }}
+  }}
+  let id = hintId;
+  if (!id) {{
+    const ids = await eda.dmt_Project.getAllProjectsUuid();
+    for (const u of ids ?? []) {{
+      const info = await eda.dmt_Project.getProjectInfo(u);
+      if (info?.friendlyName?.toLowerCase() === projectName.toLowerCase()) {{ id = u; break; }}
+    }}
+  }}
+  if (id) {{
+    await eda.dmt_Project.openProject(id);
+    if (await eda.dmt_Project.waitForReady(id, 5000)) {{
+      const cur = await eda.dmt_Project.getCurrentProjectInfo();
+      const schs = await eda.dmt_Schematic.getAllSchematicsInfo();
+      if (cur?.uuid && schs?.length) {{ ready = true; break; }}
+    }}
+  }}
+  await new Promise((go) => setTimeout(go, 500));
+}}
+if (!ready) throw Error("project not ready");
+const project = await eda.dmt_Project.getCurrentProjectInfo();
+const sch = (await eda.dmt_Schematic.getAllSchematicsInfo()).find((s) => s.parentBoardName);
+const page = sch.page[0];
+const identity = {{ projectId: project.uuid, schematicName: sch.name, pageName: page.name }};
+const tab = await eda.dmt_EditorControl.openDocument(page.uuid);
+await eda.dmt_EditorControl.waitForDocumentReady(tab, 8000);
+await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 6000 }});
+for (const spec of specs) {{
+  const got = await eda.sch_SourcePrimitiveComponent.get({{ ...identity, designator: spec.part }});
+  if (!got?.ok) throw Error("missing part " + spec.part);
+  const pin = got.value.pins.find((p) => p.pinNumber === spec.pin);
+  if (!pin) throw Error("missing pin " + spec.part + "." + spec.pin);
+  const px = pin.x - 50, py = pin.y;
+  const np = await eda.sch_PrimitiveComponent.createNetPort("BI", spec.net, px, py, 0, false);
+  if (!np) throw Error("createNetPort failed for " + spec.net);
+  const w = await eda.sch_SourcePrimitiveWire.add({{ ...identity, line: [pin.x, pin.y, px, py] }});
+  if (!w?.ok) throw Error("wire to netport failed: " + JSON.stringify(w));
+}}
+await eda.sch_Document.save();
+const saved = await eda.sch_SourceDocument.waitForPersistReady({{ projectId: project.uuid, timeoutMs: 6000 }});
+if (!saved?.ok || saved.value?.notApplicable) throw Error("netport save unconfirmed");
+return {{ ok: true }};"#,
+        project_name = serde_json::to_string(project_name)?,
+        hint_id = serde_json::to_string(&hint_id)?,
+        specs = serde_json::to_string(&specs)?,
+    );
+    let tmp = tempfile::NamedTempFile::new()?;
+    fs::write(tmp.path(), script)?;
+    let invoked = ask(&[
+        "invoke",
+        "--session",
+        session,
+        "--code-file",
+        tmp.path().to_str().context("script path")?,
+        "--timeout",
+        "60000",
+    ]);
+    let _ = ask(&["session", "close", "--session", session, "--destroy"]);
+    invoked?;
+    Ok(())
+}
+
+/// Removing parts and disconnecting pins across all four real wire/symbol shapes: direct 3-pin
+/// wire (partial cut & redraw), T-junction, power symbol (`netflag`), and schematic port
+/// (`netport`) (#375).
 #[test]
 #[ignore = "requires the JLCEDA Pro client and NEXTEDA_EDA_SEED"]
 fn removing_and_disconnecting_work_on_all_wire_shapes() -> Result<()> {
     let mut bench = Bench::with("NEXTEDA_EDA_SEED")?;
-    // Place 6 resistors on clear grid positions:
-    // - R1, R2, R3 share a direct 3-pin wire on BUS_A.
-    // - R4, R5, R6 meet at a T-junction on T_NET.
-    // - R1.1 and R4.1 carry +3V3 power symbols.
+    // Place 8 resistors on clear grid positions:
+    // - R1, R2, R3 stacked vertically share a direct 3-pin wire on BUS_A (pin 2 at x=220).
+    // - R4, R5, R6 meet at a T-junction on T_NET at (550, 700).
+    // - R1.1 and R4.1 carry +3V3 power symbols (`netflag`).
+    // - R7.1 and R8.1 carry PORT_A schematic ports (`netport`, added via createNetPort below).
     let setup = json!({
         "parts": [
-            {"designator": "R1", "lcsc": "C25804", "x": 150, "y": 600},
-            {"designator": "R2", "lcsc": "C25804", "x": 300, "y": 600},
-            {"designator": "R3", "lcsc": "C25804", "x": 450, "y": 600},
-            {"designator": "R4", "lcsc": "C25804", "x": 150, "y": 400},
-            {"designator": "R5", "lcsc": "C25804", "x": 350, "y": 400},
-            {"designator": "R6", "lcsc": "C25804", "x": 250, "y": 300, "rotation": 90}
+            {"designator": "R1", "lcsc": "C25804", "x": 200, "y": 700},
+            {"designator": "R2", "lcsc": "C25804", "x": 200, "y": 600},
+            {"designator": "R3", "lcsc": "C25804", "x": 200, "y": 500},
+            {"designator": "R4", "lcsc": "C25804", "x": 450, "y": 700},
+            {"designator": "R5", "lcsc": "C25804", "x": 650, "y": 700},
+            {"designator": "R6", "lcsc": "C25804", "x": 590, "y": 580},
+            {"designator": "R7", "lcsc": "C25804", "x": 450, "y": 400},
+            {"designator": "R8", "lcsc": "C25804", "x": 650, "y": 400}
         ],
         "nets": [
             {"net": "+3V3", "pins": ["R1.1", "R4.1"], "as": "power"},
-            {"net": "GND", "pins": ["R2.2", "R3.2", "R5.2", "R6.2"], "as": "ground"}
+            {"net": "GND", "pins": ["R2.1", "R3.1", "R5.2", "R6.2", "R7.2", "R8.2"], "as": "ground"}
         ],
         "wires": [
-            {"net": "BUS_A", "points": ["R1.2", [225, 550], "R2.1", [375, 550], "R3.1"]},
-            {"net": "T_NET", "points": ["R4.2", [250, 400], "R5.1"]},
-            {"net": "T_NET", "points": [[250, 400], "R6.1"]}
+            {"net": "BUS_A", "points": ["R1.2", "R2.2", "R3.2"]},
+            {"net": "T_NET", "points": ["R4.2", [550, 700], "R5.1"]},
+            {"net": "T_NET", "points": [[550, 700], [550, 580], "R6.1"]}
         ]
     });
     let drawn = bench.ok("jlceda_apply_schematic", setup)?.said;
     assert_eq!(drawn["status"], "verified", "{drawn}");
 
-    // Cut R3.1 off the multi-pin wire (partial cut & redraw), R6.1 off the T-junction,
-    // R4.1 off its +3V3 power symbol, and remove R3 completely.
+    // Attach two `netport` symbols for PORT_A on R7.1 and R8.1 and confirm the net forms.
+    add_netports(
+        &bench.manifest,
+        &[("R7", "1", "PORT_A"), ("R8", "1", "PORT_A")],
+    )?;
+    let with_ports = bench.ok("jlceda_read_board", json!({}))?.said;
+    assert_eq!(
+        with_ports["snapshot"]["nets"]["PORT_A"],
+        json!(["R7.1", "R8.1"]),
+        "{with_ports}"
+    );
+
+    // Cut R3.2 off the 3-pin wire (partial cut & redraw) and remove R3 (plus its GND netflag),
+    // cut R6.1 off the T-junction, cut R4.1 off its +3V3 netflag, and cut R7.1 off its PORT_A netport.
     let edit = json!({
         "remove": ["R3"],
-        "disconnect": ["R6.1", "R4.1"]
+        "disconnect": ["R6.1", "R4.1", "R7.1"]
     });
     let plan = bench.ok("jlceda_plan_schematic", edit.clone())?.said;
     assert_eq!(plan["drawable"], true, "{plan}");
     assert_eq!(plan["removes"]["parts"], json!(["R3"]), "{plan}");
+    assert_eq!(plan["removes"]["symbols"], json!(3), "{plan}");
     let after_edit = bench.ok("jlceda_apply_schematic", edit)?.said;
     assert_eq!(after_edit["status"], "verified", "{after_edit}");
 
     let board = bench.ok("jlceda_read_board", json!({}))?.said;
     let parts = board["snapshot"]["parts"].as_object().context("parts")?;
     assert!(!parts.contains_key("R3"), "R3 must be removed: {board}");
-    for kept in ["R1", "R2", "R4", "R5", "R6"] {
+    for kept in ["R1", "R2", "R4", "R5", "R6", "R7", "R8"] {
         assert!(parts.contains_key(kept), "{kept} must stay: {board}");
     }
     let nets = &board["snapshot"]["nets"];
-    assert_eq!(nets["BUS_A"], json!(["R1.2", "R2.1"]), "{nets}");
+    assert_eq!(nets["BUS_A"], json!(["R1.2", "R2.2"]), "{nets}");
     assert_eq!(nets["T_NET"], json!(["R4.2", "R5.1"]), "{nets}");
     assert_eq!(nets["+3V3"], json!(["R1.1"]), "{nets}");
+    assert_eq!(nets["PORT_A"], json!(["R8.1"]), "{nets}");
     bench.finish()
 }
 
@@ -519,7 +647,7 @@ fn testcase_5_shared_cc_resistor_is_fixed_in_place() -> Result<()> {
                 "--drc",
                 folder.join("drc.json").to_str().context("drc")?,
                 "--mode",
-                "quick",
+                "standard",
                 "--no-screenshots",
                 "--out",
                 out.path().to_str().context("out")?,

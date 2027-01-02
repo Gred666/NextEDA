@@ -477,7 +477,7 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 
 原理图工具原来只能加。审图查出「两个 CC 脚共用一颗电阻」这类问题后，没法在原图上原地修改。本版按 #638 / #639 / #644 / #647 后的 WASM 插件架构重新实现（前序非 WASM 草稿见 PR #575）。
 
-#### 调研（`4.1.128.eafc08c8`，无头会话，临时副本，2026-12-25）
+#### 调研（`4.1.128.eafc08c8` 2026-12-25 与 `4.1.148.7025a4ca` 2027-01-02，无头会话，临时副本）
 
 | 调用 | 实测 |
 | --- | --- |
@@ -485,6 +485,7 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 | `SCH_SourcePrimitiveComponent.update` 改 `x` | 器件移动，**连线不跟着走**，两个脚都从网络上掉下来 |
 | `SCH_SourcePrimitiveComponent.remove`（`withWires:true`） | 器件和脚上的导线对象删掉；导线另一头的电源、地符号留在原处悬空 |
 | `removeNetFlag`、`SCH_SourcePrimitiveWire.remove` | 可用；画布图元 ID 和源数据 ID 是同一个 |
+| `createNetPort` + `remove` / `removeNetFlag`（`4.1.148`，2027-01-02） | `netport` 的 `getState_ComponentType()` 为 `"netport"`，`getState_Net()` 与 `getState_Name()` 均为端口网络名；`SCH_SourcePrimitiveComponent.remove` 可正常删掉 `netport`，`removeNetFlag` 对 `netport` 报 `PRIMITIVE_TYPE_MISMATCH` |
 
 #### 做法
 
@@ -500,9 +501,15 @@ v0 时期（`4.1.123`，包名 `nexteda-eda`）的调研和实测原始记录不
 - 离线测试：`cargo test --locked -p nexteda-eda-jlceda`（库单测 110 项含 15 项删/断/替换单测、跨进程 mock 27 项、工具面快照 1 项）、`NEXTEDA_TEST_WASM` 跑真实编译的 `nexteda-eda-jlceda.wasm`（27/27）、`cargo test --locked -p nexteda-host --test jlceda_stdio`（真实宿主 + WASM 插件，且在本机 `4.1.148` 上通过 API 探测）、`node --test "plugins/eda-jlceda/tests/*.cjs"`（43/43）、`pnpm -C packages/agent-runtime exec vitest run tests/tool-disclosure.test.ts`（12/12）及真实 `tool-surface/*.json` 中英文搜索实测均通过。
 - 变异对照 8 处（无名线拆开拒检、小写符号网名拒检、T 形接点停止条件、替换器件 `beside_nets` 属性/不接标记处理、回读核对已删导线、仅删连线卡片文案、`danglingWires` 卡片计数、`draw.js` `netflag` 走 `removeNetFlag`）全部被对应测试击杀（8/8）。
 
-#### 未验证
+#### 真机实测（2027-01-02，Windows，嘉立创 EDA 专业版 `4.1.148.7025a4ca`，半离线，真实 WASM 插件 `NEXTEDA_TEST_WASM`）
 
-- **真机未验证**：`tests/live.rs` 已新增 `removing_and_disconnecting_work_on_all_wire_shapes` 与 `testcase_5_shared_cc_resistor_is_fixed_in_place` 两条 `#[ignore]` 真机测试，覆盖引脚直连、局部剪段重画、T 形接点、电源符号网络及用例 5 共用 CC 电阻原地修复再审图，但尚未在真机嘉立创 `4.1.148` 上运行（按约定待用户在场确认后跑）；网络端口（`netport`）的真机放置与 `SCH_SourcePrimitiveComponent.remove` 实测亦待真机核对。
+仅在临时新建的空白工程副本（`NEXTEDA_EDA_SEED`）上顺序运行（`--test-threads=1`），测试前后均确认用户窗口不受影响、无残留 CLI 会话，原空白工程逐字节不变：
+
+- `removing_and_disconnecting_work_on_all_wire_shapes`：**通过**（238.8 s）：8 颗电阻覆盖 3 脚直连线 `BUS_A`（删 `R3` 局部截断重画保 `R1.2`/`R2.2`）、T 形接点 `T_NET`（断 `R6.1` 保 `R4.2`/`R5.1`）、电源符号 `+3V3`（断 `R4.1` 删悬空 `netflag` 保 `R1.1`）与端口符号 `PORT_A`（断 `R7.1` 经 `SCH_SourcePrimitiveComponent.remove` 删悬空 `netport` 保 `R8.1`）；规划 `removes.parts=["R3"]`、`removes.symbols=3`，执行回读 `verified`（`jlceda_plan_schematic` 23.2 s、`jlceda_apply_schematic` 49.6 s）。
+- `testcase_5_shared_cc_resistor_is_fixed_in_place`：**通过**（307.9 s）：在用例 1 临时副本上注入用例 5 共用 CC 电阻故障（省略 `R2`，将 `J1.CC2`、`D1.D2-` 并入 `CC1`，150.9 s），导出后 `review-schematic`（`--mode standard`）准确报出 `R061`；单次 `jlceda_apply_schematic` 原地断开 `J1.CC2`/`D1.D2-`、补放 `R2` 并连回 `CC2`/`GND` 返回 `verified`（66.0 s）；回读网表与 `testcases/01-mcu-sht40-board/schematic.json` 完全一致，其余 24 颗器件坐标与料号丝毫未动；重跑 `review-schematic`（`--mode standard`）后 `R061`、`R048` 均归零。
+
+#### 未做
+
 - 移动已有器件不在本次范围内。
 
 ### 实现记录：按编号读元件库 `jlceda_read_parts`（#372、#369）
