@@ -167,7 +167,7 @@ async function createSession(
   // 插件的页面：助手做出来的文件，哪个页面画得了就交给它
   pages = rawHost ? new PluginPages(rawHost, send) : undefined;
   // PCB 页和外观页的图
-  const drawing = rawHost ? new DrawingFeed(rawHost, send) : undefined;
+  const drawing = rawHost ? new DrawingFeed(rawHost, send, config.boardFile) : undefined;
   // 助手的调用经过这几层；看板等别的用途仍用原来的连接
   const host = rawHost && pages && drawing ? parts.wrap(drawing.wrap(pages.wrap(rawHost))) : undefined;
   // 插件页：另起一个管理服务，助手碰不到它。没有项目也能用

@@ -1,5 +1,8 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { HostMcpGateway, HostToolResult } from "@nexteda/agent-runtime";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { ServerMessage } from "../shared/agent-protocol";
 import { DrawingFeed } from "./drawing";
 
@@ -42,9 +45,20 @@ function project() {
       return { text };
     },
   } as unknown as HostMcpGateway;
-  const feed = new DrawingFeed(host, (m) => sent.push(m));
-  return { world, feed, sent, call: () => feed.wrap(host).callTool("any_drawer__draw", {}) };
+  const open = (file?: string) => new DrawingFeed(host, (m) => sent.push(m), file);
+  const feed = open();
+  return { world, feed, sent, open, call: () => feed.wrap(host).callTool("any_drawer__draw", {}) };
 }
+const made: string[] = [];
+afterEach(() => {
+  for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+/** 应用目录里还没有放图的文件夹 */
+const place = () => {
+  const dir = mkdtempSync(join(tmpdir(), "nexteda-drawing-"));
+  made.push(dir);
+  return join(dir, "boards", "a.json");
+};
 const DRAWN = { pcb: "<svg>pcb</svg>", top: "<svg>top</svg>", maskColorChosen: false };
 
 it("哪个插件画的都收下；工程没再改过就不说旧，改过就说，改回来就不说", async () => {
@@ -188,4 +202,54 @@ it("同一张图的两路输入来自工程文件的不同版本时，按旧图�
   world.now["hw/board.epro2"] = "a1";
   await feed.observe(world.answer);
   expect(feed.latest()?.drawing.edited).toBe(true);
+});
+
+it("重开项目还看得到上次的板子；关着的时候工程改过，一打开就标明", async () => {
+  const { world, open } = project();
+  const file = place();
+  await open(file).observe(world.answer);
+  expect(readdirSync(dirname(file))).toEqual(["a.json"]);
+  const again = open(file);
+  expect(again.latest()).toEqual({ type: "drawing", drawing: DRAWN });
+  await again.recheck();
+  expect(again.latest()?.drawing.edited).toBeUndefined();
+
+  world.now["hw/board.epro2"] = "a2";
+  const later = open(file);
+  await later.recheck();
+  expect(later.latest()?.drawing).toEqual({ ...DRAWN, edited: true });
+  // 标旧是比出来的，不存
+  expect(readFileSync(file, "utf8")).not.toContain("edited");
+});
+
+it("重开后，一张图里混着两个版本的照样算旧", async () => {
+  const { world, open } = project();
+  const SNAP = "nexteda://run/any_eda/0000000000800-00000000/";
+  world.runs[RUN] = receipt(
+    { ...named, path: "gerber.zip", run: EXPORT, sha256: "z" },
+    { ...named, path: "board-snapshot.json", run: SNAP, sha256: "s" },
+  );
+  world.runs[SNAP] = receipt({ ...named, path: "hw/board.epro2", sha256: "a0" });
+  const file = place();
+  await open(file).observe(world.answer);
+  const again = open(file);
+  await again.recheck();
+  expect(again.latest()?.drawing.edited).toBe(true);
+});
+
+it("存的文件坏了、不是这个格式、存不下，都不碍事", async () => {
+  const { world, open, sent } = project();
+  const file = place();
+  await open(file).observe(world.answer);
+  for (const spoil of ["", "{", "[]", '{"drawing":{},"sources":{}}', '{"drawing":{"pcb":1},"sources":{}}']) {
+    writeFileSync(file, spoil);
+    expect(open(file).latest(), spoil).toBeUndefined();
+  }
+  // 该放文件夹的地方是一个文件：存不下，图照样给窗口
+  const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+  sent.length = 0;
+  await open(join(file, "deeper", "b.json")).observe(world.answer);
+  expect(sent).toEqual([{ type: "drawing", drawing: DRAWN }]);
+  expect(quiet).toHaveBeenCalledOnce();
+  quiet.mockRestore();
 });

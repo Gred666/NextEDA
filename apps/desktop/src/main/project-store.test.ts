@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -109,6 +109,41 @@ describe("最近的项目", () => {
     for (let i = 0; i < 9; i++) await store.open(folder(`p${i}`));
     expect(JSON.parse(readFileSync(join(dir, "project.json"), "utf8")).recent).toHaveLength(8);
     expect((await names(store))[0]).toBe(folder("p8"));
+  });
+
+  it("存着的板子图跟着列表走：移除或挤出去就删，别的留着；同一个目录的写法不同也是同一份", async () => {
+    const store = make();
+    const draw = (name: string) => {
+      const file = store.boardFile(folder(name));
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, "{}");
+      return file;
+    };
+    await store.open(folder("a"));
+    await store.open(folder("b"));
+    const [a, b] = [draw("a"), draw("b")];
+    expect(a).not.toBe(b);
+    expect(store.boardFile(`${folder("a")}/`)).toBe(a);
+    // 写到一半应用没了
+    const half = [`${a}.tmp`, `${b}.tmp`];
+    for (const file of half) writeFileSync(file, "{");
+    await store.forget(folder("a"));
+    expect([a, b, ...half].map((file) => existsSync(file))).toEqual([false, true, false, true]);
+    for (let i = 0; i < 8; i++) await store.open(folder(`p${i}`));
+    expect(existsSync(b)).toBe(false);
+  });
+
+  it("存着的图一时删不掉：照样打开项目，下次再删", async () => {
+    const store = make();
+    // 拿文件夹冒充正被占用的文件：都删不掉
+    const stuck = store.boardFile(folder("gone"));
+    mkdirSync(stuck, { recursive: true });
+    await store.open(folder("a"));
+    expect(await names(store)).toEqual([folder("a")]);
+    rmSync(stuck, { recursive: true });
+    writeFileSync(stuck, "{}");
+    await store.open(folder("a"));
+    expect(existsSync(stuck)).toBe(false);
   });
 
   it("状态：只改记过的目录、只收枚举值、没变不改时间", async () => {

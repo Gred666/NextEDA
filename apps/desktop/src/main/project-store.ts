@@ -1,6 +1,7 @@
 // 打开的项目、对它的信任、最近打开过哪些，存在用户数据目录的 project.json（不进项目目录）。
 // 信任按目录记：换一个目录要重新选，信任过的目录下次打开还在。
-import { readFile, rename, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   type OpenRecentResult,
@@ -36,6 +37,13 @@ const isDirectory = (dir: string) =>
 /** 信任记录的键。目录存进来时已经 resolve 过（去掉末尾斜杠）；Windows 的路径不分大小写，盘符、目录名的大小写写法不同算同一个 */
 const key = (dir: string) => (process.platform === "win32" ? dir.toLowerCase() : dir);
 
+/** 存着的图按目录起名 */
+const pictureName = (dir: string) =>
+  createHash("sha256")
+    .update(key(resolve(dir)))
+    .digest("hex")
+    .slice(0, 32);
+
 export class ProjectStore {
   private file: ProjectFile | undefined;
 
@@ -57,11 +65,28 @@ export class ProjectStore {
     const opened = resolve(dir);
     file.dir = opened;
     const before = this.find(file, opened);
-    file.recent = [
+    const all = [
       { dir: opened, status: before?.status ?? "new", at: this.now() },
       ...(file.recent ?? []).filter((r) => r !== before),
-    ].slice(0, RECENT_LIMIT);
-    return this.save(file);
+    ];
+    file.recent = all.slice(0, RECENT_LIMIT);
+    const view = await this.save(file);
+    await this.tidyPictures(file);
+    return view;
+  }
+
+  /** 这个项目画好的板子存在哪（`worker/drawing.ts` 读写）。跟着最近的项目走：不在列表里了就删 */
+  boardFile(dir: string): string {
+    return join(this.dir, "boards", `${pictureName(dir)}.json`);
+  }
+
+  /** 不在列表里的项目，留下的图都删，写到一半的也算。一时删不掉（正被占用）的下次再删，不耽误打开项目 */
+  private async tidyPictures({ recent = [] }: ProjectFile): Promise<void> {
+    const listed = recent.map(({ dir }) => pictureName(dir));
+    const folder = join(this.dir, "boards");
+    const names = await readdir(folder).catch(() => []);
+    const stray = names.filter((name) => !listed.some((known) => name.startsWith(known)));
+    await Promise.allSettled(stray.map((name) => rm(join(folder, name))));
   }
 
   async recent(): Promise<RecentProject[]> {
@@ -79,7 +104,7 @@ export class ProjectStore {
     return { ok: true, view: await this.open(known.dir) };
   }
 
-  /** 从列表里移除。信任一起撤掉：同一个路径以后放了别的东西，不能沿用以前的信任。返回值说明当前项目是不是被关了 */
+  /** 从列表里移除，存着的板子图一起删。信任一起撤掉：同一个路径以后放了别的东西，不能沿用以前的信任。返回值说明当前项目是不是被关了 */
   async forget(dir: unknown): Promise<{ closed: boolean }> {
     const file = await this.load();
     const known = typeof dir === "string" ? this.find(file, dir) : undefined;
@@ -89,6 +114,7 @@ export class ProjectStore {
     const closed = file.dir !== undefined && key(file.dir) === key(known.dir);
     if (closed) delete file.dir;
     await this.save(file);
+    await this.tidyPictures(file);
     return { closed };
   }
 
