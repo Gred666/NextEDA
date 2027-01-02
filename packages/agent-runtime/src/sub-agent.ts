@@ -2,7 +2,7 @@
 
 import type { AgentEvent, ToolEventCall } from "./agent-events.js";
 import { type CompactionOptions, compactHistory, estimateContextTokens } from "./compaction.js";
-import { continueCutReply } from "./continue-reply.js";
+import { continueCutReply, INTERRUPTED_NOTE } from "./continue-reply.js";
 import type { CommandGuard } from "./exec.js";
 import {
   addStepLimitNote,
@@ -19,6 +19,7 @@ import type { HostMcpGateway } from "./mcp-client.js";
 import type { ModelTransport } from "./models/client.js";
 import { DEFAULT_RETRY_POLICY, isAbortError, type TurnRetries, withRetries } from "./models/retry.js";
 import { estimateHistoryChars, type ModelRouter, type RouteTarget } from "./models/router.js";
+import { isLocalEndpoint, type WaitLimits } from "./models/stall.js";
 import type {
   AssistantMessage,
   EffortAdjusted,
@@ -59,6 +60,7 @@ import {
 import { READ_TOOL_OUTPUT_SPEC, READ_TOOL_OUTPUT_TOOL_NAME, type ToolOutputGate } from "./tool-output.js";
 import { type InScript, runToolScript, TOOL_SCRIPT_SPEC, type ToolScriptLimits } from "./tool-script.js";
 import { announceCall, buildStepFailureSignature, dispatchToolCall, errorToolResult } from "./tool-step.js";
+import { afterWork, OutOfTimeError } from "./work-clock.js";
 
 /**
  * What a subagent's requests go out with. `base` is the lead's target: its key, address and headers stay
@@ -138,7 +140,20 @@ export interface UnfinishedRun {
   toolCalls: string[];
   /** Whatever it wrote on the way. */
   partial: string[];
+  /** A request failed, so the same run may well succeed another time. */
+  error?: { status?: number };
 }
+
+/**
+ * How long a run may work before it has to write its report; time a card is open is left out. Sources:
+ * docs/Agent运行时.md「子助手有时间上限」.
+ */
+const SUBAGENT_TIME_LIMITS: WaitLimits = { hostedMs: 30 * 60_000, localMs: 3 * 3_600_000 };
+/** The report gets this share of the limit on top, and this many requests: handing in a review takes one. */
+const REPORT_SHARE = 0.1;
+const REPORT_REQUESTS = 2;
+const TIME_UP_NOTE =
+  "[time limit] Your time is up and tools no longer run. Write your report now with what you have, and say what you did not get to.";
 
 export type SubAgentReply = AssistantMessage & { unfinished?: UnfinishedRun };
 
@@ -175,7 +190,39 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
   }
 
   options.onEvent?.({ type: "subagent_started", name: options.profile.name, depth });
+  const clock = startClock(options);
+  try {
+    return await work(options, depth, clock);
+  } finally {
+    clock.stop();
+  }
+}
 
+/** `late`: its time is up, tools stop and it reports. `over`: the time for the report is up as well. */
+interface RunClock {
+  minutes: number;
+  late: AbortSignal;
+  over: AbortSignal;
+  stop(): void;
+}
+
+function startClock(options: SubAgentRunOptions): RunClock {
+  const { target, router, profile, policy, waitedMs, onEvent } = options;
+  const local = isLocalEndpoint(target.baseUrl ?? router?.baseUrlOf(target.provider));
+  const limitMs = SUBAGENT_TIME_LIMITS[local ? "localMs" : "hostedMs"];
+  const minutes = limitMs / 60_000;
+  const late = new AbortController();
+  const over = new AbortController();
+  let stop = afterWork(limitMs, waitedMs ?? (() => policy?.humanWaitMs() ?? 0), () => {
+    const timer = setTimeout(() => over.abort(), limitMs * REPORT_SHARE);
+    stop = () => clearTimeout(timer);
+    onEvent?.({ type: "time_limit_reached", role: profile.name, ms: limitMs });
+    late.abort(new OutOfTimeError(`Its time was up (${minutes} minutes).`));
+  });
+  return { minutes, late: late.signal, over: over.signal, stop: () => stop() };
+}
+
+async function work(options: SubAgentRunOptions, depth: number, clock: RunClock): Promise<SubAgentReply> {
   const effectivePolicy = options.profile.readOnly
     ? new PolicyEngine({ untrustedReadonlyMode: true })
     : (options.policy ?? new PolicyEngine({ untrustedReadonlyMode: true }));
@@ -244,7 +291,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
     },
   ];
 
-  const maxTurns = options.profile.maxTurns;
+  const maxTurns = options.profile.maxTurns ?? Number.POSITIVE_INFINITY;
   const retries = options.retries ?? { ...DEFAULT_RETRY_POLICY, used: 0 };
   const rawDoomThreshold = options.doomLoopThreshold ?? DEFAULT_DOOM_LOOP_THRESHOLD;
   const doomThreshold = Math.max(
@@ -259,10 +306,63 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
   const calledTools: string[] = [];
   const said: string[] = [];
 
+  /** Ends the run without its report: what it did so far goes back instead of being lost. */
+  const handBack = (
+    run: Omit<UnfinishedRun, "toolCalls" | "partial">,
+    how = `stopped before it finished: ${run.cause}`,
+  ): SubAgentReply => {
+    options.onEvent?.({ type: "subagent_finished", name: options.profile.name, depth });
+    const text = [
+      `[partial] Subagent "${options.profile.name}" ${how}; treat what follows as incomplete, not as a finished review.`,
+      ...(said.length > 0 ? said : ["It had not written anything yet."]),
+    ].join("\n\n");
+    return {
+      role: "assistant",
+      origin: lastOrigin,
+      blocks: [{ type: "text", text }],
+      unfinished: { ...run, toolCalls: calledTools, partial: said },
+    };
+  };
+
+  /** The call its time ran out on, when that may have changed something. */
+  let cutCall: string | undefined;
+  const leftBehind = () =>
+    cutCall ? `; "${cutCall}" was stopped part way, so look at what it left before doing it again` : "";
+  const outOfTime = () => ({
+    cause: `it ran out of time (limit ${clock.minutes} minutes)${leftBehind()}`,
+    why: `它做了 ${clock.minutes} 分钟还没做完。${cutCall ? `「${cutCall}」做到一半被停下，改了多少不清楚。` : ""}`,
+  });
+  const either = (own: AbortSignal) => (options.signal ? AbortSignal.any([options.signal, own]) : own);
+  const requestSignal = either(clock.over);
+  const toolSignal = either(clock.late);
+  let toldTimeUp = false;
+  /** Requests answered since it was told. */
+  let reportRequests = 0;
+
   for (let step = 0; step < maxTurns; step++) {
     if (options.signal?.aborted) {
       options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
       throw makeAbortError(options.signal.reason);
+    }
+
+    if (clock.late.aborted) {
+      if (clock.over.aborted || reportRequests === REPORT_REQUESTS) return handBack(outOfTime());
+      if (!toldTimeUp) {
+        toldTimeUp = true;
+        const note = [
+          TIME_UP_NOTE,
+          ...(cutCall
+            ? [
+                `"${cutCall}" was stopped part way: what it had changed by then is not known, so say that too.`,
+              ]
+            : []),
+          ...(allowedToolMap.has(SUBMIT_REVIEW_TOOL_NAME)
+            ? ['The outcome of a review you did not finish is "incomplete".']
+            : []),
+        ].join(" ");
+        history.at(-1)?.blocks.push({ type: "text", text: note });
+      }
+      reportRequests++;
     }
 
     const offered = subDisclosure.activeTools();
@@ -315,7 +415,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
             effort: options.target.effort,
             explicitModel: options.profile.model,
             baseTarget: options.target,
-            ...(options.signal ? { signal: options.signal } : {}),
+            signal: requestSignal,
             onImagesWithheld: imagesWithheld,
             onOptionalFieldsDropped: fieldsDropped,
             onEffortAdjusted: effortAdjusted,
@@ -325,7 +425,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
             system: systemPrompt,
             tools: offered,
             history: messages,
-            ...(options.signal ? { signal: options.signal } : {}),
+            signal: requestSignal,
             onImagesWithheld: imagesWithheld,
             onOptionalFieldsDropped: fieldsDropped,
             onEffortAdjusted: effortAdjusted,
@@ -335,8 +435,25 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
         retries,
         onWait: (wait) =>
           options.onEvent?.({ type: "model_retry_wait", role: options.profile.name, ...wait }),
-        ...(options.signal ? { signal: options.signal } : {}),
+        signal: requestSignal,
       });
+    /** What a request that brought no reply means for the run. */
+    const requestFailed = (err: unknown): SubAgentReply => {
+      if (clock.over.aborted && !options.signal?.aborted) return handBack(outOfTime());
+      if (options.signal?.aborted || isAbortError(err)) {
+        options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
+        throw err;
+      }
+      // Nothing to hand back yet: the error alone says it better.
+      if (calledTools.length === 0 && said.length === 0) throw err;
+      const { status } = err as { status?: unknown };
+      const message = redactor.text(err instanceof Error ? err.message : String(err));
+      return handBack({
+        cause: `its request to the model failed (${message})${leftBehind()}`,
+        why: message,
+        error: typeof status === "number" ? { status } : {},
+      });
+    };
     let reply: AssistantMessage;
     try {
       reply = await send([...history]);
@@ -358,6 +475,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
             );
       if (routed && lowered !== undefined) {
         overflowRetried = true;
+        if (toldTimeUp) reportRequests--;
         options.onEvent?.({
           type: "context_window_lowered",
           role: options.profile.name,
@@ -368,10 +486,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
         step--;
         continue;
       }
-      if (options.signal?.aborted || isAbortError(err)) {
-        options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
-      }
-      throw err;
+      return requestFailed(err);
     }
     const record = (piece: AssistantMessage) => {
       if (!piece.usage) return;
@@ -395,14 +510,13 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       send,
       onPiece: record,
       room: maxTurns - 1 - step,
-      ...(options.signal ? { signal: options.signal } : {}),
+      signal: requestSignal,
     });
     step += continued.requests;
     if (continued.error !== undefined) {
-      if (options.signal?.aborted || isAbortError(continued.error)) {
-        options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
-      }
-      throw continued.error;
+      const sofar = extractText(continued.reply);
+      if (sofar.trim() && sofar !== INTERRUPTED_NOTE) said.push(sofar);
+      return requestFailed(continued.error);
     }
     reply = continued.reply;
     repairToolNames(reply, allowedToolMap, knownToolNames(hostTools));
@@ -423,7 +537,8 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       return { ...reply, unfinished: { cause, why, toolCalls: calledTools, partial } };
     }
     if (text.trim()) said.push(text);
-    calledTools.push(...toolCalls.map((c) => c.name));
+    // From here on it only reports: nobody would read what a tool brings. Handing in a review is reporting.
+    const reportOnly = () => clock.late.aborted || step === maxTurns - 1;
 
     const execute = (
       call: ToolCallBlock,
@@ -537,15 +652,24 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
         options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
         throw makeAbortError(options.signal.reason);
       }
+      if (reportOnly() && call.name !== SUBMIT_REVIEW_TOOL_NAME) {
+        rawResults.push(errorToolResult(call, "Not run: you have no time or steps left for tools."));
+        continue;
+      }
+      calledTools.push(call.name);
       try {
-        rawResults.push(await execute(call, options.signal));
+        rawResults.push(await execute(call, toolSignal));
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         rawResults.push(errorToolResult(call, `Tool execution error: ${message}`));
       }
+      const changes = allowedToolMap.get(call.name)?.annotations?.readOnlyHint !== true;
+      if (clock.late.aborted && !options.profile.readOnly && changes && rawResults.at(-1)?.is_error) {
+        cutCall = call.name;
+      }
     }
     const toolResults = redactor.message({ role: "user", blocks: rawResults }).blocks;
-    if (step >= maxTurns - 2) {
+    if (step >= maxTurns - 2 && !clock.late.aborted) {
       addStepLimitNote(toolResults, "Answer now with what you have, and say what you did not get to.");
     }
     history.push({ role: "user", blocks: toolResults });
@@ -555,7 +679,8 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       throw makeAbortError(options.signal.reason);
     }
 
-    const stepFailSig = buildStepFailureSignature(toolCalls, toolResults);
+    // Tools that were not run any more did not fail.
+    const stepFailSig = reportOnly() ? null : buildStepFailureSignature(toolCalls, toolResults);
     if (stepFailSig !== null) {
       consecutiveFailRepeats = stepFailSig === lastFailSig ? consecutiveFailRepeats + 1 : 1;
       lastFailSig = stepFailSig;
@@ -589,23 +714,12 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
   }
 
   // Still calling tools on its last step: hand back what it said on the way, marked as partial.
+  if (clock.late.aborted) return handBack(outOfTime());
   options.onEvent?.({ type: "step_limit_reached", role: options.profile.name, steps: maxTurns });
-  options.onEvent?.({ type: "subagent_finished", name: options.profile.name, depth });
-  const partial = [
-    `[partial] Subagent "${options.profile.name}" stopped at its limit of ${maxTurns} steps before it finished; treat what follows as incomplete, not as a finished review.`,
-    ...(said.length > 0 ? said : ["It had not written anything yet."]),
-  ].join("\n\n");
-  return {
-    role: "assistant",
-    origin: lastOrigin,
-    blocks: [{ type: "text", text: partial }],
-    unfinished: {
-      cause: `it ran out of steps (limit ${maxTurns})`,
-      why: `它做了 ${maxTurns} 步还没做完。`,
-      toolCalls: calledTools,
-      partial: said,
-    },
-  };
+  return handBack(
+    { cause: `it ran out of steps (limit ${maxTurns})`, why: `它做了 ${maxTurns} 步还没做完。` },
+    `stopped at its limit of ${maxTurns} steps before it finished`,
+  );
 }
 
 export interface IndependentReviewOptions {

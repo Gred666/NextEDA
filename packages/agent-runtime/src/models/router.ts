@@ -149,6 +149,11 @@ export class ModelRouter implements ModelTransport {
     return preset !== undefined && this.registry.resolveApiKeys(preset, undefined, this.env).length > 0;
   }
 
+  /** Where requests to this provider go when a target does not say. */
+  baseUrlOf(provider: string): string | undefined {
+    return this.registry.get(provider)?.baseUrl;
+  }
+
   /** The families among `availableTargets()`, each with its first model, in the same order. */
   availableFamilies(): Array<{ family: VendorFamily; target: RouteTarget }> {
     const out: Array<{ family: VendorFamily; target: RouteTarget }> = [];

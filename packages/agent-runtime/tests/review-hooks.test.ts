@@ -541,7 +541,8 @@ describe("a delegation that brought nothing back", () => {
     );
     expect(r.isError).toBe(true);
     expect(r.text).toContain('Subagent "reviewer" did not finish: it ran out of steps (limit 2).');
-    expect(r.text).toContain("It called: workspace_read_file x2, workspace_status x2.");
+    // The calls of its last step are not run: nobody would read what they bring.
+    expect(r.text).toContain("It called: workspace_read_file x1, workspace_status x1.");
     expect(r.text).toContain("does not count as a review");
     expect(r.text).toContain("Partial text, not a finished review:\n\nsaw 1\n\nsaw 2");
     expect(r.reminded).toBe(true);

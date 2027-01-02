@@ -58,6 +58,8 @@ export type AgentEvent =
   | { type: "doom_loop_tripped"; role: string; toolName: string; repeats: number; reason: string }
   /** The turn stopped at its step limit with an answer, not an error; the conversation can go on from there. */
   | { type: "step_limit_reached"; role: string; steps: number }
+  /** A subagent worked as long as it may; it still gets to write its report. */
+  | { type: "time_limit_reached"; role: string; ms: number }
   /** The reply said what it would do next and ended without doing it: it is asked once to go on. */
   | { type: "unfinished_nudge"; role: string }
   /** That request failed. The turn ends with the reply before it, not with an error. */

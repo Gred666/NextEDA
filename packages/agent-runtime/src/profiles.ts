@@ -22,7 +22,8 @@ export interface AgentProfile {
   tools?: string[];
   /** Optional tool blocklist. */
   disallowedTools?: string[];
-  maxTurns: number;
+  /** Steps in one run. A subagent without it is held by its time limit alone. */
+  maxTurns?: number;
   /**
    * Which model family a delegation runs on when `delegate_subagent` doesn't say (#238): `same` (the
    * profile's model), `cross_vendor` (a family other than the lead's) or `panel` (two families side by side).
@@ -57,8 +58,6 @@ export type SubagentDiversity = "same" | "cross_vendor" | "panel";
  * keeps failing the same way ends it much sooner, so this only stops a model that never finishes.
  */
 export const LEAD_MAX_STEPS = 200;
-/** The same for a subagent that does not set `maxTurns`; at the limit it hands back what it has. */
-export const SUBAGENT_MAX_STEPS = 40;
 
 /** Every step sends the whole role text again; reference material belongs in files the role reads. */
 const MAX_PROFILE_BYTES = 64 * 1024;
@@ -112,7 +111,6 @@ export const BUILTIN_AGENT_PROFILES: readonly AgentProfile[] = [
     model: "reviewer",
     readOnly: true,
     review: true,
-    maxTurns: SUBAGENT_MAX_STEPS,
     systemPrompt: [
       "You are an independent hardware engineering reviewer for NextEDA.",
       "You start with zero shared conversation history from the Lead Engineer.",
@@ -149,7 +147,7 @@ export function parseAgentProfileMarkdown(
   }
   const readOnly = rawReadOnly ? rawReadOnly === "true" : mode === "subagent";
   const rawMaxTurns = Number.parseInt(scalar(meta.maxTurns) || scalar(meta.max_turns) || "", 10);
-  const maxTurns = Number.isFinite(rawMaxTurns) && rawMaxTurns > 0 ? rawMaxTurns : SUBAGENT_MAX_STEPS;
+  const maxTurns = Number.isFinite(rawMaxTurns) && rawMaxTurns > 0 ? rawMaxTurns : undefined;
 
   const rawReview = scalar(meta.review).toLowerCase();
   if (rawReview && rawReview !== "true" && rawReview !== "false") {
@@ -179,7 +177,7 @@ export function parseAgentProfileMarkdown(
     readOnly,
     ...(tools ? { tools } : {}),
     ...(disallowedTools ? { disallowedTools } : {}),
-    maxTurns,
+    ...(maxTurns === undefined ? {} : { maxTurns }),
     ...(rawReview === "true" ? { review: true } : {}),
     ...(rawDiversity ? { diversity: rawDiversity as SubagentDiversity } : {}),
     systemPrompt: body,

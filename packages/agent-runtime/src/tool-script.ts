@@ -5,6 +5,7 @@ import { Worker } from "node:worker_threads";
 import type { ToolCallBlock, ToolResultBlock, ToolSpec } from "./models/types.js";
 import { SEARCH_TOOLS_TOOL_NAME } from "./tool-disclosure.js";
 import { READ_TOOL_OUTPUT_TOOL_NAME } from "./tool-output.js";
+import { afterWork, OutOfTimeError } from "./work-clock.js";
 
 /** The result of a call that the turn was stopped before. */
 export const NOT_STARTED = "Cancelled by user (AbortSignal).";
@@ -196,31 +197,29 @@ export async function runToolScript(options: ToolScriptOptions): Promise<{ text:
       resolve();
     };
   });
+  const cutCalls = () => {
+    for (const record of records) if (record.state === "running") record.state = "unknown";
+    stop.abort();
+  };
   const cancel = (why: string) => {
     if (ended) return;
     failure ??= why;
-    for (const record of records) if (record.state === "running") record.state = "unknown";
     queue.length = 0;
-    stop.abort();
+    cutCalls();
     finish();
   };
 
-  const onStop = () => cancel("Stopped by the user.");
+  const onStop = () => {
+    const why: unknown = options.signal?.reason;
+    cancel(why instanceof OutOfTimeError ? why.message : "Stopped by the user.");
+    // A script that failed by itself has ended, but what it left running is waited for.
+    cutCalls();
+  };
   options.signal?.addEventListener("abort", onStop, { once: true });
-  const startedAt = performance.now();
-  const waitedBefore = options.waitedMs();
-  let total: NodeJS.Timeout | undefined;
-  const checkTotal = () => {
-    if (ended) return;
-    const spent = performance.now() - startedAt - (options.waitedMs() - waitedBefore);
-    if (spent < limits.totalMs) {
-      total = setTimeout(checkTotal, limits.totalMs - spent);
-      return;
-    }
+  const stopClock = afterWork(limits.totalMs, options.waitedMs, () => {
     withdrawn.abort();
     cancel(`It ran into the time limit of ${limits.totalMs / 1000} s.`);
-  };
-  checkTotal();
+  });
 
   /** `text` has already been through `redact`. */
   const answer = (id: number, ok: boolean, text: string) => {
@@ -337,7 +336,7 @@ export async function runToolScript(options: ToolScriptOptions): Promise<{ text:
       });
     }
   } finally {
-    clearTimeout(total);
+    stopClock();
     options.signal?.removeEventListener("abort", onStop);
   }
 
