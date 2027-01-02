@@ -11,10 +11,28 @@ pub(super) enum Step {
     RebuildSearch(&'static str),
 }
 
-pub(super) const MIGRATIONS: &[Step] = &[Step::Sql(SCHEMA_V1), Step::RebuildSearch(SCHEMA_V2)];
+pub(super) const MIGRATIONS: &[Step] = &[
+    Step::Sql(SCHEMA_V1),
+    Step::RebuildSearch(SCHEMA_V2),
+    Step::Sql(SCHEMA_V3),
+];
 
 const SCHEMA_V2: &str = "
 CREATE INDEX IF NOT EXISTS records_part_id ON records (part_id);
+";
+
+const SCHEMA_V3: &str = "
+CREATE TABLE embeddings (
+  kind TEXT NOT NULL CHECK (kind IN ('record', 'preference')),
+  ref_id INTEGER NOT NULL,
+  model_sha256 TEXT NOT NULL CHECK (trim(model_sha256) <> ''),
+  dim INTEGER NOT NULL CHECK (dim > 0),
+  text_sha256 TEXT NOT NULL CHECK (trim(text_sha256) <> ''),
+  vec BLOB NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (kind, ref_id)
+);
+CREATE INDEX embeddings_model_idx ON embeddings (model_sha256, kind);
 ";
 
 const SCHEMA_V1: &str = "

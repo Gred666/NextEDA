@@ -14,8 +14,10 @@ mod entry;
 mod pack;
 mod schema;
 mod search;
+pub(crate) mod semantic;
 mod values;
 
+use crate::embed::TextEmbedder;
 use crate::prompt::{ConfirmationPrompt, RECHECK_NOTE, display_path, escape_for_prompt};
 pub use entry::{
     BoardEvidence, DatasheetEvidence, Entries, MeasurementEvidence, PartEntry, PreferenceEntry,
@@ -28,13 +30,15 @@ use entry::{
 pub use pack::PACK_ID;
 use schema::{MIGRATIONS, dump, migrate, user_version};
 use search::{count_exact_hits, fuse_ranks, index, index_body, log_miss, prepare_query, unindex};
+pub use semantic::{BackfillBudget, SemanticInput};
+use semantic::{SEMANTIC_NOTE, capped, delete_embedding, embed_new_entries};
 use values::compare_conditions;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::canonical_sha256;
 use rusqlite::{Connection, MAIN_DB, OptionalExtension, Transaction, params};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
@@ -88,6 +92,11 @@ impl ExperienceStore {
     /// Written once the library exists, so a deleted or emptied file is reported, not recreated.
     fn marker_path(&self) -> PathBuf {
         self.dir.join("experience.created")
+    }
+
+    /// True when no library has been created yet (neither `experience.db` nor its marker exists).
+    pub fn is_empty(&self) -> bool {
+        !self.db_path().exists() && !self.marker_path().exists()
     }
 
     /// A copy in memory, empty for a library that does not exist yet. Every failure names the file
@@ -164,6 +173,13 @@ impl ExperienceStore {
     /// Search (or list, without a query). Never creates the library; an empty result for a query
     /// is logged locally so a later decision about semantic search has real misses to look at.
     pub fn query(&self, query: &Query) -> Result<Value> {
+        self.query_with_semantic(query, SemanticInput::Absent)
+    }
+
+    /// Search with optional local semantic retrieval and bounded incremental backfill (#620).
+    /// When `semantic` is [`SemanticInput::Absent`] or fails, returns the exact FTS5 + value
+    /// normalization results and reports semantic status honestly.
+    pub fn query_with_semantic(&self, query: &Query, semantic: SemanticInput<'_>) -> Result<Value> {
         let limit = query.limit.unwrap_or(DEFAULT_QUERY_LIMIT);
         ensure!(
             (1..=MAX_QUERY_LIMIT).contains(&limit),
@@ -178,22 +194,95 @@ impl ExperienceStore {
             return Ok(json!({ "parts": [], "preferences": [], "note": "the library is empty" }));
         }
         let mut conn = self.open()?;
-        let (parts, more_parts) = self.find_parts(&conn, text, limit, query.include_revoked)?;
-        let (preferences, more_preferences) =
-            self.find_preferences(&conn, text, limit, query.all_projects)?;
+        let mut dirty = false;
+        let mut near_parts: Option<Vec<i64>> = None;
+        let mut near_preferences: Option<Vec<i64>> = None;
+        let mut semantic_status: Option<Value> = None;
+
+        if let Some(qtext) = text {
+            match semantic {
+                SemanticInput::Absent => {
+                    semantic_status = Some(json!({
+                        "status": "unavailable",
+                        "reason": "model pack not installed",
+                    }));
+                }
+                SemanticInput::Failed(reason) => {
+                    semantic_status = Some(json!({
+                        "status": "failed",
+                        "reason": reason,
+                    }));
+                }
+                SemanticInput::Ready { embedder, budget } => {
+                    match semantic::recall(
+                        &mut conn,
+                        embedder,
+                        qtext,
+                        &self.project,
+                        query.all_projects,
+                        budget,
+                    ) {
+                        Ok(out) => {
+                            if out.wrote_embeddings {
+                                dirty = true;
+                            }
+                            let status = if out.covered == out.total {
+                                "used"
+                            } else {
+                                "partial"
+                            };
+                            semantic_status = Some(json!({
+                                "status": status,
+                                "covered": out.covered,
+                                "total": out.total,
+                                "modelSha256": out.model_sha256,
+                            }));
+                            near_parts = Some(out.near_parts);
+                            near_preferences = Some(out.near_preferences);
+                        }
+                        Err(err) => {
+                            semantic_status = Some(json!({
+                                "status": "failed",
+                                "reason": format!("{err:#}"),
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+
+        let (parts, more_parts, parts_had_words, parts_returned_words) =
+            self.find_parts(&conn, text, near_parts, limit, query.include_revoked)?;
+        let (preferences, more_preferences, prefs_had_words, prefs_returned_words) =
+            self.find_preferences(&conn, text, near_preferences, limit, query.all_projects)?;
         let mut result = json!({ "parts": parts, "preferences": preferences });
         if more_parts || more_preferences {
             result["truncated"] = json!(true);
         }
-        if let Some(text) = text
-            && parts.is_empty()
-            && preferences.is_empty()
-        {
-            log_miss(&conn, text)?;
-            self.save(&mut conn)?;
-            result["note"] = json!(
-                "nothing matched; try other wording (synonym, part number without suffix) before concluding there is no experience"
-            );
+        if let Some(status) = semantic_status {
+            result["semantic"] = status;
+        }
+        if let Some(text) = text {
+            if !parts_had_words && !prefs_had_words {
+                log_miss(&conn, text)?;
+                dirty = true;
+            }
+            if !parts_returned_words && !prefs_returned_words {
+                if parts.is_empty() && preferences.is_empty() {
+                    result["note"] = json!(
+                        "nothing matched; try other wording (synonym, part number without suffix) before concluding there is no experience"
+                    );
+                } else {
+                    result["note"] = json!(
+                        "only semantic matches found (no exact keyword or value match); verify part numbers and conditions carefully"
+                    );
+                }
+            }
+        }
+        if dirty {
+            // Read-only query must not fail if persisting cached embeddings or miss logs fails
+            // (e.g. read-only data directory or temporary disk pressure).
+            let _ = self.save(&mut conn);
         }
         Ok(result)
     }
@@ -202,105 +291,167 @@ impl ExperienceStore {
         &self,
         conn: &Connection,
         text: Option<&str>,
+        near: Option<Vec<i64>>,
         limit: usize,
         include_revoked: bool,
-    ) -> Result<(Vec<Value>, bool)> {
+    ) -> Result<(Vec<Value>, bool, bool, bool)> {
+        let mut by_words = HashSet::new();
         let ids: Vec<i64> = match text {
             Some(text) => {
-                let Some(prepared) = prepare_query(text) else {
-                    return Ok((Vec::new(), false));
-                };
-                let rows: Vec<(i64, String, String)> = conn
-                    .prepare(
+                let mut fts_ranked = Vec::new();
+                let mut exact_hits = HashMap::new();
+                if let Some(prepared) = prepare_query(text) {
+                    // Exclude parts with no live records when `include_revoked` is false so dead
+                    // entries never occupy top FTS5 ranks and depress live RRF scores.
+                    let sql = if include_revoked {
                         "SELECT search.ref, search.body, p.mpn
                          FROM search JOIN parts p ON p.id = search.ref
                          WHERE search MATCH ?1 AND search.kind = 'part'
-                         ORDER BY bm25(search), search.ref DESC",
-                    )?
-                    .query_map(params![prepared.expression], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                    })?
-                    .collect::<rusqlite::Result<_>>()?;
-                if rows.is_empty() {
-                    return Ok((Vec::new(), false));
-                }
-                let mut channel_hits: HashMap<i64, usize> = HashMap::new();
-                if !prepared.model_tokens.is_empty() {
-                    let mut stmt = conn.prepare("SELECT part_id FROM channels WHERE code = ?1")?;
-                    for tok in &prepared.model_tokens {
-                        let code = tok.to_ascii_uppercase();
-                        for part_id in stmt.query_map([code], |r| r.get::<_, i64>(0))? {
-                            *channel_hits.entry(part_id?).or_default() += 1;
+                         ORDER BY bm25(search), search.ref DESC"
+                    } else {
+                        "SELECT search.ref, search.body, p.mpn
+                         FROM search JOIN parts p ON p.id = search.ref
+                         WHERE search MATCH ?1 AND search.kind = 'part'
+                           AND EXISTS (SELECT 1 FROM records r WHERE r.part_id = p.id AND r.revoked_at_ms IS NULL)
+                         ORDER BY bm25(search), search.ref DESC"
+                    };
+                    let rows: Vec<(i64, String, String)> = conn
+                        .prepare(sql)?
+                        .query_map(params![prepared.expression], |row| {
+                            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                        })?
+                        .collect::<rusqlite::Result<_>>()?;
+                    if !rows.is_empty() {
+                        let mut channel_hits: HashMap<i64, usize> = HashMap::new();
+                        if !prepared.model_tokens.is_empty() {
+                            let mut stmt =
+                                conn.prepare("SELECT part_id FROM channels WHERE code = ?1")?;
+                            for tok in &prepared.model_tokens {
+                                let code = tok.to_ascii_uppercase();
+                                for part_id in stmt.query_map([code], |r| r.get::<_, i64>(0))? {
+                                    *channel_hits.entry(part_id?).or_default() += 1;
+                                }
+                            }
+                        }
+                        fts_ranked.reserve(rows.len());
+                        exact_hits.reserve(rows.len());
+                        for (id, body, mpn) in rows {
+                            fts_ranked.push(id);
+                            let hits = count_exact_hits(
+                                &prepared,
+                                &body,
+                                &mpn,
+                                channel_hits.get(&id).copied().unwrap_or(0),
+                            );
+                            if hits > 0 {
+                                exact_hits.insert(id, hits);
+                            }
                         }
                     }
                 }
-                let mut fts_ranked = Vec::with_capacity(rows.len());
-                let mut exact_hits = HashMap::with_capacity(rows.len());
-                for (id, body, mpn) in rows {
-                    fts_ranked.push(id);
-                    let hits = count_exact_hits(
-                        &prepared,
-                        &body,
-                        &mpn,
-                        channel_hits.get(&id).copied().unwrap_or(0),
-                    );
-                    if hits > 0 {
-                        exact_hits.insert(id, hits);
-                    }
+                by_words.extend(fts_ranked.iter().copied());
+                let capped_near = near.map(|n| capped(n, &by_words));
+                if fts_ranked.is_empty() && capped_near.as_ref().is_none_or(Vec::is_empty) {
+                    return Ok((Vec::new(), false, false, false));
                 }
-                fuse_ranks(&fts_ranked, &exact_hits, None)
+                fuse_ranks(&fts_ranked, &exact_hits, capped_near.as_deref())
             }
             None => conn
                 .prepare("SELECT ref FROM search WHERE kind = 'part' ORDER BY ref DESC")?
                 .query_map([], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?,
         };
+        let had_word_match = !by_words.is_empty();
         let mut found = Vec::new();
+        let mut any_returned_by_words = false;
         for id in ids {
-            if let Some(item) = part_json(conn, id, include_revoked, text)? {
+            if let Some(mut item) = part_json(conn, id, include_revoked, text)? {
                 if found.len() == limit {
-                    return Ok((found, true));
+                    return Ok((found, true, had_word_match, any_returned_by_words));
+                }
+                if text.is_some() {
+                    if by_words.contains(&id) {
+                        any_returned_by_words = true;
+                    } else {
+                        item["matchKind"] = json!("semantic");
+                        item["semanticNote"] = json!(SEMANTIC_NOTE);
+                    }
                 }
                 found.push(item);
             }
         }
-        Ok((found, false))
+        Ok((found, false, had_word_match, any_returned_by_words))
     }
 
     fn find_preferences(
         &self,
         conn: &Connection,
         text: Option<&str>,
+        near: Option<Vec<i64>>,
         limit: usize,
         all_projects: bool,
-    ) -> Result<(Vec<Value>, bool)> {
+    ) -> Result<(Vec<Value>, bool, bool, bool)> {
+        let mut by_words = HashSet::new();
         let ids: Vec<i64> = match text {
             Some(text) => {
-                let Some(prepared) = prepare_query(text) else {
-                    return Ok((Vec::new(), false));
+                let ranked: Vec<i64> = if let Some(prepared) = prepare_query(text) {
+                    // Exclude other projects' private preferences when `all_projects` is false so
+                    // hidden rows never occupy top FTS5 ranks and depress current-project matches.
+                    if all_projects {
+                        conn.prepare(
+                            "SELECT search.ref FROM search
+                             JOIN preferences pr ON pr.id = search.ref
+                             WHERE search MATCH ?1 AND search.kind = 'preference'
+                             ORDER BY bm25(search), search.ref DESC",
+                        )?
+                        .query_map(params![prepared.expression], |row| row.get(0))?
+                        .collect::<rusqlite::Result<_>>()?
+                    } else {
+                        conn.prepare(
+                            "SELECT search.ref FROM search
+                             JOIN preferences pr ON pr.id = search.ref
+                             WHERE search MATCH ?1 AND search.kind = 'preference'
+                               AND (pr.project IS NULL OR pr.project = ?2)
+                             ORDER BY bm25(search), search.ref DESC",
+                        )?
+                        .query_map(params![prepared.expression, self.project], |row| row.get(0))?
+                        .collect::<rusqlite::Result<_>>()?
+                    }
+                } else {
+                    Vec::new()
                 };
-                conn.prepare(
-                    "SELECT ref FROM search WHERE search MATCH ?1 AND kind = 'preference'
-                     ORDER BY bm25(search), ref DESC",
-                )?
-                .query_map(params![prepared.expression], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?
+                by_words.extend(ranked.iter().copied());
+                let capped_near = near.map(|n| capped(n, &by_words));
+                if ranked.is_empty() && capped_near.as_ref().is_none_or(Vec::is_empty) {
+                    return Ok((Vec::new(), false, false, false));
+                }
+                fuse_ranks(&ranked, &HashMap::new(), capped_near.as_deref())
             }
             None => conn
                 .prepare("SELECT ref FROM search WHERE kind = 'preference' ORDER BY ref DESC")?
                 .query_map([], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?,
         };
+        let had_word_match = !by_words.is_empty();
         let mut found = Vec::new();
+        let mut any_returned_by_words = false;
         for id in ids {
-            if let Some(item) = self.preference_json(conn, id, all_projects)? {
+            if let Some(mut item) = self.preference_json(conn, id, all_projects)? {
                 if found.len() == limit {
-                    return Ok((found, true));
+                    return Ok((found, true, had_word_match, any_returned_by_words));
+                }
+                if text.is_some() {
+                    if by_words.contains(&id) {
+                        any_returned_by_words = true;
+                    } else {
+                        item["matchKind"] = json!("semantic");
+                        item["semanticNote"] = json!(SEMANTIC_NOTE);
+                    }
                 }
                 found.push(item);
             }
         }
-        Ok((found, false))
+        Ok((found, false, had_word_match, any_returned_by_words))
     }
 
     fn preference_json(
@@ -437,9 +588,43 @@ impl ExperienceStore {
 
     /// Write exactly the approved entries, all or nothing.
     pub fn commit_record(&self, entries: &Entries, approved: &str) -> Result<Value> {
+        self.commit_record_with_embedder(entries, approved, None, BackfillBudget::write_default())
+    }
+
+    /// Write approved entries and opportunistically embed newly added items within `budget`.
+    /// Embedding failures never abort or roll back an approved write.
+    pub fn commit_record_with_embedder(
+        &self,
+        entries: &Entries,
+        approved: &str,
+        embedder: Option<&dyn TextEmbedder>,
+        budget: BackfillBudget,
+    ) -> Result<Value> {
+        self.commit_record_with_lazy_embedder(entries, approved, || embedder, budget)
+    }
+
+    /// Write approved entries to disk FIRST, then lazily resolve the optional embedder to compute
+    /// vectors for the newly committed entries on a best-effort basis.
+    pub(crate) fn commit_record_with_lazy_embedder<'a, F>(
+        &self,
+        entries: &Entries,
+        approved: &str,
+        resolve_embedder: F,
+        budget: BackfillBudget,
+    ) -> Result<Value>
+    where
+        F: FnOnce() -> Option<&'a dyn TextEmbedder>,
+    {
         validate_entries(entries)?;
         let mut conn = self.open()?;
-        self.write_entries(&mut conn, entries, approved)
+        let (result, record_ids, pref_ids) = self.write_entries(&mut conn, entries, approved)?;
+        if let Some(embedder) = resolve_embedder()
+            && let Ok(true) = embed_new_entries(&mut conn, embedder, &record_ids, &pref_ids, budget)
+        {
+            // Best-effort save of cached vectors; the committed records are already safely on disk.
+            let _ = self.save(&mut conn);
+        }
+        Ok(result)
     }
 
     fn write_entries(
@@ -447,7 +632,7 @@ impl ExperienceStore {
         conn: &mut Connection,
         entries: &Entries,
         approved: &str,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Vec<i64>, Vec<i64>)> {
         let tx = conn.transaction()?;
         ensure!(
             self.record_prompt(&tx, entries)?.digest == approved,
@@ -490,7 +675,11 @@ impl ExperienceStore {
         }
         tx.commit()?;
         self.save(conn)?;
-        Ok(json!({ "recordIds": records, "preferenceIds": preferences }))
+        Ok((
+            json!({ "recordIds": &records, "preferenceIds": &preferences }),
+            records,
+            preferences,
+        ))
     }
 
     pub fn plan_revoke(&self, revocation: &Revocation) -> Result<ConfirmationPrompt> {
@@ -511,6 +700,7 @@ impl ExperienceStore {
                 "UPDATE records SET revoked_at_ms = ?2, revoked_reason = ?3 WHERE id = ?1",
                 params![id, now, revocation.reason],
             )?;
+            delete_embedding(&tx, "record", *id)?;
         }
         for id in &revocation.preference_ids {
             delete_preference(&tx, *id)?;
@@ -826,6 +1016,7 @@ fn preference_statement(conn: &Connection, id: i64) -> Result<String> {
 
 fn delete_preference(conn: &Connection, id: i64) -> Result<()> {
     conn.execute("DELETE FROM preferences WHERE id = ?1", [id])?;
+    delete_embedding(conn, "preference", id)?;
     unindex(conn, "preference", id)
 }
 

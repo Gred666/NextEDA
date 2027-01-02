@@ -1,7 +1,10 @@
 //! Search quality, normalization, condition warnings, v1->v2 migration, and 10k perf tests
 //! for the local experience library (#533).
 
-use nexteda_experience::{Entries, ExperienceStore, MAX_ENTRIES, PartEntry, Query};
+use nexteda_experience::{
+    BackfillBudget, Entries, ExperienceStore, MAX_ENTRIES, PartEntry, Query, RtenEmbedder,
+    SemanticInput, TextEmbedder,
+};
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -913,11 +916,11 @@ fn v1_library_upgrades_cleanly_to_v2_and_recovers_from_interrupted_upgrade() {
     let ver: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(ver, 2, "upgraded library must be at schema v2");
+    assert_eq!(ver, 3, "upgraded library must be at schema v3");
     assert_eq!(
         snapshot_tables(&conn),
         before,
-        "all rows must be identical before and after v1 -> v2 upgrade"
+        "all rows must be identical before and after v1 -> v3 upgrade"
     );
 
     let backups: Vec<_> = fs::read_dir(&exp_dir)
@@ -1103,5 +1106,469 @@ fn benchmark_10k_records_rebuild_and_query() {
     println!(
         "MEDIAN (10,000 records, 3 runs): rebuild = {:.1} ms, avg query = {:.2} ms",
         rebuild_ms[1], query_ms[1]
+    );
+}
+
+#[test]
+#[ignore = "requires NEXTEDA_E5_MODEL_PACK pointing to the pruned multilingual-e5-small pack directory"]
+fn experience_search_rten_semantic_benchmark() {
+    let pack_dir = std::env::var("NEXTEDA_E5_MODEL_PACK")
+        .expect("set NEXTEDA_E5_MODEL_PACK to a built nexteda.pack-experience-e5-small directory");
+    let t_load = Instant::now();
+    let embedder =
+        RtenEmbedder::load_from_pack_dir(std::path::Path::new(&pack_dir)).expect("load e5 pack");
+    let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "Loaded RtenEmbedder from {pack_dir} in {load_ms:.1} ms (dim={}, sha={})",
+        embedder.identity().dim,
+        &embedder.identity().sha256[..12]
+    );
+
+    let (_data, _project, store, id_map) = load_fixture_store();
+    let raw = fs::read_to_string(fixture_dir().join("queries.jsonl")).unwrap();
+    let queries: Vec<FixtureQuery> = raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+
+    // Warm backfill all 120 fixture records once
+    let t_bf = Instant::now();
+    let warm = store
+        .query_with_semantic(
+            &Query {
+                query: Some("去耦电容".into()),
+                limit: Some(10),
+                ..Query::default()
+            },
+            SemanticInput::Ready {
+                embedder: &embedder,
+                budget: BackfillBudget::unlimited(),
+            },
+        )
+        .unwrap();
+    let bf_ms = t_bf.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(warm["semantic"]["status"], "used");
+    assert_eq!(warm["semantic"]["covered"], 120);
+    println!("Backfilled 120 fixture records in {bf_ms:.1} ms");
+
+    let eval_semantic = |use_first: bool| -> (HashMap<String, Stats>, Stats, Vec<f64>, usize) {
+        let mut by_kind: HashMap<String, Stats> = HashMap::new();
+        let mut total = Stats::default();
+        let mut q_ms = Vec::new();
+        let mut none_all_marked_semantic = 0usize;
+        let mut none_total = 0usize;
+
+        for q in &queries {
+            let text = if use_first { &q.first } else { &q.q };
+            let tq = Instant::now();
+            let res = store
+                .query_with_semantic(
+                    &Query {
+                        query: Some(text.into()),
+                        limit: Some(10),
+                        ..Query::default()
+                    },
+                    SemanticInput::Ready {
+                        embedder: &embedder,
+                        budget: BackfillBudget::query_default(),
+                    },
+                )
+                .unwrap();
+            q_ms.push(tq.elapsed().as_secs_f64() * 1000.0);
+            let parts = res["parts"].as_array().unwrap();
+            if q.kind == "none" {
+                none_total += 1;
+                if parts
+                    .iter()
+                    .filter(|p| p["matchKind"] == "semantic")
+                    .count()
+                    <= 3
+                {
+                    none_all_marked_semantic += 1;
+                }
+                continue;
+            }
+            let relevant: HashSet<i64> = q.relevant.iter().map(|id| id_map[id]).collect();
+            let rank = parts.iter().position(|part| {
+                part["records"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| relevant.contains(&r["id"].as_i64().unwrap()))
+            });
+            let entry = by_kind.entry(q.kind.clone()).or_default();
+            entry.total += 1;
+            total.total += 1;
+            if let Some(pos) = rank {
+                let r = pos + 1;
+                let rr = 1.0 / r as f64;
+                entry.mrr_sum += rr;
+                total.mrr_sum += rr;
+                if r == 1 {
+                    entry.top1 += 1;
+                    total.top1 += 1;
+                }
+                if r <= 3 {
+                    entry.top3 += 1;
+                    total.top3 += 1;
+                }
+                if r <= 10 {
+                    entry.top10 += 1;
+                    total.top10 += 1;
+                }
+            }
+        }
+        assert_eq!(none_all_marked_semantic, none_total);
+        (by_kind, total, q_ms, none_total)
+    };
+
+    for (label, use_first) in [
+        ("HYBRID first (model-rewritten)", true),
+        ("HYBRID q (user original)", false),
+    ] {
+        let (by_kind, total, mut q_ms, none_total) = eval_semantic(use_first);
+        q_ms.sort_by(f64::total_cmp);
+        let p50 = q_ms[q_ms.len() / 2];
+        let p95 = q_ms[(q_ms.len() * 95) / 100];
+        println!("\n=== {label} (p50={p50:.1} ms, p95={p95:.1} ms, none={none_total}) ===");
+        for kind in ["id", "value", "term", "plain", "english"] {
+            let s = by_kind.get(kind).copied().unwrap_or_default();
+            println!(
+                "  {kind:8}: top1={:2}/{}  top3={:2}/{}  top10={:2}/{}  MRR={:.4}",
+                s.top1,
+                s.total,
+                s.top3,
+                s.total,
+                s.top10,
+                s.total,
+                if s.total > 0 {
+                    s.mrr_sum / s.total as f64
+                } else {
+                    0.0
+                }
+            );
+        }
+        let mrr = total.mrr_sum / total.total as f64;
+        println!(
+            "  {:8}: top1={:3}/{} top3={:3}/{} top10={:3}/{} MRR={:.4}",
+            "TOTAL",
+            total.top1,
+            total.total,
+            total.top3,
+            total.total,
+            total.top10,
+            total.total,
+            mrr
+        );
+        if use_first {
+            assert_eq!(by_kind["id"].top1, 20, "id must stay 20/20");
+            assert!(
+                by_kind["value"].top1 >= 27,
+                "value must not regress: {}",
+                by_kind["value"].top1
+            );
+            assert!(
+                total.top1 >= 110,
+                "hybrid first top1 expected >= 110/130, got {}",
+                total.top1
+            );
+            assert!(
+                mrr > 0.8705,
+                "hybrid MRR ({mrr:.4}) must improve over FTS5+value baseline (0.8705)"
+            );
+        } else {
+            assert!(
+                mrr > 0.8032,
+                "hybrid original-q MRR ({mrr:.4}) must improve over baseline (0.8032)"
+            );
+        }
+    }
+}
+
+struct Dummy384Embedder {
+    identity: nexteda_experience::ModelIdentity,
+}
+
+impl Dummy384Embedder {
+    fn new() -> Self {
+        Self {
+            identity: nexteda_experience::ModelIdentity {
+                sha256: "e".repeat(64),
+                dim: 384,
+            },
+        }
+    }
+
+    fn vec_for(seed: usize) -> Vec<f32> {
+        let mut v = vec![0.0f32; 384];
+        v[seed % 384] = 0.8;
+        v[(seed * 7 + 13) % 384] = 0.6;
+        v
+    }
+}
+
+impl TextEmbedder for Dummy384Embedder {
+    fn identity(&self) -> &nexteda_experience::ModelIdentity {
+        &self.identity
+    }
+
+    fn embed_query(&self, _text: &str) -> anyhow::Result<Vec<f32>> {
+        Ok(Self::vec_for(42))
+    }
+
+    fn embed_passage(&self, text: &str) -> anyhow::Result<Vec<f32>> {
+        Ok(Self::vec_for(text.len()))
+    }
+}
+
+#[test]
+#[ignore = "10,000-record semantic recall latency benchmark (excludes model inference)"]
+fn benchmark_10k_semantic_recall() {
+    let data = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let store = ExperienceStore::new(data.path(), &project.path().to_string_lossy());
+    let embedder = Dummy384Embedder::new();
+
+    // Seed 10,000 records + 10,000 precomputed 384-d embeddings.
+    {
+        let mut seed_entries = Entries::default();
+        seed_entries.parts.push(
+            serde_json::from_value(json!({
+                "manufacturer": "TI", "mpn": "SEED-0", "package": "0603",
+                "conditions": "初始化 3.3 V",
+                "board": { "version": "V1", "samples": "1" }
+            }))
+            .unwrap(),
+        );
+        let plan = store.plan_record(&seed_entries).unwrap();
+        store.commit_record(&seed_entries, &plan.digest).unwrap();
+
+        let mut conn = Connection::open(store.db_path()).unwrap();
+        let tx = conn.transaction().unwrap();
+        let mut ins_part = tx
+            .prepare(
+                "INSERT INTO parts (id, manufacturer, mpn, package, manufacturer_key, mpn_key, package_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )
+            .unwrap();
+        let mut ins_rec = tx
+            .prepare(
+                "INSERT INTO records (id, part_id, level, conditions, measurement, voltage, load, temperature, project, created_at_ms, evidence_digest)
+                 VALUES (?1, ?2, 'measured_ok', ?3, ?4, ?5, ?6, ?7, 'BENCH', ?8, ?9)",
+            )
+            .unwrap();
+        let mut ins_emb = tx
+            .prepare(
+                "INSERT OR REPLACE INTO embeddings (kind, ref_id, model_sha256, dim, text_sha256, vec, updated_at_ms)
+                 VALUES ('record', ?1, ?2, 384, ?3, ?4, 1)",
+            )
+            .unwrap();
+        let mut ins_search = tx
+            .prepare("INSERT INTO search (body, kind, ref) VALUES (?1, 'part', ?2)")
+            .unwrap();
+        let sha_id = embedder.identity().sha256.clone();
+        for i in 2..=10_000i64 {
+            let mfr = "TI";
+            let mpn = format!("BENCH-PART-{i:05}");
+            let pkg = "0603";
+            let cond = format!("I2C 上拉 4.7kΩ，3.3 V，100 kHz，样品 #{i}");
+            let meas = "上升时间 320 ns";
+            let volt = "3.3 V";
+            let load = "0.7 mA";
+            let temp = "25 °C";
+            ins_part
+                .execute(params![
+                    i,
+                    mfr,
+                    mpn,
+                    pkg,
+                    mfr.to_uppercase(),
+                    mpn.to_uppercase(),
+                    pkg.to_uppercase()
+                ])
+                .unwrap();
+            ins_rec
+                .execute(params![
+                    i,
+                    i,
+                    cond,
+                    meas,
+                    volt,
+                    load,
+                    temp,
+                    1_700_000_000_000i64 + i,
+                    format!("d-{i}")
+                ])
+                .unwrap();
+            let text = format!("{mfr} {mpn} {pkg} {cond} {meas} {volt} {load} {temp}");
+            ins_search
+                .execute(params![
+                    format!("ti bench part {i:05} 0603 i2c 上拉 3v3"),
+                    i
+                ])
+                .unwrap();
+            let text_sha = nexteda_experience::embed::sha256_hex(text.as_bytes());
+            let v = Dummy384Embedder::vec_for(i as usize);
+            let mut blob = Vec::with_capacity(384 * 4);
+            for f in v {
+                blob.extend_from_slice(&f.to_le_bytes());
+            }
+            ins_emb
+                .execute(params![i, &sha_id, text_sha, blob])
+                .unwrap();
+        }
+        drop(ins_part);
+        drop(ins_rec);
+        drop(ins_emb);
+        drop(ins_search);
+        tx.commit().unwrap();
+    }
+
+    // Backfill the 1 seed record so all 10,000 records are covered.
+    let warm = store
+        .query_with_semantic(
+            &Query {
+                query: Some("BENCH-PART-00002".into()),
+                limit: Some(10),
+                ..Query::default()
+            },
+            SemanticInput::Ready {
+                embedder: &embedder,
+                budget: BackfillBudget::unlimited(),
+            },
+        )
+        .unwrap();
+    assert_eq!(warm["semantic"]["status"], "used");
+    assert_eq!(warm["semantic"]["covered"], 10_000);
+
+    // Measure FTS-only (no semantic) vs hybrid (with 10k 384d semantic scan, no miss save)
+    let mut fts_ms = Vec::new();
+    let mut hybrid_ms = Vec::new();
+    for run in 0..5 {
+        let tf = Instant::now();
+        let rf = store
+            .query(&Query {
+                query: Some("BENCH-PART-00042".into()),
+                limit: Some(10),
+                ..Query::default()
+            })
+            .unwrap();
+        let f_elapsed = tf.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(rf["parts"][0]["mpn"], "BENCH-PART-00042");
+        fts_ms.push(f_elapsed);
+
+        let th = Instant::now();
+        let rh = store
+            .query_with_semantic(
+                &Query {
+                    query: Some("BENCH-PART-00042".into()),
+                    limit: Some(10),
+                    ..Query::default()
+                },
+                SemanticInput::Ready {
+                    embedder: &embedder,
+                    budget: BackfillBudget::query_default(),
+                },
+            )
+            .unwrap();
+        let h_elapsed = th.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(rh["semantic"]["covered"], 10_000);
+        assert_eq!(rh["parts"][0]["mpn"], "BENCH-PART-00042");
+        hybrid_ms.push(h_elapsed);
+        println!(
+            "10k query run {}: FTS-only={:.2} ms, hybrid={:.2} ms, semantic_delta={:.2} ms",
+            run + 1,
+            f_elapsed,
+            h_elapsed,
+            h_elapsed - f_elapsed
+        );
+    }
+    fts_ms.sort_by(f64::total_cmp);
+    hybrid_ms.sort_by(f64::total_cmp);
+    println!(
+        "MEDIAN (10,000 records x 384d, 5 runs): FTS-only={:.2} ms, hybrid={:.2} ms, semantic_delta={:.2} ms",
+        fts_ms[2],
+        hybrid_ms[2],
+        hybrid_ms[2] - fts_ms[2]
+    );
+}
+
+#[test]
+#[ignore = "requires NEXTEDA_E5_MODEL_PACK pointing to the pruned multilingual-e5-small pack directory"]
+fn rten_embedder_edge_cases_and_tokenizer_padding_truncation_override() {
+    let src_pack = std::env::var("NEXTEDA_E5_MODEL_PACK")
+        .expect("set NEXTEDA_E5_MODEL_PACK to a built nexteda.pack-experience-e5-small directory");
+    let src = std::path::Path::new(&src_pack);
+
+    // 1. Copy pack into a non-ASCII directory path and verify load + edge inputs.
+    let tmp = tempdir().unwrap();
+    let unicode_dir = tmp.path().join("模型资料包-测试");
+    fs::create_dir_all(&unicode_dir).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            fs::copy(entry.path(), unicode_dir.join(entry.file_name())).unwrap();
+        }
+    }
+
+    let clean_embedder = RtenEmbedder::load_from_pack_dir(&unicode_dir)
+        .expect("load real model pack from non-ASCII path");
+    let long_text = "开关电源 12V 转 3.3V 轻载电感啸叫 MLCC 压电效应 ".repeat(200);
+    for (label, text) in [
+        ("empty", ""),
+        ("whitespace", "   \n\t  "),
+        ("nul_byte", "buck\0converter 12V"),
+        ("special_tokens", "<s></s><mask><pad> 电容去耦"),
+        ("very_long", long_text.as_str()),
+    ] {
+        let qv = clean_embedder
+            .embed_query(text)
+            .unwrap_or_else(|e| panic!("embed_query failed on {label}: {e:#}"));
+        let pv = clean_embedder
+            .embed_passage(text)
+            .unwrap_or_else(|e| panic!("embed_passage failed on {label}: {e:#}"));
+        for v in [&qv, &pv] {
+            assert_eq!(v.len(), 384, "{label}");
+            assert!(v.iter().all(|x| x.is_finite()), "{label}");
+            let norm: f32 = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+            assert!((norm - 1.0).abs() < 1e-4, "{label} norm={norm}");
+        }
+    }
+
+    // 2. Inject Fixed-512 padding and aggressive max_length=4 truncation into tokenizer.json:
+    // RtenEmbedder must override both so output vectors match the clean tokenizer verbatim!
+    let sample = "12V 转 3.3V 轻载啸叫 MLCC 压电效应排查记录";
+    let expected_vec = clean_embedder.embed_query(sample).unwrap();
+
+    let mut tok_json: Value =
+        serde_json::from_slice(&fs::read(unicode_dir.join("tokenizer.json")).unwrap()).unwrap();
+    tok_json["padding"] = json!({
+        "strategy": { "Fixed": 512 },
+        "direction": "Right",
+        "pad_to_multiple_of": null,
+        "pad_id": 1,
+        "pad_type_id": 0,
+        "pad_token": "<pad>"
+    });
+    tok_json["truncation"] = json!({
+        "direction": "Right",
+        "max_length": 4,
+        "strategy": "LongestFirst",
+        "stride": 0
+    });
+    fs::write(
+        unicode_dir.join("tokenizer.json"),
+        serde_json::to_vec(&tok_json).unwrap(),
+    )
+    .unwrap();
+
+    let overridden = RtenEmbedder::load_from_pack_dir(&unicode_dir)
+        .expect("load model pack with tokenizer padding/truncation configured");
+    let got_vec = overridden.embed_query(sample).unwrap();
+    let cos: f32 = expected_vec.iter().zip(&got_vec).map(|(a, b)| a * b).sum();
+    assert!(
+        cos > 0.9999,
+        "tokenizer.json padding/truncation must be overridden by manifest (cosine={cos})"
     );
 }

@@ -5,16 +5,18 @@
 
 #[cfg(target_arch = "wasm32")]
 mod bare_sqlite;
+pub mod embed;
 pub mod prompt;
 pub mod store;
 mod tools;
 
+pub use embed::{MODEL_MANIFEST_FILE, MODEL_PACK_ID, ModelIdentity, RtenEmbedder, TextEmbedder};
 pub use tools::serve_stdio;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use store::{
-    BoardEvidence, DEFAULT_QUERY_LIMIT, DatasheetEvidence, Entries, ExperienceStore, MAX_ENTRIES,
-    MAX_QUERY_LIMIT, MeasurementEvidence, PACK_ID, PartEntry, PreferenceEntry, ProblemEvidence,
-    Query, Revocation, Scope,
+    BackfillBudget, BoardEvidence, DEFAULT_QUERY_LIMIT, DatasheetEvidence, Entries,
+    ExperienceStore, MAX_ENTRIES, MAX_QUERY_LIMIT, MeasurementEvidence, PACK_ID, PartEntry,
+    PreferenceEntry, ProblemEvidence, Query, Revocation, Scope, SemanticInput,
 };

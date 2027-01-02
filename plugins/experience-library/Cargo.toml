@@ -12,10 +12,12 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 nexteda-plugin-sdk = { path = "../../crates/plugin-sdk" }
+rten = "0.28"
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tokenizers = { version = "0.23", default-features = false, features = ["unstable_wasm"] }
 
 [dev-dependencies]
 tempfile.workspace = true

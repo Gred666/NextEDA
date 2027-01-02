@@ -13,15 +13,15 @@ use crate::programs::{PROGRAMS_META_KEY, ProgramEnd, ProgramWant, RUN_METHOD};
 use crate::web::{HTTP_METHOD, NETWORK_META_KEY, WebWant};
 use crate::{
     DATA_DIR_META_KEY, FILES_CHANGED_META_KEY, FILES_READ_META_KEY, KEEP_RUNNING_CAPABILITY,
-    PROJECT_ROOT_META_KEY, RUN_DIR_META_KEY,
+    PACKS_META_KEY, PROJECT_ROOT_META_KEY, RUN_DIR_META_KEY,
 };
 use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The newest version in which a server may ask its client something.
 const PROTOCOL: &str = "2025-11-25";
@@ -34,6 +34,15 @@ pub struct WebAnswer {
     /// `None` when it was not UTF-8 text.
     #[serde(default)]
     pub body: Option<String>,
+}
+
+/// A verified Layer-1 data pack mounted read-only for this plugin (`permissions.packs`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MountedPack {
+    pub dir: PathBuf,
+    pub version: String,
+    pub content_sha256: String,
 }
 
 /// Sends the host requests of one kind, all at once, and waits for the answer to each.
@@ -79,6 +88,28 @@ impl<'a> Call<'a> {
     /// apart by project. It gives no access to it.
     pub fn project(&self) -> Option<&str> {
         self.meta[PROJECT_ROOT_META_KEY].as_str()
+    }
+
+    /// Verified Layer-1 data packs mounted read-only for this plugin, keyed by pack `id`, when the
+    /// manifest declares `permissions.packs`. Malformed entries are skipped individually so one
+    /// invalid pack descriptor never hides valid sibling packs.
+    pub fn packs(&self) -> BTreeMap<String, MountedPack> {
+        let Some(map) = self.meta[PACKS_META_KEY].as_object() else {
+            return BTreeMap::new();
+        };
+        let mut out = BTreeMap::new();
+        for (id, value) in map {
+            if let Ok(pack) = serde_json::from_value::<MountedPack>(value.clone()) {
+                out.insert(id.clone(), pack);
+            }
+        }
+        out
+    }
+
+    /// One mounted read-only Layer-1 data pack by its manifest `id`.
+    pub fn pack(&self, id: &str) -> Option<MountedPack> {
+        let value = self.meta[PACKS_META_KEY].as_object()?.get(id)?;
+        serde_json::from_value(value.clone()).ok()
     }
 
     /// Shows the user `message` and waits for a yes or no, when the manifest says
@@ -491,5 +522,75 @@ mod tests {
         );
         let meta = json!({ "io.nexteda/filesChanged": ["/c/a"] });
         assert_eq!(lines[3]["result"]["_meta"], meta);
+    }
+
+    #[test]
+    fn mounted_packs_are_read_from_call_meta() {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "x",
+            "_meta": {
+                "io.nexteda/packs": {
+                    "nexteda.pack-experience-e5-small": {
+                        "dir": "/packs/e5",
+                        "version": "0.1.0",
+                        "contentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    }
+                }
+            }
+        } });
+        let input = format!("{call}\n");
+        let mut out = Vec::new();
+        let handler = |_: &str, _: Value, call: &mut Call| {
+            let packs = call.packs();
+            assert_eq!(packs.len(), 1);
+            let pack = call
+                .pack("nexteda.pack-experience-e5-small")
+                .expect("declared pack present");
+            assert_eq!(pack.dir, Path::new("/packs/e5"));
+            assert_eq!(pack.version, "0.1.0");
+            assert_eq!(pack.content_sha256.len(), 64);
+            assert!(call.pack("nexteda.other").is_none());
+            Ok(json!({ "ok": true }))
+        };
+        serve(("t", "1"), &json!([]), handler, input.as_bytes(), &mut out).unwrap();
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(reply["result"]["structuredContent"], json!({ "ok": true }));
+    }
+
+    #[test]
+    fn mounted_packs_ignores_malformed_sibling_entry() {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "x",
+            "_meta": {
+                "io.nexteda/packs": {
+                    "nexteda.pack-experience-e5-small": {
+                        "dir": "/packs/e5",
+                        "version": "0.1.0",
+                        "contentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    },
+                    "nexteda.broken-missing-field": {
+                        "dir": "/packs/broken"
+                    },
+                    "nexteda.broken-wrong-type": "not-an-object"
+                }
+            }
+        } });
+        let input = format!("{call}\n");
+        let mut out = Vec::new();
+        let handler = |_: &str, _: Value, call: &mut Call| {
+            let packs = call.packs();
+            assert_eq!(packs.len(), 1, "valid pack must survive malformed siblings");
+            assert!(packs.contains_key("nexteda.pack-experience-e5-small"));
+            let pack = call
+                .pack("nexteda.pack-experience-e5-small")
+                .expect("valid pack must be retrievable directly");
+            assert_eq!(pack.dir, Path::new("/packs/e5"));
+            assert!(call.pack("nexteda.broken-missing-field").is_none());
+            assert!(call.pack("nexteda.broken-wrong-type").is_none());
+            Ok(json!({ "ok": true }))
+        };
+        serve(("t", "1"), &json!([]), handler, input.as_bytes(), &mut out).unwrap();
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(reply["result"]["structuredContent"], json!({ "ok": true }));
     }
 }
