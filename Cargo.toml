@@ -45,14 +45,27 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 [profile.dev.package.sha2]
 opt-level = 3
 
-# An interpreter without optimization takes ten times as long for everything a plugin does.
-[profile.dev.package.wasmi]
+# Unoptimized Cranelift takes >10 s to JIT real WASM plugins under parallel `cargo test`,
+# tripping the host's 10 s MCP handshake timeout in `experience_stdio` and `quotes_stdio`.
+[profile.dev.package.cranelift-codegen]
 opt-level = 3
-[profile.dev.package.wasmi_core]
+[profile.dev.package.cranelift-frontend]
 opt-level = 3
-[profile.dev.package.wasmi_collections]
+[profile.dev.package.cranelift-bforest]
 opt-level = 3
-[profile.dev.package.wasmi_ir]
+[profile.dev.package.cranelift-bitset]
+opt-level = 3
+[profile.dev.package.cranelift-entity]
+opt-level = 3
+[profile.dev.package.cranelift-assembler-x64]
+opt-level = 3
+[profile.dev.package.regalloc2]
+opt-level = 3
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 3
+[profile.dev.package.wasmtime-environ]
+opt-level = 3
+[profile.dev.package.wasmparser]
 opt-level = 3
 
 [profile.release]

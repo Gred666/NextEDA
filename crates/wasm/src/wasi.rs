@@ -12,8 +12,7 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use wasmi::errors::HostError;
-use wasmi::{AsContextMut, Caller, Error, Linker, StoreLimits, StoreLimitsBuilder, TrapCode};
+use wasmtime::{AsContextMut, Caller, Error, Linker, StoreLimits, StoreLimitsBuilder, Trap};
 
 const CALL_FUEL: u64 = 1_000;
 const MAX_IOVS: u32 = 1024;
@@ -81,7 +80,6 @@ impl fmt::Display for ProcExit {
     }
 }
 impl std::error::Error for ProcExit {}
-impl HostError for ProcExit {}
 
 struct Folder {
     path: PathBuf,
@@ -342,7 +340,7 @@ fn charge(caller: &mut Call<'_>, units: u64) -> Answer {
     spent.map_err(Fail::Trap)?;
     after
         .map(|_| ())
-        .ok_or_else(|| Fail::Trap(TrapCode::OutOfFuel.into()))
+        .ok_or_else(|| Fail::Trap(Trap::OutOfFuel.into()))
 }
 
 /// Runs `body` on the module's memory and what it has open, and turns its end into a WASI answer.
@@ -646,7 +644,9 @@ pub fn link(linker: &mut Linker<State>) -> Anyhow<()> {
     const WASI: &str = "wasi_snapshot_preview1";
     macro_rules! wasi {
         ($name:literal, $call:expr) => {
-            linker.func_wrap(WASI, $name, $call)?
+            linker
+                .func_wrap(WASI, $name, $call)
+                .map_err(|err| anyhow::anyhow!("{err:#}"))?
         };
     }
 
@@ -690,10 +690,10 @@ pub fn link(linker: &mut Linker<State>) -> Anyhow<()> {
         simple(c, |m, s| poll(m, s, from, to, count, done))
     });
     wasi!("proc_exit", |_: Call<'_>, code: u32| -> Result<(), Error> {
-        Err(Error::host(ProcExit(code)))
+        Err(Error::new(ProcExit(code)))
     });
     wasi!("proc_raise", |_: Call<'_>, _: i32| -> Result<i32, Error> {
-        Err(Error::host(ProcExit(134)))
+        Err(Error::new(ProcExit(134)))
     });
 
     wasi!("fd_read", |c: Call<'_>,
@@ -754,9 +754,11 @@ pub fn link(linker: &mut Linker<State>) -> Anyhow<()> {
         })
     });
     for name in ["fd_sync", "fd_datasync"] {
-        linker.func_wrap(WASI, name, |c: Call<'_>, fd: i32| {
-            simple(c, |_, s| Ok(s.file(fd)?.sync_all()?))
-        })?;
+        linker
+            .func_wrap(WASI, name, |c: Call<'_>, fd: i32| {
+                simple(c, |_, s| Ok(s.file(fd)?.sync_all()?))
+            })
+            .map_err(|err| anyhow::anyhow!("{err:#}"))?;
     }
     wasi!("fd_fdstat_get", |c: Call<'_>, fd: i32, to: u32| simple(
         c,

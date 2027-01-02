@@ -311,3 +311,11 @@ Windows 上 node 起的子进程跟着它一起结束，锁当场就放。Linux 
 做法：要在测试里放一个可以运行的文件，让另一个进程去写（`install -m 755`），自己的进程从不打开它来写；等它退出再运行。重试只会把它藏起来。
 
 守它的测试：`crates/host/tests/mcp_stdio.rs` 的 `mcp_stdio_an_uninstall_that_deletes_a_key_asks_first`
+
+## `dev` 模式下未优化的 Cranelift 会把 WASM 插件冷编译拖过 10 秒握手上限（2027-01-03，#620）
+
+把 `nexteda-wasm` 升级到 `wasmtime 48.0.12`（Cranelift JIT）后，单独跑小样例 `crates/wasm/tests/run.rs` 只要 2.86 秒，但在并行跑 `experience_stdio`（9 个测试同时拉起 2.57 MB 的 `nexteda-experience.wasm`）时 9/9 全部失败：`plugin nexteda.experience did not complete the MCP handshake within 10s`。原因是 `dev` 构建下 `cranelift-codegen`、`regalloc2` 等 JIT 编译器未开优化，并行编译真实大模块慢了约 10 倍，且开启 `parallel-compilation` 必不可少（单线程冷编译 8.57 MB `nexteda-datasheet.wasm` 在 release 下都要 7.57 秒，开启后降至 690 ms）。
+
+做法：在根 `Cargo.toml` 给 `cranelift-*`、`regalloc2`、`wasmtime-internal-cranelift`、`wasmtime-environ`、`wasmparser` 配 `[profile.dev.package.*] opt-level = 3`，并在 `nexteda-wasm` 中强制开启 `parallel_compilation(true)`。实测调整后 `experience_stdio` 9/9 在 29.78 s 全过、`quotes_stdio`（8.57 MB `nexteda-datasheet.wasm`）2/2 在 4.89 s 全过、`nexteda-host plugins target/plugins` 18/18 在 4.61 s 全过。
+
+守它的测试：`crates/host/tests/experience_stdio.rs` 的 `experience_survives_several_hosts_creating_and_writing_at_once`；`crates/wasm/tests/run.rs` 的 `simd128_executes_and_disallowed_proposals_are_refused`

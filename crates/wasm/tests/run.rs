@@ -354,3 +354,65 @@ fn every_call_of_preview_1_is_there() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn simd128_executes_and_disallowed_proposals_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let run_wat = |name: &str, wat: &str| {
+        let path = dir.path().join(name);
+        fs::write(&path, wat::parse_str(wat).unwrap()).unwrap();
+        run(&path, &[], "")
+    };
+
+    // Standard 128-bit SIMD works (used by compute-heavy plugins such as rten).
+    let simd = run_wat(
+        "simd.wasm",
+        r#"(module
+  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+  (memory (export "memory") 1)
+  (func (export "_start")
+    (call $exit
+      (i32x4.extract_lane 2
+        (i32x4.add
+          (v128.const i32x4 10 20 30 40)
+          (v128.const i32x4 1 2 3 4))))))"#,
+    );
+    assert_eq!(
+        simd.status.code(),
+        Some(33),
+        "{}",
+        String::from_utf8_lossy(&simd.stderr)
+    );
+
+    // Relaxed SIMD, multi-memory and memory64 are disabled at validation time.
+    for (name, wat) in [
+        (
+            "relaxed.wasm",
+            r#"(module
+  (memory (export "memory") 1)
+  (func (export "_start")
+    (drop (i32x4.relaxed_trunc_f32x4_s (v128.const f32x4 1.0 2.0 3.0 4.0)))))"#,
+        ),
+        (
+            "multi_mem.wasm",
+            r#"(module
+  (memory (export "memory") 1)
+  (memory 1)
+  (func (export "_start")))"#,
+        ),
+        (
+            "mem64.wasm",
+            r#"(module
+  (memory (export "memory") i64 1)
+  (func (export "_start")))"#,
+        ),
+    ] {
+        let out = run_wat(name, wat);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

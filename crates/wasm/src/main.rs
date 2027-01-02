@@ -2,7 +2,7 @@
 //!
 //! The module reaches what [`wasi`] gives it and nothing else: its stdio, a clock, random numbers,
 //! the folder it lies in and those named on the command line. There is no network, no other program and nothing of
-//! the environment. The host starts this program and never links the interpreter; on Windows it
+//! the environment. The host starts this program and never links the WebAssembly runtime; on Windows it
 //! runs inside the same container as every installed plugin.
 
 mod wasi;
@@ -12,9 +12,9 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use wasi::{ProcExit, State};
-use wasmi::{Config, Engine, Linker, Module, Store, TrapCode};
+use wasmtime::{Config, Engine, Linker, Module, Store, Trap};
 
-/// Interpreter steps and bytes moved per message from the host. The host's own limit on a call
+/// Computation steps and bytes moved per message from the host. The host's own limit on a call
 /// normally ends a runaway first; this ends one whose host has died.
 const FUEL_PER_MESSAGE: u64 = 4_000_000_000_000;
 const MAX_MEMORY_BYTES: usize = 512 * 1024 * 1024;
@@ -64,10 +64,17 @@ fn read_module(path: &Path) -> Result<Vec<u8>> {
 }
 
 fn run(options: &Options) -> Result<u8> {
-    let mut config = Config::default();
+    let mut config = Config::new();
     config.consume_fuel(true);
-    let engine = Engine::new(&config);
-    let module = Module::new(&engine, read_module(&options.module)?).context("load the module")?;
+    config.parallel_compilation(true);
+    config.wasm_simd(true);
+    config.wasm_relaxed_simd(false);
+    config.wasm_multi_memory(false);
+    config.wasm_memory64(false);
+    let engine = Engine::new(&config).map_err(|err| anyhow::anyhow!("{err:#}"))?;
+    let module = Module::new(&engine, read_module(&options.module)?)
+        .map_err(|err| anyhow::anyhow!("{err:#}"))
+        .context("load the module")?;
     let name = options.module.file_name().unwrap_or_default();
     // Its own folder, for what it brought along: a relative path leads there.
     let own = match options.module.parent() {
@@ -83,22 +90,26 @@ fn run(options: &Options) -> Result<u8> {
     )?;
     let mut store = Store::new(&engine, state);
     store.limiter(|state| &mut state.limits);
-    store.set_fuel(options.fuel)?;
+    store
+        .set_fuel(options.fuel)
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
     let mut linker = Linker::new(&engine);
     wasi::link(&mut linker)?;
     let ended = linker
-        .instantiate_and_start(&mut store, &module)
-        .and_then(|instance| {
-            let start = instance.get_typed_func::<(), ()>(&store, "_start")?;
-            start.call(&mut store, ())
-        });
+        .instantiate(&mut store, &module)
+        .and_then(|instance| instance.get_typed_func::<(), ()>(&mut store, "_start"))
+        .and_then(|start| start.call(&mut store, ()));
     match ended {
         Ok(()) => Ok(0),
-        Err(err) => match (err.downcast_ref::<ProcExit>(), err.as_trap_code()) {
-            (Some(exit), _) => Ok(exit.0.try_into().unwrap_or(1)),
-            (_, Some(TrapCode::OutOfFuel)) => bail!("the plugin computed too long on one message"),
-            _ => Err(err).context("the plugin crashed"),
-        },
+        Err(err) => {
+            if let Some(exit) = err.downcast_ref::<ProcExit>() {
+                Ok(exit.0.try_into().unwrap_or(1))
+            } else if err.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel) {
+                bail!("the plugin computed too long on one message")
+            } else {
+                Err(anyhow::anyhow!("{err:#}")).context("the plugin crashed")
+            }
+        }
     }
 }
 
