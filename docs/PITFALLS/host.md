@@ -311,3 +311,18 @@ Windows 上 node 起的子进程跟着它一起结束，锁当场就放。Linux 
 做法：要在测试里放一个可以运行的文件，让另一个进程去写（`install -m 755`），自己的进程从不打开它来写；等它退出再运行。重试只会把它藏起来。
 
 守它的测试：`crates/host/tests/mcp_stdio.rs` 的 `mcp_stdio_an_uninstall_that_deletes_a_key_asks_first`
+
+## Linux Landlock + seccomp-bpf 进程插件沙箱踩坑（2027-01-02，#616）
+
+在 WSL2 Debian 13（Linux `6.18.33.2`，Landlock ABI v7，`CONFIG_X86_X32_ABI=y`）实测官方 Linux Node `v26.15.1`、Python `3.13.5` 与 `nexteda-wasm` 时抓到五处实坑：
+
+- **Node 26 内置 OpenSSL 启动必读 `/etc/ssl/openssl.cnf`**：Landlock 返回 `EACCES` 时 Node 直接以退出码 13 崩溃（`BIO_new_file: Permission denied`）。系统只读白名单必须显式包含 `/etc/ssl/openssl.cnf`（跟随符号链接到真实文件），绝不放行 `/etc/ssl/private`。\
+  守它的测试：`crates/host/tests/sandbox_linux.rs` 的 `all_five_official_node_plugins_run_inside_linux_sandbox`
+- **`seccompiler 0.5.0` 默认 BPF 不拦 x86_64 x32 位且单过滤器仅一种动作**：实测 `syscall(0x40000000 + SYS_socket, AF_INET, SOCK_STREAM, 0)` 直接绕过默认 `seccompiler`；且同时需要 `ENOSYS`（`clone3`）与 `EPERM` 时要叠装两条共 207 指令的过滤器并突破 115 依赖上限。改用纯 `libc` 单条 88 指令统一 BPF，原生以 `BPF_JGE 0x4000_0000` 拒绝 x32 并用内存 BPF 解释器覆盖 ABI 2/5/7 全部跳转偏移。\
+  守它的测试：`crates/sandbox/src/sandbox/linux.rs` 的 `seccomp_filter_enforces_all_abi_tiers_and_jump_offsets`；`crates/host/tests/sandbox_linux.rs` 的 `the_linux_container_alone_keeps_the_plugin_to_what_it_was_given`
+- **只测 `UdpSocket::bind` 抓不到漏禁 `SYS_socket`**：因为 `SYS_bind` 也会拦住它；攻击者可以直接 `socket(AF_INET, SOCK_DGRAM, 0)` + `sendto()` 不经 `bind`/`connect` 外发 UDP。变异对照时发现该盲区，探针必须单独测未绑定原生 UDP。\
+  守它的测试：`crates/host/tests/sandbox_linux.rs` 的 `the_linux_container_alone_keeps_the_plugin_to_what_it_was_given`
+- **`PR_SET_PDEATHSIG(SIGKILL)` 绑在 `fork` 线程而非进程上**：Tokio 工作线程退出时会误杀仍在运行的插件。Linux 必须经进程级常驻线程（`nexteda-linux-spawner`）拉起插件并在 `pre_exec` 复核 `getppid()`。\
+  守它的测试：`crates/host/src/plugin_process.rs` 的 `closing_or_dropping_a_plugin_ends_its_whole_tree`
+- **WSL2 `/mnt/*`（9p `drvfs`）无 inode 缓存**：`landlock_add_rule` 用 `O_PATH` 绑定的内核 inode 对象与 `execve` 后重新 `open()` 分配的不是同一个，Landlock 会对白名单内路径仍返回 `EACCES`。原生 Linux 文件系统（ext4/tmpfs/xfs/overlayfs）与 WSL2 ext4 路径无此问题。\
+  没有测试守：WSL2 9p 驱动行为，CI 在原生 ext4 上运行。

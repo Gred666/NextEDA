@@ -75,8 +75,10 @@ cargo test --locked -p nexteda-host --test pin_digest_golden
 cargo test --locked -p nexteda-host --test mcp_stdio cannot_get_out -- --nocapture
 # 装来的插件读工程只拿到副本：换路径、不交记录、中途换成链接、数量上限、残留清理（已迁入 crates/sandbox）：
 cargo test --locked -p nexteda-sandbox sandbox::
-# 系统容器（只有 Windows）：不靠 Node 也挡得住什么，先在容器外跑一遍作对照；取消、超时、崩溃、宿主被杀后不留东西：
-cargo test --locked -p nexteda-host --test sandbox
+# 系统容器（Windows AppContainer / Linux Landlock + seccomp-bpf）：不靠 Node 也挡得住什么，先在容器外跑一遍作对照；取消、超时、崩溃、宿主被杀后不留东西：
+cargo test --locked -p nexteda-host --test sandbox        # Windows AppContainer
+cargo test --locked -p nexteda-host --test sandbox_linux  # Linux Landlock + seccomp-bpf（25 项探针 + 5 个官方 Node 插件）
+cargo test --locked -p nexteda-host --test python_plugins # Python 进程插件（Windows AppContainer / Linux Landlock+seccomp）
 cargo test --locked -p nexteda-host --test mcp_stdio leaves_nothing_behind
 # 开关、卸载、更新在开着的工程里和重启后生效，含调用进行中停用：
 cargo test --locked -p nexteda-host --test mcp_stdio an_open_project

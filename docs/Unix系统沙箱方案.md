@@ -134,12 +134,37 @@
 1. **电脑上做不了沙箱时怎么办（#616 必答）→ 定案：不启动插件**。
    - 意思是：内核太旧（低于 5.13 或没开 Landlock）的 Linux、`sandbox-exec` 用不了的 macOS 上，插件直接不能用，界面写明原因和要求，和 Windows 一样。代价是这类电脑上连 5 个官方插件也用不了。开发时可设环境变量（如 `NEXTEDA_ALLOW_UNCONTAINED_PLUGINS=1`，尚未实现）放行并告警。
    - ~~不采用~~：旧 Linux 上退回只靠 Node `--permission`，带警告运行。
-2. **Linux 上用现成的库还是自己写 → 定案：用 `landlock` 和 `seccompiler` 两个库**（放在 `crates/sandbox` 的 `[target.'cfg(target_os = "linux")'.dependencies]`）。
-   - 意思是：少写容易出错的底层代码，代价是多带几个第三方包。
-   - **阶段 1 动手前要回到用户**：按 `cargo metadata` 推算会超上限。`crates/host` 依赖 `nexteda-sandbox`，现有 111 个、上限 115（`architecture_guard.rs`）；新增 `landlock`、`enumflags2`、`enumflags2_derive`、`syn` 2.x（现有的是 3.x）、`seccompiler` 共 5 个，到 116。没有实际加依赖跑过。
-   - ~~备选~~（超限且拆不开时再评估）：不加库，用已有的 `libc` 手写。
+2. **Linux 上用现成的库还是自己写 → 实测修订定案（2027-01-02，用户原话：「那就B」）：纯 `libc` 实现 Landlock + 统一单过滤器 seccomp-bpf**。
+   - **三方案 WSL2 实测对比（2027-01-02，Debian 13，Linux `6.18.33.2`，x86_64，Landlock ABI v7，`CONFIG_X86_X32_ABI=y`，Rust `1.96.0`）**：
+     - **方案 C（`landlock 0.4.8` + `seccompiler 0.5.0`）实测淘汰**：传递依赖到 `116 / 115` 破架构红线；源码证实且真核实测默认 `seccompiler` **被 x32 `syscall(0x40000000 + SYS_socket)` 直接绕过**（24/25 失败）；单过滤器仅支持一种匹配动作导致必须叠装 2 条共 207 条 BPF 指令（2.35×）；clean release `3.74 s`、strip 体积 `+68 KB`。
+     - **方案 A（`landlock 0.4.8` + `libc` seccomp-bpf）**：依赖顶满 `115 / 115`（0 余量，且多编译一份 `syn 2.0.119` 与 `enumflags2_derive` proc-macro），clean release `3.03 s`、strip `+36 KB`；且 `RulesetStatus::PartiallyEnforced` 不给具体 ABI 号，为 seccomp 决定 `<3`/`<6` 补洞时仍要手调一次原始 `SYS_landlock_create_ruleset`。
+     - **方案 B（纯 `libc`，最终采用）**：`111 / 115`（**+0 依赖**，保留全部 4 槽余量），clean release `1.32 s`、strip 基准 388 KB，1 条统一 BPF 仅 88–130 指令、原生拦截 x32 与 `ABI < 3` / `< 6` 降级，25/25 真核探针全过，配合内存 BPF 解释器单测与变异对照把关。
 3. **要不要在 CI 里加 macOS 机器 → 定案：允许**。
    - 阶段 2 在 `ci-core.yml` 加一个只跑沙箱测试的 `macos-latest` 任务。这是目前唯一能实测 macOS 的办法，代价是每个 PR 多一个任务。
+
+## 6. 阶段 1 实现记录与实测证据（2027-01-02，Linux 进程插件沙箱）
+
+- **核心实现**：
+  - `crates/sandbox/src/sandbox/linux.rs`：纯 `libc` Landlock（ABI v1–v6+ 自适应、`O_PATH` 文件/目录掩码、最小系统只读/只执行白名单含 `/etc/ssl/openssl.cnf`、显式白名单失败即拒）+ 单条统一 seccomp-bpf 过滤器（架构校验、`x86_64` x32 拒、`clone3 -> ENOSYS` + `clone(CLONE_THREAD)` 且禁 `CLONE_NEW*`、`socket`/`connect`/`bind`/`listen`/`accept*` 全拒并放行 `socketpair`、`chmod*`/`chown*`/`utime*`/`*xattr` 拒、`keyctl`/`ptrace`/`process_vm_*`/`bpf`/`io_uring*`/`pidfd_*`/`unshare`/`mount`/`chroot` 拒、`ioctl` `TIOCSTI`/`TIOCLINUX` 拒、继承句柄 `close_range(3, MAX, CLOSE_RANGE_CLOEXEC)` 清理、ABI `< 3` `truncate`/`openat(O_TRUNC)`/`openat2 -> ENOSYS` 补洞、ABI `< 6` `kill`/`tgkill` 限本进程 PID）。
+  - `crates/host/src/main.rs`：Linux `sandbox-exec` 直接走 `env::args_os()` 支持任意字节路径；`run_mcp` 启动时设 `PR_SET_DUMPABLE(0)` 防 `/proc/<host_pid>/environ` 与 `/proc/<host_pid>/mem`。
+  - `crates/host/src/plugin_process.rs`：Linux 插件子进程改由单条进程级常驻线程 `nexteda-linux-spawner` 拉起并在 `pre_exec` 设 `PR_SET_PDEATHSIG(SIGKILL)` + 核 `getppid()`，避免 Tokio 线程退出误杀。
+  - `crates/host/src/plugin_launch.rs`：Linux 打开 `LaunchContext::contains()` 与 `Inputs::stage` 副本隔离；缺 Landlock 默认强拒绝（开发开关 `NEXTEDA_ALLOW_UNCONTAINED_PLUGINS=1`）；补全 Unix `python_home()`（仅授 `lib/`/`lib64/`，绝不放行 `/usr/bin`）与 `python_unavailable()`，解除 Linux Python 插件安装与运行限制。
+- **实测证据（WSL2 Debian 13，Linux `6.18.33.2`，x86_64，Landlock ABI v7，Rust `1.96.0`，Python `3.13.5`，官方 Linux Node `v26.15.1`）**：
+  - `cargo clippy --locked -p nexteda-sandbox -p nexteda-host -p nexteda-pkg --all-targets -- -D warnings`（Windows 与 Linux 双平台）：0 告警。
+  - `nexteda-sandbox` 单测 6/6（含内存 BPF 解释器覆盖 ABI 2/5/7 全部跳转分支）；`architecture_guard` 5/5（传递正常依赖保持 **111 / 115**）。
+  - `crates/host/tests/sandbox_linux.rs` 4/4（0.91 s）：
+    - 原生探针对照（容器外基线放行 → 容器内全部拦截，路径含中文和空格「带 空格」）：读 `evidence-ed25519.key`（`0600`）、读 `.nexteda/dag/`、写插件目录/数据目录、`truncate`/`chmod`/`utimensat`/`setxattr`、IPv4 TCP、IPv6 UDP、未绑定原生 `socket(AF_INET, SOCK_DGRAM)+sendto`、路径 Unix 套接字、x86_64 x32 `socket`、`fork`、`/bin/sh`、`setsid`、`kill` 外部进程、继承 FD ≥ 3、读宿主 `/proc/<pid>/environ` 全部被拒；读暂存输入、写/截断 `run-dir`、读 `/proc/self/stat`、`socketpair`、`std::thread::spawn`、自发信号 0 全部正常。
+    - 经真实 `nexteda-host mcp` 钉住并启动全部 5 个官方 Node 插件（`bringup`、`impedance-check`、`mfg-check`、`review-schematic`、`script-check`），实调 `imp_solve` 与 `script_check` 均通过且退出后无残留副本。
+  - `crates/host/tests/python_plugins.rs` 2/2（0.24 s）：真实 Python 3.13 插件经 `nexteda-host mcp` 完成暂存读、原路径还原、`run-dir` 写、`threading.Thread` 与 `OPENBLAS_NUM_THREADS=1`，14 项越权攻击全部被内核拦截。
+  - 真实 WASM 插件（`nexteda-datasheet.wasm`）经 `nexteda-host sandbox-exec -- nexteda-wasm` 在 ext4 上握手并列出全部 5 个工具。
+  - `crates/host` 全量库单测（255 项）与其余非 clang 集成测试（`mcp_stdio`、`workcopy_stdio`、`user_plugins`、`folder_plugins`、`plugin_primitives_stdio`、`programs_stdio`、`instrument_stdio` 等）全部通过。
+  - **启动开销**（7 次中位数）：Python 3.13 `13.87 ms → 14.61 ms`（**+0.75 ms**）；Node 26 `19.31 ms → 21.74 ms`（**+2.42 ms**）。
+  - **变异对照 6/6 全杀**：去掉 Landlock、去掉 seccomp、仅漏禁 `SYS_socket`（触发补强未绑定原生 UDP 探针）、漏禁 `AF_UNIX`、去掉 x32 检查、关闭 Linux 副本隔离，均被对应测试击杀。
+- **阶段 1 仍未验证项**：
+  - Linux 内核 `< 6.2`（Landlock ABI v1/v2）真机运行（ABI 2/5 的 BPF 分支已由内存 BPF 解释器单测覆盖，但无旧内核实机）；
+  - Linux `aarch64` 真机运行（无 ARM64 Linux 机器）；
+  - CI `ubuntu-latest` 实跑（随本 PR 的 CI 任务验证）；
+  - 阶段 2（macOS `sandbox-exec`）与阶段 3（Linux / macOS `guard-exec` 命令护栏）待后续 PR。
 
 ## 附录：2.3 的复测脚本
 
