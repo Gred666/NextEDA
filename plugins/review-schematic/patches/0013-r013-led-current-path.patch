@@ -31,7 +31,7 @@ index 90197830a1ffce823c37863576d2cd53ea049b2c..537d46f461d9f4a9e6d8b77fddc53e8d
    "R014.observation": "差分对 {net} 只有单端或对端网络不存在。",
    "R014.impact": "差分信号完整性受损，接口可能无法工作。",
 diff --git a/scripts/lib/classify-components.mjs b/scripts/lib/classify-components.mjs
-index 912552a8d16aeaec4dfb49c55d3c901db125381f..83b7545e513137fbf0da5e788f47359e1623901c 100644
+index 912552a8d16aeaec4dfb49c55d3c901db125381f..31f359f3a15dc81cf30f40ab4d03512156767df4 100644
 --- a/scripts/lib/classify-components.mjs
 +++ b/scripts/lib/classify-components.mjs
 @@ -1,3 +1,4 @@
@@ -39,16 +39,15 @@ index 912552a8d16aeaec4dfb49c55d3c901db125381f..83b7545e513137fbf0da5e788f47359e
  /**
   * Component / net classification heuristics.
   * All decisions are explainable: every result carries a basis and confidence.
-@@ -107,7 +108,8 @@ const DESCRIPTION_RULES = [
+@@ -107,6 +108,8 @@ const DESCRIPTION_RULES = [
    [/ferrite\s*bead|\bfb\b|磁珠/i, 'ferrite'],
    [/resistor\s*(array|network)|排阻|电阻排/i, 'resistor_array'],
    [/\bmosfet\b|\bnmos\b|\bpmos\b|场效应管/i, 'mosfet'],
--  [/\bled\b|light\s*emitting|发光二极管/i, 'led'],
-+  // "LED 驱动 / 控制" names what a chip does, not what it is; 驱动电流 is a parameter of an LED.
-+  [/\bled\b(?![^;,；，:：]{0,16}(?:(?:驱动|控制)(?!电[流压])|driver|controller))|light\s*emitting|发光二极管/i, 'led'],
++  // "LED 驱动 / 控制 / 调节" names what a chip does, not what it is; 驱动电流 is a parameter of an LED.
++  [/(\bled\b|发光二极管)[^;,；，:：]{0,16}((驱动|控制|调节)(?!电[流压])|driver|controller|regulator)/i, 'ic'],
+   [/\bled\b|light\s*emitting|发光二极管/i, 'led'],
    [/\bzener\b|\bschottky\b|\brectifier\b|二极管|整流/i, 'diode'],
    [/\bcrystal\b|\boscillator\b|\bresonator\b|晶振|谐振器/i, 'crystal'],
-   [/\bregulator\b|\bldo\b|\bdc[- ]?dc\b|稳压器/i, 'regulator'],
 diff --git a/scripts/lib/util.mjs b/scripts/lib/util.mjs
 index 918c5e3518a4f7979e44a8cf9b0f8957bff37bcb..55a0a44650e279aeb0545f17de9ce2f30b906901 100644
 --- a/scripts/lib/util.mjs
@@ -63,10 +62,10 @@ index 918c5e3518a4f7979e44a8cf9b0f8957bff37bcb..55a0a44650e279aeb0545f17de9ce2f3
  export function skillVersion() { return ENGINE_VERSION; }
  
 diff --git a/scripts/lint.mjs b/scripts/lint.mjs
-index 32a21b3882a1651e0faa2b4b4990645fbc07a34b..2c3ffd2327e3139a2f29ff4a375132d15c509b16 100644
+index 32a21b3882a1651e0faa2b4b4990645fbc07a34b..6e08697141ffb0527df7d732241e63d3c1427fdc 100644
 --- a/scripts/lint.mjs
 +++ b/scripts/lint.mjs
-@@ -49,15 +49,59 @@ function findComponentsTouching(model, netName) {
+@@ -49,15 +49,106 @@ function findComponentsTouching(model, netName) {
    return model.components.filter(c => c.pins.some(p => p.net === netName));
  }
  
@@ -80,62 +79,109 @@ index 32a21b3882a1651e0faa2b4b4990645fbc07a34b..2c3ffd2327e3139a2f29ff4a375132d1
 -  const hay = [comp.name, comp.manufacturerPart, comp.lcscPartName, comp.displayValue].filter(Boolean).join(' ');
 -  return LED_DRIVER_PART_RE.test(hay) || LED_DRIVER_DESC_RE.test(String(comp.description || ''));
 +/**
-+ * NextEDA: a pin named as a general-purpose I/O (PA1, PC13-TAMPER-RTC, GPIO18, IO0, GP4, RA0, P1.0, P13).
-+ * Such a pin is a logic output: nothing behind it is there to set an LED's current.
++ * NextEDA: a pin named as a general-purpose I/O: GPIO18, IO0, DIO_5, GP4, PA1, PB.5, PC13-TAMPER-RTC, (AIN1)PD7,
++ * PTB2, RB15, P1.0/T2, P13. Such a pin is a logic output: nothing behind it is there to set an LED's current.
 + */
-+const GPIO_PIN_RE = /^(GPIO_?\d+|GP\d+|IO_?\d+|P[A-L]\d{1,2}|PT[A-F]\d{1,2}|R[A-K]\d|P\d{1,3}(\.\d{1,2})?)(?![A-Z0-9+])/;
++const GPIO_NAME_RE = /(?<![A-Z0-9_])((GP|D|P)?IO[._]?\d+|GP\d+|P[A-L][._]?\d{1,2}|PT[A-F]\d{1,2}|R[A-K]\d{1,2}|P\d{1,3}(\.\d{1,2})?)(?![A-Z0-9+])/;
 +
-+function isGpioPin(pin) {
-+  return pinNameSegments(pin.name).some(s => GPIO_PIN_RE.test(s));
++/** NextEDA: supply and ground pins of its own beside others mean a chip inside, whatever the description was taken for (WS2812, a load switch). */
++function isPowered(comp) {
++  return comp.pins.length > 2 && comp.pins.some(isSupplyPin) && comp.pins.some(p => classifyPinName(p.name, p.pinType).isGround);
 +}
 +
-+/** NextEDA: the pins of ICs on a net that can drive or sink it, each with its part. */
-+function icPinsOn(model, netName) {
-+  return model.components
-+    // A part with no telling designator is an IC here once it has more than two pins.
-+    .filter(c => ['ic', 'regulator'].includes(c.category) || (c.category === 'other' && c.pins.length > 2))
-+    .flatMap(comp => comp.pins
-+      .filter(p => p.net === netName && !isPowerOrGroundPin(p) && !isNcPinName(p.name))
-+      .map(pin => ({ comp, pin })));
-+}
-+
-+/** NextEDA: the far end of a string of LEDs from netName: a node that only joins two LEDs carries one current. */
-+function endOfLedString(model, led, netName) {
-+  const seen = new Set([led.uid]);
-+  let name = netName;
-+  while (!isGroundNetName(name) && !isPowerNetName(name)) {
-+    if (model.nets.find(n => n.name === name).pins.length !== 2) break;
-+    const next = model.components.find(c =>
-+      c.category === 'led' && c.pins.length === 2 && !seen.has(c.uid) && hasPinOnNet(c, name));
-+    const far = next && otherPinNet(next, name);
-+    if (!far) break;
-+    seen.add(next.uid);
-+    name = far;
-+  }
-+  return name;
++/** NextEDA: a part whose pins may set an LED's current. With no telling designator, more than two pins make it one. */
++function mayDriveLed(comp) {
++  return ['ic', 'regulator'].includes(comp.category) || (comp.category === 'other' && comp.pins.length > 2) ||
++    (comp.category !== 'connector' && isPowered(comp));
 +}
 +
 +/**
-+ * NextEDA: a resistor on one end of an LED (netName) that the LED's current has to pass through;
-+ * farNets are its other ends. Not in that path: a resistor to the other end or to the same kind of
-+ * rail as it (a pull-down beside an LED that already returns to ground), and any resistor on a node a
-+ * GPIO sits on, since the pin feeds the LED directly.
++ * NextEDA: what the LED rules look up at every step of a walk from net to net, worked out once per model:
++ * every net's parts that carry a steady current, the parts that may drive an LED, the nets that are rails, and the
++ * pins that are GPIOs.
 + */
-+function findLedResistor(model, netName, farNets) {
-+  if (icPinsOn(model, netName).some(({ pin }) => isGpioPin(pin))) return null;
-+  return model.components.find(c => {
-+    if (!['resistor', 'resistor_array'].includes(c.category) || !hasPinOnNet(c, netName)) return false;
-+    const other = otherPinNet(c, netName);
-+    if (!other) return false;
-+    // The netlist does not pair an array's pins, so where its other side goes is unknown.
-+    if (c.pins.length !== 2) return true;
-+    return !farNets.some(far => far === other ||
-+      (isGroundNetName(far) && isGroundNetName(other)) || (isPowerNetName(far) && isPowerNetName(other)));
-+  }) || null;
++function ledCircuit(model) {
++  const drivers = new Set(model.components.filter(mayDriveLed));
++  const parts = new Map();
++  for (const comp of model.components) {
++    if (['capacitor', 'tvs', 'testpoint'].includes(comp.category) && !drivers.has(comp)) continue;
++    for (const net of componentNets(comp)) {
++      if (!parts.has(net)) parts.set(net, []);
++      parts.get(net).push(comp);
++    }
++  }
++  // A power name that states no voltage (PWR_LED) is a rail only if something on the net is a source.
++  const isSource = (comp, net) => (drivers.has(comp)
++    ? comp.pins.some(p => p.net === net && isPowerOrGroundPin(p))
++    : !['led', 'resistor', 'resistor_array'].includes(comp.category));
++  const rails = new Set([...parts.keys()].filter(net => isGroundNetName(net) || (isPowerNetName(net) &&
++    (parseRailVoltage(net) != null || parts.get(net).some(c => isSource(c, net))))));
++  // A chip with I2C pins of its own names its outputs like ports whether it regulates their current (AW9523) or
++  // not (PCA9555), so there the name says nothing. By designator: a large part is drawn as several symbols.
++  const onI2c = new Set(model.components.filter(c => c.pins.some(p => /^(SCL|SDA)$/i.test(p.name.trim()))).map(c => c.designator));
++  const isGpio = (comp, pin) => GPIO_NAME_RE.test(pin.name.toUpperCase()) && !onI2c.has(comp.designator);
++  return { parts, drivers, rails, isGpio };
++}
++
++/** NextEDA: the net where a DC current that enters comp from net comes out again, or null if that is not known. */
++function currentLeavesAt(comp, net, alone) {
++  if (['transistor', 'mosfet'].includes(comp.category)) {
++    const pin = comp.pins.find(p => p.net === net && /^[CDES]\d*$/i.test(p.name));
++    const far = pin && { C: 'E', E: 'C', D: 'S', S: 'D' }[pin.name[0].toUpperCase()] + pin.name.slice(1);
++    return comp.pins.find(p => p.net && p.name.toUpperCase() === far)?.net || null;
++  }
++  const others = componentNets(comp).filter(n => n !== net);
++  if (others.length !== 1 || comp.dnp === true) return null;
++  const isWire = ['inductor', 'ferrite', 'fuse'].includes(comp.category) ||
++    (comp.category === 'resistor' && isZeroOhmValue(comp.rawValue ?? comp.displayValue));
++  // On a node that joins nothing but this part and the one before it, the whole current goes on.
++  return isWire || (alone && ['led', 'diode', 'switch', 'connector'].includes(comp.category)) ? others[0] : null;
++}
++
++/** NextEDA: one end of an LED with these nets (own): those its current runs through from start until a resistor, an IC or a rail. */
++function ledEnd({ parts, rails }, own, start) {
++  const nets = new Set([start]);
++  for (const net of nets) { // grows while it is walked
++    if (rails.has(net)) continue;
++    const on = parts.get(net);
++    for (const comp of on) {
++      const far = currentLeavesAt(comp, net, on.length === 2);
++      // The LED itself, or a part across it (a transistor that shorts it), leads to its other end, not onwards.
++      if (far && !own.includes(far)) nets.add(far);
++    }
++  }
++  return [...nets];
++}
++
++/**
++ * NextEDA: what the netlist says about the current at one end of an LED (nets; farNets are its other ends):
++ * { resistor } that limits it, { ic } that may, or {} for nothing.
++ */
++function ledLimitAt({ parts, drivers, rails, isGpio }, nets, farNets) {
++  // A resistor to the LED's other end, or to the same kind of rail as it, is a branch beside the LED (a pull-down).
++  // An LED on two kinds of rail (a thermal pad on ground) has a resistor in its path to either.
++  const kind = net => (rails.has(net) ? classifyNet(net).powerKind : net);
++  const farRails = farNets.filter(n => rails.has(n));
++  const inPath = other => !nets.includes(other) && (farRails.length && (rails.has(other) || !farNets.includes(other))
++    ? farRails.some(rail => kind(rail) !== kind(other))
++    : !farNets.includes(other));
++  const resistors = nets.flatMap(net => parts.get(net)
++    .filter(c => ['resistor', 'resistor_array'].includes(c.category) && !drivers.has(c))
++    // The netlist does not pair an array's pins, so any of its other nets may be the far side.
++    .map(comp => ({ comp, others: componentNets(comp).filter(inPath) })))
++    .filter(r => r.others.length);
++  const pins = nets.flatMap(net => parts.get(net).filter(c => drivers.has(c)).flatMap(comp => comp.pins
++    .filter(p => p.net === net && !isPowerOrGroundPin(p) && !isNcPinName(p.name)).map(pin => ({ comp, pin }))));
++  if (!pins.length) return resistors.length ? { resistor: resistors[0].comp } : {};
++  // An IC pin on the same node may feed the LED past the resistor.
++  const toRail = resistors.find(r => r.others.some(n => rails.has(n)));
++  const gpio = pins.find(({ comp, pin }) => isGpio(comp, pin));
++  if (gpio) return toRail && farRails.length ? { ic: gpio.comp } : {};
++  return toRail ? { resistor: toRail.comp, ic: pins[0].comp } : { ic: pins[0].comp };
  }
  
  function isPassiveTwoPin(comp) {
-@@ -664,34 +708,33 @@ export function lintModel(model, options = {}) {
+@@ -664,34 +755,41 @@ export function lintModel(model, options = {}) {
    }
  
    // R013 LED series resistor.
@@ -143,11 +189,13 @@ index 32a21b3882a1651e0faa2b4b4990645fbc07a34b..2c3ffd2327e3139a2f29ff4a375132d1
 -  // The driver limits the current internally, which the netlist cannot prove, so each driver
 -  // becomes one open question instead of a pass.
 -  const ledDriven = new Map();
-+  // NextEDA: an LED on an IC pin that is not a GPIO gets no P1. Whether the IC limits the current
-+  // is not in the netlist, so each such IC becomes one open question instead of a pass.
++  // NextEDA: where the netlist cannot tell whether an IC limits the current, each such IC becomes one open question
++  // instead of a P1 or a pass.
++  const circuit = ledCircuit(model);
 +  const ledsByIc = new Map();
    for (const comp of model.components) {
-     if (comp.category !== 'led') continue;
+-    if (comp.category !== 'led') continue;
++    if (comp.category !== 'led' || circuit.drivers.has(comp)) continue; // an LED with its own driver chip (WS2812)
      const nets = componentNets(comp);
 -    // Only a resistor on the LED's signal net can limit its current; any resistor
 -    // on a power or ground rail (pull-up, divider) would otherwise count.
@@ -159,49 +207,61 @@ index 32a21b3882a1651e0faa2b4b4990645fbc07a34b..2c3ffd2327e3139a2f29ff4a375132d1
 -    if (driver) {
 -      if (!ledDriven.has(driver.uid)) ledDriven.set(driver.uid, { driver, leds: [] });
 -      ledDriven.get(driver.uid).leds.push(comp.designator);
-+    const ends = comp.pins.length === 2 ? nets.map(n => endOfLedString(model, comp, n)) : nets;
-+    // A resistor on a power or ground rail (pull-up, divider) is not looked at from the rail's side.
-+    const signalEnds = ends.filter(n => !isGroundNetName(n) && !isPowerNetName(n));
-+    if (signalEnds.some(n => findLedResistor(model, n, ends.filter(e => e !== n)))) continue;
-+    // One end held by IC pins with no GPIO among them may be where the current is set.
-+    const limiter = signalEnds.map(n => icPinsOn(model, n))
-+      .find(pins => pins.length && !pins.some(({ pin }) => isGpioPin(pin)))?.[0].comp;
-+    if (limiter) {
-+      if (!ledsByIc.has(limiter.uid)) ledsByIc.set(limiter.uid, { ic: limiter, leds: [] });
-+      ledsByIc.get(limiter.uid).leds.push(comp.designator);
++    const ends = nets.map(n => ledEnd(circuit, nets, n));
++    const railKinds = ends.map(end => end.find(n => circuit.rails.has(n))).map(n => n && classifyNet(n).powerKind);
++    const limits = ends.flatMap((end, i) => {
++      if (!railKinds[i]) return [{ net: nets[i], ...ledLimitAt(circuit, end, ends.filter(e => e !== end).flat()) }];
++      // A switch that takes this end to the opposite rail of another end: nothing in between limits the current.
++      return !circuit.rails.has(nets[i]) && railKinds.some(kind => kind && kind !== railKinds[i]) ? [{ net: nets[i] }] : [];
++    });
++    // Beside an end on a rail every other end needs a limit of its own (RGB); with no rail one limit serves the LED.
++    const onRail = railKinds.some(Boolean);
++    if (onRail ? limits.length && limits.every(l => l.resistor) : limits.some(l => l.resistor)) continue;
++    const open = limits.filter(l => !l.resistor && !l.ic).map(l => l.net);
++    const ic = !(onRail && open.length) && limits.find(l => !l.resistor && l.ic)?.ic;
++    if (ic) {
++      const key = ic.designator || ic.uid; // a large part is drawn as several symbols
++      if (!ledsByIc.has(key)) ledsByIc.set(key, { ic, leds: [] });
++      ledsByIc.get(key).leds.push(comp.designator);
        continue;
      }
++    const at = nets.length > 2 && open.length ? open : nets;
      push(mkFinding('R013', 'P1', 'medium', 'component', { designator: comp.designator },
-       [{ kind: 'component', uid: comp.uid, designator: comp.designator }, ...nets.map(n => ({ kind: 'net', net: n, pins: [] }))],
-       { designators: [comp.designator], uids: [comp.uid], nets }));
-   }
+-      [{ kind: 'component', uid: comp.uid, designator: comp.designator }, ...nets.map(n => ({ kind: 'net', net: n, pins: [] }))],
+-      { designators: [comp.designator], uids: [comp.uid], nets }));
+-  }
 -  for (const { driver, leds } of ledDriven.values()) {
-+  for (const { ic, leds } of ledsByIc.values()) {
-     openQuestions.push({
+-    openQuestions.push({
 -      question: `${leds.length} 颗 LED（${leds.slice(0, 3).join('、')}${leds.length > 3 ? '…' : ''}）经 ${driver.designator}（${driver.manufacturerPart || driver.name}）驱动且无外加限流电阻，未按 R013 报告；请对照数据手册确认该芯片是否内部限流/恒流。`,
 -      related: [driver.designator, ...leds.slice(0, 3)],
 -      why: '驱动芯片内部限流的结论来自型号/描述识别，网表无法证明。',
-+      question: `${leds.length} 颗 LED（${leds.slice(0, 3).join('、')}${leds.length > 3 ? '…' : ''}）接在 ${ic.designator}（${ic.manufacturerPart || ic.name}）的引脚上，没有串联限流电阻。请查数据手册确认这些引脚是否限流或恒流；不是的话要给 LED 串电阻。`,
++      [{ kind: 'component', uid: comp.uid, designator: comp.designator }, ...at.map(n => ({ kind: 'net', net: n, pins: [] }))],
++      { designators: [comp.designator], uids: [comp.uid], nets: at }));
++  }
++  for (const { ic, leds } of ledsByIc.values()) {
++    if (enabled.has('R013')) openQuestions.push({
++      question: `${leds.length} 颗 LED（${leds.slice(0, 3).join('、')}${leds.length > 3 ? '…' : ''}）接在 ${ic.designator}（${ic.manufacturerPart || ic.name}）的引脚上，从网表看不出电流由什么限制。请查数据手册：这些引脚限流或恒流就没有问题；能直接驱动 LED 的，要给 LED 串电阻。`,
 +      related: [ic.designator, ...leds.slice(0, 3)],
 +      why: '限流是否在芯片内部，网表无法证明。',
      });
    }
  
-@@ -1458,7 +1501,8 @@ export function lintModel(model, options = {}) {
+@@ -1458,7 +1556,9 @@ export function lintModel(model, options = {}) {
        }
      }
      if (v == null) continue; // 电源域不可解析（如跳线可选 VCC）时不做估算
 -    const resistor = nets.map(n => findSeriesResistor(model, n)).find(Boolean);
-+    const resistor = nets.filter(n => !isGroundNetName(n) && !isPowerNetName(n))
-+      .map(n => findLedResistor(model, n, nets.filter(e => e !== n))).find(Boolean);
++    // NextEDA: a resistor in the LED's path. Beside an IC pin it is a sense resistor, and the IC sets the current.
++    const resistor = nets.filter(n => !circuit.rails.has(n))
++      .map(n => ledLimitAt(circuit, [n], nets.filter(e => e !== n))).find(l => l.resistor && !l.ic)?.resistor;
      if (!resistor) continue; // 缺电阻由 R013 负责
      const ohms = [resistor.rawValue, resistor.name, resistor.displayValue]
        .map(x => parseResistance(x)).find(x => x != null && x > 0);
 diff --git a/tests/r013-led-driver.test.mjs b/tests/r013-led-driver.test.mjs
-index 0349f21b7b3f45dec36be2cf4440b4c0cbcb7e74..56c884ee495d4df74736b546d1b88c6667e12966 100644
+index 0349f21b7b3f45dec36be2cf4440b4c0cbcb7e74..ae80f17709812eaf106c1c96111e0aac0fcb1811 100644
 --- a/tests/r013-led-driver.test.mjs
 +++ b/tests/r013-led-driver.test.mjs
-@@ -1,67 +1,93 @@
+@@ -1,67 +1,216 @@
 -// NextEDA: regression tests for the R013 LED-driver patch (calibration choice, not proposed upstream).
 +// NextEDA: regression tests for which LEDs R013 reports, asks about or accepts (calibration choice, not proposed upstream).
  import test from 'node:test';
@@ -210,12 +270,7 @@ index 0349f21b7b3f45dec36be2cf4440b4c0cbcb7e74..56c884ee495d4df74736b546d1b88c66
  
 -const ht16k33 = pins => comp('u', 'U2', { 'Manufacturer Part': 'HT16K33A-28SOP', Name: 'HT16K33A-28SOP', Description: '开关频率:-;' }, pins);
 -const driverQuestions = (lint, designator) => lint.openQuestions.filter(q => q.related.includes(designator));
-+const ic = (pins, props = {}) => comp('u', 'U2', { 'Manufacturer Part': 'XYZ9000', ...props }, [['90', 'GND', 'GND'], ['91', 'VDD', '5V'], ...pins]);
-+const resistor = (designator, a, b) => comp(designator, designator, { Value: '330' }, [['1', '1', a], ['2', '2', b]]);
-+const led = (designator, anode, cathode) => comp(designator, designator, {}, ledPins(anode, cathode));
-+const reported = lint => findingsOf(lint, 'R013').map(f => f.params.designator).sort();
-+const asked = lint => lint.openQuestions.filter(q => /LED/.test(q.question));
- 
+-
 -test('R013: LEDs on a matrix-driver IC are not P1 findings; each driver gets one open question', () => {
 -  const comps = {
 -    u: ht16k33([['1', 'VSS', 'GND'], ['2', 'COM0/AD', 'ROW0'], ['10', 'ROW15/K13/INT', 'COL0'], ['28', 'VDD', '5V']]),
@@ -228,6 +283,17 @@ index 0349f21b7b3f45dec36be2cf4440b4c0cbcb7e74..56c884ee495d4df74736b546d1b88c66
 -  const q = driverQuestions(lint, 'U2');
 -  assert.equal(q.length, 1);
 -  assert.match(q[0].question, /4 颗 LED/);
++const ic = (pins, props = {}) => comp('u', 'U2', { 'Manufacturer Part': 'XYZ9000', ...props }, [['90', 'GND', 'GND'], ['91', 'VDD', '5V'], ...pins]);
++const two = (designator, a, b, props = {}) => comp(designator, designator, props, [['1', '1', a], ['2', '2', b]]);
++const resistor = (designator, a, b, Value = '330') => two(designator, a, b, { Value });
++const led = (designator, anode, cathode, props = {}) => comp(designator, designator, props, ledPins(anode, cathode));
++const transistor = (designator, gate, drain, source, [g, d, s] = 'GDS') =>
++  comp(designator, designator, {}, [['1', g, gate], ['2', s, source], ['3', d, drain]]);
++/** An RGB LED with a common anode, as the LCSC symbols draw it. */
++const rgb = (designator, anode, r, g, b) => comp(designator, designator, {}, [['1', 'R-', r], ['2', 'COM+', anode], ['3', 'G-', g], ['4', 'B-', b]]);
++const reported = lint => findingsOf(lint, 'R013').map(f => f.params.designator).sort();
++const asked = lint => lint.openQuestions.filter(q => /LED/.test(q.question));
++
 +/** Each case: what is drawn, the LEDs R013 reports, and how many LED questions it asks. */
 +const check = (name, parts, p1, questions) => test(`R013: ${name}`, () => {
 +  const lint = lintOf(Object.fromEntries(parts.map(c => [c.props['Unique ID'], c])));
@@ -254,26 +320,20 @@ index 0349f21b7b3f45dec36be2cf4440b4c0cbcb7e74..56c884ee495d4df74736b546d1b88c66
  });
  
 -test('R013: an IC that is not on the driver list does not hide the finding (the list is explicit, not a catch-all)', () => {
--  const lint = lintOf({
--    u: comp('u', 'U2', { 'Manufacturer Part': 'XYZ9000', Name: 'XYZ9000' }, [['1', 'VSS', 'GND'], ['2', 'P1', 'ROW0'], ['3', 'P2', 'COL0'], ['4', 'VDD', '5V']]),
--    l: comp('l', 'LED1', {}, ledPins('COL0', 'ROW0')),
--  });
--  assert.equal(findingsOf(lint, 'R013').length, 1);
--});
-+for (const name of ['PA1', 'PC13-TAMPER-RTC', 'PH0/OSC_IN', 'GPIO18', 'IO0', 'GP4', 'RA0/AN0', 'P1.0/TA0CLK', 'P13', 'PTB2', 'MTMS/GPIO4', 'P000']) {
++// Names taken from LCSC symbols: STM32, ESP32, RP2040, PIC, MSP430, Kinetis, ATmega328P, STM8, Nuvoton, CP2102N, CC2642, CC1310.
++for (const name of ['PA1', 'PC13-TAMPER-RTC', 'PH0/OSC_IN', 'GPIO18', 'IO0', 'GP4', 'RA0/AN0', 'RB15', 'P1.0/TA0CLK', 'P13', 'PTB2', 'MTMS/GPIO4', 'P000',
++  '(PCINT23/AIN1)PD7', 'TIM1_CH1N/AIN0/(HS) PB0', 'PB.5', 'GPIO.0/TXT', 'DIO5', 'DIO_0', 'PIO0_7']) {
 +  check(`an LED straight on the general-purpose pin ${name} is P1`, [ic([['2', name, 'N1']]), led('LED1', 'N1', 'GND')], ['LED1'], 0);
 +}
-+for (const name of ['OUT0', 'SW', 'SEG1/KS1', 'COM0', 'LED0', 'CA1', '1', '', 'P0+']) {
++for (const name of ['OUT0', 'SW', 'SEG1/KS1', 'COM0', 'LED0', 'CA1', '1', '', 'P0+', 'PWM1', 'OUT_P1']) {
 +  check(`an LED on the IC pin "${name}" is a question`, [ic([['2', name, 'N1']]), led('LED1', '5V', 'N1')], [], 1);
 +}
- 
--test('R013: a driver IC that only shares a power pin with the LED does not hide the finding', () => {
--  const lint = lintOf({
--    u: ht16k33([['1', 'VSS', 'GND'], ['2', 'COM0/AD', 'ROW0'], ['28', 'VDD', '5V']]),
--    l: comp('l', 'LED1', {}, ledPins('5V', 'GND')),
--  });
--  assert.equal(findingsOf(lint, 'R013').length, 1);
--  assert.equal(driverQuestions(lint, 'U2').length, 0);
++for (const port of ['P0_0', 'P00', 'IO0_0', 'GPIO7']) {
++  check(`a port named ${port} on a chip with I2C pins of its own may be a current sink (AW9523)`,
++    [ic([['2', port, 'N1'], ['3', 'SCL', 'SCL'], ['4', 'SDA', 'SDA']]), led('LED1', '5V', 'N1')], [], 1);
++}
++check('a port that can also be I2C is still a GPIO', [ic([['2', 'PC4(ADC4/SDA/PCINT12)', 'SDA'], ['3', 'PD2', 'N1']]), led('LED1', 'N1', 'GND')], ['LED1'], 0);
++
 +check('an LED across the rails is P1 beside an IC', [ic([['2', 'OUT0', 'N9']]), led('LED1', '5V', 'GND')], ['LED1'], 0);
 +check('an IC supply pin on the LED net drives nothing', [comp('u', 'U2', {}, [['1', 'GND', 'GND'], ['2', 'VDD', 'N1']]), led('LED1', 'N1', 'GND')], ['LED1'], 0);
 +check('an NC pin on the LED net drives nothing', [ic([['2', 'NC', 'N1']]), led('LED1', 'N1', 'GND')], ['LED1'], 0);
@@ -288,7 +348,9 @@ index 0349f21b7b3f45dec36be2cf4440b4c0cbcb7e74..56c884ee495d4df74736b546d1b88c66
 +check('a pull-up beside an LED that returns to power limits nothing', [led('LED1', '5V', 'N1'), resistor('R1', 'N1', '3V3')], ['LED1'], 0);
 +check('a resistor across the LED limits nothing', [led('LED1', 'A', 'K'), resistor('R1', 'A', 'K')], ['LED1'], 0);
 +check('a resistor from a GPIO node to another signal is a branch', [ic([['2', 'PA1', 'N1']]), led('LED1', 'N1', 'GND'), resistor('R1', 'N1', 'Q_BASE')], ['LED1'], 0);
-+check('a pull-up on a GPIO node limits nothing while the pin drives', [ic([['2', 'PA1', 'N1']]), led('LED1', 'N1', 'GND'), resistor('R1', 'N1', '3V3')], ['LED1'], 0);
++// An open-drain port (8051 P0) lights the LED through its pull-up; a pin that only senses the node (an ADC) drives nothing.
++check('a pull-up on a GPIO node may be what lights the LED', [ic([['2', 'P0.0/AD0', 'N1']]), led('LED1', 'N1', 'GND'), resistor('R1', 'N1', '3V3')], [], 1);
++check('a resistor under the LED with a GPIO on the node may be sensed by it', [ic([['2', 'PA0', 'N1']]), led('LED1', '5V', 'N1'), resistor('R1', 'N1', 'GND')], [], 1);
 +check('a series resistor from the GPIO counts', [ic([['2', 'PA1', 'DRV']]), resistor('R1', 'DRV', 'N1'), led('LED1', 'N1', 'GND'), resistor('R2', 'N1', 'GND')], [], 0);
 +check('a series resistor on the far side of a GPIO LED counts', [ic([['2', 'PA1', 'N0']]), led('LED1', 'N0', 'N1'), resistor('R1', 'N1', 'GND')], [], 0);
 +check('a sense resistor under an IC feedback pin counts', [ic([['2', 'FB', 'SENSE'], ['3', 'SW', 'OUT']]), led('LED1', 'OUT', 'SENSE'), resistor('R1', 'SENSE', 'GND')], [], 0);
@@ -305,12 +367,108 @@ index 0349f21b7b3f45dec36be2cf4440b4c0cbcb7e74..56c884ee495d4df74736b546d1b88c66
 +check('a rail ends the string even when only two LEDs are on it',
 +  [led('LED1', '5V', 'N1'), led('LED2', '5V', 'GND'), resistor('R1', 'N1', 'GND')], ['LED2'], 0);
 +
-+test('R013: a chip described as an LED driver is an IC, not an LED', () => {
-+  for (const Description of ['LED驱动', '类型:LED恒流驱动', 'LED 矩阵驱动芯片', 'LED Backlight Driver', 'LED控制器']) {
-+    const lint = lintOf({ u: ic([['2', 'OUT', 'N1']], { Description }), l: led('LED1', '5V', 'N1') });
-+    assert.deepEqual(reported(lint), [], Description);
-+    assert.equal(asked(lint).length, 1, Description);
++check('a test point, a capacitor and a TVS on its nodes do not end the string',
++  [...string, resistor('R1', 'BOT', 'GND'), comp('tp', 'TP1', {}, [['1', '1', 'M1']]), two('C1', 'M1', 'GND'), two('TVS1', 'M2', 'GND')], [], 0);
++check('LEDs with several cathode pins form a string too', [
++  ...['LED1', 'LED2'].map((d, i) => comp(d, d, {}, [['1', 'K', `M${i}`], ['2', 'K', `M${i}`], ['3', 'K', `M${i}`], ['4', 'A', i ? 'M0' : '12V']])),
++  resistor('R1', 'M1', 'GND')], [], 0);
++
++// What the current passes on its way.
++check('a 0 ohm link limits nothing', [resistor('R1', '5V', 'N1', '0R'), led('LED1', 'N1', 'GND')], ['LED1'], 0);
++check('a 0 ohm link does not hide a GPIO', [ic([['2', 'PA1', 'D']]), resistor('R1', 'D', 'N1', '0'), led('LED1', 'N1', 'GND')], ['LED1'], 0);
++check('a 0 ohm link leads to the IC behind it', [ic([['2', 'OUT0', 'D']]), resistor('R1', 'D', 'N1', '0Ω'), led('LED1', '5V', 'N1'), led('LED2', '5V', 'N1')], [], 1);
++check('a 0 ohm link leads to the resistor behind it', [resistor('R1', '5V', 'D', '0R'), resistor('R2', 'D', 'N1'), resistor('R3', 'N1', 'N2', '0R'), led('LED1', 'N2', 'GND')], [], 0);
++check('a 0 ohm link that is not fitted leads nowhere', [
++  comp('j', 'R1', { Value: '0R', DNP: 'yes' }, [['1', '1', '5V'], ['2', '2', 'N1']]), resistor('R2', '5V', 'N1'), led('LED1', 'N1', 'GND')], [], 0);
++check('a ferrite bead limits nothing', [two('FB1', '5V', 'N1'), led('LED1', 'N1', 'GND')], ['LED1'], 0);
++check('an inductor leads to the driver behind it', [ic([['2', 'SW', 'SW']]), two('L1', 'SW', 'N1'), two('C1', '12V', 'N1'), led('LED1', '12V', 'N1')], [], 1);
++check('a button between the resistor and the LED', [
++  resistor('R1', '5V', 'N0'), comp('s', 'SW1', {}, [['1', 'A', 'N0'], ['2', 'B', ''], ['3', 'C', ''], ['4', 'D', 'N1']]), led('LED1', 'N1', 'GND')], [], 0);
++check('a jumper between the resistor and the LED', [resistor('R1', '5V', 'N0'), two('J1', 'N0', 'N1'), led('LED1', 'N1', 'GND')], [], 0);
++check('a diode between the resistor and the LED', [resistor('R1', '5V', 'N0'), two('D1', 'N0', 'N1'), led('LED1', 'N1', 'GND')], [], 0);
++check('a jumper between the GPIO and the LED', [ic([['2', 'PA1', 'N0']]), two('J1', 'N0', 'N1'), led('LED1', 'N1', 'GND')], ['LED1'], 0);
++check('a connector with other nets on it leads nowhere', [comp('j', 'J1', {}, [['1', '1', 'N1'], ['2', '2', 'N2'], ['3', '3', 'GND']]), led('LED1', 'N1', 'GND'), resistor('R1', 'N2', '5V')], ['LED1'], 0);
++check('a transistor to ground limits nothing', [transistor('Q1', 'B', 'N1', 'GND', 'BCE'), led('LED1', '5V', 'N1')], ['LED1'], 0);
++check('an emitter resistor carries the LED current', [transistor('Q1', 'B', 'N1', 'E', 'BCE'), led('LED1', '5V', 'N1'), resistor('R1', 'E', 'GND')], [], 0);
++check('a base resistor does not', [transistor('Q1', 'B', 'N1', 'GND', 'BCE'), led('LED1', '5V', 'N1'), resistor('R1', 'B', 'DRV')], ['LED1'], 0);
++check('a resistor beside a high-side switch is bypassed by it', [transistor('Q1', 'G', 'N1', '5V'), led('LED1', 'N1', 'GND'), resistor('R1', '5V', 'N1')], ['LED1'], 0);
++check('a transistor that shorts the LED leaves its resistor in the path', [transistor('Q1', 'G', 'N1', 'GND'), led('LED1', 'N1', 'GND'), resistor('R1', '5V', 'N1')], [], 0);
++check('what else hangs on the rail does not matter', [transistor('Q1', 'G', '5V', 'GND'), led('LED1', '5V', 'N1'), resistor('R1', 'N1', '3V3')], ['LED1'], 0);
++check('a driver with an external MOSFET and a sense resistor', [
++  ic([['2', 'DRV', 'G'], ['3', 'CS', 'CS']]), led('LED1', '12V', 'N1'), two('L1', 'N1', 'SW'), transistor('Q1', 'G', 'SW', 'CS'), resistor('R1', 'CS', 'GND', '0.2')], [], 0);
++check('a resistor from an IC pin\'s node to another signal may be a branch', [ic([['2', 'QA', 'N1']]), led('LED1', 'N1', 'GND'), resistor('R1', 'N1', 'B')], [], 1);
++check('a feedback divider on a regulator\'s output limits nothing', [
++  ic([['2', 'SW', 'SW'], ['3', 'FB', 'FB']]), two('L1', 'SW', 'OUTX'), led('LED1', 'OUTX', 'GND'), resistor('R1', 'OUTX', 'FB'), resistor('R2', 'FB', 'GND')], [], 1);
++check('a switch chip whose description names its on-resistance is not a resistor',
++  [ic([['2', 'OUT', 'N1']], { Description: '导通电阻(Ron):52mΩ' }), led('LED1', 'N1', 'GND')], [], 1);
++check('a chip whose description names its ESD protection drives LEDs as well',
++  [ic([['2', 'COL0', 'N1']], { Description: '集成ESD保护的键盘扫描IC' }), led('LED1', '5V', 'N1')], [], 1);
++check('a connector that carries power and ground limits nothing',
++  [comp('j', 'J1', {}, [['1', 'VCC', '5V'], ['2', 'GND', 'GND'], ['3', 'DATA', 'N1']]), led('LED1', 'N1', 'GND')], ['LED1'], 0);
++check('a resistor to a negative rail is in series with an LED on a positive one', [led('LED1', '+12V', 'N1'), resistor('R1', 'N1', '-12V')], [], 0);
++
++// Nets with a power name.
++check('PWR_LED behind a resistor is not a rail', [resistor('R1', '3V3', 'PWR_LED'), led('LED1', 'PWR_LED', 'GND')], [], 0);
++check('VCC_LED fed by a connector is a rail', [comp('j', 'J1', {}, [['1', '1', 'VCC_LED'], ['2', '2', 'GND'], ['3', '3', 'N9']]), led('LED1', 'VCC_LED', 'GND'), resistor('R1', 'VCC_LED', 'N8')], ['LED1'], 0);
++check('a regulator output is a rail', [ic([['2', 'VOUT', 'VCC_LED']]), led('LED1', 'VCC_LED', 'GND'), resistor('R1', 'VCC_LED', 'N8')], ['LED1'], 0);
++check('a driver\'s LED pin on a net named VLED is a question', [ic([['2', 'LED', 'VLED']]), led('LED1', 'VLED', 'GND')], [], 1);
++check('a GPIO on a net named PWR_LED is still a GPIO', [ic([['2', 'PA1', 'PWR_LED']]), led('LED1', 'PWR_LED', 'GND')], ['LED1'], 0);
++
++// LEDs with more than two nets.
++const leds3 = ['r', 'g', 'b'].map((n, i) => resistor(`R${i}`, n, `P${i}`));
++check('an RGB LED with a resistor in every channel', [rgb('LED1', '5V', 'r', 'g', 'b'), ...leds3], [], 0);
++check('an RGB LED with one resistor at the common pin', [rgb('LED1', 'com', 'r', 'g', 'b'), resistor('R1', 'com', '5V')], [], 0);
++check('an RGB LED on a driver', [rgb('LED1', '5V', 'r', 'g', 'b'), ic([['2', 'OUTR', 'r'], ['3', 'OUTG', 'g'], ['4', 'OUTB', 'b']])], [], 1);
++check('an RGB LED with one channel on a driver and no resistor', [rgb('LED1', '5V', 'r', 'g', 'b'), ...leds3.slice(1), ic([['2', 'OUTR', 'r']])], [], 1);
++check('an RGB LED with one channel on a driver and one on nothing',
++  [rgb('LED1', '5V', 'r', 'g', 'b'), leds3[0], ic([['2', 'OUTG', 'g']]), transistor('Q1', 'G', 'b', 'GND')], ['LED1'], 0);
++test('R013: a channel that a transistor pulls straight to ground is P1 and named, whether or not the common pin is switched too', () => {
++  for (const common of ['5V', 'com']) {
++    const parts = [rgb('LED1', common, 'r', 'g', 'b'), ...leds3.slice(0, 2), transistor('Q1', 'G', 'b', 'GND'), transistor('Q2', 'G', 'com', '5V')];
++    const found = findingsOf(lintOf(Object.fromEntries(parts.map(c => [c.props['Unique ID'], c]))), 'R013');
++    assert.deepEqual(found.map(f => f.location.nets), [common === 'com' ? ['com', 'b'] : ['b']]);
 +  }
++});
++check('an RGB LED whose common pin is switched and whose channels have resistors',
++  [rgb('LED1', 'com', 'r', 'g', 'b'), transistor('Q1', 'G', 'com', '5V'), ...leds3], [], 0);
++check('an RGB LED whose common pin is switched needs a resistor in every channel',
++  [rgb('LED1', 'com', 'r', 'g', 'b'), transistor('Q1', 'G', 'com', '5V'), ...leds3.slice(1)], ['LED1'], 0);
++check('a resistor between two channels limits neither', [rgb('LED1', '5V', 'r', 'g', 'b'), resistor('R9', 'r', 'g'), leds3[2]], ['LED1'], 0);
++check('an RGB LED with a supply pin but no ground has no chip inside', [comp('l', 'LED1', {}, [['1', 'VCC', '5V'], ['2', 'R', 'r'], ['3', 'G', 'g'], ['4', 'B', 'b']])], ['LED1'], 0);
++test('R013: the question names the IC whose pin has no resistor, not the one that senses it', () => {
+   const lint = lintOf({
+-    u: comp('u', 'U2', { 'Manufacturer Part': 'XYZ9000', Name: 'XYZ9000' }, [['1', 'VSS', 'GND'], ['2', 'P1', 'ROW0'], ['3', 'P2', 'COL0'], ['4', 'VDD', '5V']]),
+-    l: comp('l', 'LED1', {}, ledPins('COL0', 'ROW0')),
++    l: rgb('LED1', '5V', 'r', 'g', 'b'), s: comp('s', 'U3', {}, [['1', 'CS', 'r'], ['2', 'GND', 'GND'], ['3', 'VDD', '5V']]), rs: resistor('R1', 'r', 'GND'),
++    u: ic([['2', 'OUTG', 'g'], ['3', 'OUTB', 'b']]),
+   });
+-  assert.equal(findingsOf(lint, 'R013').length, 1);
++  assert.deepEqual(asked(lint).map(q => q.related), [['U2', 'LED1']]);
+ });
++test('R013: an RGB LED with a channel left without a resistor is P1 and names that channel', () => {
++  const lint = lintOf(Object.fromEntries([rgb('LED1', '5V', 'r', 'g', 'b'), ...leds3.slice(0, 2)].map(c => [c.props['Unique ID'], c])));
++  assert.deepEqual(findingsOf(lint, 'R013').map(f => f.location.nets), [['b']]);
++});
++check('a power LED whose thermal pad is on ground', [
++  comp('l', 'LED1', {}, [['1', '+', '5V'], ['2', '-', 'N1'], ['3', '3', 'GND']]), resistor('R1', 'N1', 'GND')], [], 0);
++check('an LED with its own driver chip (WS2812) needs no resistor', ['LED1', 'LED2'].map((d, i) =>
++  comp(d, d, {}, [['1', 'VDD', '5V'], ['2', 'DOUT', `D${i + 1}`], ['3', 'VSS', 'GND'], ['4', 'DIN', `D${i}`]])), [], 0);
++check('pins named VCC and GND alone make no driver chip', [comp('l', 'LED1', {}, [['1', 'VCC', '5V'], ['2', 'GND', 'GND']])], ['LED1'], 0);
+ 
+-test('R013: a driver IC that only shares a power pin with the LED does not hide the finding', () => {
++test('R013: an IC drawn as several symbols is one question and one chip', () => {
++  const part = (uid, pins) => comp(uid, 'U1', { 'Group ID': 'g', 'Manufacturer Part': 'AW9523' }, pins);
+   const lint = lintOf({
+-    u: ht16k33([['1', 'VSS', 'GND'], ['2', 'COM0/AD', 'ROW0'], ['28', 'VDD', '5V']]),
+-    l: comp('l', 'LED1', {}, ledPins('5V', 'GND')),
++    a: part('a', [['1', 'P0_0', 'N1'], ['2', 'P0_1', 'N2']]), b: part('b', [['3', 'P1_0', 'N3']]),
++    c: part('c', [['4', 'VCC', '5V'], ['5', 'GND', 'GND'], ['6', 'SCL', 'SCL'], ['7', 'SDA', 'SDA']]),
++    ...Object.fromEntries([1, 2, 3].map(i => [`l${i}`, led(`LED${i}`, '5V', `N${i}`)])),
+   });
+-  assert.equal(findingsOf(lint, 'R013').length, 1);
+-  assert.equal(driverQuestions(lint, 'U2').length, 0);
++  assert.deepEqual(reported(lint), []);
++  assert.deepEqual(asked(lint).map(q => q.related), [['U1', 'LED1', 'LED2', 'LED3']]);
  });
  
 -test('R013: a driver-IC LED that also has a series resistor raises neither a finding nor a question', () => {
@@ -321,25 +479,46 @@ index 0349f21b7b3f45dec36be2cf4440b4c0cbcb7e74..56c884ee495d4df74736b546d1b88c66
 -  });
 -  assert.equal(findingsOf(lint, 'R013').length, 0);
 -  assert.equal(driverQuestions(lint, 'U2').length, 0);
++test('R013: quick mode, which leaves the rule out, does not ask either', () => {
++  const lint = lintOf({ u: ic([['2', 'OUT0', 'N1']]), l: led('LED1', '5V', 'N1') }, { mode: 'quick' });
++  assert.deepEqual(asked(lint), []);
++});
++
++// Part names and descriptions as the LCSC library has them.
++test('R013: a chip described as an LED driver is an IC, not an LED', () => {
++  for (const Description of ['LED驱动', '类型:LED恒流驱动', 'LED 矩阵驱动芯片', 'LED Backlight Driver', 'LED控制器', '开关降压型LED恒流驱动器',
++    '采用SOT26封装的线性LED恒流调节器', '具有可编程照明序列的四通道发光二极管（LED）驱动器', 'LED驱动,支持通过PWM信号对LED的亮度进行调节', '发光二极管驱动芯片']) {
++    for (const ground of ['GND', 'N8']) { // with and without the supply pins that tell a chip by themselves
++      const lint = lintOf({ u: comp('u', 'U2', { Description }, [['1', 'EN', 'EN'], ['2', 'OUT', 'N1'], ['3', 'REXT', 'R'], ['4', ground, 'GND'], ['5', 'VDD', '5V']]), l: led('LED1', '5V', 'N1') });
++      assert.deepEqual(reported(lint), [], Description);
++      assert.equal(asked(lint).length, 1, Description);
++    }
++  }
++});
++
 +test('R013: an LED described with its drive current is still an LED', () => {
-+  for (const Description of ['LED,红色', 'LED 驱动电流:20mA', 'LED;驱动方式:恒流']) {
++  for (const Description of ['LED,红色', 'LED 驱动电流:20mA', 'LED;驱动方式:恒流', '贴片式单色芯片LED', '高速红外发光二极管，940 nm，表面发射技术']) {
 +    const lint = lintOf({ d: comp('d', 'U5', { Description }, ledPins('5V', 'GND')) });
 +    assert.deepEqual(reported(lint), ['U5'], Description);
 +  }
++});
++
++test('R056: the current is estimated from the series resistor, not from one beside the LED or on its rail', () => {
++  const others = { up: resistor('R2', 'N1', '3V3', '1M'), rail: resistor('R1', '5V', 'Y', '1M') };
++  const currents = value => findingsOf(lintOf({ ...others, l: two('LED1', '5V', 'N1'), r: resistor('R3', 'N1', 'GND', value) }), 'R056').map(f => f.params.resistor);
++  assert.deepEqual(currents('330'), []);
++  assert.deepEqual(currents('10'), ['R3']);
  });
  
 -test('R013: a driver IC supply pin on the LED net is not a driver output and does not hide the finding', () => {
-+test('R056: the current is estimated from the series resistor, not from one beside the LED or on ground', () => {
++test('R056: a sense resistor on an LED driver pin says nothing about the LED current', () => {
    const lint = lintOf({
 -    u: ht16k33([['1', 'VSS', 'GND'], ['2', 'VDD', 'N1']]),
 -    l: comp('l', 'LED1', {}, ledPins('N1', 'GND')),
-+    u: ic([['2', 'OUT0', 'N1']]),
-+    g: comp('g', 'R3', { Value: '1M' }, [['1', '1', 'GND'], ['2', '2', 'Y']]),
-+    p: comp('p', 'R2', { Value: '1M' }, [['1', '1', 'N1'], ['2', '2', 'GND']]),
-+    r: comp('r', 'R1', { Value: '330' }, [['1', '1', 'N1'], ['2', '2', 'X']]),
-+    l: led('LED1', 'N1', 'GND'),
++    u: ic([['2', 'CSN', 'N1'], ['3', 'SW', 'SW'], ['4', 'VIN', '12V']]), r: resistor('R1', '12V', 'N1', '0.1'),
++    l: led('LED1', 'N1', 'K'), i: two('L1', 'K', 'SW'),
    });
 -  assert.equal(findingsOf(lint, 'R013').length, 1);
 -  assert.equal(driverQuestions(lint, 'U2').length, 0);
-+  assert.deepEqual(findingsOf(lint, 'R056'), []);
++  assert.deepEqual([findingsOf(lint, 'R056'), reported(lint), asked(lint)], [[], [], []]);
  });

@@ -64,7 +64,7 @@
     "tools/verify-upstream.mjs",
     "tools/verify.test.mjs"
   ],
-  "contentSha256": "7e8eb8d351c90f786934450d451c3216998b5d34e01becc57cb48bc6c5dcefa1",
+  "contentSha256": "7670e17f5c2afbb7b80cbc5001107c03b8d42f4797b5e121eed446717746cac9",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",

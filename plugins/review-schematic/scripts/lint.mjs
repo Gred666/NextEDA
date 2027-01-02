@@ -50,58 +50,105 @@ function findComponentsTouching(model, netName) {
 }
 
 /**
- * NextEDA: a pin named as a general-purpose I/O (PA1, PC13-TAMPER-RTC, GPIO18, IO0, GP4, RA0, P1.0, P13).
- * Such a pin is a logic output: nothing behind it is there to set an LED's current.
+ * NextEDA: a pin named as a general-purpose I/O: GPIO18, IO0, DIO_5, GP4, PA1, PB.5, PC13-TAMPER-RTC, (AIN1)PD7,
+ * PTB2, RB15, P1.0/T2, P13. Such a pin is a logic output: nothing behind it is there to set an LED's current.
  */
-const GPIO_PIN_RE = /^(GPIO_?\d+|GP\d+|IO_?\d+|P[A-L]\d{1,2}|PT[A-F]\d{1,2}|R[A-K]\d|P\d{1,3}(\.\d{1,2})?)(?![A-Z0-9+])/;
+const GPIO_NAME_RE = /(?<![A-Z0-9_])((GP|D|P)?IO[._]?\d+|GP\d+|P[A-L][._]?\d{1,2}|PT[A-F]\d{1,2}|R[A-K]\d{1,2}|P\d{1,3}(\.\d{1,2})?)(?![A-Z0-9+])/;
 
-function isGpioPin(pin) {
-  return pinNameSegments(pin.name).some(s => GPIO_PIN_RE.test(s));
+/** NextEDA: supply and ground pins of its own beside others mean a chip inside, whatever the description was taken for (WS2812, a load switch). */
+function isPowered(comp) {
+  return comp.pins.length > 2 && comp.pins.some(isSupplyPin) && comp.pins.some(p => classifyPinName(p.name, p.pinType).isGround);
 }
 
-/** NextEDA: the pins of ICs on a net that can drive or sink it, each with its part. */
-function icPinsOn(model, netName) {
-  return model.components
-    // A part with no telling designator is an IC here once it has more than two pins.
-    .filter(c => ['ic', 'regulator'].includes(c.category) || (c.category === 'other' && c.pins.length > 2))
-    .flatMap(comp => comp.pins
-      .filter(p => p.net === netName && !isPowerOrGroundPin(p) && !isNcPinName(p.name))
-      .map(pin => ({ comp, pin })));
-}
-
-/** NextEDA: the far end of a string of LEDs from netName: a node that only joins two LEDs carries one current. */
-function endOfLedString(model, led, netName) {
-  const seen = new Set([led.uid]);
-  let name = netName;
-  while (!isGroundNetName(name) && !isPowerNetName(name)) {
-    if (model.nets.find(n => n.name === name).pins.length !== 2) break;
-    const next = model.components.find(c =>
-      c.category === 'led' && c.pins.length === 2 && !seen.has(c.uid) && hasPinOnNet(c, name));
-    const far = next && otherPinNet(next, name);
-    if (!far) break;
-    seen.add(next.uid);
-    name = far;
-  }
-  return name;
+/** NextEDA: a part whose pins may set an LED's current. With no telling designator, more than two pins make it one. */
+function mayDriveLed(comp) {
+  return ['ic', 'regulator'].includes(comp.category) || (comp.category === 'other' && comp.pins.length > 2) ||
+    (comp.category !== 'connector' && isPowered(comp));
 }
 
 /**
- * NextEDA: a resistor on one end of an LED (netName) that the LED's current has to pass through;
- * farNets are its other ends. Not in that path: a resistor to the other end or to the same kind of
- * rail as it (a pull-down beside an LED that already returns to ground), and any resistor on a node a
- * GPIO sits on, since the pin feeds the LED directly.
+ * NextEDA: what the LED rules look up at every step of a walk from net to net, worked out once per model:
+ * every net's parts that carry a steady current, the parts that may drive an LED, the nets that are rails, and the
+ * pins that are GPIOs.
  */
-function findLedResistor(model, netName, farNets) {
-  if (icPinsOn(model, netName).some(({ pin }) => isGpioPin(pin))) return null;
-  return model.components.find(c => {
-    if (!['resistor', 'resistor_array'].includes(c.category) || !hasPinOnNet(c, netName)) return false;
-    const other = otherPinNet(c, netName);
-    if (!other) return false;
-    // The netlist does not pair an array's pins, so where its other side goes is unknown.
-    if (c.pins.length !== 2) return true;
-    return !farNets.some(far => far === other ||
-      (isGroundNetName(far) && isGroundNetName(other)) || (isPowerNetName(far) && isPowerNetName(other)));
-  }) || null;
+function ledCircuit(model) {
+  const drivers = new Set(model.components.filter(mayDriveLed));
+  const parts = new Map();
+  for (const comp of model.components) {
+    if (['capacitor', 'tvs', 'testpoint'].includes(comp.category) && !drivers.has(comp)) continue;
+    for (const net of componentNets(comp)) {
+      if (!parts.has(net)) parts.set(net, []);
+      parts.get(net).push(comp);
+    }
+  }
+  // A power name that states no voltage (PWR_LED) is a rail only if something on the net is a source.
+  const isSource = (comp, net) => (drivers.has(comp)
+    ? comp.pins.some(p => p.net === net && isPowerOrGroundPin(p))
+    : !['led', 'resistor', 'resistor_array'].includes(comp.category));
+  const rails = new Set([...parts.keys()].filter(net => isGroundNetName(net) || (isPowerNetName(net) &&
+    (parseRailVoltage(net) != null || parts.get(net).some(c => isSource(c, net))))));
+  // A chip with I2C pins of its own names its outputs like ports whether it regulates their current (AW9523) or
+  // not (PCA9555), so there the name says nothing. By designator: a large part is drawn as several symbols.
+  const onI2c = new Set(model.components.filter(c => c.pins.some(p => /^(SCL|SDA)$/i.test(p.name.trim()))).map(c => c.designator));
+  const isGpio = (comp, pin) => GPIO_NAME_RE.test(pin.name.toUpperCase()) && !onI2c.has(comp.designator);
+  return { parts, drivers, rails, isGpio };
+}
+
+/** NextEDA: the net where a DC current that enters comp from net comes out again, or null if that is not known. */
+function currentLeavesAt(comp, net, alone) {
+  if (['transistor', 'mosfet'].includes(comp.category)) {
+    const pin = comp.pins.find(p => p.net === net && /^[CDES]\d*$/i.test(p.name));
+    const far = pin && { C: 'E', E: 'C', D: 'S', S: 'D' }[pin.name[0].toUpperCase()] + pin.name.slice(1);
+    return comp.pins.find(p => p.net && p.name.toUpperCase() === far)?.net || null;
+  }
+  const others = componentNets(comp).filter(n => n !== net);
+  if (others.length !== 1 || comp.dnp === true) return null;
+  const isWire = ['inductor', 'ferrite', 'fuse'].includes(comp.category) ||
+    (comp.category === 'resistor' && isZeroOhmValue(comp.rawValue ?? comp.displayValue));
+  // On a node that joins nothing but this part and the one before it, the whole current goes on.
+  return isWire || (alone && ['led', 'diode', 'switch', 'connector'].includes(comp.category)) ? others[0] : null;
+}
+
+/** NextEDA: one end of an LED with these nets (own): those its current runs through from start until a resistor, an IC or a rail. */
+function ledEnd({ parts, rails }, own, start) {
+  const nets = new Set([start]);
+  for (const net of nets) { // grows while it is walked
+    if (rails.has(net)) continue;
+    const on = parts.get(net);
+    for (const comp of on) {
+      const far = currentLeavesAt(comp, net, on.length === 2);
+      // The LED itself, or a part across it (a transistor that shorts it), leads to its other end, not onwards.
+      if (far && !own.includes(far)) nets.add(far);
+    }
+  }
+  return [...nets];
+}
+
+/**
+ * NextEDA: what the netlist says about the current at one end of an LED (nets; farNets are its other ends):
+ * { resistor } that limits it, { ic } that may, or {} for nothing.
+ */
+function ledLimitAt({ parts, drivers, rails, isGpio }, nets, farNets) {
+  // A resistor to the LED's other end, or to the same kind of rail as it, is a branch beside the LED (a pull-down).
+  // An LED on two kinds of rail (a thermal pad on ground) has a resistor in its path to either.
+  const kind = net => (rails.has(net) ? classifyNet(net).powerKind : net);
+  const farRails = farNets.filter(n => rails.has(n));
+  const inPath = other => !nets.includes(other) && (farRails.length && (rails.has(other) || !farNets.includes(other))
+    ? farRails.some(rail => kind(rail) !== kind(other))
+    : !farNets.includes(other));
+  const resistors = nets.flatMap(net => parts.get(net)
+    .filter(c => ['resistor', 'resistor_array'].includes(c.category) && !drivers.has(c))
+    // The netlist does not pair an array's pins, so any of its other nets may be the far side.
+    .map(comp => ({ comp, others: componentNets(comp).filter(inPath) })))
+    .filter(r => r.others.length);
+  const pins = nets.flatMap(net => parts.get(net).filter(c => drivers.has(c)).flatMap(comp => comp.pins
+    .filter(p => p.net === net && !isPowerOrGroundPin(p) && !isNcPinName(p.name)).map(pin => ({ comp, pin }))));
+  if (!pins.length) return resistors.length ? { resistor: resistors[0].comp } : {};
+  // An IC pin on the same node may feed the LED past the resistor.
+  const toRail = resistors.find(r => r.others.some(n => rails.has(n)));
+  const gpio = pins.find(({ comp, pin }) => isGpio(comp, pin));
+  if (gpio) return toRail && farRails.length ? { ic: gpio.comp } : {};
+  return toRail ? { resistor: toRail.comp, ic: pins[0].comp } : { ic: pins[0].comp };
 }
 
 function isPassiveTwoPin(comp) {
@@ -708,31 +755,39 @@ export function lintModel(model, options = {}) {
   }
 
   // R013 LED series resistor.
-  // NextEDA: an LED on an IC pin that is not a GPIO gets no P1. Whether the IC limits the current
-  // is not in the netlist, so each such IC becomes one open question instead of a pass.
+  // NextEDA: where the netlist cannot tell whether an IC limits the current, each such IC becomes one open question
+  // instead of a P1 or a pass.
+  const circuit = ledCircuit(model);
   const ledsByIc = new Map();
   for (const comp of model.components) {
-    if (comp.category !== 'led') continue;
+    if (comp.category !== 'led' || circuit.drivers.has(comp)) continue; // an LED with its own driver chip (WS2812)
     const nets = componentNets(comp);
-    const ends = comp.pins.length === 2 ? nets.map(n => endOfLedString(model, comp, n)) : nets;
-    // A resistor on a power or ground rail (pull-up, divider) is not looked at from the rail's side.
-    const signalEnds = ends.filter(n => !isGroundNetName(n) && !isPowerNetName(n));
-    if (signalEnds.some(n => findLedResistor(model, n, ends.filter(e => e !== n)))) continue;
-    // One end held by IC pins with no GPIO among them may be where the current is set.
-    const limiter = signalEnds.map(n => icPinsOn(model, n))
-      .find(pins => pins.length && !pins.some(({ pin }) => isGpioPin(pin)))?.[0].comp;
-    if (limiter) {
-      if (!ledsByIc.has(limiter.uid)) ledsByIc.set(limiter.uid, { ic: limiter, leds: [] });
-      ledsByIc.get(limiter.uid).leds.push(comp.designator);
+    const ends = nets.map(n => ledEnd(circuit, nets, n));
+    const railKinds = ends.map(end => end.find(n => circuit.rails.has(n))).map(n => n && classifyNet(n).powerKind);
+    const limits = ends.flatMap((end, i) => {
+      if (!railKinds[i]) return [{ net: nets[i], ...ledLimitAt(circuit, end, ends.filter(e => e !== end).flat()) }];
+      // A switch that takes this end to the opposite rail of another end: nothing in between limits the current.
+      return !circuit.rails.has(nets[i]) && railKinds.some(kind => kind && kind !== railKinds[i]) ? [{ net: nets[i] }] : [];
+    });
+    // Beside an end on a rail every other end needs a limit of its own (RGB); with no rail one limit serves the LED.
+    const onRail = railKinds.some(Boolean);
+    if (onRail ? limits.length && limits.every(l => l.resistor) : limits.some(l => l.resistor)) continue;
+    const open = limits.filter(l => !l.resistor && !l.ic).map(l => l.net);
+    const ic = !(onRail && open.length) && limits.find(l => !l.resistor && l.ic)?.ic;
+    if (ic) {
+      const key = ic.designator || ic.uid; // a large part is drawn as several symbols
+      if (!ledsByIc.has(key)) ledsByIc.set(key, { ic, leds: [] });
+      ledsByIc.get(key).leds.push(comp.designator);
       continue;
     }
+    const at = nets.length > 2 && open.length ? open : nets;
     push(mkFinding('R013', 'P1', 'medium', 'component', { designator: comp.designator },
-      [{ kind: 'component', uid: comp.uid, designator: comp.designator }, ...nets.map(n => ({ kind: 'net', net: n, pins: [] }))],
-      { designators: [comp.designator], uids: [comp.uid], nets }));
+      [{ kind: 'component', uid: comp.uid, designator: comp.designator }, ...at.map(n => ({ kind: 'net', net: n, pins: [] }))],
+      { designators: [comp.designator], uids: [comp.uid], nets: at }));
   }
   for (const { ic, leds } of ledsByIc.values()) {
-    openQuestions.push({
-      question: `${leds.length} 颗 LED（${leds.slice(0, 3).join('、')}${leds.length > 3 ? '…' : ''}）接在 ${ic.designator}（${ic.manufacturerPart || ic.name}）的引脚上，没有串联限流电阻。请查数据手册确认这些引脚是否限流或恒流；不是的话要给 LED 串电阻。`,
+    if (enabled.has('R013')) openQuestions.push({
+      question: `${leds.length} 颗 LED（${leds.slice(0, 3).join('、')}${leds.length > 3 ? '…' : ''}）接在 ${ic.designator}（${ic.manufacturerPart || ic.name}）的引脚上，从网表看不出电流由什么限制。请查数据手册：这些引脚限流或恒流就没有问题；能直接驱动 LED 的，要给 LED 串电阻。`,
       related: [ic.designator, ...leds.slice(0, 3)],
       why: '限流是否在芯片内部，网表无法证明。',
     });
@@ -1501,8 +1556,9 @@ export function lintModel(model, options = {}) {
       }
     }
     if (v == null) continue; // 电源域不可解析（如跳线可选 VCC）时不做估算
-    const resistor = nets.filter(n => !isGroundNetName(n) && !isPowerNetName(n))
-      .map(n => findLedResistor(model, n, nets.filter(e => e !== n))).find(Boolean);
+    // NextEDA: a resistor in the LED's path. Beside an IC pin it is a sense resistor, and the IC sets the current.
+    const resistor = nets.filter(n => !circuit.rails.has(n))
+      .map(n => ledLimitAt(circuit, [n], nets.filter(e => e !== n))).find(l => l.resistor && !l.ic)?.resistor;
     if (!resistor) continue; // 缺电阻由 R013 负责
     const ohms = [resistor.rawValue, resistor.name, resistor.displayValue]
       .map(x => parseResistance(x)).find(x => x != null && x > 0);
