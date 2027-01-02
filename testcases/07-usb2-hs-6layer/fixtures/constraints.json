@@ -1,0 +1,21 @@
+{
+  "nets": [
+    {
+      "name": "USB_HS",
+      "nets": ["USB_HS_DP", "USB_HS_DM"],
+      "topology": "diff_microstrip",
+      "targetOhm": 90,
+      "spacingMm": 0.127,
+      "tolerancePct": 10,
+      "speed": {
+        "name": "usb-high-speed",
+        "source": {
+          "document": "ESP32-P4 Series Datasheet Pre-release v0.7 (§4.2.2.9 USB 2.0 OTG High-Speed 480 Mbit/s)",
+          "page": 75
+        }
+      }
+    }
+  ],
+  "maxStitchViaDistanceMm": 1.5,
+  "stitchViaThresholdLocked": false
+}

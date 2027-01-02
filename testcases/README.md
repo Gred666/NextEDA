@@ -12,7 +12,7 @@
 | [04-hardware-bringup-loop](04-hardware-bringup-loop/README.md) | 用例 4：实板闭环（用例 1 打样） | 制造文件独立对账、上电清单、自检固件与实测回填 | 离线部分可运行（清单与模拟读数比对，#378）；实板部分未做 |
 | [05-fault-injection-audit](05-fault-injection-audit/README.md) | 用例 5：注入错误（复核能力对比） | 5 类注入错误独立拦截对比 | 离线部分可运行（`node testcases/run.mjs 5 --offline`）：5 类错误都有规则拦下，各类的限制见用例的 README |
 | [06-esp32s3-usb-4layer](06-esp32s3-usb-4layer/README.md) | 用例 6：四层板受控阻抗 | 4 层叠层、阻抗、回流检查与埋错变体 | 离线部分可运行（`node testcases/run.mjs 06 --offline`）：叠层锁定、2D FVM 求解与阻抗表、好板零误报、4 类埋错（`SI-001`–`SI-004`）；`SI-005` 实板 TDR 未验证 |
-| [07-usb2-hs-6layer](07-usb2-hs-6layer/README.md) | 用例 7：六层高速板 | 6 层 USB 2.0 高速差分、含过孔按时间等长与复核 | 尚未可运行（规格已就绪） |
+| [07-usb2-hs-6layer](07-usb2-hs-6layer/README.md) | 用例 7：六层高速板 | 6 层 USB 2.0 高速差分、回流与厂方改线宽回读复核（含过孔按时间等长待第 4 步） | 离线部分可运行（`node testcases/run.mjs 07 --offline`）：6 层叠层锁定（`JLC06161H-3313`）、L1 微带与 L3 带状线 2D FVM 求解与阻抗表、6 层好板零误报、L5 参考面分割 / 缺缝合地孔 / 阻抗超差与厂方改线宽回读复核；按时间等长、实板 TDR 与 480 Mbps 实板枚举标 `unverified` |
 
 ## 怎么跑（给没看过这个仓库的人）
 
