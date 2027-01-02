@@ -100,7 +100,8 @@ impl McpClient {
         cmd.arg("plugin-manager")
             .arg("--plugins")
             .arg(beside)
-            .env("NEXTEDA_DATA_DIR", data);
+            .env("NEXTEDA_DATA_DIR", data)
+            .env_remove("NEXTEDA_PYTHON");
         Self::start(cmd)
     }
 
@@ -1731,7 +1732,7 @@ fn mcp_stdio_run_links_in_arguments_reach_the_plugin_as_paths() -> Result<()> {
         // Another plugin gets the path too, but still reads only what its manifest lets it read. A
         // readonly session keeps its runs in the app cache, outside the project; a container gets
         // a copy of what the call names, wherever that is.
-        let reader = !readonly || cfg!(windows);
+        let reader = !readonly || cfg!(any(windows, target_os = "linux"));
         for (plugin, reads) in [("test_closed", false), ("test_reader", reader)] {
             let other = client.call_tool(&format!("{plugin}__read"), json!({ "file": link }))?;
             assert_eq!(
@@ -3232,7 +3233,7 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
             denied("readProject");
         }
         // A contained plugin only ever sees its copy, never the project itself.
-        if cfg!(windows) || !sees_project {
+        if cfg!(any(windows, target_os = "linux")) || !sees_project {
             assert_ne!(report["readOriginal"], "allowed", "{id}: {report}");
         } else {
             assert_eq!(report["readOriginal"], "allowed", "{report}");
@@ -3241,14 +3242,14 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
         let given = report["given"].to_string();
         assert_eq!(
             given.contains(".input"),
-            cfg!(windows) && sees_project,
+            cfg!(any(windows, target_os = "linux")) && sees_project,
             "{given}"
         );
         assert_eq!(report["echoed"], real(&project)?, "{report}");
-        // In a Windows container the system refuses the network, whatever Node's version does.
-        // Node 24 does not stop it: what matters there is that nothing gets through. A socket
-        // can still be opened and a datagram "sent"; neither side can reach the other.
-        if cfg!(windows) {
+        // In an OS container (Windows AppContainer or Linux Landlock+seccomp) the system refuses
+        // the network, whatever Node's version does. Node 24 does not stop it: what matters there
+        // is that nothing gets through.
+        if cfg!(any(windows, target_os = "linux")) {
             for what in ["network", "pipe"] {
                 assert_ne!(report[what], "allowed", "{id} {what}: {report}");
             }

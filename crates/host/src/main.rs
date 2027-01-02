@@ -5,6 +5,13 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 fn main() -> Result<()> {
+    // Handle `sandbox-exec` before UTF-8 arg conversion on Linux so arbitrary OS paths work.
+    #[cfg(target_os = "linux")]
+    if env::args_os().nth(1).is_some_and(|a| a == "sandbox-exec") {
+        let rest: Vec<std::ffi::OsString> = env::args_os().skip(2).collect();
+        std::process::exit(nexteda_host::sandbox::exec(&rest)? as i32);
+    }
+
     let args: Vec<String> = env::args().skip(1).collect();
     match args
         .iter()
@@ -174,6 +181,8 @@ fn run_guarded(_args: &[&str]) -> Result<i32> {
 
 fn run_mcp(args: &[&str]) -> Result<()> {
     nexteda_sandbox::keep_own_streams();
+    #[cfg(target_os = "linux")]
+    nexteda_host::sandbox::protect_host_dumpable();
     let mut project: Option<PathBuf> = None;
     let mut plugins: Option<PathBuf> = None;
     let mut readonly = false;

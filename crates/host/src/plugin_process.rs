@@ -196,8 +196,7 @@ impl PluginProcess {
             .stderr(Stdio::inherit())
             .kill_on_drop(true);
         tree::prepare(&mut cmd);
-        let mut child = cmd
-            .spawn()
+        let mut child = tree::spawn(cmd)
             .with_context(|| format!("start plugin {plugin_id} ({})", program.display()))?;
         let tree = tree::ProcessTree::adopt(&child)
             .with_context(|| format!("contain plugin {plugin_id} in a process tree"))?;
@@ -307,6 +306,10 @@ pub mod tree {
         cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
     }
 
+    pub fn spawn(mut cmd: tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+        cmd.spawn()
+    }
+
     impl ProcessTree {
         pub fn adopt(child: &tokio::process::Child) -> Result<Self> {
             let process = child.raw_handle().context("plugin has no process handle")?;
@@ -403,6 +406,59 @@ pub mod tree {
 
     pub fn prepare(cmd: &mut tokio::process::Command) {
         cmd.process_group(0);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn spawn(mut cmd: tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+        cmd.spawn()
+    }
+
+    /// On Linux, `PR_SET_PDEATHSIG` tracks the *thread* that called `fork`. Spawning plugin
+    /// processes from a single process-lifetime thread avoids false kills when Tokio worker
+    /// threads exit, while still letting the kernel SIGKILL plugins if `nexteda-host` dies.
+    #[cfg(target_os = "linux")]
+    pub fn spawn(cmd: tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+        use std::sync::{OnceLock, mpsc};
+
+        type Job = (
+            tokio::process::Command,
+            tokio::runtime::Handle,
+            mpsc::SyncSender<std::io::Result<tokio::process::Child>>,
+        );
+
+        static SPAWNER: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+        let tx = SPAWNER.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<Job>();
+            std::thread::Builder::new()
+                .name("nexteda-linux-spawner".to_owned())
+                .spawn(move || {
+                    for (mut cmd, handle, reply) in rx {
+                        // SAFETY: getpid is always safe; pre_exec runs only async-signal-safe syscalls.
+                        let parent_pid = unsafe { libc::getpid() };
+                        unsafe {
+                            cmd.pre_exec(move || {
+                                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                                    return Err(std::io::Error::last_os_error());
+                                }
+                                if libc::getppid() != parent_pid {
+                                    libc::_exit(125);
+                                }
+                                Ok(())
+                            });
+                        }
+                        let _guard = handle.enter();
+                        let _ = reply.send(cmd.spawn());
+                    }
+                })
+                .expect("start Linux plugin spawner thread");
+            tx
+        });
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        tx.send((cmd, tokio::runtime::Handle::current(), reply_tx))
+            .map_err(|_| std::io::Error::other("Linux plugin spawner thread stopped"))?;
+        reply_rx
+            .recv()
+            .map_err(|_| std::io::Error::other("Linux plugin spawner thread closed reply"))?
     }
 
     impl ProcessTree {

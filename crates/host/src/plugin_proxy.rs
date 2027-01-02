@@ -1691,6 +1691,7 @@ mod tests {
             // Not what these tests are about, and the Node they get may be an older one.
             allow_node_network: true,
             allow_uncontained_python: false,
+            allow_uncontained_plugins: false,
             contain,
         }
     }
@@ -1761,7 +1762,7 @@ mod tests {
 
     /// The receipt hashes what a call names before the plugin's copy of it is made, so a file
     /// saved in between shows as changed during the call, never as what was checked.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_file_saved_after_the_copy_is_not_reported_as_the_one_checked() {
         let rig = probe_as("project-readonly").await;
@@ -1791,7 +1792,15 @@ mod tests {
             .unwrap();
         assert_ne!(result.is_error, Some(true), "{result:?}");
         let receipts = project.join("receipts/test_probe");
-        let receipt = fs::read_dir(receipts).unwrap().next().unwrap().unwrap();
+        let receipt = fs::read_dir(&receipts)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.ends_with(".json") && !name.ends_with(".result.json")
+            })
+            .expect("signed receipt file");
         let envelope: serde_json::Value =
             serde_json::from_slice(&fs::read(receipt.path()).unwrap()).unwrap();
         let signed = base64::Engine::decode(
