@@ -335,7 +335,7 @@ cargo run --locked --quiet -p nexteda-host -- plugins target/plugins
 ```
 
 - CI 在 Ubuntu、Windows 与 Node 24、26 上各跑一次，零第三方依赖（仅 `node:` 内置模块）。
-- 覆盖：Layer 1 数据包 `pack-stackup-jlcpcb` 与 `impedance-check` 叠层表同步校验；6 个嘉立创 4 层参考点（`3313`/`2116`/`7628` 50 Ω 单端与 90 Ω 差分，线宽取自嘉立创在线计算器 2026-12-20，均在 −1.5% 到 +4.0% 内）；裸铜与 Hammerstad-Jensen 交叉验证（≤ 2%）；`0.008 mm` vs `0.005 mm` 网格收敛（≤ 1%）；带状线/差分带状线/CPWG 与割线线宽综合；用例 6 好板基线（0 违规）与 4 类埋错变体（L2 跨缝 `SI-001`、缺缝合地孔 `SI-002` 附 `provisional` 阈值标记、L3 天线净空入侵 `SI-003` 含直接解析 Gerber ZIP `G36`/`G37`、线宽超 ±10% `SI-004`）+ `SI-000` 平面层走线 + `SI-005` 实测 TDR 阻抗条校准（`measurement`）；缺几何字段诚实降级 `incomplete` + `unverified`；以及与宿主一致的 `--permission` 跨进程沙箱（Node 26 矩阵断言联网被拒）。
+- 覆盖：Layer 1 数据包 `pack-stackup-jlcpcb`（v0.3.0，含 4 层与 6 层叠层表与 DFM 限值，`pack.test.mjs` 5/5 覆盖清单元数据、精确 `contentSha256`、6 层四款叠层 `JLC06161H-1080`/`3313`/`2116A`/`7628` 压合厚度总和与成品标称板厚 `±0.01 mm` 对齐、对称性、线宽随介质厚单调性及 `JLC06161H-3313` 内层 L3 带状线参考点，并经真实 `nexteda-host` `pack_read` 核验 SHA-256 读出）与 `impedance-check` 4 层叠层表同步校验；6 个嘉立创 4 层参考点（`3313`/`2116`/`7628` 50 Ω 单端与 90 Ω 差分，线宽取自嘉立创在线计算器 2026-12-20，均在 −1.5% 到 +4.0% 内）；裸铜与 Hammerstad-Jensen 交叉验证（≤ 2%）；`0.008 mm` vs `0.005 mm` 网格收敛（≤ 1%）；带状线/差分带状线/CPWG 与割线线宽综合；用例 6 好板基线（0 违规）与 4 类埋错变体（L2 跨缝 `SI-001`、缺缝合地孔 `SI-002` 附 `provisional` 阈值标记、L3 天线净空入侵 `SI-003` 含直接解析 Gerber ZIP `G36`/`G37`、线宽超 ±10% `SI-004`）+ `SI-000` 平面层走线 + `SI-005` 实测 TDR 阻抗条校准（`measurement`）；缺几何字段诚实降级 `incomplete` + `unverified`；以及与宿主一致的 `--permission` 跨进程沙箱（Node 26 矩阵断言联网被拒）。
 
 ## 九、ngspice 电路仿真插件（`ci-core` 的 `sim-ngspice` 任务）
 

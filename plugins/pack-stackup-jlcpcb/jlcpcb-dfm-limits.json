@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "packId": "nexteda.pack-stackup-jlcpcb",
-  "packVersion": "0.2.0",
+  "packVersion": "0.3.0",
   "snapshotDate": "2026-12-25",
   "reviewBy": "2027-03-25",
   "sourceUrl": "https://jlcpcb.com/capabilities/pcb-capabilities",
