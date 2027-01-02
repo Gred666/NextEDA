@@ -436,6 +436,11 @@ export function toTurnEvent(event: AgentEvent): TurnEvent | undefined {
             ? stepLimitReply(event.steps)
             : `子助手做了 ${event.steps} 步还没做完，先交回了已有的部分。`,
       };
+    case "time_limit_reached":
+      return {
+        kind: "notice",
+        text: `子助手做了 ${event.ms / 60_000} 分钟还没做完，让它停下，用已有的结果写报告。`,
+      };
     default:
       return undefined;
   }

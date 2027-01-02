@@ -582,7 +582,11 @@ export class WorkflowRunner {
           this.options.onEvent?.({ kind: "agent", step: id, event });
         },
       });
-      failure = reply.unfinished && { why: reply.unfinished.why };
+      const { unfinished } = reply;
+      failure = unfinished && {
+        why: unfinished.why,
+        ...(unfinished.error ? { error: unfinished.error } : {}),
+      };
       text = reply.blocks.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
     } catch (error) {
       const { status } = error as { status?: unknown };

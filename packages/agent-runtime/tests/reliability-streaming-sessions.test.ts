@@ -1547,12 +1547,12 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
     const usageEv = failoverEvents.find((e) => e.type === "usage");
     expect(usageEv?.type === "usage" ? usageEv.provider : undefined).toBe("openai");
 
-    // 5. Subagent aborted during the final step tool call emits turn_aborted and throws AbortError (not maxTurns).
+    // 5. Subagent aborted during the last tool call it may make (its final step only reports) emits turn_aborted and throws AbortError (not maxTurns).
     const subAc = new AbortController();
     const subEvents: AgentEvent[] = [];
     const baseReviewer = BUILTIN_AGENT_PROFILES[1] ?? BUILTIN_AGENT_PROFILES[0];
     if (!baseReviewer) throw new Error("missing builtin reviewer profile");
-    const reviewer = { ...baseReviewer, maxTurns: 1 };
+    const reviewer = { ...baseReviewer, maxTurns: 2 };
     let subErr: unknown;
     try {
       await runSubAgent({

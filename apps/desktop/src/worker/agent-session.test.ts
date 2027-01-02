@@ -226,12 +226,14 @@ describe("AgentSession", () => {
       say({ type: "step_limit_reached", role: "reviewer", steps: 40 }),
       say({ ...failed, role: "lead" }),
       say({ ...failed, role: "reviewer" }),
+      say({ type: "time_limit_reached", role: "reviewer", ms: 1_800_000 }),
     ];
     expect(texts[0]).toContain("200 步");
     expect(texts[0]).toContain("说「继续」");
     expect(texts[1]).toMatch(/^子助手做了 40 步/);
     expect(texts[2]).toContain("连续失败了 3 次");
     expect(texts[3]).toMatch(/^子助手的/);
+    expect(texts[4]).toMatch(/^子助手做了 30 分钟/);
     expect(texts.join("")).not.toMatch(/Doom|jlceda_apply|step/);
   });
 

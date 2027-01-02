@@ -269,13 +269,13 @@ describe("how a turn ended is on disk", () => {
     const reviewer = BUILTIN_AGENT_PROFILES.find((p) => p.name === "reviewer");
     if (!reviewer) throw new Error("no reviewer");
     const profiles = new AgentProfileRegistry();
-    profiles.register({ ...reviewer, name: "short", maxTurns: 1 });
+    profiles.register({ ...reviewer, name: "short", maxTurns: 2 });
     const delegate = (res: ServerResponse, n: number, agent: string) =>
       call(res, n, DELEGATE_SUBAGENT_TOOL_NAME, { agent, brief: "look at it" });
     const { url } = await endpoint((res, n) => {
       if (n === 1) delegate(res, n, "reviewer");
       else if (n === 3) delegate(res, n, "short");
-      else if (n === 4) call(res, n);
+      else if (n === 4 || n === 5) call(res, n);
       else say(res, n);
     });
     await lead(root, url, { profiles }).agent.runTurn("review it");

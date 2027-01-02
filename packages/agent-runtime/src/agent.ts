@@ -1785,6 +1785,7 @@ export class LeadEngineerAgent {
         ...run,
         reason: cut ?? (cause ? "failed" : "completed"),
         ...(cause ? { message: cause } : {}),
+        ...reply.unfinished?.error,
       });
     }
     return reply;
